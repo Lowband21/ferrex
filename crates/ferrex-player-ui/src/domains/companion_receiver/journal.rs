@@ -61,6 +61,8 @@ pub struct Record {
     pub retired_facts: Option<RetiredCommandFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retirement: Option<RetirementRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<StoredRequest<ReportFailure>>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetirementRecord {
@@ -142,6 +144,10 @@ pub struct Snapshot {
 }
 #[derive(Debug, Clone)]
 pub enum Transition {
+    Failure {
+        operation: Uuid,
+        request: StoredRequest<ReportFailure>,
+    },
     ReenrollmentCas(ReenrollmentCas),
     RegistrationNoEffect {
         request_id: Uuid,
@@ -804,6 +810,21 @@ fn apply(
     transition: Transition,
 ) -> Result<(), JournalError> {
     match transition {
+        Transition::Failure { operation, request } => {
+            validate_bytes(&request)?;
+            let record = snapshot
+                .records
+                .get_mut(&operation)
+                .ok_or(JournalError::Invalid)?;
+            if record.failure.is_some()
+                || record.permit.as_ref().is_none_or(|permit| {
+                    permit.execution_id != request.request.execution_id
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+            record.failure = Some(request);
+        }
         Transition::ReenrollmentCas(cas) => {
             let origin = snapshot
                 .reenrollment
@@ -903,6 +924,12 @@ fn apply(
                 .records
                 .get_mut(&facts.operation_id)
                 .ok_or(JournalError::Invalid)?;
+            if !admits_target_fact(
+                record,
+                facts.target_failed_before_effect.as_ref(),
+            ) {
+                return Err(JournalError::Conflict);
+            }
             let retirement =
                 record.retirement.as_mut().ok_or(JournalError::Invalid)?;
             if !retirement.dispatched
@@ -916,8 +943,7 @@ fn apply(
                 || facts.receipt.version != 1
                 || facts.receipt.sequence == 0
                 || facts.receipt.sequence > i64::MAX as u64
-                || facts.receipt.expected.fence
-                    != retirement.request.request.expected
+                || facts.receipt.expected != record.delivery.receipt.expected
                 || facts.receipt.action != record.delivery.receipt.action
                 || facts.receipt.execution_id
                     != Some(retirement.request.request.execution_id)
@@ -927,9 +953,7 @@ fn apply(
                         Execution::Observed | Execution::FailedBeforeEffect
                     )
                 || (facts.effect_unknown
-                    && (facts.receipt.execution != Execution::Superseded
-                        || facts.receipt.reason.as_deref()
-                            != Some("retired_authority_effect_unknown")))
+                    && facts.receipt.execution != Execution::Superseded)
                 || retirement
                     .response
                     .as_ref()
@@ -1019,6 +1043,12 @@ fn apply(
                 .records
                 .get_mut(&facts.last_receipt.operation_id)
                 .ok_or(JournalError::Invalid)?;
+            if !admits_target_fact(
+                record,
+                facts.target_failed_before_effect.as_ref(),
+            ) {
+                return Err(JournalError::Conflict);
+            }
             if facts.version != 1
                 || !facts.authority_retired
                 || !facts.requires_fresh_selection
@@ -1026,6 +1056,8 @@ fn apply(
                 || facts.original_auth_session_id
                     != snapshot.scope.auth_session_id
                 || facts.last_receipt.action != record.delivery.receipt.action
+                || facts.last_receipt.expected
+                    != record.delivery.receipt.expected
                 || facts.last_receipt.expected
                     != record.delivery.receipt.expected
                 || facts.effect_unknown
@@ -1198,6 +1230,7 @@ fn apply(
                             dispatch_sequence: None,
                             retired_facts: None,
                             retirement: None,
+                            failure: None,
                         },
                     );
                 }
@@ -1306,6 +1339,7 @@ fn apply(
                     ) && receipt.execution_id != Some(permit.execution_id)
                 })
                 || receipt.action != record.delivery.receipt.action
+                || receipt.expected != record.delivery.receipt.expected
                 || receipt.version != 1
                 || record
                     .receipt
@@ -1325,6 +1359,31 @@ fn apply(
         }
     }
     Ok(())
+}
+fn admits_target_fact(
+    record: &Record,
+    next: Option<&ReplacementTargetBeforeEffect>,
+) -> bool {
+    if next.is_some_and(|fact| {
+        fact.execution_id.is_nil()
+            || fact.expected.local_generation == 0
+            || fact.expected.incarnation
+                != record.delivery.receipt.expected.fence.incarnation
+    }) {
+        return false;
+    }
+    let known = record
+        .retired_facts
+        .as_ref()
+        .and_then(|facts| facts.target_failed_before_effect.as_ref())
+        .or_else(|| {
+            record
+                .retirement
+                .as_ref()
+                .and_then(|retirement| retirement.response.as_ref())
+                .and_then(|facts| facts.target_failed_before_effect.as_ref())
+        });
+    known.is_none_or(|known| next == Some(known))
 }
 fn validate_bytes<T: Serialize + serde::de::DeserializeOwned + PartialEq>(
     request: &StoredRequest<T>,

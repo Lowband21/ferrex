@@ -5,7 +5,10 @@ use super::{
 };
 use ferrex_core::api::types::companion::connected::*;
 use ferrex_player_playback::{
-    companion_receiver::{ConfirmedNativeControl, ReceiverReadback},
+    companion_receiver::{
+        ConfirmedNativeControl, ConfirmedNativeStart, EmptyRuntimeReadback,
+        ReceiverReadback,
+    },
     contract::{
         EventSequence, PlaybackSnapshot, PlaybackState, SessionGeneration,
     },
@@ -14,6 +17,16 @@ use ferrex_player_playback::{
 pub struct ProjectedSnapshot {
     pub(super) native: ReceiverReadback,
     pub(super) snapshot: ReceiverSnapshot,
+}
+#[derive(Debug, Clone)]
+pub struct ProjectedEmptyRuntime {
+    pub(super) native: EmptyRuntimeReadback,
+    pub(super) snapshot: ReceiverSnapshot,
+}
+impl ProjectedEmptyRuntime {
+    pub fn snapshot(&self) -> &ReceiverSnapshot {
+        &self.snapshot
+    }
 }
 impl ProjectedSnapshot {
     pub fn snapshot(&self) -> &ReceiverSnapshot {
@@ -113,6 +126,134 @@ impl SnapshotProjector {
             context,
             Some((witness.binding.generation, witness.event_sequence)),
         )
+    }
+    pub fn project_empty(
+        &mut self,
+        native: EmptyRuntimeReadback,
+    ) -> Result<ProjectedEmptyRuntime, DriverError> {
+        let raw = native.snapshot();
+        let stamp = native.local_control_stamp();
+        if raw.generation.get() == 0
+            || native.owner().generation() != raw.generation
+            || raw.state != PlaybackState::Idle
+            || self.last.as_ref().is_some_and(|last| {
+                last.fence.local_generation > raw.generation.get()
+            })
+        {
+            return Err(DriverError::Fenced);
+        }
+        if self.last.as_ref().is_some_and(|last| {
+            last.fence.local_generation == raw.generation.get()
+        }) && self.local_stamp.is_some_and(|old| old != stamp)
+        {
+            return Err(DriverError::EpochSynchronizationRequired);
+        }
+        let mut snapshot = ReceiverSnapshot {
+            version: 1,
+            fence: ReceiverFence {
+                incarnation: self.identity.incarnation,
+                control_epoch: self.epoch,
+                local_generation: raw.generation.get(),
+            },
+            sequence: self
+                .last
+                .as_ref()
+                .map_or(self.first_sequence, |last| last.sequence),
+            context: None,
+            state: RuntimeState::Idle,
+            position: None,
+            volume: None,
+            audio_tracks: vec![],
+            subtitle_tracks: vec![],
+            selected_audio: None,
+            selected_subtitle: None,
+            capabilities: ReceiverCapabilities {
+                contexts: vec![ContextKind::Ordinary],
+                actions: vec![ActionKind::PlaySelected],
+            },
+        };
+        self.advance_freshness(&mut snapshot, None)?;
+        self.local_stamp = Some(stamp);
+        self.remote_stamp = None;
+        Ok(ProjectedEmptyRuntime { native, snapshot })
+    }
+    pub fn project_started(
+        &mut self,
+        witness: &ConfirmedNativeStart,
+        expected: &ExpectedPlayback,
+    ) -> Result<ReceiverSnapshot, DriverError> {
+        let raw = witness.snapshot();
+        let sequence = raw.last_sequence.ok_or(DriverError::Unknown)?;
+        if expected.fence.incarnation != self.identity.incarnation
+            || expected.fence.control_epoch != self.epoch
+            || expected.fence.local_generation != raw.generation.get()
+            || witness.owner().generation() != raw.generation
+        {
+            return Err(DriverError::Fenced);
+        }
+        let position = raw
+            .first_playing_position
+            .as_ref()
+            .map(|observation| -> Result<ConfirmedPosition, DriverError> {
+                Ok(ConfirmedPosition {
+                    event_sequence: observation.sequence.get(),
+                    position_ms: millis(observation.position)?,
+                    duration_ms: raw.duration.map(millis).transpose()?,
+                })
+            })
+            .transpose()?;
+        let mut actions = vec![
+            ActionKind::Play,
+            ActionKind::Pause,
+            ActionKind::SetVolume,
+            ActionKind::SetMuted,
+        ];
+        if raw.capabilities.seek
+            && raw.capabilities.correlated_seek
+            && position.is_some()
+        {
+            actions.push(ActionKind::Seek);
+        }
+        if raw.capabilities.audio_track_selection
+            && !raw.tracks.audio.is_empty()
+        {
+            actions.push(ActionKind::SelectAudio);
+        }
+        if raw.capabilities.subtitle_track_selection {
+            actions.push(ActionKind::SelectSubtitle);
+        }
+        let mut snapshot = ReceiverSnapshot {
+            version: 1,
+            fence: expected.fence.clone(),
+            sequence: self
+                .last
+                .as_ref()
+                .map_or(self.first_sequence, |last| last.sequence),
+            context: Some(PlaybackContext::Ordinary {
+                binding: witness.binding().clone(),
+            }),
+            state: runtime_state(raw.state),
+            position,
+            volume: None,
+            audio_tracks: vec![],
+            subtitle_tracks: vec![],
+            selected_audio: None,
+            selected_subtitle: None,
+            capabilities: ReceiverCapabilities {
+                contexts: vec![ContextKind::Ordinary],
+                actions,
+            },
+        };
+        self.advance_freshness(
+            &mut snapshot,
+            Some((raw.generation, sequence)),
+        )?;
+        self.local_stamp = Some(witness.local_control_stamp());
+        self.remote_stamp = None;
+        if snapshot.sequence <= expected.snapshot_sequence {
+            return Err(DriverError::Fenced);
+        }
+        Ok(snapshot)
     }
     fn project_inner(
         &mut self,

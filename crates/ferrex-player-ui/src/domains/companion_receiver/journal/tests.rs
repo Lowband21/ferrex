@@ -568,3 +568,200 @@ fn c1_reenrollment_scope_requires_original_close_and_preserves_original_bytes()
         "refusal cannot mutate the current writer scope"
     );
 }
+
+#[test]
+fn selected_retirement_keeps_submitted_receipt_fence_and_actual_allocated_authority_separate()
+ {
+    use ferrex_core::domain::watch::OrdinaryViewingStartIntent;
+    use ferrex_core::player_prelude::{MediaID, MovieID};
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(temp.path(), scope()).unwrap();
+    let mut delivery = page();
+    delivery.events[0].receipt.action = Action::PlaySelected {
+        target: StartTarget::OrdinaryMedia {
+            media_id: MediaID::Movie(MovieID::new_uuid()),
+            intent: OrdinaryViewingStartIntent::Resume,
+        },
+        placement: Placement::Now,
+    };
+    let submitted = delivery.events[0].receipt.clone();
+    let operation = submitted.operation_id;
+    store.write(0, Transition::Received(delivery)).unwrap();
+    let executor = ExecutorRecord {
+        instance_id: Uuid::from_u128(10),
+        native_owner_id: Uuid::from_u128(11),
+        local_generation: 2,
+        run_id: Uuid::from_u128(12),
+        client_device_id: Uuid::from_u128(13),
+        dispatch_sequence: 0,
+        closed_at: None,
+    };
+    store
+        .write(1, Transition::AttachExecutor(executor.clone()))
+        .unwrap();
+    let mut allocated = submitted.expected.fence.clone();
+    allocated.local_generation = 2;
+    let request = AuthorizeCommand {
+        payload_digest: "server-supplied-digest".into(),
+        snapshot: ReceiverSnapshot {
+            version: 1,
+            fence: allocated.clone(),
+            sequence: 2,
+            context: None,
+            state: RuntimeState::Idle,
+            position: None,
+            volume: None,
+            audio_tracks: vec![],
+            subtitle_tracks: vec![],
+            selected_audio: None,
+            selected_subtitle: None,
+            capabilities: ReceiverCapabilities::default(),
+        },
+    };
+    store
+        .write(
+            2,
+            Transition::Authorization {
+                operation,
+                request: StoredRequest {
+                    bytes: serde_json::to_vec(&request).unwrap(),
+                    request,
+                },
+            },
+        )
+        .unwrap();
+    // Lost authorization acknowledgement: factual GET supplies only its original
+    // execution locator. No live permit or native quiescence is fabricated.
+    let mut receipt = submitted.clone();
+    receipt.execution = Execution::Authorized;
+    receipt.execution_id = Some(Uuid::from_u128(21));
+    receipt.sequence = 2;
+    let recovery = RetiredCommandFacts {
+        version: 1,
+        original_auth_session_id: scope().auth_session_id,
+        endpoint: RecoveredEndpoint::Receiver,
+        authority_retired: true,
+        requires_fresh_selection: true,
+        last_receipt: receipt.clone(),
+        effect_unknown: true,
+        target_failed_before_effect: None,
+    };
+    store.write(3, Transition::RetiredFacts(recovery)).unwrap();
+    store
+        .write(
+            4,
+            Transition::CloseExecutor {
+                instance_id: executor.instance_id,
+                dispatch_barrier: 0,
+            },
+        )
+        .unwrap();
+    let packet = RetireReceiverCommand {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        original_auth_session_id: scope().auth_session_id,
+        execution_id: Uuid::from_u128(21),
+        expected: allocated.clone(),
+        quiescence: RetiredExecutorQuiescence {
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: executor.instance_id,
+            dispatch_barrier: 0,
+            drained_through: 0,
+        },
+    };
+    store
+        .write(
+            5,
+            Transition::RetirementPrepared {
+                operation,
+                request: StoredRequest {
+                    bytes: serde_json::to_vec(&packet).unwrap(),
+                    request: packet.clone(),
+                },
+            },
+        )
+        .unwrap();
+    store
+        .write(6, Transition::RetirementDispatched(operation))
+        .unwrap();
+    receipt.execution = Execution::Superseded;
+    receipt.sequence = 3;
+    receipt.reason = Some("mutable_factual_retirement_reason".into());
+    let facts = RetiredReceiverFacts {
+        version: 1,
+        operation_id: operation,
+        request_id: packet.request_id,
+        witness_id: packet.quiescence.witness_id,
+        authority_retired: true,
+        requires_fresh_selection: true,
+        effect_unknown: true,
+        receipt,
+        target_failed_before_effect: None,
+    };
+    assert_ne!(facts.receipt.expected.fence, packet.expected);
+    let mut wrong = facts.clone();
+    wrong.receipt.expected.fence = allocated;
+    assert!(matches!(
+        store.write(7, Transition::ReceiverRetired(wrong)),
+        Err(JournalError::Conflict)
+    ));
+    store
+        .write(7, Transition::ReceiverRetired(facts.clone()))
+        .unwrap();
+    let record = &store.snapshot.records[&operation];
+    assert_eq!(record.delivery.receipt.expected, submitted.expected);
+    assert_eq!(record.retirement.as_ref().unwrap().request.request, packet);
+    assert_eq!(record.retirement.as_ref().unwrap().response, Some(facts));
+    assert!(record.permit.is_none());
+    assert!(!record.dispatch_started);
+}
+
+#[test]
+fn selected_target_no_load_fact_survives_reason_changes_and_cannot_be_downgraded()
+ {
+    let mut snapshot = Snapshot {
+        scope: scope(),
+        version: 0,
+        cursor: 0,
+        records: BTreeMap::new(),
+        epoch: None,
+        enrollment: None,
+        executor: None,
+        registration: None,
+        closed_registrations: None,
+        reenrollment: None,
+    };
+    apply(&mut snapshot, Transition::Received(page())).unwrap();
+    let record = snapshot.records.values_mut().next().unwrap();
+    let target = ReplacementTargetBeforeEffect {
+        execution_id: Uuid::from_u128(21),
+        expected: ReceiverFence {
+            incarnation: scope().incarnation.unwrap(),
+            control_epoch: 1,
+            local_generation: 2,
+        },
+    };
+    let facts = RetiredCommandFacts {
+        version: 1,
+        original_auth_session_id: scope().auth_session_id,
+        endpoint: RecoveredEndpoint::Receiver,
+        authority_retired: true,
+        requires_fresh_selection: true,
+        last_receipt: record.delivery.receipt.clone(),
+        effect_unknown: true,
+        target_failed_before_effect: Some(target.clone()),
+    };
+    record.retired_facts = Some(facts);
+    record.retired_facts.as_mut().unwrap().last_receipt.reason =
+        Some("changed_aggregate_reason".into());
+    assert!(admits_target_fact(record, Some(&target)));
+    assert!(!admits_target_fact(record, None));
+    let mut unrelated = target.clone();
+    unrelated.execution_id = Uuid::from_u128(99);
+    assert!(!admits_target_fact(record, Some(&unrelated)));
+    assert!(
+        record.permit.is_none(),
+        "a typed target-stage fact supplies no execution authority"
+    );
+}

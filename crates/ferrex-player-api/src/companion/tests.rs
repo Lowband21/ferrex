@@ -759,6 +759,7 @@ async fn executor_retirement_full_recovery_uses_current_publication_and_retains_
             authority_retired: true,
             requires_fresh_selection: true,
             effect_unknown: true,
+            target_failed_before_effect: None,
             last_receipt: CommandReceipt {
                 version: 1,
                 operation_id: operation,
@@ -802,4 +803,93 @@ async fn executor_retirement_full_recovery_uses_current_publication_and_retains_
             && facts.requires_fresh_selection
     );
     assert_eq!(http.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn selected_failure_and_owned_queue_transport_keep_captured_session_and_exact_packet()
+ {
+    use ferrex_core::api::types::companion::connected::*;
+    let operation = Uuid::from_u128(20);
+    let execution = Uuid::from_u128(21);
+    let original_snapshot = connected_snapshot();
+    let expected = original_snapshot.expected();
+    let http = Http::new(move |request| {
+        assert_eq!(request.bearer, "Bearer initial");
+        if request.target.ends_with("/queue") {
+            assert_eq!(
+                request.target,
+                format!(
+                    "/api/v1/companion/connected/receivers/{}/queue",
+                    Uuid::from_u128(4)
+                )
+            );
+            assert_eq!(request.method, "GET");
+            assert!(request.body.is_empty());
+            return Reply::data(QueueSnapshot {
+                version: 1,
+                revision: 7,
+                entries: vec![],
+                unavailable_entry_ids: vec![],
+                continuation: None,
+                boundary_pending: true,
+            });
+        }
+        assert_eq!(
+            request.target,
+            format!("/api/v1/companion/connected/commands/{operation}/failure")
+        );
+        assert_eq!(request.method, "POST");
+        let wire: ReportFailure =
+            serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(wire.execution_id, execution);
+        assert_eq!(wire.kind, FailureKind::BeforeEffect);
+        Reply::data(CommandReceipt {
+            version: 1,
+            operation_id: operation,
+            sequence: 3,
+            accepted_at: Utc::now(),
+            expires_at: Utc::now() + chrono::Duration::seconds(30),
+            expected: expected.clone(),
+            action: Action::Pause,
+            execution: Execution::FailedBeforeEffect,
+            execution_id: Some(execution),
+            observed: None,
+            reason: Some("positive_no_dispatch".into()),
+        })
+    });
+    let (api, session) = http.session().await;
+    let request = ReportFailure {
+        execution_id: execution,
+        kind: FailureKind::BeforeEffect,
+    };
+    let packet = session.connected_failure(operation, &request).unwrap();
+    let bytes = packet.body().unwrap().to_vec();
+    assert_eq!(bytes, serde_json::to_vec(&request).unwrap());
+    assert_eq!(
+        packet.send().await.unwrap().execution,
+        Execution::FailedBeforeEffect
+    );
+    assert_eq!(
+        session
+            .connected_receiver_queue(Uuid::from_u128(4))
+            .unwrap()
+            .send()
+            .await
+            .unwrap()
+            .revision,
+        7
+    );
+    let old = session
+        .connected_receiver_queue(Uuid::from_u128(4))
+        .unwrap();
+    api.set_refreshed_token(token("rotated")).await;
+    assert_eq!(
+        old.send().await.unwrap_err().delivery,
+        Delivery::NotDispatched
+    );
+    assert_eq!(
+        http.seen().len(),
+        2,
+        "a latest account/selection cannot retarget captured receiver queue IO"
+    );
 }

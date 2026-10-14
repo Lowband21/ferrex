@@ -16,6 +16,11 @@ use crate::{
 use uuid::Uuid;
 
 mod controls;
+pub(crate) mod selected_start;
+pub use selected_start::{
+    AllocatedNativeRuntime, ConfirmedNativeStart, EmptyRuntimeReadback,
+    NativeStartReadback, PendingNativeStart,
+};
 mod quiescence;
 pub use quiescence::{
     ExecutorDrainFailure, ExecutorRetirementReadback, IdleCompanionQuiescence,

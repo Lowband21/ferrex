@@ -459,6 +459,7 @@ async fn executor_retirement_driver_full_recovery_retains_original_authorized_fa
         requires_fresh_selection: true,
         last_receipt: old_receipt,
         effect_unknown: true,
+        target_failed_before_effect: None,
     };
     let returned = facts.clone();
     let server = thread::spawn(move || {
@@ -512,4 +513,64 @@ async fn executor_retirement_driver_full_recovery_retains_original_authorized_fa
     );
     assert!(driver.current().is_err());
     driver.close().await.unwrap();
+}
+
+#[test]
+fn selected_linked_heartbeat_preserves_reporter_request_and_omits_stale_native_sample()
+ {
+    use ferrex_core::{
+        api::types::channels::{
+            CanonicalMediaKey, CanonicalProvider, ChannelProgressPolicy,
+        },
+        domain::watch::*,
+        player_prelude::{MediaID, MovieID},
+    };
+    let binding = OrdinaryViewingBinding {
+        version: 1,
+        viewing_id: Uuid::from_u128(30),
+        media_id: MediaID::Movie(MovieID::new_uuid()),
+        canonical_media_key: CanonicalMediaKey::Movie {
+            provider: CanonicalProvider::Tmdb,
+            movie_id: 550,
+        },
+        device_id: Uuid::from_u128(9),
+        delivery_id: Uuid::from_u128(31),
+        server_generation: 3,
+        revision: 4,
+        progress_policy: ChannelProgressPolicy::Ordinary,
+    };
+    let mut snapshot = snapshot();
+    snapshot.context = Some(PlaybackContext::Ordinary {
+        binding: binding.clone(),
+    });
+    snapshot.position = Some(ConfirmedPosition {
+        event_sequence: 10,
+        position_ms: 2_000,
+        duration_ms: Some(60_000),
+    });
+    let request = OrdinaryViewingObservationRequest {
+        command_id: Uuid::from_u128(32),
+        binding,
+        local_engine_generation: 1,
+        event_sequence: 10,
+        position_ms: 2_000,
+        duration_ms: Some(60_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+        expected_viewing_revision: 19,
+    };
+    let progress = IdentifiedObservation::Ordinary {
+        request: request.clone(),
+    };
+    assert!(linked_progress_matches_snapshot(&progress, &snapshot));
+    snapshot.position.as_mut().unwrap().event_sequence = 11;
+    assert!(!linked_progress_matches_snapshot(&progress, &snapshot));
+    let IdentifiedObservation::Ordinary { request: retained } = &progress
+    else {
+        unreachable!()
+    };
+    assert_eq!(retained, &request);
+    assert_eq!(
+        retained.expected_viewing_revision, 19,
+        "native and watch counters have distinct owners"
+    );
 }

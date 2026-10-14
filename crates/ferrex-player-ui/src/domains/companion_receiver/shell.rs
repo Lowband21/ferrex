@@ -21,6 +21,7 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub struct Coordinator {
     api: ApiClient,
+    source_api: Arc<dyn ferrex_player_api::services::api::ApiService>,
     root: PathBuf,
     bootstrap: Option<Uuid>,
     runtime: Option<Runtime>,
@@ -67,8 +68,10 @@ impl Coordinator {
     /// The root constructs one coordinator with its actual API and storage.
     /// Presentation changes retain it; tests may supply an isolated directory.
     pub fn new(api: ApiClient, root: PathBuf) -> Self {
+        let source_api=Arc::new(ferrex_player_api::adapters::api_client_adapter::ApiClientAdapter::new(Arc::new(api.clone())));
         Self {
             api,
+            source_api,
             root,
             bootstrap: None,
             runtime: None,
@@ -135,6 +138,13 @@ impl Coordinator {
             .as_mut()
             .and_then(Runtime::take_retired_executor)
     }
+    pub fn take_started_ordinary(
+        &mut self,
+    ) -> Option<runtime::StartedOrdinary> {
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::take_started_ordinary)
+    }
     pub fn retire_commands(
         &mut self,
         current: ferrex_player_api::companion::CompanionSession,
@@ -169,6 +179,7 @@ impl Coordinator {
             self.revoke(player);
         }
         if let Some(runtime) = self.runtime.as_mut() {
+            runtime.set_source_api(self.source_api.clone());
             let work = runtime
                 .tick(player, context, progress)
                 .map(Message::Runtime);

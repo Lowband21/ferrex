@@ -7,8 +7,8 @@ use ferrex_core::api::types::companion::{
 use ferrex_player_playback::{
     PlayerDomainState,
     companion_receiver::{
-        ExecutorRetirementReadback, NativeExecutorQuiescence,
-        PendingExecutorRetirement,
+        AllocatedNativeRuntime, ExecutorRetirementReadback,
+        NativeExecutorQuiescence, PendingExecutorRetirement,
     },
 };
 use iced::Task;
@@ -54,6 +54,19 @@ pub struct Runtime {
     reenrollment: Option<super::enrollment::rebind::Attempt>,
     reenrollment_running: bool,
     reenrollment_error: Option<DriverError>,
+    source_api: Option<Arc<dyn ferrex_player_api::services::api::ApiService>>,
+    idle_allocation: Option<AllocatedNativeRuntime>,
+    idle_capabilities: Option<bool>,
+    next_idle_capabilities: Instant,
+    selected_acknowledged: Option<ReceivedOperation>,
+    pending_selected: Option<PendingSelectedStart>,
+    selected_unconfirmed: Option<SelectedReportReturn>,
+    started_ordinary: Option<StartedOrdinary>,
+}
+#[derive(Debug)]
+pub struct StartedOrdinary {
+    pub binding: ferrex_core::domain::watch::OrdinaryViewingBinding,
+    pub initial_viewing_revision: u64,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -75,6 +88,22 @@ pub struct Completion {
 }
 #[derive(Debug)]
 enum IoOutcome {
+    IdleCapabilities(Result<ConnectedServiceCapabilities, DriverError>),
+    SelectedAcknowledged(Result<ReceivedOperation, DriverError>),
+    SelectedAuthorized(
+        Result<
+            (
+                AuthorizedSelectedStart,
+                Result<
+                    ferrex_player_playback::contract::PlaybackSource,
+                    DriverError,
+                >,
+            ),
+            DriverError,
+        >,
+    ),
+    SelectedReported(SelectedReportReturn),
+    SelectedFailed(SelectedFailureReturn),
     Poll(Result<Vec<ReceivedOperation>, DriverError>),
     Epoch(Result<AcknowledgedEpoch, DriverError>),
     Presence(Result<PresenceLease, DriverError>),
@@ -134,10 +163,27 @@ impl Runtime {
             reenrollment: None,
             reenrollment_running: false,
             reenrollment_error: None,
+            source_api: None,
+            idle_allocation: None,
+            idle_capabilities: None,
+            next_idle_capabilities: now,
+            selected_acknowledged: None,
+            pending_selected: None,
+            selected_unconfirmed: None,
+            started_ordinary: None,
         }
     }
     pub fn identity(&self) -> &super::ReceiverIdentity {
         self.receiver.identity()
+    }
+    pub fn set_source_api(
+        &mut self,
+        api: Arc<dyn ferrex_player_api::services::api::ApiService>,
+    ) {
+        self.source_api = Some(api);
+    }
+    pub fn take_started_ordinary(&mut self) -> Option<StartedOrdinary> {
+        self.started_ordinary.take()
     }
     pub fn status(&self) -> RuntimeStatus {
         self.status
@@ -152,6 +198,9 @@ impl Runtime {
         self.receiver.revoke(player);
         if let Some(pending) = self.pending.take() {
             player.abandon_companion_control(pending.native_handle());
+        }
+        if let Some(pending) = self.pending_selected.take() {
+            player.abandon_companion_start(pending.into_native());
         }
         self.status = RuntimeStatus::Revoked;
         match player.retire_companion_executor() {
@@ -519,6 +568,17 @@ impl Runtime {
         let Some(mut driver) = self.driver.take() else {
             return Task::none();
         };
+        if self.pending_selected.is_some()
+            || self.selected_acknowledged.is_some()
+        {
+            match self.tick_selected(driver, player) {
+                Ok(work) => return work,
+                Err(joined) => {
+                    self.driver = Some(joined);
+                    return Task::none();
+                }
+            }
+        }
         if let Some(pending) = self.pending.take() {
             match driver.observe(pending, player) {
                 ExecutionReadback::Pending(pending) => {
@@ -584,6 +644,9 @@ impl Runtime {
                 let result = driver.refresh_presence().await;
                 (driver, IoOutcome::Presence(result))
             });
+        }
+        if context.is_none() {
+            return self.tick_idle(driver, player);
         }
         let projected = match (
             self.projector.as_mut(),
@@ -774,6 +837,98 @@ impl Runtime {
                     return Task::none();
                 }
                 match outcome {
+                    IoOutcome::IdleCapabilities(result) => {
+                        self.idle_capabilities =
+                            Some(result.is_ok_and(|caps| {
+                                caps.version == 1
+                                    && caps.target_state
+                                    && caps.command_lifecycle
+                                    && caps
+                                        .actions
+                                        .contains(&ActionKind::PlaySelected)
+                                    && caps
+                                        .contexts
+                                        .contains(&ContextKind::Ordinary)
+                            }));
+                    }
+                    IoOutcome::SelectedAcknowledged(result) => match result {
+                        Ok(received) => {
+                            self.selected_acknowledged = Some(received)
+                        }
+                        Err(_) => self.status = RuntimeStatus::NeedsRecovery,
+                    },
+                    IoOutcome::SelectedAuthorized(result) => match result {
+                        Ok((authorization, Ok(source))) => {
+                            let operation = authorization.operation();
+                            match driver.dispatch_selected(
+                                authorization,
+                                source,
+                                player,
+                            ) {
+                                Ok(pending) => {
+                                    self.pending_selected = Some(pending)
+                                }
+                                Err(_) => {
+                                    self.status = RuntimeStatus::NeedsRecovery;
+                                    let run = self.identity().run_id;
+                                    return task(run, async move {
+                                        let result = driver
+                                            .mark_unknown(operation)
+                                            .await;
+                                        let result = match result {
+                                            Ok(()) => {
+                                                driver
+                                                    .reconcile(operation)
+                                                    .await
+                                            }
+                                            Err(error) => Err(error),
+                                        };
+                                        (driver, IoOutcome::Reconciled(result))
+                                    });
+                                }
+                            }
+                        }
+                        Ok((authorization, Err(_))) => {
+                            let run = self.identity().run_id;
+                            return task(run, async move {
+                                let result = driver
+                                    .fail_selected_without_native(authorization)
+                                    .await;
+                                (driver, IoOutcome::SelectedFailed(result))
+                            });
+                        }
+                        Err(_) => self.status = RuntimeStatus::NeedsRecovery,
+                    },
+                    IoOutcome::SelectedReported(returned) => {
+                        if returned.result.is_ok() {
+                            let binding = returned.witness.binding().clone();
+                            let initial_viewing_revision =
+                                returned.initial_viewing_revision;
+                            if player.commit_companion_started(
+                                returned.witness,
+                                initial_viewing_revision,
+                            ) {
+                                self.started_ordinary = Some(StartedOrdinary {
+                                    binding,
+                                    initial_viewing_revision,
+                                });
+                                self.status = RuntimeStatus::Ready;
+                            } else {
+                                self.status = RuntimeStatus::NeedsRecovery;
+                            }
+                        } else {
+                            self.selected_unconfirmed = Some(returned);
+                            self.status = RuntimeStatus::NeedsRecovery;
+                        }
+                    }
+                    IoOutcome::SelectedFailed(returned) => {
+                        self.idle_allocation = Some(returned.allocation);
+                        self.status = if returned.result.is_ok() {
+                            RuntimeStatus::Ready
+                        } else {
+                            RuntimeStatus::NeedsRecovery
+                        };
+                    }
                     IoOutcome::Retired(_) => self.retirement_refused = true,
                     IoOutcome::RetirementBatch { .. } => {
                         self.retirement_refused = true
@@ -857,7 +1012,26 @@ impl Runtime {
                             }
                         }
                     }
-                    IoOutcome::Report(Ok(_)) | IoOutcome::Reconciled(Ok(_)) => {
+                    IoOutcome::Reconciled(Ok(receipt)) => {
+                        if self.selected_unconfirmed.as_ref().is_some_and(|held|
+                            receipt.execution==Execution::Observed && receipt.execution_id==Some(held.witness.correlation())
+                                && matches!(receipt.observed.as_ref(),Some(ObservedEffect::Started {context:PlaybackContext::Ordinary {binding},..}) if binding==held.witness.binding())) {
+                            let held=self.selected_unconfirmed.take().unwrap();
+                            let binding=held.witness.binding().clone();
+                            if player.commit_companion_started(held.witness,held.initial_viewing_revision) {
+                                self.started_ordinary=Some(StartedOrdinary {binding,initial_viewing_revision:held.initial_viewing_revision});
+                            } else {self.status=RuntimeStatus::NeedsRecovery;self.driver=Some(driver);return Task::none();}
+                        }
+                        self.status = if driver.has_unresolved_recovery()
+                            || driver.active_operation().is_some()
+                            || self.selected_unconfirmed.is_some()
+                        {
+                            RuntimeStatus::NeedsRecovery
+                        } else {
+                            RuntimeStatus::Ready
+                        };
+                    }
+                    IoOutcome::Report(Ok(_)) => {
                         self.status = if driver.has_unresolved_recovery()
                             || driver.active_operation().is_some()
                         {
@@ -888,6 +1062,7 @@ fn task(
         })
     })
 }
+mod selected_start;
 
 #[cfg(test)]
 mod drain_tests;
@@ -895,3 +1070,6 @@ mod drain_tests;
 mod reenrollment_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod selected_tests;

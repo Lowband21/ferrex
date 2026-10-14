@@ -92,6 +92,7 @@ async fn receiver_retirement_exact_factual_replay_keeps_original_packet_and_unce
         authority_retired: true,
         requires_fresh_selection: true,
         effect_unknown: true,
+        target_failed_before_effect: None,
         receipt,
     };
     let reply = returned.clone();
@@ -218,6 +219,7 @@ async fn receiver_retirement_packet_refuses_changed_barrier_and_missing_authoriz
         requires_fresh_selection: true,
         last_receipt: facts,
         effect_unknown: true,
+        target_failed_before_effect: None,
     });
     assert_eq!(
         original_authorization(&record).unwrap(),

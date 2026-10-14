@@ -109,6 +109,68 @@ impl CompanionSession {
             "{ROOT}/receivers/{incarnation}/commands?after={after}"
         ))
     }
+    /// Original receiver-owned queue read; it carries no selected phone grant.
+    pub fn connected_receiver_queue(
+        &self,
+        incarnation: Uuid,
+    ) -> Result<PreparedCompanion<QueueSnapshot>> {
+        self.read(format!("{ROOT}/receivers/{incarnation}/queue"))
+    }
+    pub fn connected_queue_eof(
+        &self,
+        incarnation: Uuid,
+        request: &SubmitQueueBoundary,
+    ) -> Result<PreparedCompanion<QueueBoundaryReply>> {
+        if incarnation.is_nil()
+            || request.expected.fence.incarnation != incarnation
+            || request.snapshot.fence.incarnation != incarnation
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/receivers/{incarnation}/queue/eof"),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", request.operation_id))
+    }
+    pub fn connected_queue_boundary(
+        &self,
+        operation: Uuid,
+    ) -> Result<PreparedCompanion<QueueBoundaryReceipt>> {
+        self.read(format!("{ROOT}/queue-boundaries/{operation}"))
+            .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_prepare_queue_boundary(
+        &self,
+        operation: Uuid,
+        request: &PrepareQueueBoundary,
+    ) -> Result<PreparedCompanion<QueueBoundaryReply>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/queue-boundaries/{operation}/prepare"),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_observed_queue_boundary(
+        &self,
+        operation: Uuid,
+        request: &ObservedCommand,
+    ) -> Result<PreparedCompanion<QueueBoundaryReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/queue-boundaries/{operation}/observed"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/operation_id", operation)
+                .expect_id("/execution_id", request.execution_id)
+        })
+    }
     pub fn connected_receipt(
         &self,
         operation: Uuid,
@@ -153,6 +215,21 @@ impl CompanionSession {
         self.connected_write(
             Method::POST,
             format!("{ROOT}/commands/{operation}/observed"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/operation_id", operation)
+                .expect_id("/execution_id", request.execution_id)
+        })
+    }
+    pub fn connected_failure(
+        &self,
+        operation: Uuid,
+        request: &ReportFailure,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/commands/{operation}/failure"),
             request,
         )
         .map(|p| {

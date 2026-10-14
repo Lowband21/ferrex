@@ -30,7 +30,12 @@ use std::{
 };
 use uuid::Uuid;
 mod retirement;
+mod selected_start;
 pub use retirement::PendingRetirement;
+pub use selected_start::{
+    AuthorizedSelectedStart, PendingSelectedStart, SelectedExecutionReadback,
+    SelectedFailureReturn, SelectedReportReturn, SelectedStartedReport,
+};
 
 #[derive(Debug, Clone)]
 pub struct EffectFence {
@@ -850,6 +855,9 @@ impl Driver {
                 track_id: id.map(|id| id.as_str().to_owned()),
             },
         };
+        let progress = progress.filter(|linked| {
+            linked_progress_matches_snapshot(linked, &snapshot)
+        });
         let request = ObservedCommand {
             execution_id: authorization.permit.execution_id,
             progress,
@@ -1240,6 +1248,31 @@ fn native_action(action: &Action) -> Result<NativeAction, DriverError> {
         ),
         _ => return Err(DriverError::Unavailable),
     })
+}
+fn linked_progress_matches_snapshot(
+    progress: &IdentifiedObservation,
+    snapshot: &ReceiverSnapshot,
+) -> bool {
+    match (
+        progress,
+        snapshot.context.as_ref(),
+        snapshot.position.as_ref(),
+    ) {
+        (
+            IdentifiedObservation::Ordinary { request },
+            Some(PlaybackContext::Ordinary { binding }),
+            Some(position),
+        ) => {
+            let mut identity = request.binding.clone();
+            identity.revision = binding.revision;
+            request.binding.revision>=binding.revision && identity==*binding
+                && request.terminal==ferrex_core::domain::watch::OrdinaryViewingTerminal::Heartbeat
+                && request.local_engine_generation==snapshot.fence.local_generation
+                && request.event_sequence==position.event_sequence && request.position_ms==position.position_ms
+                && request.duration_ms==position.duration_ms
+        }
+        _ => false,
+    }
 }
 fn compatible(expected: &ExpectedPlayback, current: &ReceiverSnapshot) -> bool {
     if expected.fence != current.fence

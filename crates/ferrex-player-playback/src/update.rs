@@ -216,7 +216,9 @@ fn take_native_presenter_window_event(
     }
 }
 
-async fn resolve_playback_stream_source(
+/// Resolve a playback-scoped source using the existing authenticated ticket
+/// owner. Connected callers additionally fence their captured Full publication.
+pub async fn resolve_playback_stream_source(
     api: Arc<dyn ApiService>,
     server_url: String,
     media_id_string: String,
@@ -487,6 +489,15 @@ where
             | PlaybackState::Terminated
     ) {
         return None;
+    }
+    // An issued connected load has no normal reporter/advance owner until its
+    // correlated Started acknowledgement binds the prepared viewing. Preserve
+    // this terminal snapshot for that owner instead of firing legacy EOF or a
+    // fallback/second Begin while its service acknowledgement is uncertain.
+    if state.pending_identified_playback.is_some()
+        && state.identified_playback.is_none()
+    {
+        return Some(Task::none());
     }
     if state.channel_suspended
         && matches!(state.playback_context, PlaybackContext::Channel(_))
@@ -985,6 +996,11 @@ where
             generation,
             sequence,
         } => {
+            if state.pending_identified_playback.is_some()
+                && state.identified_playback.is_none()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
             if attempt != state.playback_attempt
                 || generation != state.playback_generation
                 || state.delivered_eof == Some((attempt, generation))
@@ -5409,6 +5425,35 @@ mod tests {
             OrdinaryObservationQueue::new(binding),
         );
         state
+    }
+
+    #[test]
+    fn selected_terminal_waits_for_started_binding_before_normal_eof() {
+        let mut snapshot = m1_snapshot(300_000, Some(300_000));
+        snapshot.state = PlaybackState::Ended;
+        snapshot.end_reason = Some(EndReason::Eof);
+        let mut state = m1_ordinary_state(snapshot.clone());
+        state.pending_identified_playback = state.identified_playback.take();
+        let mut ui = TestUi::default();
+        let task = handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &snapshot,
+        )
+        .unwrap();
+        assert!(iced_runtime::task::into_stream(task).is_none());
+        assert!(state.terminal_generation_handled.is_none());
+        assert!(state.pending_eof.is_none());
+        state.identified_playback = state.pending_identified_playback.take();
+        drop(
+            handle_synchronized_terminal::<RecordingPort>(
+                &mut state, &mut ui, &snapshot,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            state.terminal_generation_handled,
+            Some(snapshot.generation)
+        );
+        assert_eq!(state.pending_eof.as_ref().unwrap().1, snapshot);
     }
 
     fn m1_personal_state(snapshot: PlaybackSnapshot) -> PlayerDomainState {

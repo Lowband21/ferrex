@@ -43,10 +43,12 @@ impl MpvPlaybackAdapter {
             .retain(|id, _| !self.companion_retired_requests.contains(id));
         self.invalidate_companion_pause();
         self.invalidate_companion_control();
+        self.retire_companion_start();
     }
     pub(crate) fn companion_requests_quiescent(&self) -> bool {
         self.companion_outstanding.is_empty()
             && self.companion_seek_requests.is_empty()
+            && self.companion_start_quiescent()
     }
     pub(crate) fn companion_drain_failure(
         &self,
@@ -68,6 +70,8 @@ impl MpvPlaybackAdapter {
     pub(super) fn companion_controls_busy(&self) -> bool {
         self.companion_control.is_some()
             || self.companion_control_result.is_some()
+            || self.companion_start.is_some()
+            || self.companion_start_result.is_some()
     }
     pub(crate) fn submit_companion_control(
         &mut self,
@@ -389,7 +393,7 @@ impl MpvPlaybackAdapter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         PlayerDomainState,
@@ -398,7 +402,7 @@ mod tests {
     };
     use ferrex_core::player_prelude::{MediaID, MovieID};
     use ferrex_player_mpv::{MpvClientApiVersion, MpvObservationId};
-    fn fixture() -> MpvPlaybackAdapter {
+    pub(crate) fn fixture() -> MpvPlaybackAdapter {
         let generation = SessionGeneration::INITIAL;
         let mut snapshot = PlaybackSnapshot::new(
             generation,
@@ -431,6 +435,8 @@ mod tests {
             companion_control: None,
             companion_control_action: None,
             companion_control_result: None,
+            companion_start: None,
+            companion_start_result: None,
             mapper: MpvEventMapper {
                 file_loaded: true,
                 ..Default::default()

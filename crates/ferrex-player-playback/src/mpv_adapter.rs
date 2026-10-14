@@ -30,7 +30,11 @@ use ferrex_player_mpv::{
     MpvWorkerConfig,
 };
 use zeroize::Zeroizing;
+#[cfg(not(test))]
 mod companion_controls;
+#[cfg(test)]
+pub(crate) mod companion_controls;
+mod companion_start;
 
 #[cfg(feature = "mpv-vulkan-composited")]
 use crate::vulkan_compositor::{
@@ -132,6 +136,7 @@ enum PendingAction {
     Control(&'static str),
     CompanionPause,
     CompanionControl,
+    CompanionStart,
     NativeWindowIdRefresh(NativeWindowIdRefreshTicket),
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     NativeControl(NativeControl),
@@ -326,6 +331,14 @@ pub(crate) struct MpvPlaybackAdapter {
         uuid::Uuid,
         Result<crate::companion_receiver::EngineControlWitness, ()>,
     )>,
+    companion_start: Option<companion_start::StartProbe>,
+    companion_start_result: Option<(
+        uuid::Uuid,
+        Result<
+            crate::companion_receiver::selected_start::EngineStartedWitness,
+            (),
+        >,
+    )>,
     companion_pause_expected: Option<bool>,
     companion_pause_result: Option<(
         uuid::Uuid,
@@ -420,7 +433,7 @@ impl MpvPlaybackAdapter {
         }
 
         #[cfg(not(feature = "mpv-vulkan-composited"))]
-        Self::open_for_target_impl(source, start, generation, target)
+        Self::open_for_target_impl(Some(source), start, generation, target)
     }
 
     /// Open mpv with an explicit app-owned Vulkan compositor rendezvous.
@@ -433,12 +446,36 @@ impl MpvPlaybackAdapter {
         compositor: Option<Arc<MpvVulkanCompositorBroker>>,
     ) -> Result<Self, PlaybackError> {
         Self::open_for_target_impl(
-            source, start, generation, target, compositor,
+            Some(source),
+            start,
+            generation,
+            target,
+            compositor,
+        )
+    }
+
+    /// Allocate the real serialized worker without submitting a media load.
+    /// The selected-start owner supplies the first source only after a fresh
+    /// original authorization response; no sentinel URI reaches libmpv.
+    pub(crate) fn open_empty_for_target(
+        generation: SessionGeneration,
+        target: PlaybackTarget,
+        #[cfg(feature = "mpv-vulkan-composited")] compositor: Option<
+            Arc<MpvVulkanCompositorBroker>,
+        >,
+    ) -> Result<Self, PlaybackError> {
+        Self::open_for_target_impl(
+            None,
+            Duration::ZERO,
+            generation,
+            target,
+            #[cfg(feature = "mpv-vulkan-composited")]
+            compositor,
         )
     }
 
     fn open_for_target_impl(
-        source: &PlaybackSource,
+        source: Option<&PlaybackSource>,
         start: Duration,
         generation: SessionGeneration,
         target: PlaybackTarget,
@@ -663,10 +700,13 @@ impl MpvPlaybackAdapter {
             companion_control: None,
             companion_control_action: None,
             companion_control_result: None,
+            companion_start: None,
+            companion_start_result: None,
             companion_pause_expected: None,
             companion_pause_result: None,
             mapper: MpvEventMapper::default(),
-            redactor: MpvSourceRedactor::new(source),
+            redactor: source
+                .map_or_else(MpvSourceRedactor::empty, MpvSourceRedactor::new),
             compatibility,
             config_policy,
             logging_policy,
@@ -683,13 +723,27 @@ impl MpvPlaybackAdapter {
             native_window_id_refresh: None,
         };
         adapter.register_observations()?;
-        adapter.submit_load(source, start)?;
+        if let Some(source) = source {
+            adapter.submit_load(source, start)?;
+        }
         adapter.poll_events();
         Ok(adapter)
     }
 
     pub(crate) fn snapshot(&self) -> &PlaybackSnapshot {
         &self.snapshot
+    }
+
+    pub(crate) fn is_empty_companion_runtime(&self) -> bool {
+        self.worker.is_some()
+            && self.config_policy == MpvConfigPolicy::Deterministic
+            && !self.mapper.file_loaded
+            && self.snapshot.state == PlaybackState::Idle
+            && !self
+                .pending
+                .values()
+                .any(|action| matches!(action, PendingAction::Load))
+            && self.companion_drain_failure.is_none()
     }
 
     #[cfg(all(
@@ -842,6 +896,7 @@ impl MpvPlaybackAdapter {
         self.invalidate_companion_pause();
         self.poll_events();
         self.invalidate_companion_control();
+        self.invalidate_companion_start();
 
         match command {
             PlaybackCommand::Load(source) => {
@@ -1358,6 +1413,13 @@ impl MpvPlaybackAdapter {
         source: &PlaybackSource,
         start: Duration,
     ) -> Result<(), PlaybackError> {
+        self.submit_load_request(source, start).map(|_| ())
+    }
+    fn submit_load_request(
+        &mut self,
+        source: &PlaybackSource,
+        start: Duration,
+    ) -> Result<MpvRequestId, PlaybackError> {
         let command = build_load_command(source, start)?;
         self.invalidate_native_output_refresh();
         self.mapper.reset_for_load();
@@ -1372,8 +1434,7 @@ impl MpvPlaybackAdapter {
         self.record(PlaybackEvent::DurationChanged(None));
         self.record(PlaybackEvent::StateChanged(PlaybackState::Loading));
         let request = self.worker()?.command_node_async(command);
-        self.track_request(request, PendingAction::Load)?;
-        Ok(())
+        self.track_request(request, PendingAction::Load)
     }
 
     fn queue_seek(&mut self, target: SeekTarget) -> Result<(), PlaybackError> {
@@ -1582,10 +1643,14 @@ impl MpvPlaybackAdapter {
             }
             MpvEvent::AsyncReply(reply) => {
                 self.companion_outstanding.remove(&reply.id);
+                self.observe_companion_start_reply(&reply);
                 if self.companion_retired_requests.contains(&reply.id) {
                     return;
                 }
                 let action = self.pending.remove(&reply.id);
+                if action == Some(PendingAction::CompanionStart) {
+                    return;
+                }
                 if action == Some(PendingAction::CompanionControl) {
                     self.handle_companion_control_reply(&reply);
                     return;
@@ -1674,6 +1739,9 @@ impl MpvPlaybackAdapter {
                             Some(PendingAction::CompanionPause) => {
                                 "companion pause"
                             }
+                            Some(PendingAction::CompanionStart) => {
+                                "companion start source query"
+                            }
                             Some(PendingAction::NativeWindowIdRefresh(_)) => {
                                 "refresh native window identity"
                             }
@@ -1753,6 +1821,7 @@ impl MpvPlaybackAdapter {
             }
             other => {
                 if matches!(&other, MpvEvent::Seek) {
+                    self.invalidate_companion_start();
                     self.observe_companion_seek_event();
                 }
                 if matches!(
@@ -1786,6 +1855,7 @@ impl MpvPlaybackAdapter {
                 for event in self.mapper.map_event(&other) {
                     self.record(event);
                 }
+                self.observe_companion_start_event(&other);
                 if startup_complete {
                     self.finish_startup_diagnostics();
                 }
@@ -1800,6 +1870,7 @@ impl MpvPlaybackAdapter {
                     && self.companion_pause_expected != Some(paused)
             })
         {
+            self.invalidate_companion_start();
             self.advance_backend_control_fence();
         }
         if change.name == "pause"
@@ -1971,6 +2042,7 @@ impl MpvPlaybackAdapter {
                 | PlaybackEvent::Fallback(_)
         ) {
             self.advance_backend_control_fence();
+            self.invalidate_companion_start();
         }
         let sequence = self.next_sequence;
         let Some(next) = sequence.next() else {
@@ -2877,6 +2949,13 @@ struct MpvSourceRedactor {
 
 impl MpvSourceRedactor {
     const MAX_LOCAL_VALUES: usize = 4_096;
+
+    fn empty() -> Self {
+        Self {
+            source_values: Vec::new(),
+            local_values: Vec::new(),
+        }
+    }
 
     fn new(source: &PlaybackSource) -> Self {
         let mut source_values = Vec::new();

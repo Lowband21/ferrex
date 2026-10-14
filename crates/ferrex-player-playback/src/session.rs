@@ -455,6 +455,79 @@ impl PlaybackSession {
         self.companion_revision?.checked_add(backend?)
     }
 
+    pub(crate) fn is_empty_companion_runtime(&self) -> bool {
+        if self.companion_retirement.is_some() {
+            return false;
+        }
+        match &self.backend {
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.is_empty_companion_runtime()
+            }
+            _ => false,
+        }
+    }
+    pub(crate) fn submit_companion_start(
+        &mut self,
+        correlation: uuid::Uuid,
+        source: &crate::contract::PlaybackSource,
+        start: Duration,
+        deadline: std::time::Instant,
+    ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
+        use crate::companion_receiver::ReceiverRejection;
+        if self.companion_retirement.is_some() {
+            return Err(ReceiverRejection::Unavailable);
+        }
+        let next = self
+            .companion_revision
+            .and_then(|n| n.checked_add(1))
+            .ok_or(ReceiverRejection::Unavailable)?;
+        match &mut self.backend {
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                #[cfg(all(
+                    feature = "ui",
+                    any(target_os = "windows", target_os = "macos")
+                ))]
+                if let Some(presentation) = adapter.presentation.as_ref() {
+                    presentation.begin_media_load();
+                }
+                adapter.submit_companion_start(
+                    correlation,
+                    source,
+                    start,
+                    deadline,
+                )?;
+                self.companion_revision = Some(next);
+                Ok(())
+            }
+            _ => {
+                let _ = (correlation, source, start, deadline, next);
+                Err(ReceiverRejection::Unsupported)
+            }
+        }
+    }
+    pub(crate) fn take_companion_start(
+        &mut self,
+        correlation: uuid::Uuid,
+    ) -> Option<
+        Result<
+            crate::companion_receiver::selected_start::EngineStartedWitness,
+            (),
+        >,
+    > {
+        match &mut self.backend {
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.take_companion_start(correlation)
+            }
+            _ => {
+                let _ = correlation;
+                Some(Err(()))
+            }
+        }
+    }
+
     pub(crate) fn invalidate_companion_execution(&mut self) {
         self.companion_revision =
             self.companion_revision.and_then(|n| n.checked_add(1));
@@ -462,6 +535,7 @@ impl PlaybackSession {
         if let BackendSession::Mpv(adapter) = &mut self.backend {
             adapter.invalidate_companion_pause();
             adapter.invalidate_companion_control();
+            adapter.invalidate_companion_start();
         }
     }
 

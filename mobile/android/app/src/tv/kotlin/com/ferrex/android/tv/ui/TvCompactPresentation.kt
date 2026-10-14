@@ -41,7 +41,7 @@ internal object TvCompactGeometry {
     const val posterColumns = 10
     const val wideColumns = 4
     const val continueColumns = 3
-    const val inspectionColumns = 3
+    const val inspectionColumns = wideColumns
     const val directoryPreviewColumns = 2
     val directoryWidth = 260.dp
     val directoryGap = 28.dp

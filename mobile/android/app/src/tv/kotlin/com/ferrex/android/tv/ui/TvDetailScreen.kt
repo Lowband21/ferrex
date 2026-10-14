@@ -130,6 +130,7 @@ fun TvMediaDetailScreen(
     onSave: (() -> Unit)? = null,
     retainedFocusRestorer: TvFocusRestorer? = null,
     retainedScrollState: ScrollState? = null,
+    retainedRailStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState>? = null,
 ) {
     BackHandler(onBack = onBack)
 
@@ -155,9 +156,11 @@ fun TvMediaDetailScreen(
     val focusPageKey = page?.stableKey ?: detailResult?.route?.stableKey ?: "loading"
     val localRestorer = rememberTvFocusRestorer(TvDetailFocusPolicy.screen(focusPageKey))
     val focusRestorer = retainedFocusRestorer ?: localRestorer
+    val localRailStates = rememberTvHomeRailStates(scope to focusRestorer.screen)
+    val railStates = retainedRailStates ?: localRailStates
+    val stagePresentation = remember(page) { page?.let { DetailPrimitivePresenter.stage(it, DetailSurfaceInteractionMode.TvDpad) } }
     val initialBackTarget = TvDetailFocusPolicy.initialDetailTarget(focusPageKey)
     val lastFocusTarget = focusRestorer.state.lastTarget(focusRestorer.screen)
-    val shouldAutoFocusBack = lastFocusTarget == null || lastFocusTarget.surface == initialBackTarget.surface
     val backButton = TvDetailButton(
         key = initialBackTarget.item,
         label = "Back",
@@ -182,8 +185,9 @@ fun TvMediaDetailScreen(
             )
         }
     }
-    val shouldAutoFocusConnection = connectionButtons.any { it.enabled } &&
-        lastFocusTarget?.surface == TvDetailFocusPolicy.SURFACE_CONNECTION
+    val preferredSurface = tvDetailPreferredSurface(page, stagePresentation, lastFocusTarget?.surface, connectionButtons.any { it.enabled })
+    val shouldAutoFocusBack = preferredSurface == initialBackTarget.surface
+    val shouldAutoFocusConnection = preferredSurface == TvDetailFocusPolicy.SURFACE_CONNECTION
 
     TvScaffold(
         modifier = Modifier.testTag(FerrexQaTags.Tv.Detail),
@@ -229,7 +233,9 @@ fun TvMediaDetailScreen(
                 imageLoader = imageLoader,
                 scope = scope,
                 focusRestorer = focusRestorer,
-                allowInitialAutoFocus = !shouldAutoFocusBack && !shouldAutoFocusConnection,
+                preferredSurface = preferredSurface,
+                presentation = stagePresentation!!,
+                railStates = railStates,
                 onAction = { action ->
                     action.dispatchDetailAction(
                         page = page,
@@ -375,18 +381,13 @@ private fun TvDetailPageContent(
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
     focusRestorer: TvFocusRestorer,
-    allowInitialAutoFocus: Boolean,
+    preferredSurface: String,
+    presentation: DetailStagePresentation,
+    railStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState>,
     onAction: (DetailPageAction) -> Unit,
     onRailItemActivated: (DetailRail, DetailRailItem) -> Unit,
 ) {
     val interactionMode = DetailSurfaceInteractionMode.TvDpad
-    val presentation = remember(page, interactionMode) { DetailPrimitivePresenter.stage(page, interactionMode) }
-    val lastTarget = focusRestorer.state.lastTarget(focusRestorer.screen)
-    val initialFocusSurface = if (allowInitialAutoFocus && lastTarget == null) {
-        page.initialTvDetailFocusSurface(presentation)
-    } else {
-        null
-    }
 
     Column(
         modifier = Modifier
@@ -415,7 +416,7 @@ private fun TvDetailPageContent(
                 presentations = presentation.actionShelf.actions,
                 surfaceKey = TvDetailFocusPolicy.SURFACE_ACTIONS,
                 focusRestorer = focusRestorer,
-                autoFocus = lastTarget?.surface == TvDetailFocusPolicy.SURFACE_ACTIONS || initialFocusSurface == TvDetailFocusPolicy.SURFACE_ACTIONS,
+                autoFocus = preferredSurface == TvDetailFocusPolicy.SURFACE_ACTIONS,
                 onAction = onAction,
                 title = "Playback and watch actions",
                 testTag = presentation.actionShelf.testTag,
@@ -428,8 +429,7 @@ private fun TvDetailPageContent(
                 slab = slab,
                 sourceActions = sourceActions,
                 focusRestorer = focusRestorer,
-                autoFocus = lastTarget?.surface == TvDetailFocusPolicy.recoverySurface(slab.testTag) ||
-                    initialFocusSurface == TvDetailFocusPolicy.recoverySurface(slab.testTag),
+                autoFocus = preferredSurface == TvDetailFocusPolicy.recoverySurface(slab.testTag),
                 onAction = onAction,
             )
         }
@@ -443,23 +443,12 @@ private fun TvDetailPageContent(
                 serverUrl = scope.canonicalServerUrl,
                 focusRestorer = focusRestorer,
                 surfaceKey = surfaceKey,
-                autoFocus = lastTarget?.surface == surfaceKey || initialFocusSurface == surfaceKey,
+                autoFocus = preferredSurface == surfaceKey,
+                listState = railStates.getOrPut(rail.stableKey) { androidx.compose.foundation.lazy.LazyListState() },
                 onRailItemActivated = onRailItemActivated,
             )
         }
     }
-}
-
-private fun DetailPageModel.initialTvDetailFocusSurface(presentation: DetailStagePresentation): String? {
-    if (actions.zip(presentation.actionShelf.actions).tvRenderableActionPairs().any { (_, action) -> action.enabled }) {
-        return TvDetailFocusPolicy.SURFACE_ACTIONS
-    }
-    presentation.slabs.firstOrNull { slab ->
-        recovery.actions.zip(slab.actions).tvRenderableActionPairs().any { (_, action) -> action.enabled }
-    }?.let { slab ->
-        return TvDetailFocusPolicy.recoverySurface(slab.testTag)
-    }
-    return rails.firstOrNull { it.items.isNotEmpty() }?.stableKey?.let(TvDetailFocusPolicy::railSurface)
 }
 
 private fun List<Pair<DetailPageAction, DetailActionPresentation>>.tvRenderableActionPairs(): List<Pair<DetailPageAction, DetailActionPresentation>> =
@@ -564,6 +553,7 @@ private fun TvDetailRail(
     focusRestorer: TvFocusRestorer,
     surfaceKey: String,
     autoFocus: Boolean,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     onRailItemActivated: (DetailRail, DetailRailItem) -> Unit,
 ) {
     FerrexStageSurface(
@@ -600,12 +590,13 @@ private fun TvDetailRail(
                     focusRestorer.restoreItem(surfaceKey, keys, fallback)
                 }
                 val focusAllowed = LocalTvFocusAllowed.current
-    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
-                    if (focusAllowed && autoFocus && restoredKey != null) {
-                        runCatching { requesters[restoredKey]?.requestFocus() }
-                    }
-                }
+                // Reuse the existing Home reveal-before-focus effect, with this rail's actual lazy keys.
+                RestoreTvHomeRailFocus(listState, keys, restoredKey, focusAllowed && autoFocus,
+                    visibleKeys = { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String } },
+                    reveal = { listState.scrollToItem(it) },
+                    request = { key -> runCatching { requesters[key]?.let { it.requestFocus(); true } ?: false }.getOrDefault(false) })
                 LazyRow(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusGroup(),
