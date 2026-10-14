@@ -1,7 +1,8 @@
 //! Queue readback contains facts; domain continuation locators stay server-only.
 use super::{
     ContextKind, ExpectedPlayback, IdentifiedObservation, ObservedEffect,
-    PreparedPlayback, ReceiverSnapshot, StartTarget,
+    PreparedPlayback, ReceiverSnapshot, ReplacementTargetBeforeEffect,
+    RetiredExecutorQuiescence, StartTarget,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,16 @@ pub struct SubmitQueueBoundary {
     pub expected: ExpectedPlayback,
     pub snapshot: ReceiverSnapshot,
     pub eof: IdentifiedObservation,
+    pub closed_executor: RetiredExecutorQuiescence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareQueueBoundary {
+    pub version: u16,
+    pub request_id: Uuid,
+    pub issued_at: DateTime<Utc>,
+    pub runtime: ReceiverSnapshot,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +95,8 @@ pub struct QueueBoundaryReceipt {
     pub execution_id: Option<Uuid>,
     pub observed: Option<ObservedEffect>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_failed_before_effect: Option<ReplacementTargetBeforeEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +114,9 @@ pub struct QueueBoundaryPermit {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QueueBoundaryReply {
+    AwaitRuntime {
+        receipt: QueueBoundaryReceipt,
+    },
     Prepare {
         receipt: QueueBoundaryReceipt,
         permit: QueueBoundaryPermit,

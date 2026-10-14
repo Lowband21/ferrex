@@ -371,6 +371,36 @@ pub enum PreparedPlayback {
         resume_position_ms: u64,
     },
 }
+impl PreparedPlayback {
+    /// Exact acknowledged context; this conversion grants no native authority.
+    pub fn context(&self) -> PlaybackContext {
+        match self {
+            Self::Ordinary { binding, .. } => PlaybackContext::Ordinary {
+                binding: binding.clone(),
+            },
+            Self::FiniteChannel {
+                mode_revision,
+                session_revision,
+                ticket,
+                ..
+            } => PlaybackContext::FiniteChannel {
+                mode_revision: *mode_revision,
+                session_revision: *session_revision,
+                ticket: ticket.clone(),
+            },
+            Self::PersonalChannel {
+                mode_revision,
+                session_revision,
+                ticket,
+                ..
+            } => PlaybackContext::PersonalChannel {
+                mode_revision: *mode_revision,
+                session_revision: *session_revision,
+                ticket: ticket.clone(),
+            },
+        }
+    }
+}
 
 mod recovery;
 pub use recovery::*;
