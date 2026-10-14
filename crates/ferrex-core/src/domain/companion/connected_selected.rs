@@ -25,6 +25,17 @@ pub(crate) struct NowReturn {
     pub request: SupersedeChannelReturnRequest,
     pub negotiation: ChannelNegotiation,
 }
+#[cfg(feature = "database")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NextEpisodeSelection {
+    pub source_episode: MediaID,
+    pub source_key: ferrex_model::channels::CanonicalMediaKey,
+    pub target: StartTarget,
+    pub target_key: ferrex_model::channels::CanonicalMediaKey,
+    pub policy_revision: i64,
+    pub corpus_revision: i64,
+}
 use crate::domain::watch::{
     CancelUnobservedOrdinaryViewingReceipt,
     CancelUnobservedOrdinaryViewingRequest, OrdinaryStartDispatchEvidence,
@@ -40,6 +51,63 @@ pub(crate) struct OrdinaryStartCancellation {
 }
 
 impl ConnectedOperation {
+    #[cfg(feature = "database")]
+    pub(crate) fn capture_next_episode(
+        &mut self,
+        selection: NextEpisodeSelection,
+    ) -> Result<()> {
+        require(
+            self.request.action == Action::NextEpisode
+                && self.receipt.execution == Execution::Pending
+                && self.next_episode.is_none(),
+        )?;
+        self.next_episode = Some(selection);
+        Ok(())
+    }
+    #[cfg(feature = "database")]
+    pub(crate) fn next_episode(&self) -> Option<&NextEpisodeSelection> {
+        self.next_episode.as_ref()
+    }
+    pub(crate) fn selected_target(&self) -> Option<StartTarget> {
+        match &self.request.action {
+            Action::PlaySelected {
+                target,
+                placement: Placement::Now,
+            } => Some(target.clone()),
+            #[cfg(feature = "database")]
+            Action::NextEpisode => {
+                self.next_episode.as_ref().map(|s| s.target.clone())
+            }
+            _ => None,
+        }
+    }
+    fn admit_selected_runtime(
+        &self,
+        snapshot: &ReceiverSnapshot,
+        service: &ReceiverCapabilities,
+    ) -> Result<()> {
+        if self.request.action == Action::NextEpisode {
+            require(
+                snapshot
+                    .capabilities
+                    .actions
+                    .contains(&ActionKind::NextEpisode)
+                    && service.actions.contains(&ActionKind::NextEpisode),
+            )?;
+        }
+        let target = self
+            .selected_target()
+            .ok_or(ConnectedError::UnsupportedAction)?;
+        admit_action(
+            &Action::PlaySelected {
+                target,
+                placement: Placement::Now,
+            },
+            snapshot,
+            service,
+        )
+    }
+
     #[cfg(feature = "database")]
     pub(crate) fn capture_now_return(
         &mut self,
@@ -232,10 +300,11 @@ impl ConnectedOperation {
         }
         if !matches!(
             self.request.action,
-            Action::PlaySelected {
-                placement: Placement::Now,
-                ..
-            }
+            Action::NextEpisode
+                | Action::PlaySelected {
+                    placement: Placement::Now,
+                    ..
+                }
         ) {
             return Err(ConnectedError::UnsupportedAction);
         }
@@ -302,10 +371,11 @@ impl ConnectedOperation {
         };
         require(matches!(
             self.request.action,
-            Action::PlaySelected {
-                placement: Placement::Now,
-                ..
-            }
+            Action::NextEpisode
+                | Action::PlaySelected {
+                    placement: Placement::Now,
+                    ..
+                }
         ))?;
         let stamp = request
             .request_id
@@ -387,28 +457,19 @@ impl ConnectedOperation {
         authority_expires_at: DateTime<Utc>,
     ) -> Result<ExecutionPermit> {
         self.validate_ordinary_source_closed(&request, now)?;
-        let matches = match (&self.request.action, &prepared) {
+        let matches = match (self.selected_target(), &prepared) {
             (
-                Action::PlaySelected {
-                    target: StartTarget::OrdinaryMedia { media_id, .. },
-                    ..
-                },
+                Some(StartTarget::OrdinaryMedia { media_id, .. }),
                 PreparedPlayback::Ordinary { binding, .. },
-            ) => *media_id == binding.media_id,
+            ) => media_id == binding.media_id,
             (
-                Action::PlaySelected {
-                    target: StartTarget::FiniteChannel { channel_id },
-                    ..
-                },
+                Some(StartTarget::FiniteChannel { channel_id }),
                 PreparedPlayback::FiniteChannel { ticket, .. },
-            ) => *channel_id == ticket.channel_id,
+            ) => channel_id == ticket.channel_id,
             (
-                Action::PlaySelected {
-                    target: StartTarget::PersonalChannel { channel_id },
-                    ..
-                },
+                Some(StartTarget::PersonalChannel { channel_id }),
                 PreparedPlayback::PersonalChannel { ticket, .. },
-            ) => *channel_id == ticket.ticket.channel_id,
+            ) => channel_id == ticket.ticket.channel_id,
             _ => false,
         };
         let (initial_viewing_revision, resume_position_ms) = match &prepared {
@@ -443,7 +504,7 @@ impl ConnectedOperation {
                     .contexts
                     .contains(&context.kind()),
         )?;
-        admit_action(&self.request.action, &request.runtime, service)?;
+        self.admit_selected_runtime(&request.runtime, service)?;
         let deadline = (now + Duration::seconds(EXECUTION_SECONDS))
             .min(self.request.expires_at)
             .min(authority_expires_at);

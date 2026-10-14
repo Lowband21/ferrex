@@ -2,7 +2,7 @@ use super::*;
 use ferrex_core::api::types::channels::*;
 use ferrex_core::database::repositories::channels::PostgresChannelRepository;
 
-async fn fixture_source(
+pub(super) async fn fixture_source(
     pool: &PgPool,
 ) -> Result<(Fixture, PostgresChannelRepository, Uuid)> {
     let (mut f, channels, definition, _) = channel_start::finite(pool).await?;
@@ -73,7 +73,7 @@ async fn fixture_source(
     f.snapshot = started;
     Ok((f, channels, definition.id))
 }
-async fn source_packet(
+pub(super) async fn source_packet(
     f: &Fixture,
     request: &SubmitCommand,
 ) -> Result<AuthorizeChannelSourceReplacement> {
@@ -87,35 +87,58 @@ async fn source_packet(
     paused.sequence += 1;
     paused.state = RuntimeState::Paused;
     paused.position.as_mut().unwrap().event_sequence += 1;
-    let Some(PlaybackContext::FiniteChannel {
-        ticket,
-        mode_revision,
-        session_revision,
-    }) = paused.context.as_ref()
-    else {
-        unreachable!()
-    };
     let device = f
         .repo
         .connected_receiver_enrollment(f.receiver, f.incarnation)
         .await?
         .receiver
         .client_device_id;
-    let checkpoint = ChannelCommandRequest {
-        command_id: Uuid::now_v7(),
-        device_id: device,
-        expected_mode_revision: *mode_revision,
-        expected_session_revision: Some(*session_revision),
-        expected_definition_revision: None,
-        command: ChannelCommand::Checkpoint {
-            observation: ChannelPlaybackObservation {
-                ticket: ticket.clone(),
-                local_engine_generation: 11,
-                event_sequence: 80,
-                position_ms: 35_000,
-                duration_ms: Some(200_000),
+    let checkpoint = match paused.context.as_ref().unwrap() {
+        PlaybackContext::FiniteChannel {
+            ticket,
+            mode_revision,
+            session_revision,
+        } => IdentifiedObservation::FiniteChannel {
+            request: ChannelCommandRequest {
+                command_id: Uuid::now_v7(),
+                device_id: device,
+                expected_mode_revision: *mode_revision,
+                expected_session_revision: Some(*session_revision),
+                expected_definition_revision: None,
+                command: ChannelCommand::Checkpoint {
+                    observation: ChannelPlaybackObservation {
+                        ticket: ticket.clone(),
+                        local_engine_generation: 11,
+                        event_sequence: 80,
+                        position_ms: 35_000,
+                        duration_ms: Some(200_000),
+                    },
+                },
             },
         },
+        PlaybackContext::PersonalChannel {
+            ticket,
+            mode_revision,
+            session_revision,
+        } => IdentifiedObservation::PersonalChannel {
+            request: PersonalChannelCommandRequest {
+                command_id: Uuid::now_v7(),
+                device_id: device,
+                expected_mode_revision: *mode_revision,
+                expected_session_revision: Some(*session_revision),
+                expected_definition_revision: None,
+                command: PersonalChannelCommand::Checkpoint {
+                    observation: PersonalChannelPlaybackObservation {
+                        ticket: ticket.clone(),
+                        local_engine_generation: 11,
+                        event_sequence: 80,
+                        position_ms: 35_000,
+                        duration_ms: Some(200_000),
+                    },
+                },
+            },
+        },
+        _ => unreachable!(),
     };
     let mut runtime = paused.clone();
     runtime.sequence += 1;
@@ -130,9 +153,7 @@ async fn source_packet(
         source_execution_id: source.execution_id,
         expected_queue_revision: queue.revision,
         source_snapshot: paused,
-        checkpoint: IdentifiedObservation::FiniteChannel {
-            request: checkpoint,
-        },
+        checkpoint,
         runtime,
         closed_executor: RetiredExecutorQuiescence {
             witness_id: Uuid::now_v7(),

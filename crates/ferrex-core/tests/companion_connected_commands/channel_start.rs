@@ -1034,7 +1034,7 @@ async fn busy_channel_fixture(
         .await?;
     Ok((f, channel, next))
 }
-async fn busy_channel_packet(
+pub(super) async fn busy_channel_packet(
     pool: &PgPool,
     f: &Fixture,
     request: &SubmitCommand,

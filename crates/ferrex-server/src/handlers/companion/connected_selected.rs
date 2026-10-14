@@ -2,6 +2,9 @@ use super::*;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/companion/connected/queue-playback-resumes", post(submit_queue_return_resume))
+        .route("/api/v1/companion/connected/queued-playback-recoveries", post(submit_queued_playback_recovery))
+        .route("/api/v1/companion/connected/queue-return-resumes", post(submit_queue_return_resume))
         .route("/api/v1/companion/connected/commands/{id}/authorize-channel-source-replacement", post(authorize_channel_source_replacement))
         .route("/api/v1/companion/connected/commands/{id}/selected", get(channel_start_facts))
         .route("/api/v1/companion/connected/commands/{id}/authorize-channel-replacement", post(authorize_channel_replacement))
@@ -137,5 +140,43 @@ async fn authorize_channel_source_replacement(
             )
             .await,
         true,
+    )
+}
+
+async fn submit_queue_return_resume(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Json(request): Json<SubmitQueueReturnResume>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .submit_connected_queue_return_resume(actor(u, c), &corpus, request)
+            .await,
+        false,
+    )
+}
+
+async fn submit_queued_playback_recovery(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Json(request): Json<SubmitQueuedPlaybackRecovery>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .submit_connected_queued_playback_recovery(
+                actor(u, c),
+                &corpus,
+                request,
+            )
+            .await,
+        false,
     )
 }

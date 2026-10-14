@@ -91,3 +91,40 @@ pub struct AuthorizeChannelSourceReplacement {
     pub checkpoint: IdentifiedObservation,
     pub runtime: ReceiverSnapshot,
 }
+
+/// New explicit intent to resume a retained channel queue return. The opaque
+/// locator stays server-owned; no original EOF observation is submitted again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitQueueReturnResume {
+    pub command: SubmitCommand,
+    pub expected_queue_revision: u64,
+    /// Explicit carry of a known waiting return from a retired same-device scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_queue: Option<RetiredWaitingQueue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredWaitingQueue {
+    pub origin_operation_id: Uuid,
+    pub expected_queue_revision: u64,
+}
+
+/// Fresh explicit retry of an originally queued ordinary issue that the original
+/// receiver positively proved unused and whose ordinary cleanup is complete.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitQueuedPlaybackRecovery {
+    pub command: SubmitCommand,
+    pub origin_operation_id: Uuid,
+    pub expected_origin_sequence: u64,
+    pub expected_queue_revision: u64,
+    /// Explicit same-device carry after a retired Full scope, never an implicit
+    /// adoption or a queue merge. Destination CAS is expected_queue_revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_queue_revision: Option<u64>,
+}
+
+/// Explicit resume of the accepted queue head or (when empty) retained channel.
+pub type SubmitQueuePlaybackResume = SubmitQueueReturnResume;

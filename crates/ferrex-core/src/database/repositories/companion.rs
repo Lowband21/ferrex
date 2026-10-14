@@ -74,6 +74,8 @@ pub struct PostgresCompanionRepository {
     connected_ordinary_replacements: bool,
     connected_channel_starts: bool,
     connected_channel_replacements: bool,
+    connected_next_episode: bool,
+    connected_channel_controls: bool,
     connected_transfers_enabled: bool,
 }
 
@@ -87,6 +89,8 @@ impl PostgresCompanionRepository {
             connected_ordinary_replacements: false,
             connected_channel_starts: false,
             connected_channel_replacements: false,
+            connected_next_episode: false,
+            connected_channel_controls: false,
             connected_transfers_enabled: false,
         }
     }

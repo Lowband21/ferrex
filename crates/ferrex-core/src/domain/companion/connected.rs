@@ -24,6 +24,8 @@ mod selected;
 #[cfg(feature = "database")]
 pub(crate) use selected::ChannelSelection;
 #[cfg(feature = "database")]
+pub(crate) use selected::NextEpisodeSelection;
+#[cfg(feature = "database")]
 pub(crate) use selected::NowReturn;
 pub(crate) use selected::OrdinaryStartCancellation;
 #[path = "connected_channel_failure.rs"]
@@ -32,6 +34,8 @@ mod channel_failure;
 #[cfg(feature = "database")]
 pub(crate) use channel_failure::{
     ChannelNoDispatchHold, ChannelRecoverySelection,
+    QueueReturnResumeSelection, QueuedEntryResumeSelection,
+    QueuedPlaybackRecoverySelection,
 };
 
 #[path = "connected_channel_source.rs"]
@@ -459,6 +463,18 @@ pub struct ConnectedOperation {
     #[cfg(feature = "database")]
     channel_recovery: Option<ChannelRecoverySelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    queue_return_resume: Option<QueueReturnResumeSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    next_episode: Option<selected::NextEpisodeSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    queued_playback_recovery: Option<QueuedPlaybackRecoverySelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    queued_entry_resume: Option<QueuedEntryResumeSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     channel_source_replacement: Option<AuthorizeChannelSourceReplacement>,
 }
 impl ConnectedOperation {
@@ -524,6 +540,14 @@ impl ConnectedOperation {
             channel_no_dispatch: None,
             #[cfg(feature = "database")]
             channel_recovery: None,
+            #[cfg(feature = "database")]
+            queue_return_resume: None,
+            #[cfg(feature = "database")]
+            next_episode: None,
+            #[cfg(feature = "database")]
+            queued_playback_recovery: None,
+            #[cfg(feature = "database")]
+            queued_entry_resume: None,
             channel_source_replacement: None,
         })
     }
@@ -1022,7 +1046,8 @@ impl ConnectedOperation {
                 Action::PlaySelected {
                     placement: Placement::Now,
                     ..
-                },
+                }
+                | Action::NextEpisode,
                 ObservedEffect::Started {
                     context,
                     first_position,

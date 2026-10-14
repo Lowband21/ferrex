@@ -292,6 +292,45 @@ impl ConnectedQueue {
         self.revision = next;
         Ok(())
     }
+    /// Explicit fresh head playback consumes only that accepted entry after its
+    /// canonical Start is acknowledged in the same outer transaction.
+    pub fn explicitly_started_head(
+        &mut self,
+        expected: u64,
+        entry: &QueueEntry,
+    ) -> Result<()> {
+        let next = self.editable(expected)?;
+        require(self.entries.first() == Some(entry))?;
+        self.entries.remove(0);
+        self.revision = next;
+        Ok(())
+    }
+    /// A fresh explicit Resume consumes the current eligible channel ref once;
+    /// a waiting result supplies a distinct successor instead of an old ticket.
+    pub fn explicitly_resumed_return(
+        &mut self,
+        expected: u64,
+        token: Uuid,
+        successor: Option<RetainedContinuation>,
+    ) -> Result<()> {
+        let next = self.editable(expected)?;
+        let old = self
+            .continuation
+            .as_ref()
+            .ok_or(ConnectedError::ContextChanged)?;
+        require(
+            old.token_id == token
+                && self.entries.is_empty()
+                && successor.as_ref().is_none_or(|s| {
+                    !s.token_id.is_nil()
+                        && s.token_id != token
+                        && s.context == old.context
+                }),
+        )?;
+        self.continuation = successor;
+        self.revision = next;
+        Ok(())
+    }
     pub fn superseded_return(
         &mut self,
         expected_revision: u64,
@@ -305,6 +344,28 @@ impl ConnectedQueue {
         )?;
         self.continuation = None;
         self.revision = next;
+        Ok(())
+    }
+    /// Repository requires an explicit carry between two incarnations of the
+    /// same immutable device/client with proved retired Full lineage. Domain
+    /// ownership/eligible device does not change, so its opaque ref stays exact.
+    pub fn carry_same_device_to(
+        &mut self,
+        expected_source: u64,
+        destination: &mut Self,
+        expected_destination: u64,
+    ) -> Result<()> {
+        let source_next = self.editable(expected_source)?;
+        let destination_next = destination.editable(expected_destination)?;
+        require(
+            destination.entries.is_empty()
+                && destination.continuation.is_none()
+                && (!self.entries.is_empty() || self.continuation.is_some()),
+        )?;
+        destination.entries = std::mem::take(&mut self.entries);
+        destination.continuation = self.continuation.take();
+        self.revision = source_next;
+        destination.revision = destination_next;
         Ok(())
     }
     /// Pair/current-authority and positive source quiescence belong to Services;

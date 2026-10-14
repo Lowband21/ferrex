@@ -209,17 +209,21 @@ impl PostgresCompanionRepository {
             .source_snapshot
             .admit_after(&latest)
             .map_err(admission)?;
-        let Action::PlaySelected {
-            target,
-            placement: Placement::Now,
-        } = stored.operation.request().action.clone()
-        else {
-            return Err(CompanionError::Conflict("unsupported_action"));
-        };
+        let target = stored
+            .operation
+            .selected_target()
+            .ok_or(CompanionError::Conflict("unsupported_action"))?;
         self.preflight_connected_now_return(
             &mut tx,
             corpus,
             &receiver,
+            &packet.source_snapshot,
+            &stored.operation,
+        )
+        .await?;
+        Self::verify_connected_next_episode(
+            &mut tx,
+            corpus,
             &packet.source_snapshot,
             &stored.operation,
         )

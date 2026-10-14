@@ -248,7 +248,15 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("context_changed"));
         }
-        let result = if stored.operation.channel_recovery().is_some() {
+        let result = if stored.operation.queue_return_resume().is_some() {
+            self.apply_connected_queue_return_resume(
+                &mut tx,
+                corpus,
+                &receiver,
+                &stored.operation,
+            )
+            .await?
+        } else if stored.operation.channel_recovery().is_some() {
             self.apply_connected_channel_recovery(
                 &mut tx,
                 corpus,

@@ -77,7 +77,9 @@ pub(super) async fn eof(
     let delivery = match snapshot.context.as_ref().unwrap() {
         PlaybackContext::Ordinary { binding } => binding.delivery_id,
         PlaybackContext::FiniteChannel { ticket, .. } => ticket.directive_id,
-        _ => unreachable!(),
+        PlaybackContext::PersonalChannel { ticket, .. } => {
+            ticket.ticket.directive_id
+        }
     };
     let (watch_generation, watch_event): (Option<i64>, Option<i64>) = sqlx::query_as("SELECT local_engine_generation,event_sequence FROM watch_viewings WHERE owner_id=$1 AND delivery_id=$2")
         .bind(f.owner).bind(delivery).fetch_one(pool).await?;
@@ -102,7 +104,14 @@ pub(super) async fn eof(
                 event_sequence: watch_event, position_ms: sample.position_ms, duration_ms: sample.duration_ms,
             }) },
         } },
-        _ => unreachable!(),
+        PlaybackContext::PersonalChannel { ticket, mode_revision, session_revision } => IdentifiedObservation::PersonalChannel { request: PersonalChannelCommandRequest {
+            command_id: Uuid::now_v7(), device_id: sqlx::query_scalar("SELECT client_device_id FROM companion_receivers WHERE incarnation=$1").bind(f.incarnation).fetch_one(pool).await?,
+            expected_mode_revision: *mode_revision, expected_session_revision: Some(*session_revision), expected_definition_revision: None,
+            command: PersonalChannelCommand::CompleteItem { ticket: ticket.clone(), reason: PersonalCompletionReason::Eof, observation: PersonalChannelPlaybackObservation {
+                ticket: ticket.clone(), local_engine_generation: watch_generation, event_sequence: watch_event,
+                position_ms: sample.position_ms, duration_ms: sample.duration_ms,
+            } },
+        } },
     };
     let queue = f
         .repo

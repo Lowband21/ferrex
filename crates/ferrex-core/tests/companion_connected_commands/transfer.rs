@@ -1,15 +1,15 @@
 use super::*;
 use ferrex_core::database::repositories::channels::PostgresChannelRepository;
 
-struct Pair {
-    actor: CompanionActor,
-    incarnation: Uuid,
-    client: Uuid,
-    grant: ConnectedGrant,
-    snapshot: ReceiverSnapshot,
+pub(super) struct Pair {
+    pub(super) actor: CompanionActor,
+    pub(super) incarnation: Uuid,
+    pub(super) client: Uuid,
+    pub(super) grant: ConnectedGrant,
+    pub(super) snapshot: ReceiverSnapshot,
 }
 
-async fn pair(f: &mut Fixture) -> Result<Pair> {
+pub(super) async fn pair(f: &mut Fixture) -> Result<Pair> {
     f.repo = f
         .repo
         .clone()
@@ -102,7 +102,10 @@ async fn pair(f: &mut Fixture) -> Result<Pair> {
     })
 }
 
-async fn transfer_request(f: &Fixture, pair: &Pair) -> Result<SubmitTransfer> {
+pub(super) async fn transfer_request(
+    f: &Fixture,
+    pair: &Pair,
+) -> Result<SubmitTransfer> {
     let source_queue = f
         .repo
         .read_own_connected_queue(f.receiver, f.incarnation)
@@ -133,7 +136,7 @@ async fn transfer_request(f: &Fixture, pair: &Pair) -> Result<SubmitTransfer> {
     })
 }
 
-async fn delivered(
+pub(super) async fn delivered(
     f: &Fixture,
     pair: &Pair,
     request: &SubmitTransfer,

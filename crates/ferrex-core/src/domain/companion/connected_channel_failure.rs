@@ -128,3 +128,112 @@ impl ConnectedOperation {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QueueReturnResumeSelection {
+    pub intent: SubmitQueueReturnResume,
+    pub request: ResumeRequest,
+    pub negotiation: ChannelNegotiation,
+    pub origin_operation_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_revision: Option<u64>,
+}
+impl ConnectedOperation {
+    pub(crate) fn queue_return_resume(
+        &self,
+    ) -> Option<&QueueReturnResumeSelection> {
+        self.queue_return_resume.as_ref()
+    }
+    pub(crate) fn capture_queue_return_resume(
+        &mut self,
+        selection: QueueReturnResumeSelection,
+    ) -> Result<()> {
+        require(
+            self.receipt.execution == Execution::Pending
+                && self.queue_return_resume.is_none()
+                && self.channel_selection.is_none()
+                && self.now_return.is_none()
+                && self.channel_recovery.is_none()
+                && selection.intent.command == self.request
+                && !selection.origin_operation_id.is_nil()
+                && selection.origin_operation_id != self.request.operation_id,
+        )?;
+        self.queue_return_resume = Some(selection);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QueuedPlaybackRecoverySelection {
+    pub intent: SubmitQueuedPlaybackRecovery,
+    pub original_entry: QueueEntry,
+    pub source_channels: Vec<Uuid>,
+    pub retained_token_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_revision: Option<u64>,
+    pub start: crate::domain::watch::BeginOrdinaryViewingRequest,
+}
+impl ConnectedOperation {
+    pub(crate) fn queued_playback_recovery(
+        &self,
+    ) -> Option<&QueuedPlaybackRecoverySelection> {
+        self.queued_playback_recovery.as_ref()
+    }
+    pub(crate) fn capture_queued_playback_recovery(
+        &mut self,
+        selection: QueuedPlaybackRecoverySelection,
+    ) -> Result<()> {
+        require(
+            self.receipt.execution == Execution::Pending
+                && self.queued_playback_recovery.is_none()
+                && self.channel_selection.is_none()
+                && self.now_return.is_none()
+                && self.channel_recovery.is_none()
+                && self.queue_return_resume.is_none()
+                && selection.intent.command == self.request
+                && selection.intent.origin_operation_id
+                    != self.request.operation_id
+                && matches!(&self.request.action, Action::PlaySelected { target, placement: Placement::Now } if target == &selection.original_entry.target),
+        )?;
+        self.queued_playback_recovery = Some(selection);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QueuedEntryResumeSelection {
+    pub intent: SubmitQueuePlaybackResume,
+    pub entry: QueueEntry,
+    pub retained_token_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_revision: Option<u64>,
+    pub start: crate::domain::watch::BeginOrdinaryViewingRequest,
+}
+impl ConnectedOperation {
+    pub(crate) fn queued_entry_resume(
+        &self,
+    ) -> Option<&QueuedEntryResumeSelection> {
+        self.queued_entry_resume.as_ref()
+    }
+    pub(crate) fn capture_queued_entry_resume(
+        &mut self,
+        selection: QueuedEntryResumeSelection,
+    ) -> Result<()> {
+        require(
+            self.receipt.execution == Execution::Pending
+                && self.queued_entry_resume.is_none()
+                && self.channel_selection.is_none()
+                && self.now_return.is_none()
+                && self.channel_recovery.is_none()
+                && self.queue_return_resume.is_none()
+                && self.queued_playback_recovery.is_none()
+                && selection.intent.command == self.request
+                && matches!(&self.request.action, Action::PlaySelected { target, placement: Placement::Now } if target == &selection.entry.target),
+        )?;
+        self.queued_entry_resume = Some(selection);
+        Ok(())
+    }
+}
