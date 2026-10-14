@@ -21,37 +21,26 @@ import com.ferrex.android.core.auth.NoWipeRecoveryActionKind
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.auth.noWipeRecoveryActions
 import com.ferrex.android.core.browse.PhoneShellDestination
-import com.ferrex.android.core.image.FerrexImagePipeline
-import com.ferrex.android.core.image.ImageRepository
 import com.ferrex.android.core.library.LibraryFreshness
-import com.ferrex.android.core.library.ServerCacheScope
-import com.ferrex.android.core.search.MediaSearchRepository
-import com.ferrex.android.core.search.SearchDetailTarget
-import com.ferrex.android.core.search.SearchMediaFilters
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
 import com.ferrex.android.core.theaterplate.TheaterPlateViewport
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.qa.FerrexQaTags
+import com.ferrex.android.ui.search.PhoneSearchPresentation
 import com.ferrex.android.ui.search.PhoneSearchPanel
-import com.ferrex.android.ui.search.PhoneSearchResultTabs
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
-import com.ferrex.android.ui.theaterplate.tokens
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 @Composable
 internal fun SearchDestinationContent(
     contentPadding: PaddingValues,
-    scope: ServerCacheScope,
-    searchRepository: MediaSearchRepository?,
-    imageRepository: ImageRepository?,
-    imagePipeline: FerrexImagePipeline?,
+    presentation: PhoneSearchPresentation,
     connectionStatus: AuthenticatedConnectionUi,
-    onOpenResult: (SearchDetailTarget) -> Unit,
     onRetryConnection: () -> Unit,
     selectedLibraryId: String?,
     onClearSelected: () -> Unit,
@@ -60,10 +49,6 @@ internal fun SearchDestinationContent(
     onResetConnection: () -> Unit,
     onOpenAccountServer: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    searchFilters: SearchMediaFilters = SearchMediaFilters(),
-    resultTabs: PhoneSearchResultTabs? = null,
-    query: String? = null,
-    onQueryChange: ((String) -> Unit)? = null,
 ) {
     val analyzer = remember { TheaterPlateAnalyzer() }
     BoxWithConstraints(
@@ -97,61 +82,49 @@ internal fun SearchDestinationContent(
                 .testTag(FerrexQaTags.Phone.Search),
             contentDescription = "Phone Search Theater Plate stage with query, retry, cache-miss, diagnostics, and open-result actions",
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(density.tokens().contentGap),
-            ) {
-                if (connectionStatus.visible) {
-                    item {
-                        HomeStageStatusBand(
-                            title = connectionStatus.title,
-                            body = connectionStatus.message,
+            PhoneSearchPanel(
+                presentation = presentation,
+                onOpenDiagnostics = onOpenDiagnostics,
+                selectedLibraryId = selectedLibraryId,
+                onClearSelectedCache = onClearSelected,
+                onClearAllCache = onClearAll,
+                onChangeServer = onChangeServer,
+                onResetConnection = onResetConnection,
+                density = density,
+                leadingContent = {
+                    if (connectionStatus.visible) {
+                        item(key = "search:connection", contentType = "status") {
+                            HomeStageStatusBand(
+                                title = connectionStatus.title,
+                                body = connectionStatus.message,
+                                density = density,
+                                tone = if (connectionStatus.retryEnabled) FerrexStatusTone.Retry else FerrexStatusTone.StaleOffline,
+                                action = if (connectionStatus.retryEnabled) {
+                                    HomeStageAction(
+                                        label = connectionStatus.retryLabel,
+                                        role = FerrexActionRole.Retry,
+                                        onClick = onRetryConnection,
+                                    )
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                    }
+                },
+                trailingContent = {
+                    item(key = "search:account", contentType = "recovery") {
+                        StateCard(
+                            title = "Account and server recovery",
+                            body = "Sign out, change server, reset connection, diagnostics, and cache repair stay available without wiping app data.",
                             density = density,
-                            tone = if (connectionStatus.retryEnabled) FerrexStatusTone.Retry else FerrexStatusTone.StaleOffline,
-                            action = if (connectionStatus.retryEnabled) {
-                                HomeStageAction(
-                                    label = connectionStatus.retryLabel,
-                                    role = FerrexActionRole.Retry,
-                                    onClick = onRetryConnection,
-                                )
-                            } else {
-                                null
-                            },
+                            variant = FerrexStageSurfaceVariant.ControlShelf,
+                            action = "Open Account" to onOpenAccountServer,
+                            actionRole = FerrexActionRole.Secondary,
                         )
                     }
-                }
-                item {
-                    PhoneSearchPanel(
-                        scope = scope,
-                        searchRepository = searchRepository,
-                        imageRepository = imageRepository,
-                        imagePipeline = imagePipeline,
-                        onOpenResult = onOpenResult,
-                        onOpenDiagnostics = onOpenDiagnostics,
-                        selectedLibraryId = null,
-                        recoveryLibraryId = selectedLibraryId,
-                        onClearSelectedCache = onClearSelected,
-                        onClearAllCache = onClearAll,
-                        onChangeServer = onChangeServer,
-                        onResetConnection = onResetConnection,
-                        density = density,
-                        searchFilters = searchFilters,
-                        resultTabs = resultTabs,
-                        query = query,
-                        onQueryChange = onQueryChange,
-                    )
-                }
-                item {
-                    StateCard(
-                        title = "Account and server recovery",
-                        body = "Sign out, change server, reset connection, diagnostics, and cache repair stay available without wiping app data.",
-                        density = density,
-                        variant = FerrexStageSurfaceVariant.ControlShelf,
-                        action = "Open Account" to onOpenAccountServer,
-                        actionRole = FerrexActionRole.Secondary,
-                    )
-                }
-            }
+                },
+            )
         }
     }
 }

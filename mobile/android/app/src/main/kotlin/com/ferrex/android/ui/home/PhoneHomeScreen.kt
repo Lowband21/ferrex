@@ -125,7 +125,6 @@ import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.search.SearchDetailTarget
 import com.ferrex.android.core.search.SearchMediaFilters
 import com.ferrex.android.core.search.SearchMediaType
-import com.ferrex.android.ui.search.PhoneSearchResultTabs
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
 import com.ferrex.android.core.theaterplate.TheaterPlateColor
 import com.ferrex.android.core.theaterplate.TheaterPlateImageSource
@@ -837,6 +836,22 @@ internal fun PhoneHomeScreen(
         target.toMediaRouteArgs()?.let { routes.selectDetail(it) }
     }
 
+    val searchVisible = selectedDestination == PhoneShellDestination.Search &&
+        selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null
+    val searchPresentation = rememberPhoneSearchPresentation(
+        shell = shell, repository = searchRepository, scope = scope, binding = indexBinding?.route,
+        query = routes.searchQuery, resultTab = routes.selectedSearchResultTab,
+        visible = searchVisible, online = state.connectionHealth == AuthConnectionHealth.Online,
+        imageRepository = imageRepository, imageLoader = imageLoader,
+        viewCurrent = {
+            routes.selectedDestination == PhoneShellDestination.Search && routes.selectedDetailRoute == null &&
+                routes.activePlaybackContract == null && collectionSaveController?.state?.value?.inspection == null &&
+                shell?.isAdmitted() != false
+        },
+        onQuery = routes::changeSearchQuery, onTab = routes::selectSearchResultTab,
+        onOpenResult = ::openSearchResult,
+    )
+
     fun closeCollection() {
         collectionSaveController?.closeInspection()?.let { caller -> routes.selectDetail(caller.route) }
     }
@@ -1076,12 +1091,8 @@ internal fun PhoneHomeScreen(
                     )
                     PhoneShellDestination.Search -> SearchDestinationContent(
                         contentPadding = contentPadding,
-                        scope = scope,
-                        searchRepository = searchRepository,
-                        imageRepository = imageRepository,
-                        imagePipeline = imagePipeline,
+                        presentation = searchPresentation,
                         connectionStatus = homeConnectionUi,
-                        onOpenResult = { openSearchResult(it) },
                         onRetryConnection = { shell?.retryAdmission(); onRetryConnection() },
                         selectedLibraryId = selectedBrowseLibraryId,
                         onClearSelected = { clearSelectedLibraryCache() },
@@ -1090,10 +1101,6 @@ internal fun PhoneHomeScreen(
                         onResetConnection = onResetConnection,
                         onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
                         onOpenDiagnostics = onOpenDiagnostics,
-                        query = routes.searchQuery,
-                        onQueryChange = routes::changeSearchQuery,
-                        resultTabs = PhoneSearchResultTabs(routes.selectedSearchResultTab, routes::selectSearchResultTab),
-                        searchFilters = SearchMediaFilters(groupType = routes.selectedSearchResultTab),
                     )
                     PhoneShellDestination.Collections -> if (collectionSaveController != null) {
                         LaunchedEffect(collectionSaveController, state.sessionKey) { collectionSaveController.loadDirectory() }

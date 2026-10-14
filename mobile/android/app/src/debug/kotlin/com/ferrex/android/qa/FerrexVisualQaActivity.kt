@@ -35,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -450,41 +451,34 @@ private fun PhoneScenarioFrame(
 
 @Composable
 private fun PhoneSearchScenario(scenario: VisualQaScenario) {
-    val searchRepository = remember { MediaSearchRepository(StaticQaSearchTransport, StaticQaSearchCache) }
+    val repository = remember { MediaSearchRepository(StaticQaSearchTransport, StaticQaSearchCache) }
     val scope = rememberQaScope()
-    QaScrollableScenario(scenario = scenario) {
-        ScenarioTitle(scenario)
-        FerrexStageSurface(
-            variant = FerrexStageSurfaceVariant.StatusSlab,
-            density = FerrexStageDensityFamily.Standard,
-            tone = FerrexStageSurfaceTone.Cache,
-            modifier = Modifier.fillMaxWidth(),
-            contentDescription = "Deterministic search fixture",
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-                TheaterPlateText(
-                    text = "Deterministic search fixture",
-                    role = TheaterPlateTypographyRole.StatusTitle,
-                    densityRole = TheaterPlateDensityRole.PhoneLandscape,
-                )
-                TheaterPlateText(
-                    text = "The query is preloaded with qa and resolves entirely from in-memory rows, including one cache miss with retry actions.",
-                    role = TheaterPlateTypographyRole.StatusCopy,
-                    densityRole = TheaterPlateDensityRole.PhoneLandscape,
-                    maxLines = 4,
-                )
-            }
-        }
-        PhoneSearchPanel(
-            scope = scope,
-            searchRepository = searchRepository,
-            imageRepository = null,
-            imagePipeline = null,
-            onOpenResult = {},
-            onOpenDiagnostics = {},
-            initialQuery = "qa",
-            searchDebounceMillis = 0L,
-        )
+    var query by remember { mutableStateOf("qa") }
+    var tab by remember { mutableStateOf(com.ferrex.android.core.search.PhoneSearchResultTab.Movies) }
+    var outcome by remember { mutableStateOf<com.ferrex.android.core.search.MediaSearchOutcome?>(null) }
+    LaunchedEffect(query, tab) {
+        outcome = repository.search(scope, query, filters = com.ferrex.android.core.search.SearchMediaFilters(groupType = tab))
+    }
+    val rows = (outcome as? com.ferrex.android.core.search.MediaSearchOutcome.Results)?.rows.orEmpty()
+    val presentation = com.ferrex.android.ui.search.PhoneSearchPresentation(
+        state = com.ferrex.android.core.search.PhoneSearchState(
+            identityKey = "authored-qa:$query:$tab", query = query, resultTab = tab,
+            phase = if (outcome == null) com.ferrex.android.core.search.PhoneSearchPhase.LoadingFirst else com.ferrex.android.core.search.PhoneSearchPhase.Ready,
+            outcome = outcome,
+            rows = rows.mapIndexed { index, row -> com.ferrex.android.core.search.PhoneSearchRow("qa:$tab:$index", row, null) },
+        ),
+        actions = com.ferrex.android.ui.search.PhoneSearchActions(
+            onQueryChange = { query = it }, onResultTab = { tab = it }, onHardFilters = {},
+            onClear = { query = "" }, onRetry = {}, onLoadMore = {}, onDiscover = {},
+            onCancelDiscovery = {}, onRerunDiscovery = {}, onOpenRow = {}, onVisibleRows = {},
+        ),
+        listState = androidx.compose.foundation.lazy.rememberLazyListState(),
+        artwork = com.ferrex.android.ui.search.PhoneSearchArtwork("authored-qa", scope, null) { null },
+    )
+    PhoneScenarioFrame(scenario) {
+        PhoneSearchPanel(presentation = presentation, leadingContent = {
+            item(key = "search:qa-heading") { ScenarioTitle(scenario) }
+        })
     }
 }
 
@@ -1554,4 +1548,3 @@ private object StaticQaSearchCache : MediaSearchCache {
         bounded = false,
     )
 }
-
