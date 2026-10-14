@@ -562,3 +562,144 @@ async fn foreign_operation_and_receiver_acknowledgements_are_rejected() {
         .unwrap_err();
     assert_eq!(error.failure, Failure::InvalidResponse);
 }
+
+fn connected_snapshot()
+-> ferrex_core::api::types::companion::connected::ReceiverSnapshot {
+    use ferrex_core::api::types::companion::connected::*;
+    ReceiverSnapshot {
+        version: 1,
+        fence: ReceiverFence {
+            incarnation: Uuid::from_u128(4),
+            control_epoch: 1,
+            local_generation: 1,
+        },
+        sequence: 1,
+        context: None,
+        state: RuntimeState::Idle,
+        position: None,
+        volume: None,
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        selected_audio: None,
+        selected_subtitle: None,
+        capabilities: ReceiverCapabilities::default(),
+    }
+}
+#[tokio::test]
+async fn connected_body_limit_is_additive_and_preserves_exact_server_digest() {
+    use ferrex_core::api::types::companion::connected::*;
+    let operation = Uuid::from_u128(90);
+    let http = Http::new(move |request| {
+        assert_eq!(
+            request.target,
+            format!(
+                "/api/v1/companion/connected/commands/{operation}/authorize"
+            )
+        );
+        let body: AuthorizeCommand =
+            serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body.payload_digest, "server-verbatim-digest");
+        Reply::data(ExecutionPermit {
+            operation_id: operation,
+            execution_id: Uuid::from_u128(91),
+            expires_at: Utc::now() + chrono::Duration::seconds(15),
+            expected: body.snapshot.expected(),
+            action: Action::SetMuted { muted: true },
+            prepared: None,
+        })
+    });
+    let (_, session) = http.session().await;
+    let mut snapshot = connected_snapshot();
+    snapshot.audio_tracks = (0..64)
+        .map(|id| Track {
+            id: format!("opaque-{id}"),
+            label: "x".repeat(256),
+            language: None,
+        })
+        .collect();
+    let request = AuthorizeCommand {
+        payload_digest: "server-verbatim-digest".into(),
+        snapshot,
+    };
+    let prepared = session.connected_authorize(operation, &request).unwrap();
+    assert!(prepared.body().unwrap().len() > REQUEST_LIMIT);
+    let bytes = prepared.body().unwrap().to_vec();
+    let result = prepared.send().await.unwrap();
+    assert_eq!(result.operation_id, operation);
+    assert_eq!(http.seen()[0].body, bytes);
+    let mut oversized = request;
+    oversized.snapshot.audio_tracks[0].label = "x".repeat(64 * 1024);
+    assert_eq!(
+        session
+            .connected_authorize(operation, &oversized)
+            .unwrap_err()
+            .delivery,
+        Delivery::NotDispatched
+    );
+    assert_eq!(http.seen().len(), 1);
+}
+#[tokio::test]
+async fn connected_lost_authorize_ack_reads_facts_without_another_post() {
+    use ferrex_core::api::types::companion::connected::*;
+    let operation = Uuid::from_u128(92);
+    let execution = Uuid::from_u128(93);
+    let http = Http::new(move |request| {
+        if request.target.ends_with("/authorize") {
+            let mut reply = Reply::data(ExecutionPermit {
+                operation_id: operation,
+                execution_id: execution,
+                expires_at: Utc::now() + chrono::Duration::seconds(15),
+                expected: connected_snapshot().expected(),
+                action: Action::Pause,
+                prepared: None,
+            });
+            reply.truncate = true;
+            reply
+        } else {
+            assert_eq!(request.method, "GET");
+            Reply::data(CommandReceipt {
+                version: 1,
+                operation_id: operation,
+                sequence: 2,
+                accepted_at: Utc::now(),
+                expires_at: Utc::now() + chrono::Duration::seconds(30),
+                expected: connected_snapshot().expected(),
+                action: Action::Pause,
+                execution: Execution::Authorized,
+                execution_id: Some(execution),
+                observed: None,
+                reason: None,
+            })
+        }
+    });
+    let (_, session) = http.session().await;
+    let error = session
+        .connected_authorize(
+            operation,
+            &AuthorizeCommand {
+                payload_digest: "exact digest".into(),
+                snapshot: connected_snapshot(),
+            },
+        )
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(error.delivery, Delivery::Uncertain);
+    let fact = session
+        .connected_receipt(operation)
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fact.execution, Execution::Authorized);
+    let requests = http.seen();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.method == "POST")
+            .count(),
+        1
+    );
+}

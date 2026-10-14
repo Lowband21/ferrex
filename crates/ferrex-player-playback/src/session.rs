@@ -38,6 +38,7 @@ use crate::{
 /// concrete engine. Capability and target differences are read from
 /// [`PlaybackSnapshot`].
 pub struct PlaybackSession {
+    companion_revision: Option<u64>,
     requested_backend: BackendRequest,
     backend: BackendSession,
 }
@@ -368,6 +369,7 @@ impl PlaybackSession {
         Self {
             requested_backend,
             backend: BackendSession::Subwave(Box::new(adapter)),
+            companion_revision: Some(1),
         }
     }
 
@@ -386,6 +388,7 @@ impl PlaybackSession {
             backend: BackendSession::Mpv(Box::new(MpvBackendSession::new(
                 adapter, plan,
             ))),
+            companion_revision: Some(1),
         }
     }
 
@@ -414,6 +417,7 @@ impl PlaybackSession {
         &mut self,
         command: PlaybackCommand,
     ) -> Result<(), PlaybackError> {
+        self.invalidate_companion_execution();
         match &mut self.backend {
             BackendSession::Subwave(adapter) => adapter.apply_command(command),
             #[cfg(feature = "mpv")]
@@ -431,6 +435,142 @@ impl PlaybackSession {
         }
     }
 
+    pub(crate) fn companion_revision(&self) -> Option<u64> {
+        let backend = match &self.backend {
+            BackendSession::Subwave(_) => Some(0),
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.backend_companion_revision()
+            }
+        };
+        self.companion_revision?.checked_add(backend?)
+    }
+
+    pub(crate) fn invalidate_companion_execution(&mut self) {
+        self.companion_revision =
+            self.companion_revision.and_then(|n| n.checked_add(1));
+        #[cfg(feature = "mpv")]
+        if let BackendSession::Mpv(adapter) = &mut self.backend {
+            adapter.invalidate_companion_pause();
+            adapter.invalidate_companion_control();
+        }
+    }
+
+    pub(crate) fn supports_companion_pause(&self) -> bool {
+        match &self.backend {
+            BackendSession::Subwave(_) => false,
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(_) => self.companion_revision().is_some(),
+        }
+    }
+
+    pub(crate) fn submit_companion_pause(
+        &mut self,
+        correlation: uuid::Uuid,
+        paused: bool,
+        deadline: std::time::Instant,
+    ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
+        use crate::companion_receiver::ReceiverRejection;
+        let next = self
+            .companion_revision
+            .and_then(|n| n.checked_add(1))
+            .ok_or(ReceiverRejection::Unavailable)?;
+        match &mut self.backend {
+            BackendSession::Subwave(_) => {
+                let _ = (correlation, paused, deadline, next);
+                Err(ReceiverRejection::Unsupported)
+            }
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.submit_companion_pause(
+                    correlation,
+                    paused,
+                    deadline,
+                )?;
+                self.companion_revision = Some(next);
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn take_companion_pause(
+        &mut self,
+        correlation: uuid::Uuid,
+    ) -> Option<Result<crate::companion_receiver::EngineControlWitness, ()>>
+    {
+        match &mut self.backend {
+            BackendSession::Subwave(_) => {
+                let _ = correlation;
+                Some(Err(()))
+            }
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.take_companion_pause(correlation)
+            }
+        }
+    }
+
+    pub(crate) fn discard_companion_pause(&mut self, correlation: uuid::Uuid) {
+        #[cfg(feature = "mpv")]
+        if let BackendSession::Mpv(adapter) = &mut self.backend {
+            adapter.discard_companion_pause(correlation);
+        }
+        let _ = correlation;
+    }
+
+    pub(crate) fn submit_companion_control(
+        &mut self,
+        correlation: uuid::Uuid,
+        action: crate::companion_receiver::NativeAction,
+        deadline: std::time::Instant,
+    ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
+        let next = self
+            .companion_revision
+            .and_then(|n| n.checked_add(1))
+            .ok_or(crate::companion_receiver::ReceiverRejection::Unavailable)?;
+        match &mut self.backend {
+            BackendSession::Subwave(_) => {
+                let _ = (correlation, action, deadline, next);
+                Err(crate::companion_receiver::ReceiverRejection::Unsupported)
+            }
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.submit_companion_control(
+                    correlation,
+                    action,
+                    deadline,
+                )?;
+                self.companion_revision = Some(next);
+                Ok(())
+            }
+        }
+    }
+    pub(crate) fn take_companion_control(
+        &mut self,
+        correlation: uuid::Uuid,
+    ) -> Option<Result<crate::companion_receiver::EngineControlWitness, ()>>
+    {
+        match &mut self.backend {
+            BackendSession::Subwave(_) => {
+                let _ = correlation;
+                Some(Err(()))
+            }
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.take_companion_control(correlation)
+            }
+        }
+    }
+    pub(crate) fn discard_companion_control(
+        &mut self,
+        correlation: uuid::Uuid,
+    ) {
+        #[cfg(feature = "mpv")]
+        if let BackendSession::Mpv(adapter) = &mut self.backend {
+            adapter.discard_companion_control(correlation);
+        }
+        let _ = correlation;
+    }
     pub fn refresh_tracks(&mut self) -> TrackCatalog {
         match &mut self.backend {
             BackendSession::Subwave(adapter) => adapter.refresh_tracks(),
@@ -482,6 +622,7 @@ impl PlaybackSession {
     }
 
     pub fn set_subtitles_enabled(&mut self, enabled: bool) {
+        self.invalidate_companion_execution();
         match &mut self.backend {
             BackendSession::Subwave(adapter) => {
                 adapter.set_subtitles_enabled(enabled);

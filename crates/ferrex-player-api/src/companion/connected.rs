@@ -1,0 +1,114 @@
+//! Immutable transport for the checked connected-playback-v1 DTO release.
+use super::*;
+use ferrex_core::api::types::companion::connected::*;
+const ROOT: &str = "/api/v1/companion/connected";
+impl CompanionSession {
+    fn connected_write<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: String,
+        request: &impl Serialize,
+    ) -> Result<PreparedCompanion<T>> {
+        let body = serde_json::to_vec(request).map_err(|_| {
+            CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            )
+        })?;
+        self.prepare_with_limit(method, path, Some(body), 64 * 1024)
+    }
+    pub fn connected_capabilities(
+        &self,
+    ) -> Result<PreparedCompanion<ConnectedServiceCapabilities>> {
+        self.read(format!("{ROOT}/capabilities"))
+    }
+    pub fn connected_publish(
+        &self,
+        incarnation: Uuid,
+        request: &ReceiverSnapshot,
+    ) -> Result<PreparedCompanion<ReceiverSnapshot>> {
+        if request.fence.incarnation != incarnation {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::PUT,
+            format!("{ROOT}/receivers/{incarnation}/state"),
+            request,
+        )
+        .map(|p| p.expect_id("/fence/incarnation", incarnation))
+    }
+    pub fn connected_events(
+        &self,
+        incarnation: Uuid,
+        after: u64,
+    ) -> Result<PreparedCompanion<CommandEventPage>> {
+        self.read(format!(
+            "{ROOT}/receivers/{incarnation}/commands?after={after}"
+        ))
+    }
+    pub fn connected_receipt(
+        &self,
+        operation: Uuid,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        self.read(format!("{ROOT}/commands/{operation}"))
+            .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_delivered(
+        &self,
+        operation: Uuid,
+        request: &AcknowledgeDelivery,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/commands/{operation}/delivered"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_authorize(
+        &self,
+        operation: Uuid,
+        request: &AuthorizeCommand,
+    ) -> Result<PreparedCompanion<ExecutionPermit>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/commands/{operation}/authorize"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/operation_id", operation).expect_id(
+                "/expected/fence/incarnation",
+                request.snapshot.fence.incarnation,
+            )
+        })
+    }
+    pub fn connected_observed(
+        &self,
+        operation: Uuid,
+        request: &ObservedCommand,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/commands/{operation}/observed"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/operation_id", operation)
+                .expect_id("/execution_id", request.execution_id)
+        })
+    }
+    pub fn connected_local_events(
+        &self,
+        incarnation: Uuid,
+        request: &LocalSupersession,
+    ) -> Result<PreparedCompanion<i64>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/receivers/{incarnation}/local-events"),
+            request,
+        )
+    }
+}

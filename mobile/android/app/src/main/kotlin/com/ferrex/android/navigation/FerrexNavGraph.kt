@@ -74,10 +74,12 @@ internal fun FerrexNavGraph(
     streamingHttpClient: OkHttpClient? = null,
     diagnostics: AndroidDiagnosticsCore? = null,
     navController: NavHostController = rememberNavController(),
+    tvAuthorization: TvAuthorizationCoordinator? = null,
 ) {
     val sessionState by authManager.sessionState.collectAsState()
     val retryScope = rememberCoroutineScope()
     var diagnosticsOpen by remember { mutableStateOf(false) }
+    val phoneTvState by tvAuthorization?.phone?.collectAsState() ?: remember { mutableStateOf(PhoneTvAuthorizationRootState()) }
 
     if (BuildConfig.DEBUG) {
         val entry by navController.currentBackStackEntryAsState()
@@ -117,6 +119,11 @@ internal fun FerrexNavGraph(
             diagnostics = diagnostics,
             onBack = { diagnosticsOpen = false },
         )
+        return
+    }
+
+    if (tvAuthorization != null && sessionState is SessionState.Authenticated && tvAuthorization.phoneVisibleForCurrentSession()) {
+        PhoneTvAuthorizationHost(tvAuthorization, phoneTvState)
         return
     }
 
@@ -193,6 +200,7 @@ internal fun FerrexNavGraph(
                         onRetryConnection = authManager::retryAuthenticatedConnection,
                         onPlaybackSessionInvalidated = authManager::invalidateSessionFromPlayback,
                         onOpenDiagnostics = { diagnosticsOpen = true },
+                        onOpenTvAuthorization = tvAuthorization?.let { owner -> { owner.openPhone() } },
                     )
                 }
             }

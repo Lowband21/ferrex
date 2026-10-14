@@ -1,0 +1,140 @@
+use super::*;
+#[tokio::test]
+async fn companion_receiver_runtime_duplicate_root_completion_is_consumed_once()
+{
+    let receiver =
+        super::super::driver::tests::receiver("http://fixture.invalid".into())
+            .await;
+    let temporary = tempfile::tempdir().unwrap();
+    let mut runtime =
+        Runtime::open(receiver, temporary.path().join("receiver"))
+            .await
+            .unwrap();
+    let driver = runtime.driver.take().unwrap();
+    let completion = Completion {
+        run: runtime.identity().run_id,
+        value: Arc::new(Mutex::new(Some((
+            driver,
+            IoOutcome::Poll(Ok(vec![])),
+        )))),
+    };
+    let mut player = PlayerDomainState::default();
+    drop(runtime.update(
+        Message::Completed(completion.clone()),
+        &mut player,
+        None,
+    ));
+    let held = runtime.driver.take().unwrap();
+    drop(runtime.update(Message::Completed(completion), &mut player, None));
+    assert!(
+        runtime.driver.is_none(),
+        "a duplicate message cannot restore a second driver or execute another permit"
+    );
+    held.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn companion_receiver_runtime_epoch_http_follows_durable_bytes_and_late_revocation_fences_completion()
+ {
+    use futures::StreamExt;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+    };
+    for revoke in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let receiver = super::super::driver::tests::receiver(url).await;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("receiver");
+        let mut runtime = Runtime::open(receiver, root.clone()).await.unwrap();
+        let original = runtime.identity().clone();
+        let (reached, ready) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            let body = loop {
+                let mut bytes = [0; 4096];
+                let count = socket.read(&mut bytes).unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&bytes[..count]);
+                if let Some(end) =
+                    request.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&request[..end]);
+                    let len: usize = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .and_then(|value| value.parse().ok())
+                        })
+                        .unwrap();
+                    if request.len() >= end + 4 + len {
+                        assert!(head.starts_with(
+                            "POST /api/v1/companion/connected/receivers/"
+                        ));
+                        break request[end + 4..end + 4 + len].to_vec();
+                    }
+                }
+            };
+            let index: Vec<String> = serde_json::from_slice(
+                &std::fs::read(root.join("index.json")).unwrap(),
+            )
+            .unwrap();
+            let stored: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(root.join(&index[0]).join("state.json"))
+                    .unwrap(),
+            )
+            .unwrap();
+            let durable_bytes: Vec<u8> = serde_json::from_value(
+                stored["payload"]["epoch"]["request"]["bytes"].clone(),
+            )
+            .unwrap();
+            assert_eq!(durable_bytes, body);
+            assert!(stored["payload"]["epoch"]["acknowledged"].is_null());
+            let _ = reached.send(());
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            let body =
+                serde_json::json!({"status":"success","data":1}).to_string();
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        });
+        let task = runtime.bootstrap(LocalSupersession {
+            expected_control_epoch: 0,
+            local_sequence: 1,
+        });
+        let mut player = PlayerDomainState::default();
+        let outputs = async move {
+            let mut stream = iced_runtime::task::into_stream(task).unwrap();
+            match stream.next().await.unwrap() {
+                iced_runtime::Action::Output(message) => message,
+                _ => panic!("feature task requested a native runtime action"),
+            }
+        };
+        let control = async {
+            ready.await.unwrap();
+            if revoke {
+                runtime.revoke(&mut player);
+            }
+            resume.send(()).unwrap();
+        };
+        let (message, ()) = tokio::join!(outputs, control);
+        server.join().unwrap();
+        drop(runtime.update(message, &mut player, None));
+        assert_eq!(
+            runtime.identity(),
+            &original,
+            "no mode/recovery completion creates a new receiver"
+        );
+        assert_eq!(runtime.projector.is_some(), !revoke);
+        if revoke {
+            assert_eq!(runtime.status(), RuntimeStatus::Revoked);
+        }
+        runtime.driver.take().unwrap().close().await.unwrap();
+    }
+}

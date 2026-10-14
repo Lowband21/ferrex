@@ -1,0 +1,98 @@
+package com.ferrex.android.core.companion
+
+import com.ferrex.android.core.companion.wire.*
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/** Foundation injects a full admitted snapshot/clock capture; the feature owns mapping and readback. */
+class ConnectedOperationTransport(
+    private val serviceScope: CoroutineScope,
+    private val client: ConnectedCompanionClient,
+    private val capture: (CompanionOperation) -> SubmitCommand?,
+) : CompanionOperationTransport {
+    private val originals = ConcurrentHashMap<String, PreparedConnectedCommand>()
+    override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+        // Capture synchronously once. A later readback must never call this factory again.
+        val request = runCatching { capture(operation) }.getOrNull()
+        if (operation.authority != client.authority || request == null || request.operationId.value != operation.id) {
+            complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
+        }
+        serviceScope.launch {
+            val prepared = client.prepare(request)
+            if (prepared !is CompanionHttpResult.Success) {
+                complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch
+            }
+            originals[operation.id] = prepared.value
+            val result = client.submit(prepared.value)
+            deliver(operation.id, result, complete, readback = false)
+        }.invokeOnCompletion { error -> if (error != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) }
+    }
+    override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+        if (operation.authority.recoveryScope != client.authority.recoveryScope) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return }
+        serviceScope.launch {
+            val original = originals[operation.id]
+            val result = if (original != null) client.readback(original) else {
+                val recovered = (client.recover() as? CompanionHttpResult.Success)?.value?.singleOrNull { it.operationId.value == operation.id }
+                if (recovered == null) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return@launch }
+                client.readback(recovered)
+            }
+            deliver(operation.id, result, complete, readback = true)
+        }.invokeOnCompletion { error -> if (error != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) }
+    }
+    private fun deliver(id: String, result: CompanionHttpResult<CommandReceipt>, complete: (CompanionReceipt) -> Unit, readback: Boolean) {
+        val status = when (result) {
+            is CompanionHttpResult.Success -> when (result.value.execution) {
+                Execution.Pending, Execution.Authorized -> CompanionOperationStatus.Accepted
+                Execution.Observed -> CompanionOperationStatus.Observed
+                Execution.FailedBeforeEffect, Execution.Cancelled -> CompanionOperationStatus.Rejected
+                Execution.Superseded -> CompanionOperationStatus.Superseded
+                Execution.Expired -> if (result.value.executionId == null) CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
+                Execution.Unknown -> CompanionOperationStatus.Unknown
+            }
+            is CompanionHttpResult.Failure -> if (!readback && result.delivery in setOf(CompanionDelivery.NotDispatched, CompanionDelivery.Rejected))
+                CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
+        }
+        if (status in setOf(CompanionOperationStatus.Observed, CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded)) originals.remove(id)
+        complete(CompanionReceipt(id, status))
+    }
+}
+
+/** Never reconstructs binding/ticket/policy from neutral display fields. Supply the exact admitted context. */
+fun captureConnectedCommand(operation: CompanionOperation, expected: ExpectedPlayback, issuedAt: String, expiresAt: String): SubmitCommand? {
+    if (expected.fence.incarnation.value != operation.selection.target.key.incarnation) return null
+    val observed = operation.expectedObservation
+    if (observed != null && (expected.snapshotSequence != observed.sequence || expected.fence.controlEpoch != observed.controlEpoch ||
+            expected.fence.localGeneration != observed.localGeneration)) return null
+    val expectedSessionId = when (val context = expected.context) {
+        is PlaybackContext.Ordinary -> context.binding.viewingId.value
+        is PlaybackContext.FiniteChannel -> context.ticket.sessionId.value
+        is PlaybackContext.PersonalChannel -> context.ticket.sessionId.value
+        null -> null
+    }
+    if (operation.expectedSessionId != expectedSessionId) return null
+    val action: Action = when (val command = operation.command) {
+        CompanionCommand.Play -> Action.Play
+        CompanionCommand.Pause -> Action.Pause
+        is CompanionCommand.Seek -> Action.Seek(command.positionMillis)
+        is CompanionCommand.Next -> when (command.kind) { CompanionNext.Episode -> Action.NextEpisode; CompanionNext.Item -> Action.NextItem; CompanionNext.Turn -> Action.NextTurn }
+        is CompanionCommand.Volume -> { if (!command.value.isFinite() || command.value !in 0f..1f) return null; Action.SetVolume((command.value * 1000).roundToInt()) }
+        is CompanionCommand.Mute -> Action.SetMuted(command.muted)
+        is CompanionCommand.AudioTrack -> Action.SelectAudio(command.id)
+        is CompanionCommand.SubtitleTrack -> Action.SelectSubtitle(command.id)
+        is CompanionCommand.PlayItem -> {
+            val target: StartTarget = when (val t = command.target) {
+                is CompanionStartTarget.Movie -> StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, WireUuid(t.mediaId)), t.intent.wire())
+                is CompanionStartTarget.Episode -> StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Episode, WireUuid(t.mediaId)), t.intent.wire())
+                is CompanionStartTarget.FiniteChannel -> StartTarget.FiniteChannel(WireUuid(t.channelId))
+                is CompanionStartTarget.PersonalChannel -> StartTarget.PersonalChannel(WireUuid(t.channelId))
+            }
+            Action.PlaySelected(target, if (command.placement == Placement.Now) com.ferrex.android.core.companion.wire.Placement.Now else com.ferrex.android.core.companion.wire.Placement.Next)
+        }
+        is CompanionCommand.RemoveOneOff -> Action.QueueRemove(WireUuid(command.id), operation.expectedQueueRevision ?: return null)
+        is CompanionCommand.Transfer -> return null // No released transfer wire/body/hook; never invent one.
+    }
+    return SubmitCommand(1, WireUuid(operation.id), issuedAt, expiresAt, WireUuid(operation.selection.grantId), operation.selection.grantRevision, expected, action)
+}
+private fun CompanionStartIntent.wire() = if (this == CompanionStartIntent.Resume) StartIntent.Resume else StartIntent.ReplayFromBeginning

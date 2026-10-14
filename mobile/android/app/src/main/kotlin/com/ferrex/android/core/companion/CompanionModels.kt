@@ -1,0 +1,130 @@
+package com.ferrex.android.core.companion
+
+/** Internal client boundary, deliberately not a wire protocol. No credentials or executable tickets. */
+data class CompanionRecoveryScope(val serverOrigin: String, val accountId: String, val loginGeneration: String)
+data class CompanionAuthority(
+    val serverOrigin: String,
+    val accountId: String,
+    /** Stable authenticated login identity, retained across same-login token refresh. */
+    val loginGeneration: String,
+    /** In-memory publication fence only; never part of the durable journal key. */
+    val credentialPublication: String? = null,
+) {
+    val recoveryScope: CompanionRecoveryScope get() = CompanionRecoveryScope(serverOrigin, accountId, loginGeneration)
+}
+data class ReceiverKey(val deviceSessionId: String, val incarnation: String)
+enum class CompanionPlatform { AndroidPhone, AndroidTv, Iced }
+enum class CompanionCapability { Play, Pause, Seek, NextEpisode, NextItem, NextTurn, Volume, Mute, AudioTrack, SubtitleTrack, PlayNow, PlayNext, RemoveOneOff, Transfer }
+
+data class CompanionTarget(
+    val key: ReceiverKey,
+    val label: String,
+    val platform: CompanionPlatform,
+    /** Monotonic deadline calculated by the reviewed transport, never a local guess at presence. */
+    val eligibleUntilMillis: Long,
+    val capabilities: Set<CompanionCapability> = emptySet(),
+)
+
+data class CompanionSelection(
+    val authority: CompanionAuthority,
+    val target: CompanionTarget,
+    val grantId: String,
+    val grantRevision: Long,
+    val validUntilMillis: Long,
+    val allowed: Set<CompanionCapability>,
+)
+
+data class DestinationIntent(val key: ReceiverKey, val label: String)
+enum class DestinationStatus { None, Selecting, Selected, Unavailable }
+enum class CompanionPlaybackStatus { Idle, Loading, Seeking, Playing, Paused, Ended, Failed }
+enum class CompanionNext { Episode, Item, Turn }
+enum class CompanionContextKind { OrdinaryMovie, OrdinaryEpisode, FiniteChannel, PersonalChannel }
+
+data class CompanionTrack(val id: String, val label: String, val selected: Boolean)
+data class CompanionOneOff(val id: String, val title: String)
+
+/** All identity, cursor, next-kind and queue values must come from a reviewed authoritative read. */
+data class CompanionObservation(
+    val receiver: ReceiverKey,
+    val sequence: Long,
+    val sessionId: String,
+    val sessionRevision: Long,
+    val controlEpoch: Long,
+    val contextReference: String,
+    val title: String,
+    val subtitle: String? = null,
+    val status: CompanionPlaybackStatus,
+    val positionMillis: Long,
+    val durationMillis: Long?,
+    val observedAtMillis: Long,
+    val freshUntilMillis: Long,
+    val capabilities: Set<CompanionCapability>,
+    val next: CompanionNext? = null,
+    val volume: Float? = null,
+    val muted: Boolean? = null,
+    val audioTracks: List<CompanionTrack> = emptyList(),
+    val subtitleTracks: List<CompanionTrack> = emptyList(),
+    val queueRevision: Long = 0,
+    val oneOffs: List<CompanionOneOff> = emptyList(),
+    val causedByOperationId: String? = null,
+    val localGeneration: Long = 1,
+    val contextKind: CompanionContextKind = CompanionContextKind.OrdinaryEpisode,
+)
+
+sealed interface CompanionCommand {
+    data object Play : CompanionCommand
+    data object Pause : CompanionCommand
+    data class Seek(val positionMillis: Long) : CompanionCommand
+    data class Next(val kind: CompanionNext) : CompanionCommand
+    data class Volume(val value: Float) : CompanionCommand
+    data class Mute(val muted: Boolean) : CompanionCommand
+    data class AudioTrack(val id: String) : CompanionCommand
+    data class SubtitleTrack(val id: String?) : CompanionCommand
+    /** Reference is obtained from the current authorized media owner; never a title/URL surrogate. */
+    data class PlayItem(val target: CompanionStartTarget, val placement: Placement) : CompanionCommand
+    data class RemoveOneOff(val id: String) : CompanionCommand
+    /** Source can be any explicitly selected eligible receiver, including TV -> Iced. */
+    data class Transfer(val destination: CompanionSelection) : CompanionCommand
+}
+enum class Placement { Now, Next }
+enum class CompanionStartIntent { Resume, ReplayFromBeginning }
+sealed interface CompanionStartTarget {
+    data class Movie(val mediaId: String, val intent: CompanionStartIntent) : CompanionStartTarget
+    data class Episode(val mediaId: String, val intent: CompanionStartIntent) : CompanionStartTarget
+    data class FiniteChannel(val channelId: String) : CompanionStartTarget
+    data class PersonalChannel(val channelId: String) : CompanionStartTarget
+}
+
+/** Immutable for the entire submit/readback lifecycle, including after an unknown acknowledgement. */
+data class CompanionOperation(
+    val id: String,
+    val authority: CompanionAuthority,
+    val generation: Long,
+    val selection: CompanionSelection,
+    val expectedSessionId: String?,
+    val expectedSessionRevision: Long?,
+    val expectedControlEpoch: Long?,
+    val expectedQueueRevision: Long?,
+    val command: CompanionCommand,
+    val expectedObservation: CompanionObservation?,
+    val selectionSequence: Long,
+)
+
+enum class CompanionOperationStatus { Sending, Accepted, Observed, Rejected, Unknown, Superseded }
+data class CompanionReceipt(val operationId: String, val status: CompanionOperationStatus)
+data class CompanionPendingOperation(val operation: CompanionOperation, val status: CompanionOperationStatus)
+
+data class CompanionState(
+    val authority: CompanionAuthority? = null,
+    val generation: Long = 0,
+    val targets: List<CompanionTarget> = emptyList(),
+    val destination: DestinationIntent? = null,
+    val destinationStatus: DestinationStatus = DestinationStatus.None,
+    val selection: CompanionSelection? = null,
+    val observation: CompanionObservation? = null,
+    /** Explicit service-tick transition; retains the last observation without claiming it is live. */
+    val observationFresh: Boolean = false,
+    val operation: CompanionPendingOperation? = null,
+    val problem: String? = null,
+    val operationJournal: List<CompanionPendingOperation> = emptyList(),
+)

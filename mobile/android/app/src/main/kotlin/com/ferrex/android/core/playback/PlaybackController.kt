@@ -21,8 +21,8 @@ data class PlaybackRetryPolicy(
 
 class PlaybackController(
     private val route: PlaybackRouteContract,
-    private val ticketTransport: PlaybackTicketTransport,
-    private val streamUrlFactory: PlaybackStreamUrlFactory,
+    private val ticketTransport: PlaybackTicketTransport?,
+    private val streamUrlFactory: PlaybackStreamUrlFactory?,
     private val progressReporter: PlaybackProgressReporter?,
     private val resumeProgressProvider: PlaybackResumeProgressProvider? = null,
     private val scope: CoroutineScope,
@@ -30,6 +30,7 @@ class PlaybackController(
     private val onSessionInvalidated: (PlaybackFailure) -> Unit,
     private val onProgressCommitted: () -> Unit = {},
     private val isCurrent: () -> Boolean = { true },
+    private val preparationSource: PlaybackPreparationSource? = null,
 ) {
     private val _state = MutableStateFlow<PlaybackPlayerState>(PlaybackPlayerState.Idle)
     val state: StateFlow<PlaybackPlayerState> = _state.asStateFlow()
@@ -115,15 +116,20 @@ class PlaybackController(
     private fun prepareInitial() {
         workJob?.cancel()
         workJob = scope.launch {
-            val positionMs = resolveInitialStartPosition() ?: return@launch
-            fetchTicketAndPublish(positionMs)
+            if (preparationSource != null) {
+                prepareAuthoritative(null)
+            } else {
+                val positionMs = resolveInitialStartPosition() ?: return@launch
+                fetchTicketAndPublish(positionMs)
+            }
         }
     }
 
     private fun prepareFrom(positionMs: Long) {
         workJob?.cancel()
         workJob = scope.launch {
-            fetchTicketAndPublish(positionMs.coerceAtLeast(0L))
+            if (preparationSource != null) prepareAuthoritative(positionMs.coerceAtLeast(0L))
+            else fetchTicketAndPublish(positionMs.coerceAtLeast(0L))
         }
     }
 
@@ -191,13 +197,13 @@ class PlaybackController(
             "Preparing ticketed playback media=${route.targetMediaId} positionMs=$positionMs attempt=$autoRetryCount/${retryPolicy.maxAutoRetries}",
         )
 
-        val result = ticketTransport.fetchTicket(route.targetMediaId)
+        val result = requireNotNull(ticketTransport).fetchTicket(route.targetMediaId)
         currentCoroutineContext().ensureActive()
         if (closed || !isCurrent()) return
         when (result) {
             is ApiResult.Success -> {
                 val streamUrl = try {
-                    streamUrlFactory.streamUrl(route.targetMediaId, result.data)
+                    requireNotNull(streamUrlFactory).streamUrl(route.targetMediaId, result.data)
                 } catch (e: IllegalArgumentException) {
                     handleFailure(PlaybackFailureMapper.network(e.localizedMessage ?: "Invalid stream URL"))
                     return
@@ -216,6 +222,24 @@ class PlaybackController(
                     "Playback ready url=${prepared.redactedStreamUrl} start=${prepared.startPositionMs}ms ticketTtl=${prepared.ticketExpiresInSeconds}s",
                 )
                 _state.value = PlaybackPlayerState.Ready(prepared, ++preparationId)
+            }
+            else -> handleFailure(PlaybackFailureMapper.fromApiResult(result))
+        }
+    }
+
+    private suspend fun prepareAuthoritative(positionMs: Long?) {
+        _state.value = PlaybackPlayerState.Loading()
+        val result = requireNotNull(preparationSource).prepare(positionMs)
+        currentCoroutineContext().ensureActive()
+        if (closed || !isCurrent()) return
+        when (result) {
+            is ApiResult.Success -> {
+                if (result.data.route != route) {
+                    handleFailure(PlaybackFailureMapper.unknown("Playback context changed during preparation."))
+                    return
+                }
+                lastKnownPositionMs = result.data.startPositionMs
+                _state.value = PlaybackPlayerState.Ready(result.data, ++preparationId)
             }
             else -> handleFailure(PlaybackFailureMapper.fromApiResult(result))
         }

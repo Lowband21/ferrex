@@ -36,6 +36,7 @@ pub const SEEK_BAR_CLICK_TOLERANCE_MULTIPLIER: f32 = 7.0;
 
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
+    pub(crate) companion_epoch: u64,
     /// Local request identity allocated before asynchronous source resolution.
     pub playback_attempt: u64,
     pub last_finished_attempt: Option<u64>,
@@ -259,6 +260,7 @@ pub struct TrackNotification {
 impl Default for PlayerDomainState {
     fn default() -> Self {
         Self {
+            companion_epoch: 1,
             playback_attempt: 0,
             last_finished_attempt: None,
             pending_source_attempt: None,
@@ -345,6 +347,7 @@ impl Default for PlayerDomainState {
 impl PlayerDomainState {
     /// Invalidate older network/terminal deliveries before a replacement starts.
     pub fn begin_playback_attempt(&mut self) -> Option<u64> {
+        self.invalidate_companion_execution();
         self.pending_source_attempt = None;
         self.last_finished_attempt = None;
         let next = self.playback_attempt.checked_add(1)?;

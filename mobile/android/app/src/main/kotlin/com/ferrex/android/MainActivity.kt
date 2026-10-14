@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dependencies = this.dependencies
+        dependencies.tvAuthorization.acceptLink(intent?.dataString)
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {
                 PhoneShellViewModel(createSavedStateHandle(), dependencies.authManager.sessionState,
@@ -48,6 +49,7 @@ class MainActivity : ComponentActivity() {
             FerrexTheme {
                 FerrexNavGraph(
                     authManager = dependencies.authManager,
+                    tvAuthorization = dependencies.tvAuthorization,
                     playbackSession = playbackSession,
                     shell = shell,
                     libraryRepository = dependencies.libraryRepository,
@@ -70,5 +72,10 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dependencies.tvAuthorization.acceptLink(intent.dataString)
     }
 }

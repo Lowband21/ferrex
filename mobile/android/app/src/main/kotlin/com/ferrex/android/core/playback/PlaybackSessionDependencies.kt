@@ -39,6 +39,8 @@ internal class PlaybackSessionDependencies(
         MediaRoutePersistence.decodeRouteString(it.sourceDetailRoute)?.libraryId
     },
 ) {
+    @Volatile private var closed = false
+    fun close() { closed = true }
     private val progressQueue = OrderedPlaybackProgress(processScope)
 
     private val client = OkHttpClient.Builder()
@@ -53,10 +55,11 @@ internal class PlaybackSessionDependencies(
         .build()
 
     fun bind(route: PlaybackRouteContract): BoundPlaybackSession? {
+        if (closed) return null
         val binding = RouteRestoreBinding.current(sessions.value, authorities.value, now()) ?: return null
         val library = resolveLibrary(route) ?: return null
         if (library !in binding.permittedLibraries) return null
-        fun current() = RouteRestoreBinding.current(sessions.value, authorities.value, now()) == binding
+        fun current() = !closed && RouteRestoreBinding.current(sessions.value, authorities.value, now()) == binding
         if (!current()) return null
         val config = ServerConfig().apply { setUrl(binding.identity.serverUrl) }
         // This config never changes, including after a ticket completes.
@@ -189,8 +192,8 @@ internal class PlaybackSessionDependencies(
 }
 
 internal class BoundPlaybackSession(
-    val ticket: PlaybackTicketTransport,
-    val streamUrl: PlaybackStreamUrlFactory,
+    val ticket: PlaybackTicketTransport?,
+    val streamUrl: PlaybackStreamUrlFactory?,
     val resume: PlaybackResumeProgressProvider?,
     val progress: PlaybackProgressReporter?,
     val isCurrent: () -> Boolean,
@@ -200,6 +203,9 @@ internal class BoundPlaybackSession(
     val expiresInMillis: () -> Long = { 60_000 },
     val sessionKey: String = "",
     val rearmProgress: () -> Unit = {},
+    // Authoritative contexts must supply this and their own identified reporters. No legacy ticket fallback.
+    val preparationSource: PlaybackPreparationSource? = null,
+    val ended: (Long, Long) -> Unit = flush,
 )
 
 

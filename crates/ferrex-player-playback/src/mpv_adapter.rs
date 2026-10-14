@@ -12,6 +12,10 @@ use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::sync::Mutex;
 
+use crate::companion_receiver::{
+    ReceiverRejection,
+    pause_probe::{PauseProbe, ProbeStep},
+};
 #[cfg(feature = "mpv-vulkan-composited")]
 use ferrex_player_mpv::render::MpvVulkanOutputMode;
 use ferrex_player_mpv::{
@@ -21,6 +25,7 @@ use ferrex_player_mpv::{
     MpvWorkerConfig,
 };
 use zeroize::Zeroizing;
+mod companion_controls;
 
 #[cfg(feature = "mpv-vulkan-composited")]
 use crate::vulkan_compositor::{
@@ -120,6 +125,8 @@ enum PendingAction {
     Seek,
     SeekPosition(MpvRequestId),
     Control(&'static str),
+    CompanionPause,
+    CompanionControl,
     NativeWindowIdRefresh(NativeWindowIdRefreshTicket),
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     NativeControl(NativeControl),
@@ -301,6 +308,19 @@ pub(crate) struct MpvPlaybackAdapter {
     next_sequence: EventSequence,
     pending: HashMap<MpvRequestId, PendingAction>,
     absolute_seeks: AbsoluteSeekCoalescer,
+    companion_pause: Option<PauseProbe>,
+    backend_control_revision: Option<u64>,
+    companion_control: Option<companion_controls::ControlProbe>,
+    companion_control_action: Option<crate::companion_receiver::NativeAction>,
+    companion_control_result: Option<(
+        uuid::Uuid,
+        Result<crate::companion_receiver::EngineControlWitness, ()>,
+    )>,
+    companion_pause_expected: Option<bool>,
+    companion_pause_result: Option<(
+        uuid::Uuid,
+        Result<crate::companion_receiver::EngineControlWitness, ()>,
+    )>,
     mapper: MpvEventMapper,
     redactor: MpvSourceRedactor,
     compatibility: MpvCompatibilityReport,
@@ -624,6 +644,13 @@ impl MpvPlaybackAdapter {
             next_sequence: EventSequence::FIRST,
             pending: HashMap::new(),
             absolute_seeks: AbsoluteSeekCoalescer::default(),
+            companion_pause: None,
+            backend_control_revision: Some(0),
+            companion_control: None,
+            companion_control_action: None,
+            companion_control_result: None,
+            companion_pause_expected: None,
+            companion_pause_result: None,
             mapper: MpvEventMapper::default(),
             redactor: MpvSourceRedactor::new(source),
             compatibility,
@@ -798,7 +825,9 @@ impl MpvPlaybackAdapter {
         &mut self,
         command: PlaybackCommand,
     ) -> Result<(), PlaybackError> {
+        self.invalidate_companion_pause();
         self.poll_events();
+        self.invalidate_companion_control();
 
         match command {
             PlaybackCommand::Load(source) => {
@@ -1067,6 +1096,172 @@ impl MpvPlaybackAdapter {
         }
     }
 
+    pub(crate) fn submit_companion_pause(
+        &mut self,
+        correlation: uuid::Uuid,
+        paused: bool,
+        deadline: std::time::Instant,
+    ) -> Result<(), ReceiverRejection> {
+        // Caller already drained events and compared the captured binding.
+        if self.companion_pause.is_some()
+            || self.companion_pause_result.is_some()
+            || self.companion_controls_busy()
+            || self.absolute_seeks.active.is_some()
+        {
+            return Err(ReceiverRejection::Busy);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(ReceiverRejection::Expired);
+        }
+        let request = self
+            .worker()
+            .map_err(|_| ReceiverRejection::Unavailable)?
+            .set_property_async("pause", MpvNode::Bool(paused));
+        let setter = self
+            .track_request(request, PendingAction::CompanionPause)
+            .map_err(|_| ReceiverRejection::SubmissionFailed)?;
+        self.companion_pause =
+            Some(PauseProbe::new(correlation, paused, deadline, setter));
+        self.companion_pause_expected = Some(paused);
+        Ok(())
+    }
+
+    pub(crate) fn invalidate_companion_pause(&mut self) {
+        let correlation = self
+            .companion_pause
+            .take()
+            .map(|p| p.correlation)
+            .or_else(|| {
+                self.companion_pause_result.as_ref().map(|(id, _)| *id)
+            });
+        if let Some(id) = correlation {
+            self.companion_pause_result = Some((id, Err(())));
+        }
+        self.companion_pause_expected = None;
+        self.pending
+            .retain(|_, action| *action != PendingAction::CompanionPause);
+    }
+
+    pub(crate) fn take_companion_pause(
+        &mut self,
+        correlation: uuid::Uuid,
+    ) -> Option<Result<crate::companion_receiver::EngineControlWitness, ()>>
+    {
+        if self
+            .companion_pause_result
+            .as_ref()
+            .is_some_and(|(id, _)| *id == correlation)
+        {
+            self.companion_pause_expected = None;
+            self.companion_pause_result.take().map(|(_, value)| value)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn discard_companion_pause(&mut self, correlation: uuid::Uuid) {
+        if self
+            .companion_pause
+            .as_ref()
+            .is_some_and(|p| p.correlation == correlation)
+        {
+            self.companion_pause = None;
+            self.pending
+                .retain(|_, action| *action != PendingAction::CompanionPause);
+        }
+        if self
+            .companion_pause_result
+            .as_ref()
+            .is_some_and(|(id, _)| *id == correlation)
+        {
+            self.companion_pause_result = None;
+            self.companion_pause_expected = None;
+        }
+    }
+
+    fn handle_companion_pause_reply(&mut self, reply: &MpvAsyncReply) {
+        let Some(mut probe) = self.companion_pause.take() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let step = probe.advance(reply, now);
+        match step {
+            ProbeStep::Ignore => self.companion_pause = Some(probe),
+            ProbeStep::QueryPause | ProbeStep::QueryPosition => {
+                if step == ProbeStep::QueryPosition
+                    && let Some(paused) = self.companion_pause_expected
+                {
+                    self.mapper.paused = paused;
+                    self.record(PlaybackEvent::StateChanged(
+                        self.mapper.normal_state(),
+                    ));
+                }
+                let (property, format) = if step == ProbeStep::QueryPause {
+                    ("pause", MpvFormat::Flag)
+                } else {
+                    ("time-pos", MpvFormat::Double)
+                };
+                let request = self.worker().and_then(|worker| {
+                    worker.get_property_async(property, format).map_err(
+                        |error| {
+                            worker_error(
+                                PlaybackErrorKind::Command,
+                                "companion readback failed",
+                                error,
+                            )
+                        },
+                    )
+                });
+                match request.and_then(|id| {
+                    self.track_request(Ok(id), PendingAction::CompanionPause)
+                }) {
+                    Ok(id) => {
+                        if step == ProbeStep::QueryPause {
+                            probe.pause_query(id);
+                        } else {
+                            probe.position_query(id);
+                        }
+                        self.companion_pause = Some(probe);
+                    }
+                    Err(_) => {
+                        self.companion_pause_result =
+                            Some((probe.correlation, Err(())))
+                    }
+                }
+            }
+            ProbeStep::Confirmed(position) => {
+                // This actual reply joins the same ordered engine event stream
+                // as ordinary observations. No cached UI cursor/counter is used.
+                let expected_sequence = self.next_sequence;
+                self.record(PlaybackEvent::PositionChanged(position));
+                let result = self
+                    .snapshot
+                    .last_position_sequence
+                    .filter(|sequence| {
+                        *sequence == expected_sequence && !self.mapper.terminal
+                    })
+                    .map(|sequence| {
+                        crate::companion_receiver::EngineControlWitness {
+                            snapshot: self.snapshot.clone(),
+                            effect:
+                                crate::companion_receiver::NativeEffect::Paused(
+                                    self.companion_pause_expected.expect(
+                                        "queried pause belongs to active probe",
+                                    ),
+                                ),
+                            sequence,
+                            observed_at: now,
+                        }
+                    })
+                    .ok_or(());
+                self.companion_pause_result = Some((probe.correlation, result));
+            }
+            ProbeStep::Unknown => {
+                self.companion_pause_result = Some((probe.correlation, Err(())))
+            }
+        }
+    }
+
     pub(crate) fn poll_events(&mut self) {
         let events = self
             .worker
@@ -1200,6 +1395,7 @@ impl MpvPlaybackAdapter {
     }
 
     fn finish_seek(&mut self, seek: MpvRequestId) {
+        self.companion_seek_finished(seek);
         if let Some(target) = self.absolute_seeks.completed(seek)
             && let Err(error) = self.submit_seek(target)
         {
@@ -1362,6 +1558,14 @@ impl MpvPlaybackAdapter {
             }
             MpvEvent::AsyncReply(reply) => {
                 let action = self.pending.remove(&reply.id);
+                if action == Some(PendingAction::CompanionControl) {
+                    self.handle_companion_control_reply(&reply);
+                    return;
+                }
+                if action == Some(PendingAction::CompanionPause) {
+                    self.handle_companion_pause_reply(&reply);
+                    return;
+                }
                 if let Some(PendingAction::NativeWindowIdRefresh(ticket)) =
                     action
                 {
@@ -1373,6 +1577,12 @@ impl MpvPlaybackAdapter {
                         self.absolute_seeks.confirmed_position(seek, &reply)
                     {
                         self.record(PlaybackEvent::SeekCompleted { position });
+                        self.complete_companion_seek(
+                            seek,
+                            position,
+                            self.snapshot.last_seek_completion_sequence,
+                            &reply,
+                        );
                     }
                     // A stale query never releases a newer physical seek.
                     if self.absolute_seeks.query == Some(reply.id) {
@@ -1426,6 +1636,12 @@ impl MpvPlaybackAdapter {
                             }
                             Some(PendingAction::Control(operation)) => {
                                 operation
+                            }
+                            Some(PendingAction::CompanionControl) => {
+                                "companion control"
+                            }
+                            Some(PendingAction::CompanionPause) => {
+                                "companion pause"
                             }
                             Some(PendingAction::NativeWindowIdRefresh(_)) => {
                                 "refresh native window identity"
@@ -1499,12 +1715,16 @@ impl MpvPlaybackAdapter {
                 self.finish_startup_diagnostics();
             }
             other => {
+                if matches!(&other, MpvEvent::Seek) {
+                    self.observe_companion_seek_event();
+                }
                 if matches!(
                     &other,
                     MpvEvent::StartFile { .. }
                         | MpvEvent::EndFile(_)
                         | MpvEvent::Shutdown
                 ) {
+                    self.advance_backend_control_fence();
                     self.absolute_seeks.clear();
                 }
                 self.absolute_seeks.observe(&other);
@@ -1529,6 +1749,21 @@ impl MpvPlaybackAdapter {
     }
 
     fn handle_property_change(&mut self, change: MpvPropertyChange) {
+        if change.name == "pause"
+            && node_bool(change.value.as_ref()).is_some_and(|paused| {
+                paused != self.mapper.paused
+                    && self.companion_pause_expected != Some(paused)
+            })
+        {
+            self.advance_backend_control_fence();
+        }
+        if change.name == "pause"
+            && self.companion_pause_expected.is_some_and(|expected| {
+                node_bool(change.value.as_ref()) != Some(expected)
+            })
+        {
+            self.invalidate_companion_pause();
+        }
         let previous_vo_configured = self.mapper.vo_configured;
         let previous_native_window_id = self.mapper.native_window_id;
         if change.name == "window-id" {
@@ -1675,6 +1910,23 @@ impl MpvPlaybackAdapter {
     }
 
     fn record(&mut self, event: PlaybackEvent) {
+        self.observe_companion_control_event(&event);
+        if let PlaybackEvent::TracksChanged(catalog) = &event
+            && !crate::companion_receiver::same_track_identity(
+                catalog,
+                &self.snapshot.tracks,
+            )
+        {
+            self.invalidate_companion_pause();
+        }
+        if matches!(
+            event,
+            PlaybackEvent::Ended(_)
+                | PlaybackEvent::Error(_)
+                | PlaybackEvent::Fallback(_)
+        ) {
+            self.advance_backend_control_fence();
+        }
         let sequence = self.next_sequence;
         let Some(next) = sequence.next() else {
             self.snapshot.state = PlaybackState::Failed;

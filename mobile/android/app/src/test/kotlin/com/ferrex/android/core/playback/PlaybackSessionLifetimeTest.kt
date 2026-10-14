@@ -26,11 +26,12 @@ class PlaybackSessionLifetimeTest {
     private var terminalPosition = 0L
     private var ticketFailure = false
     private var gate: CompletableDeferred<Unit>? = null
+    private val hosts = mutableListOf<PlaybackSessionHost>()
     private val players = mutableListOf<FakePlayer>()
     private val route = PlaybackRouteContract("file", "movie", BrowseMediaType.Movie, null, true, "source")
     private fun owner(): PlaybackSessionViewModel {
         val config = ServerConfig().apply { setUrl("https://example.test") }
-        return PlaybackSessionViewModel({
+        return PlaybackSessionViewModel(PlaybackSessionHost({
             if (!authorized()) null else BoundPlaybackSession(
                 object : PlaybackTicketTransport {
                     override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
@@ -46,10 +47,10 @@ class PlaybackSessionLifetimeTest {
                 }, { authorized() }, {}, {}, { position, _ -> terminals++; terminalPosition = position },
                 expiresInMillis = { leaseState?.remainingValidityMillis() ?: 60_000L },
             )
-        }, changes, { FakePlayer().also(players::add) }).also { store.put("owner", it) }
+        }, changes, { FakePlayer().also(players::add) }).also(hosts::add)).also { store.put("owner", it) }
     }
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
-    @After fun cleanup() { store.clear(); Dispatchers.resetMain() }
+    @After fun cleanup() { store.clear(); hosts.forEach { it.close() }; Dispatchers.resetMain() }
 
     @Test fun attachmentsAndDiagnosticsKeepTheActualSessionWithoutPreparingOrResettingIt() = runTest(dispatcher) {
         val owner = owner()
@@ -195,6 +196,9 @@ class PlaybackSessionLifetimeTest {
         assertEquals(1, oldPlayer.releases)
         assertEquals(1, terminals) // Authorized replacement finalized only the first launch.
         store.clear()
+        assertEquals(1, terminals) // UI lifetime cannot finish service-owned playback.
+        assertEquals(0, players.last().releases)
+        owner.host.close()
         assertEquals(2, terminals)
         assertEquals(1, players.last().releases)
     }
@@ -221,6 +225,123 @@ class PlaybackSessionLifetimeTest {
         assertNull(owner.activeRoute)
         assertEquals(1, player.releases)
         assertEquals(0, terminals)
+    }
+
+    @Test fun clearingAndReconstructingViewModelKeepsPlayerAndOneProgressWriter() = runTest(dispatcher) {
+        val first = owner()
+        assertTrue(first.launch(route))
+        runCurrent()
+        val host = first.host
+        val id = first.launchId
+        val player = players.single()
+        player.position = 42000
+        store.clear()
+        assertEquals(0, player.releases)
+        assertEquals(0, terminals)
+        val replacement = PlaybackSessionViewModel(host)
+        store.put("owner", replacement)
+        assertEquals(id, replacement.launchId)
+        assertTrue(replacement.attach(id) != null)
+        assertEquals(42000, player.position)
+        advanceTimeBy(10000); runCurrent()
+        assertEquals(1, tickets)
+        assertEquals(1, progress)
+        assertEquals(1, player.preparations)
+        host.close()
+        assertEquals(1, terminals)
+        assertEquals(1, player.releases)
+    }
+
+    @Test fun serviceGateWaitsForOwnerAndRevokedPendingLaunchNeverCreatesAPlayer() = runTest(dispatcher) {
+        val config = ServerConfig().apply { setUrl("https://example.test") }
+        val host = PlaybackSessionHost(
+            bind = { BoundPlaybackSession(
+                object : PlaybackTicketTransport {
+                    override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
+                        tickets++
+                        return ApiResult.Success(PlaybackTicket("ticket", 100))
+                    }
+                }, PlaybackStreamUrlFactory(config), null, null, { current }, {}, {}, { _, _ -> terminals++ },
+            ) }, changes = changes, makePlayer = { FakePlayer().also(players::add) }, serviceReady = false,
+        ).also(hosts::add)
+        assertTrue(host.launch(route)); runCurrent()
+        assertEquals(0, tickets)
+        assertTrue(players.isEmpty())
+        current = false; changes.value++; runCurrent()
+        host.serviceAttached(); runCurrent()
+        assertNull(host.activeRoute)
+        assertTrue(players.isEmpty())
+        assertEquals(0, terminals)
+    }
+
+    @Test fun channelBindingUsesOnlyItsPreparationAndSeparatesEndedFromExit() = runTest(dispatcher) {
+        val owner = owner()
+        val context = object : PlaybackContext { override val kind = PlaybackContextKind.PersonalChannel }
+        var preparations = 0
+        var channelProgress = 0
+        var channelEnds = 0
+        var channelExits = 0
+        val binding = BoundPlaybackSession(
+            null, null, null,
+            object : PlaybackProgressReporter {
+                override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double): ApiResult<Unit> {
+                    channelProgress++; return ApiResult.Success(Unit)
+                }
+            }, { current }, {}, {}, { _, _ -> channelExits++ },
+            preparationSource = PlaybackPreparationSource {
+                preparations++
+                ApiResult.Success(PreparedPlayback(route, "https://example.test/identified", 12000, 60))
+            }, ended = { _, _ -> channelEnds++ },
+        )
+        assertTrue(owner.host.launchExecution(PlaybackExecution(context, route, binding, changes)))
+        runCurrent()
+        assertEquals(0, tickets)
+        assertEquals(12000, players.single().position)
+        advanceTimeBy(10000); runCurrent()
+        assertEquals(1, channelProgress)
+        players.single().events.ended(); runCurrent()
+        owner.finish()
+        assertEquals(1, channelEnds)
+        assertEquals(0, channelExits)
+        assertEquals(1, preparations)
+        assertEquals(0, progress)
+        assertEquals(0, terminals)
+    }
+
+    @Test fun selectingAndLosingRemoteControlsPreservesLocalEngineAndReportsOnce() = runTest(dispatcher) {
+        val owner = owner(); owner.launch(route); runCurrent()
+        val player = players.single()
+        val remoteChanges = MutableStateFlow(0)
+        var remoteCurrent = true
+        var remoteClosed = 0
+        val remotePlayer = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java),
+        ) { _, _, _ -> null } as androidx.media3.common.Player
+        val binding = object : RemotePlaybackBinding {
+            override val player = remotePlayer
+            override val changes = remoteChanges
+            override fun isCurrent() = remoteCurrent
+            override fun expiresInMillis() = 60000L
+            override fun close() { remoteClosed++ }
+        }
+        assertTrue(owner.host.selectRemote(binding)); runCurrent()
+        assertSame(remotePlayer, owner.host.notificationPlayer)
+        advanceTimeBy(10000); runCurrent()
+        assertEquals(1, progress)
+        assertEquals(0, terminals)
+        assertEquals(0, player.releases)
+        remoteCurrent = false; remoteChanges.value++; runCurrent()
+        assertNull(owner.host.notificationPlayer)
+        assertFalse(owner.host.notificationControlsCurrent)
+        assertEquals(1, remoteClosed)
+        assertNotNull(owner.activeRoute)
+        advanceTimeBy(10000); runCurrent()
+        assertEquals(2, progress)
+        owner.host.selectLocal()
+        owner.finish()
+        assertEquals(1, terminals)
+        assertEquals(1, player.releases)
     }
 
     private class FakePlayer : SessionPlayer {

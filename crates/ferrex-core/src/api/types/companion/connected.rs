@@ -440,3 +440,34 @@ pub struct AuthorizeCommand {
     pub payload_digest: String,
     pub snapshot: ReceiverSnapshot,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    BeforeEffect,
+    Unknown,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportFailure {
+    pub execution_id: Uuid,
+    /// BeforeEffect is a positive receiver witness; ambiguous dispatch is Unknown.
+    pub kind: FailureKind,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CancelCommand {
+    pub expected_sequence: u64,
+}
+
+/// Own-receiver enrollment facts; never recovered playback or execution authority.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiverEnrollment {
+    pub version: u16,
+    pub receiver: super::ReceiverPresence,
+    pub control_epoch: u64,
+    pub local_sequence: u64,
+    pub snapshot_sequence: Option<u64>,
+    pub server_time: DateTime<Utc>,
+}

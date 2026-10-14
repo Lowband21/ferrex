@@ -16,6 +16,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FerrexApiClientAuthTest {
+    @Test fun tvCredentialValidationUsesDeliveredBearerWithoutInvokingAuthenticator() = runTest {
+        MockWebServer().use { server ->
+            server.start(); server.enqueue(MockResponse().setResponseCode(401))
+            val base = server.url("/").toString().trimEnd('/')
+            val interceptor = AuthInterceptor(); interceptor.beginAuthOperation(base)
+            val captured = interceptor.bindAuthRequest(base)
+            val refreshes = java.util.concurrent.atomic.AtomicInteger()
+            val http = OkHttpClient.Builder().addInterceptor(interceptor).authenticator { _, response ->
+                refreshes.incrementAndGet(); response.request.newBuilder().header("Authorization", "Bearer unrelated").build()
+            }.build()
+            val client = FerrexApiClient(http, ServerConfig().apply { setUrl(base) })
+            val result = client.currentUser(AuthRequestBinding(captured.baseUrl, captured.generation, captured.epoch, "delivered", refreshAllowed = false))
+            assertTrue(result is ApiResult.HttpError && result.code == 401)
+            assertEquals(0, refreshes.get()); assertEquals(1, server.requestCount)
+            assertEquals("Bearer delivered", server.takeRequest().getHeader("Authorization"))
+            org.junit.Assert.assertNull(interceptor.accessToken)
+        }
+    }
     @Test
     fun devicePasswordLoginPostsAndroidPlatformMetadata() = runTest {
         MockWebServer().use { server ->

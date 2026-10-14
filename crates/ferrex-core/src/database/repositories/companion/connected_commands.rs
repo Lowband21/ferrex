@@ -1,0 +1,777 @@
+//! Durable ordinary controls. The production constructor leaves support empty;
+//! this service alone cannot claim that a native receiver path is implemented.
+use super::*;
+use crate::api::types::channels::ChannelMode;
+use crate::database::repositories::watch_status::{
+    PostgresWatchStatusRepository, ledger,
+};
+use crate::domain::{
+    companion::connected::ConnectedOperation, content_access::AuthorizedCorpus,
+};
+use sha2::{Digest, Sha256};
+
+const RETENTION_DAYS: i64 = 7;
+const MAX_OPERATIONS: i64 = 4096;
+const MAX_ACTIVE: i64 = 64;
+
+struct StoredCommand {
+    controller: Uuid,
+    receiver: Uuid,
+    incarnation: Uuid,
+    digest: String,
+    delivered: bool,
+    operation: ConnectedOperation,
+}
+fn execution_name(execution: Execution) -> &'static str {
+    match execution {
+        Execution::Pending => "pending",
+        Execution::Authorized => "authorized",
+        Execution::Observed => "observed",
+        Execution::FailedBeforeEffect => "failed_before_effect",
+        Execution::Unknown => "unknown",
+        Execution::Cancelled => "cancelled",
+        Execution::Superseded => "superseded",
+        Execution::Expired => "expired",
+    }
+}
+fn domain_error(error: crate::error::MediaError) -> CompanionError {
+    use crate::error::MediaError;
+    match error {
+        MediaError::NotFound(_) => CompanionError::NotFound,
+        MediaError::Conflict(code)
+            if code == "watch_state_initialization_required" =>
+        {
+            CompanionError::Conflict("watch_state_initialization_required")
+        }
+        MediaError::Conflict(_) | MediaError::InvalidMedia(_) => {
+            CompanionError::Conflict("context_changed")
+        }
+        other => CompanionError::Channel(other),
+    }
+}
+impl PostgresCompanionRepository {
+    /// In-process integration policy, never deserialized from a request. Root
+    /// enables only concrete service+receiver paths; new() always remains off.
+    pub fn with_connected_controls(
+        mut self,
+        actions: &[ActionKind],
+    ) -> Result<Self> {
+        let pure = [
+            ActionKind::Play,
+            ActionKind::Pause,
+            ActionKind::Seek,
+            ActionKind::SetVolume,
+            ActionKind::SetMuted,
+            ActionKind::SelectAudio,
+            ActionKind::SelectSubtitle,
+        ];
+        if actions
+            .iter()
+            .enumerate()
+            .any(|(i, a)| !pure.contains(a) || actions[..i].contains(a))
+        {
+            return Err(CompanionError::Invalid("unsupported_action"));
+        }
+        self.connected_controls = actions.to_vec();
+        Ok(self)
+    }
+    fn control_support(&self) -> ReceiverCapabilities {
+        ReceiverCapabilities {
+            contexts: vec![ContextKind::Ordinary],
+            actions: self.connected_controls.clone(),
+        }
+    }
+    async fn connected_command_tx(
+        &self,
+        actor: CompanionActor,
+    ) -> Result<Tx<'_>> {
+        let mut tx = self.pool.begin().await?;
+        // Identical to source_command_transaction, before the first query.
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SET LOCAL statement_timeout = '5s'")
+            .execute(&mut *tx)
+            .await?;
+        Self::begin_on(tx, actor).await
+    }
+    async fn snapshot_on(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        incarnation: Uuid,
+    ) -> Result<ReceiverSnapshot> {
+        let value: Value = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("receiver_state_unavailable"))?;
+        let snapshot: ReceiverSnapshot = serde_json::from_value(value)?;
+        let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        if snapshot.fence.control_epoch != epoch as u64 {
+            return Err(CompanionError::Conflict("context_changed"));
+        }
+        Ok(snapshot)
+    }
+    async fn ordinary_control_authority(
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        receiver: &ReceiverRow,
+        snapshot: &ReceiverSnapshot,
+        fresh: bool,
+    ) -> Result<()> {
+        if corpus.account_id() != actor.owner_id {
+            return Err(CompanionError::NotFound);
+        }
+        snapshot.validate().map_err(admission)?;
+        let Some(PlaybackContext::Ordinary { binding }) = &snapshot.context
+        else {
+            return Err(CompanionError::Conflict("unsupported_context"));
+        };
+        // Establish mode before corpus/source/watch locks, even for an ordinary
+        // context. A target-owned active channel cannot be controlled as ordinary.
+        let mode: Option<Value> = sqlx::query_scalar(
+            "SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE",
+        )
+        .bind(actor.owner_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if let Some(mode) = mode {
+            let mode: ChannelMode = serde_json::from_value(mode)?;
+            if mode.device_id == Some(receiver.client_device_id)
+                && mode.active_channel_id.is_some()
+            {
+                return Err(CompanionError::Conflict("context_changed"));
+            }
+        }
+        let current = crate::database::repositories::collections::channel_source::corpus_on(&mut **tx, actor.owner_id)
+            .await.map_err(domain_error)?;
+        if current.server_id() != corpus.server_id()
+            || current.policy_revision() != corpus.policy_revision()
+            || current.corpus_revision() != corpus.corpus_revision()
+            || current.library_ids() != corpus.library_ids()
+        {
+            return Err(CompanionError::NotFound);
+        }
+        PostgresWatchStatusRepository::lock_watch_account(tx, actor.owner_id)
+            .await
+            .map_err(domain_error)?;
+        if fresh {
+            ledger::require_ready_on(tx, actor.owner_id)
+                .await
+                .map_err(domain_error)?;
+        }
+        let (_, key) = ledger::resolve_on(tx, corpus, binding.media_id)
+            .await
+            .map_err(domain_error)?;
+        if key != binding.canonical_media_key {
+            return Err(CompanionError::Conflict("context_changed"));
+        }
+        Self::connected_context(
+            tx,
+            actor.owner_id,
+            receiver,
+            snapshot.context.as_ref(),
+        )
+        .await
+    }
+    async fn load_command(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        id: Uuid,
+    ) -> Result<StoredCommand> {
+        let row = sqlx::query("SELECT controller_session_id,receiver_session_id,incarnation,digest,delivered,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+            .bind(owner).bind(id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        Ok(StoredCommand {
+            controller: row.try_get("controller_session_id")?,
+            receiver: row.try_get("receiver_session_id")?,
+            incarnation: row.try_get("incarnation")?,
+            digest: row.try_get("digest")?,
+            delivered: row.try_get("delivered")?,
+            operation: serde_json::from_value(row.try_get("document")?)?,
+        })
+    }
+    async fn save_command(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        stored: &StoredCommand,
+    ) -> Result<()> {
+        let id = stored.operation.receipt().operation_id;
+        sqlx::query("UPDATE companion_connected_operations SET document=$3,execution=$4,delivered=$5 WHERE owner_id=$1 AND id=$2")
+            .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(execution_name(stored.operation.receipt().execution)).bind(stored.delivered).execute(&mut **tx).await?;
+        let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
+            .bind(owner).fetch_one(&mut **tx).await?;
+        sqlx::query("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)")
+            .bind(owner).bind(sequence).bind(stored.incarnation).bind(id).execute(&mut **tx).await?;
+        Ok(())
+    }
+    async fn refresh_command(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        stored: &mut StoredCommand,
+    ) -> Result<()> {
+        let before = stored.operation.receipt().sequence;
+        stored
+            .operation
+            .expire(Self::now(tx).await?)
+            .map_err(admission)?;
+        if matches!(
+            stored.operation.receipt().execution,
+            Execution::Pending | Execution::Authorized | Execution::Unknown
+        ) {
+            let controller = CompanionActor {
+                owner_id: actor.owner_id,
+                auth_session_id: stored.controller,
+            };
+            let authority = self
+                .connected_grant_on(
+                    tx,
+                    controller,
+                    stored.operation.request().grant_id,
+                )
+                .await;
+            match authority {
+                Ok(grant) => {
+                    let current = Self::snapshot_on(
+                        tx,
+                        actor.owner_id,
+                        stored.incarnation,
+                    )
+                    .await;
+                    match current {
+                        Ok(snapshot)
+                            if snapshot.fence
+                                == stored
+                                    .operation
+                                    .request()
+                                    .expected
+                                    .fence => {}
+                        Ok(_) => {
+                            stored
+                                .operation
+                                .invalidate(true)
+                                .map_err(admission)?;
+                        }
+                        Err(
+                            CompanionError::Conflict(_)
+                            | CompanionError::NotFound,
+                        ) => {
+                            stored
+                                .operation
+                                .invalidate(true)
+                                .map_err(admission)?;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                    if grant.target_incarnation != stored.incarnation
+                        || grant.revision
+                            != stored.operation.request().grant_revision
+                    {
+                        stored
+                            .operation
+                            .invalidate(false)
+                            .map_err(admission)?;
+                    }
+                }
+                Err(
+                    CompanionError::Conflict(_)
+                    | CompanionError::Unauthorized
+                    | CompanionError::Ineligible
+                    | CompanionError::NotFound,
+                ) => {
+                    stored.operation.invalidate(false).map_err(admission)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if before != stored.operation.receipt().sequence {
+            Self::save_command(tx, actor.owner_id, stored).await?;
+        }
+        Ok(())
+    }
+    fn command_visible(
+        actor: CompanionActor,
+        command: &StoredCommand,
+    ) -> Result<()> {
+        if actor.auth_session_id != command.controller
+            && actor.auth_session_id != command.receiver
+        {
+            return Err(CompanionError::NotFound);
+        }
+        Ok(())
+    }
+    async fn command_content(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        command: &StoredCommand,
+    ) -> Result<()> {
+        let media = command
+            .operation
+            .request()
+            .expected
+            .context
+            .as_ref()
+            .ok_or(CompanionError::Conflict("unsupported_context"))?
+            .media_id();
+        let allowed: bool =
+            sqlx::query_scalar("SELECT content_account_can_read_media($1,$2)")
+                .bind(owner)
+                .bind(media.as_uuid())
+                .fetch_one(&mut **tx)
+                .await?;
+        if !allowed {
+            return Err(CompanionError::NotFound);
+        }
+        Ok(())
+    }
+    pub async fn submit_connected_command(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        request: SubmitCommand,
+    ) -> Result<CommandReceipt> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        // A historical immutable request reconciles before current expiry/CAS.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
+            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut *tx).await?;
+        if exists {
+            let mut stored = Self::load_command(
+                &mut tx,
+                actor.owner_id,
+                request.operation_id,
+            )
+            .await?;
+            if stored.controller != actor.auth_session_id {
+                return Err(CompanionError::NotFound);
+            }
+            Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+            stored.operation.replay(&request).map_err(admission)?;
+            self.refresh_command(&mut tx, actor, &mut stored).await?;
+            let receipt = stored.operation.receipt().clone();
+            Self::finish(tx, actor).await?;
+            return Ok(receipt);
+        }
+        if self.connected_controls.is_empty() {
+            return Err(CompanionError::Conflict("unsupported_action"));
+        }
+        // Reuse the existing companion timestamp-bound UUIDv7 convention, so
+        // deleting expired retained rows cannot revive an ancient operation ID.
+        let stamp = request
+            .operation_id
+            .get_timestamp()
+            .filter(|_| request.operation_id.get_version_num() == 7)
+            .and_then(|t| {
+                let (seconds, nanos) = t.to_unix();
+                DateTime::from_timestamp(i64::try_from(seconds).ok()?, nanos)
+            })
+            .ok_or(CompanionError::Invalid("operation_id_time_required"))?;
+        if (stamp - request.issued_at)
+            .num_milliseconds()
+            .unsigned_abs()
+            > 1000
+        {
+            return Err(CompanionError::Invalid("operation_id_time_mismatch"));
+        }
+        let grant = self
+            .connected_grant_on(&mut tx, actor, request.grant_id)
+            .await?;
+        if grant.revision != request.grant_revision
+            || grant.target_incarnation != request.expected.fence.incarnation
+        {
+            return Err(CompanionError::Conflict("selection_changed"));
+        }
+        let receiver =
+            Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
+                .await?;
+        let snapshot = Self::snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            grant.target_incarnation,
+        )
+        .await?;
+        // Account-wide active work is bounded by MAX_ACTIVE. Reconcile retired
+        // incarnations too, so never-executable pending rows cannot pin quota.
+        let pending: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companion_connected_operations WHERE owner_id=$1 AND execution IN ('pending','authorized','unknown') ORDER BY id")
+            .bind(actor.owner_id).fetch_all(&mut *tx).await?;
+        for id in pending {
+            let mut old =
+                Self::load_command(&mut tx, actor.owner_id, id).await?;
+            self.refresh_command(&mut tx, actor, &mut old).await?;
+        }
+        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
+            .bind(actor.owner_id).bind(grant.target_incarnation).fetch_one(&mut *tx).await?;
+        if busy {
+            return Err(CompanionError::Conflict("receiver_busy"));
+        }
+        sqlx::query("DELETE FROM companion_connected_operations WHERE owner_id=$1 AND retained_until<clock_timestamp() AND execution NOT IN ('pending','authorized','unknown')")
+            .bind(actor.owner_id).execute(&mut *tx).await?;
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1")
+            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        let active: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1 AND execution IN ('pending','authorized','unknown')")
+            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        if count >= MAX_OPERATIONS || active >= MAX_ACTIVE {
+            return Err(CompanionError::Capacity);
+        }
+        Self::ordinary_control_authority(
+            &mut tx, actor, corpus, &receiver, &snapshot, true,
+        )
+        .await?;
+        let now = Self::now(&mut tx).await?;
+        let operation = ConnectedOperation::accept(
+            request.clone(),
+            &snapshot,
+            &self.control_support(),
+            now,
+        )
+        .map_err(admission)?;
+        let payload = serde_json::to_value(&request)?;
+        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
+        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11)")
+            .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(receiver.auth_session_id).bind(receiver.incarnation).bind(grant.grant_id)
+            .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS)).execute(&mut *tx).await?;
+        let stored = StoredCommand {
+            controller: actor.auth_session_id,
+            receiver: receiver.auth_session_id,
+            incarnation: receiver.incarnation,
+            digest,
+            delivered: false,
+            operation,
+        };
+        Self::save_command(&mut tx, actor.owner_id, &stored).await?;
+        let receipt = stored.operation.receipt().clone();
+        Self::finish(tx, actor).await?;
+        Ok(receipt)
+    }
+    pub async fn connected_command_receipt(
+        &self,
+        actor: CompanionActor,
+        id: Uuid,
+    ) -> Result<CommandReceipt> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        let mut stored =
+            Self::load_command(&mut tx, actor.owner_id, id).await?;
+        Self::command_visible(actor, &stored)?;
+        Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+        self.refresh_command(&mut tx, actor, &mut stored).await?;
+        let result = stored.operation.receipt().clone();
+        Self::finish(tx, actor).await?;
+        Ok(result)
+    }
+    pub async fn connected_command_events(
+        &self,
+        actor: CompanionActor,
+        incarnation: Uuid,
+        after: u64,
+    ) -> Result<CommandEventPage> {
+        let after = i64::try_from(after)
+            .map_err(|_| CompanionError::Invalid("invalid_event_cursor"))?;
+        let mut tx = self.connected_command_tx(actor).await?;
+        Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
+        let ids: Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown') ORDER BY id")
+            .bind(actor.owner_id).bind(incarnation).fetch_all(&mut *tx).await?;
+        for id in ids {
+            let mut command =
+                Self::load_command(&mut tx, actor.owner_id, id).await?;
+            self.refresh_command(&mut tx, actor, &mut command).await?;
+        }
+        let rows=sqlx::query("SELECT sequence,operation_id FROM companion_connected_events WHERE owner_id=$1 AND incarnation=$2 AND sequence>$3 ORDER BY sequence LIMIT 64")
+            .bind(actor.owner_id).bind(incarnation).bind(after).fetch_all(&mut *tx).await?;
+        let mut next = after as u64;
+        let mut events = vec![];
+        for row in rows {
+            let seq: i64 = row.try_get("sequence")?;
+            next = seq as u64;
+            let id: Uuid = row.try_get("operation_id")?;
+            let stored =
+                Self::load_command(&mut tx, actor.owner_id, id).await?;
+            match Self::command_content(&mut tx, actor.owner_id, &stored).await
+            {
+                Ok(()) => events.push(CommandDelivery {
+                    event_sequence: next,
+                    receipt: stored.operation.receipt().clone(),
+                    payload_digest: stored.digest,
+                }),
+                Err(CompanionError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Self::finish(tx, actor).await?;
+        Ok(CommandEventPage {
+            next_sequence: next,
+            events,
+        })
+    }
+    pub async fn connected_command_delivered(
+        &self,
+        actor: CompanionActor,
+        id: Uuid,
+        request: AcknowledgeDelivery,
+    ) -> Result<CommandReceipt> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        let mut stored =
+            Self::load_command(&mut tx, actor.owner_id, id).await?;
+        if stored.receiver != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        Self::connected_own_receiver(&mut tx, actor, stored.incarnation)
+            .await?;
+        Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+        if request.payload_digest != stored.digest {
+            return Err(CompanionError::Conflict("delivery_digest_changed"));
+        }
+        self.refresh_command(&mut tx, actor, &mut stored).await?;
+        if !stored.delivered {
+            stored.delivered = true;
+            Self::save_command(&mut tx, actor.owner_id, &stored).await?;
+        }
+        let receipt = stored.operation.receipt().clone();
+        Self::finish(tx, actor).await?;
+        Ok(receipt)
+    }
+    pub async fn authorize_connected_command(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+        request: AuthorizeCommand,
+    ) -> Result<ExecutionPermit> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        let mut stored =
+            Self::load_command(&mut tx, actor.owner_id, id).await?;
+        if stored.receiver != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        let receiver =
+            Self::connected_own_receiver(&mut tx, actor, stored.incarnation)
+                .await?;
+        if stored.digest != request.payload_digest || !stored.delivered {
+            return Err(CompanionError::Conflict("delivery_digest_changed"));
+        }
+        let controller = CompanionActor {
+            owner_id: actor.owner_id,
+            auth_session_id: stored.controller,
+        };
+        let grant = self
+            .connected_grant_on(
+                &mut tx,
+                controller,
+                stored.operation.request().grant_id,
+            )
+            .await?;
+        if grant.revision != stored.operation.request().grant_revision
+            || grant.target_incarnation != stored.incarnation
+        {
+            return Err(CompanionError::Conflict("selection_changed"));
+        }
+        // Current authority can expire earlier than it did at selection. Read
+        // both session/trust bounds before taking mode/corpus/watch locks.
+        let controller_authority =
+            Self::authority(&mut tx, actor.owner_id, stored.controller).await?;
+        let receiver_authority =
+            Self::authority(&mut tx, actor.owner_id, stored.receiver).await?;
+        let authority_expires_at = grant
+            .expires_at
+            .min(controller_authority.expires)
+            .min(receiver_authority.expires)
+            .min(receiver.expires_at);
+        let latest =
+            Self::snapshot_on(&mut tx, actor.owner_id, stored.incarnation)
+                .await?;
+        request.snapshot.admit_after(&latest).map_err(admission)?;
+        Self::ordinary_control_authority(
+            &mut tx,
+            actor,
+            corpus,
+            &receiver,
+            &request.snapshot,
+            true,
+        )
+        .await?;
+        let now = Self::now(&mut tx).await?;
+        let permit = stored
+            .operation
+            .authorize_until(
+                Uuid::now_v7(),
+                &request.snapshot,
+                &self.control_support(),
+                now,
+                authority_expires_at,
+            )
+            .map_err(admission)?;
+        // Publish the actual authorization baseline and one-shot execution fact
+        // in the same commit. An uncertain response never creates a new permit.
+        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(stored.incarnation).bind(request.snapshot.sequence as i64).bind(serde_json::to_value(&request.snapshot)?).execute(&mut *tx).await?;
+        Self::save_command(&mut tx, actor.owner_id, &stored).await?;
+        Self::finish(tx, actor).await?;
+        Ok(permit)
+    }
+    pub async fn observe_connected_command(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+        report: ObservedCommand,
+    ) -> Result<CommandReceipt> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        let mut stored =
+            Self::load_command(&mut tx, actor.owner_id, id).await?;
+        if stored.receiver != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        let receiver =
+            Self::connected_own_receiver(&mut tx, actor, stored.incarnation)
+                .await?;
+        let controller = CompanionActor {
+            owner_id: actor.owner_id,
+            auth_session_id: stored.controller,
+        };
+        let grant = self
+            .connected_grant_on(
+                &mut tx,
+                controller,
+                stored.operation.request().grant_id,
+            )
+            .await?;
+        if grant.revision != stored.operation.request().grant_revision
+            || grant.target_incarnation != stored.incarnation
+        {
+            return Err(CompanionError::Conflict("selection_changed"));
+        }
+        Self::ordinary_control_authority(
+            &mut tx,
+            actor,
+            corpus,
+            &receiver,
+            &report.snapshot,
+            false,
+        )
+        .await?;
+        let latest =
+            Self::snapshot_on(&mut tx, actor.owner_id, stored.incarnation)
+                .await?;
+        // Idempotent observation replay can precede a newer passive status. It
+        // settles its own immutable report without replacing that latest state.
+        let before = stored.operation.receipt().sequence;
+        stored
+            .operation
+            .observe(report.clone())
+            .map_err(admission)?;
+        if stored.operation.receipt().sequence != before {
+            // A first correlated completion may arrive behind passive status.
+            // Settle its own evidence without rewinding the latest projection.
+            let publish_status = if report.snapshot.sequence >= latest.sequence
+            {
+                report.snapshot.admit_after(&latest).map_err(admission)?
+            } else {
+                if report.snapshot.fence != latest.fence {
+                    return Err(CompanionError::Conflict("context_changed"));
+                }
+                latest.admit_after(&report.snapshot).map_err(admission)?;
+                false
+            };
+            if let Some(progress) = &report.progress {
+                let IdentifiedObservation::Ordinary { request } = progress
+                else {
+                    return Err(CompanionError::Conflict(
+                        "unsupported_context",
+                    ));
+                };
+                let Some(PlaybackContext::Ordinary { binding }) =
+                    &report.snapshot.context
+                else {
+                    return Err(CompanionError::Conflict(
+                        "unsupported_context",
+                    ));
+                };
+                if &request.binding!=binding || request.local_engine_generation!=report.snapshot.fence.local_generation || report.snapshot.position.as_ref().is_none_or(|p| request.event_sequence!=p.event_sequence || request.position_ms!=p.position_ms || request.duration_ms!=p.duration_ms)
+                    || request.terminal!=crate::domain::watch::OrdinaryViewingTerminal::Heartbeat {
+                    return Err(CompanionError::Conflict("observation_mismatch"));
+                }
+                // The exact normal reporter request is the only progress owner.
+                // Replaying its receipt avoids an equal-sequence new-ID write.
+                ledger::observe_ordinary_viewing_in_transaction(
+                    &mut tx,
+                    corpus,
+                    receiver.client_device_id,
+                    binding.viewing_id,
+                    request,
+                )
+                .await
+                .map_err(domain_error)?;
+            }
+            if publish_status {
+                sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
+                    .bind(actor.owner_id).bind(stored.incarnation).bind(report.snapshot.sequence as i64).bind(serde_json::to_value(&report.snapshot)?).execute(&mut *tx).await?;
+            }
+            Self::save_command(&mut tx, actor.owner_id, &stored).await?;
+        }
+        let receipt = stored.operation.receipt().clone();
+        Self::finish(tx, actor).await?;
+        Ok(receipt)
+    }
+    pub async fn cancel_connected_command(
+        &self,
+        actor: CompanionActor,
+        id: Uuid,
+        request: CancelCommand,
+    ) -> Result<CommandReceipt> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        let mut stored =
+            Self::load_command(&mut tx, actor.owner_id, id).await?;
+        if stored.controller != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+        if stored.operation.receipt().execution != Execution::Cancelled
+            && stored.operation.receipt().sequence != request.expected_sequence
+        {
+            return Err(CompanionError::Conflict("receipt_sequence_changed"));
+        }
+        let before = stored.operation.receipt().sequence;
+        stored.operation.cancel().map_err(admission)?;
+        if before != stored.operation.receipt().sequence {
+            Self::save_command(&mut tx, actor.owner_id, &stored).await?;
+        }
+        let receipt = stored.operation.receipt().clone();
+        Self::finish(tx, actor).await?;
+        Ok(receipt)
+    }
+    pub async fn fail_connected_command(
+        &self,
+        actor: CompanionActor,
+        id: Uuid,
+        report: ReportFailure,
+    ) -> Result<CommandReceipt> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        let mut stored =
+            Self::load_command(&mut tx, actor.owner_id, id).await?;
+        if stored.receiver != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        Self::connected_own_receiver(&mut tx, actor, stored.incarnation)
+            .await?;
+        Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+        let before = stored.operation.receipt().sequence;
+        stored.operation.fail(&report).map_err(admission)?;
+        if before != stored.operation.receipt().sequence {
+            Self::save_command(&mut tx, actor.owner_id, &stored).await?;
+        }
+        let receipt = stored.operation.receipt().clone();
+        Self::finish(tx, actor).await?;
+        Ok(receipt)
+    }
+    pub(in crate::database::repositories::companion) async fn supersede_connected_commands(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        incarnation: Uuid,
+    ) -> Result<()> {
+        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown') ORDER BY id")
+            .bind(owner).bind(incarnation).fetch_all(&mut **tx).await?;
+        for id in ids {
+            let mut stored = Self::load_command(tx, owner, id).await?;
+            stored.operation.invalidate(true).map_err(admission)?;
+            Self::save_command(tx, owner, &stored).await?;
+        }
+        Ok(())
+    }
+}

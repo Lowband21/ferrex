@@ -1,0 +1,75 @@
+package com.ferrex.android.core.playback.service
+
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import android.os.Handler
+import com.ferrex.android.core.playback.*
+import kotlinx.coroutines.flow.combine
+import okhttp3.OkHttpClient
+
+/** One process handle shared by Activity attachments, receiver transport and the service. */
+internal object PlaybackServiceConnection {
+    private var appContext: Context? = null
+    @Volatile private var dependencies: PlaybackSessionDependencies? = null
+    @Volatile private var retained: PlaybackSessionHost? = null
+
+    fun get(context: Context, dependencies: PlaybackSessionDependencies, streaming: OkHttpClient): PlaybackSessionHost {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        retained?.let {
+            check(this.dependencies === dependencies) { "Playback host belongs to another process graph" }
+            return it
+        }
+        val app = context.applicationContext
+        appContext = app
+        this.dependencies = dependencies
+        return PlaybackSessionHost(
+            bind = dependencies::bind,
+            changes = combine(dependencies.sessions, dependencies.authorities) { session, authority -> session to authority },
+            makePlayer = {
+                Media3SessionPlayer(app, streaming.newBuilder().followRedirects(false).followSslRedirects(false).build())
+            },
+            serviceReady = false,
+            requestService = {
+                try {
+                    app.startService(Intent(app, FerrexPlaybackService::class.java)) != null
+                } catch (_: IllegalStateException) {
+                    false // Background-start denial must be surfaced by the caller; never fall back to Activity ownership.
+                } catch (_: SecurityException) {
+                    false
+                }
+            },
+        ).also { retained = it }
+    }
+
+    fun current(): PlaybackSessionHost? = retained
+
+    /** Foundation supplies its ONE service-retained controller, monotonic clock and actual local receiver identity. */
+    fun bindCompanion(
+        controller: com.ferrex.android.core.companion.CompanionController,
+        nowMillis: () -> Long,
+        isLocalDestination: (com.ferrex.android.core.companion.ReceiverKey) -> Boolean,
+    ): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val host = retained ?: return false
+        host.bindCompanion(controller, nowMillis, isLocalDestination)
+        return true
+    }
+
+    /** Revoke predicates synchronously, then dispose Android objects on their owning looper. */
+    fun close() {
+        dependencies?.close()
+        val captured = retained
+        if (Looper.myLooper() == Looper.getMainLooper()) dispose(captured)
+        else Handler(Looper.getMainLooper()).post { dispose(captured) }
+    }
+
+    private fun dispose(captured: PlaybackSessionHost?) {
+        if (retained !== captured) return
+        captured?.close()
+        retained = null
+        dependencies = null
+        appContext?.stopService(Intent(appContext, FerrexPlaybackService::class.java))
+        appContext = null
+    }
+}

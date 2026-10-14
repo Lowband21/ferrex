@@ -4,7 +4,7 @@ use super::{
 };
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     routing::{get, post, put},
 };
 use axum::{
@@ -24,6 +24,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/v1/companion/connected/receivers/{incarnation}/state",
             put(publish),
         )
+        .route(
+            "/api/v1/companion/connected/receivers/{incarnation}/enrollment",
+            get(enrollment),
+        )
         .route("/api/v1/companion/connected/grants", post(connect))
         .route(
             "/api/v1/companion/connected/grants/{grant_id}/state",
@@ -32,6 +36,35 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/api/v1/companion/connected/receivers/{incarnation}/local-events",
             post(local_event),
+        )
+        .route("/api/v1/companion/connected/commands", post(submit_command))
+        .route(
+            "/api/v1/companion/connected/commands/{id}",
+            get(command_receipt),
+        )
+        .route(
+            "/api/v1/companion/connected/receivers/{incarnation}/commands",
+            get(command_events),
+        )
+        .route(
+            "/api/v1/companion/connected/commands/{id}/delivered",
+            post(command_delivered),
+        )
+        .route(
+            "/api/v1/companion/connected/commands/{id}/authorize",
+            post(authorize_command),
+        )
+        .route(
+            "/api/v1/companion/connected/commands/{id}/observed",
+            post(observe_command),
+        )
+        .route(
+            "/api/v1/companion/connected/commands/{id}/failure",
+            post(fail_command),
+        )
+        .route(
+            "/api/v1/companion/connected/commands/{id}/cancel",
+            post(cancel_command),
         )
         .layer(DefaultBodyLimit::max(64 * 1024))
 }
@@ -134,5 +167,143 @@ async fn local_event(
             .local_supersession(actor(u, c), incarnation, request)
             .await,
         true,
+    )
+}
+
+async fn submit_command(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Json(request): Json<SubmitCommand>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .submit_connected_command(actor(u, c), &corpus, request)
+            .await,
+        true,
+    )
+}
+async fn command_receipt(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Path(id): Path<Uuid>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s).connected_command_receipt(actor(u, c), id).await,
+        false,
+    )
+}
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cursor {
+    #[serde(default)]
+    after: u64,
+}
+async fn command_events(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Path(incarnation): Path<Uuid>,
+    Query(cursor): Query<Cursor>,
+) -> Result<CommandEventPage> {
+    response(
+        repo(&s)
+            .connected_command_events(actor(u, c), incarnation, cursor.after)
+            .await,
+        false,
+    )
+}
+async fn command_delivered(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AcknowledgeDelivery>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .connected_command_delivered(actor(u, c), id, request)
+            .await,
+        true,
+    )
+}
+async fn authorize_command(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AuthorizeCommand>,
+) -> Result<ExecutionPermit> {
+    response(
+        repo(&s)
+            .authorize_connected_command(actor(u, c), &corpus, id, request)
+            .await,
+        true,
+    )
+}
+async fn observe_command(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ObservedCommand>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .observe_connected_command(actor(u, c), &corpus, id, request)
+            .await,
+        true,
+    )
+}
+async fn fail_command(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ReportFailure>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .fail_connected_command(actor(u, c), id, request)
+            .await,
+        true,
+    )
+}
+async fn cancel_command(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<CancelCommand>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .cancel_connected_command(actor(u, c), id, request)
+            .await,
+        true,
+    )
+}
+
+async fn enrollment(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Path(incarnation): Path<Uuid>,
+) -> Result<ReceiverEnrollment> {
+    response(
+        repo(&s)
+            .connected_receiver_enrollment(actor(u, c), incarnation)
+            .await,
+        false,
     )
 }

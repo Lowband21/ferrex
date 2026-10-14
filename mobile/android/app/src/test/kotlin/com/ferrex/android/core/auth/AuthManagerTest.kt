@@ -14,6 +14,7 @@ import com.ferrex.android.core.api.RefreshInvalidationReason
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.SetupStatus
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
+import com.ferrex.android.core.auth.tv.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,125 @@ import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AuthManagerTest {
+    @Test fun tvRootReleaseDuringValidationRejectsUnadmittedDelivery() = runTest {
+        val f = Fixture(tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
+        val server = prepareTv(f); val delivery = tvDelivery(f)
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        f.api.afterCurrentUser = { f.manager.releaseTvAuthorizationServer(server) }
+        assertEquals(TvAdmissionResult.Rejected, f.manager.admitTvAuthorization(server, delivery))
+        assertNull(f.storage.accessToken); assertNull(f.interceptor.accessToken)
+        org.junit.Assert.assertFalse(f.manager.sessionState.value is SessionState.Authenticated)
+        f.durability.close()
+    }
+    @Test fun resetThenSuccessfulOrFailedPasswordFallbackReusesRetainedProofIdentity() = runTest {
+        for (success in listOf(true, false)) {
+            val prefs = TvProofTestPreferences(); val proofStore = TvAuthorizationProofStore { prefs.instance }
+            val f = Fixture(reconnectScope = backgroundScope, tvProofStore = proofStore)
+            prepareTv(f)
+            val original = requireNotNull(f.manager.prepareTvProofIdentity())
+            val publicKey = original.signer.publicKeyBase64
+            f.manager.resetConnection(); f.drain()
+            assertNull(f.storage.localDeviceId)
+            f.api.setupResults += ApiResult.Success(SetupStatus(hasAdmin = true, needsSetup = false))
+            assertTrue(f.manager.connectToServer("http://ferrex.local") is ConnectResult.Success)
+            f.api.loginResults += if (success) ApiResult.Success(AuthTokens("password-access", "password-refresh", userId = testUser.id))
+                else ApiResult.HttpError(401, "rejected")
+            if (success) f.api.currentUserResults += ApiResult.Success(testUser)
+            val result = f.manager.loginWithPassword("fixture", "password")
+            assertEquals(success, result is LoginResult.Success)
+            assertEquals(original.deviceId, f.api.loginCalls.single().deviceInfo.deviceId)
+            assertEquals(original.deviceId, f.storage.localDeviceId)
+            f.manager.signOut(); f.drain()
+            val restored = requireNotNull(f.manager.prepareTvProofIdentity())
+            assertEquals(original.deviceId, restored.deviceId); assertEquals(publicKey, restored.signer.publicKeyBase64)
+            f.durability.close()
+        }
+    }
+    @Test fun tvDeliveryValidatesCapturedCredentialsThenPublishesNormalDurableSession() = runTest {
+        val f = Fixture(tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
+        val server = prepareTv(f)
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        assertEquals(TvAdmissionResult.Accepted, f.manager.admitTvAuthorization(server, tvDelivery(f)))
+        val state = f.manager.sessionState.value as SessionState.Authenticated
+        assertEquals(testUser, state.user); assertTrue(state.requiresPinSetup)
+        assertEquals(f.storage.loginGeneration, state.loginGeneration); assertTrue(!state.loginGeneration.isNullOrBlank())
+        assertEquals("tv-access", f.storage.accessToken); assertEquals("tv-refresh", f.storage.refreshToken)
+        assertEquals("tv-access", f.interceptor.accessToken)
+        assertEquals("tv-access", f.api.currentUserBindings.single().bearer)
+        org.junit.Assert.assertFalse(f.api.currentUserBindings.single().refreshAllowed)
+        assertEquals(0, f.api.refreshCalls)
+        org.junit.Assert.assertFalse(f.manager.isCurrentTvAuthorization(server))
+        f.durability.close()
+    }
+    @Test fun tvDeliveryWithWrongUserOrNoncanonicalSessionNeverCommitsCredentials() = runTest {
+        val f = Fixture(tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
+        val server = prepareTv(f)
+        val delivery = tvDelivery(f)
+        assertEquals(TvAdmissionResult.Rejected, f.manager.admitTvAuthorization(server,
+            TvCredentialDelivery(delivery.tokens.copy(sessionId = "not-a-session"), delivery.deviceId)))
+        assertEquals(0, f.api.currentUserCalls)
+        f.api.currentUserResults += ApiResult.Success(testUser.copy(id = UUID.randomUUID().toString()))
+        assertEquals(TvAdmissionResult.Rejected, f.manager.admitTvAuthorization(server, delivery))
+        assertNull(f.storage.accessToken); assertNull(f.storage.loginGeneration); assertNull(f.interceptor.accessToken)
+        org.junit.Assert.assertFalse(f.manager.sessionState.value is SessionState.Authenticated)
+        f.durability.close()
+    }
+    @Test fun tvTemporaryValidationAndDiskFailureRetainSameDeliveryForExplicitAdmissionRetry() = runTest {
+        val f = Fixture(tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
+        val server = prepareTv(f); val delivery = tvDelivery(f)
+        f.api.currentUserResults += ApiResult.NetworkError("offline")
+        assertEquals(TvAdmissionResult.Retryable, f.manager.admitTvAuthorization(server, delivery))
+        f.storage.commitsSucceed = false; f.api.currentUserResults += ApiResult.Success(testUser)
+        assertEquals(TvAdmissionResult.Retryable, f.manager.admitTvAuthorization(server, delivery))
+        assertNull(f.storage.accessToken); assertNull(f.interceptor.accessToken)
+        assertTrue(f.manager.isCurrentTvAuthorization(server))
+        f.storage.commitsSucceed = true; f.api.currentUserResults += ApiResult.Success(testUser)
+        assertEquals(TvAdmissionResult.Accepted, f.manager.admitTvAuthorization(server, delivery))
+        assertEquals(0, f.api.refreshCalls); assertEquals(3, f.api.currentUserCalls)
+        f.durability.close()
+    }
+    @Test fun tvServerReplacementDuringValidationRejectsOldDelivery() = runTest {
+        val f = Fixture(tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
+        val server = prepareTv(f); val delivery = tvDelivery(f)
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        f.api.afterCurrentUser = { f.manager.changeServer() }
+        assertEquals(TvAdmissionResult.Rejected, f.manager.admitTvAuthorization(server, delivery)); f.drain()
+        assertNull(f.storage.accessToken); assertNull(f.interceptor.accessToken)
+        org.junit.Assert.assertFalse(f.manager.isCurrentTvAuthorization(server))
+        f.durability.close()
+    }
+    @Test fun tvServerReplacementDuringBlockedCommitRollsBackBeforeQueuedClearWithoutHoldingAuthMonitor() = runTest {
+        val f = Fixture(reconnectScope = backgroundScope, tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
+        val server = prepareTv(f); val delivery = tvDelivery(f)
+        val entered = CompletableDeferred<Unit>(); val release = java.util.concurrent.CountDownLatch(1)
+        val writes = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        f.storage.beforeCommit = { next ->
+            org.junit.Assert.assertFalse(Thread.holdsLock(f.interceptor)); writes += next.accessToken
+            if (next.accessToken != null) { entered.complete(Unit); check(release.await(5, java.util.concurrent.TimeUnit.SECONDS)) }
+        }
+        var result: TvAdmissionResult? = null
+        val pending = launch { result = f.manager.admitTvAuthorization(server, delivery) }
+        try {
+            entered.await(); f.manager.changeServer(); runCurrent()
+            assertNull(f.interceptor.accessToken)
+        } finally { release.countDown() }
+        pending.join(); f.drain()
+        assertEquals(TvAdmissionResult.Rejected, result)
+        assertEquals(listOf("tv-access", null, null), writes.toList())
+        assertNull(f.storage.accessToken); assertNull(f.storage.loginGeneration)
+        org.junit.Assert.assertFalse(f.manager.sessionState.value is SessionState.Authenticated)
+        f.durability.close()
+    }
+    private suspend fun prepareTv(f: Fixture): TvServerBinding {
+        f.storage.serverUrl = "http://ferrex.local"; f.manager.initialize()
+        assertTrue(f.manager.prepareTvProofIdentity() != null)
+        val location = requireNotNull(f.manager.tvAuthorizationLocation())
+        return requireNotNull(f.manager.bindTvAuthorizationServer(location, TvCapabilities(1, true,
+            "10000000-0000-0000-0000-000000000001", "ferrex-tv-proof-v1", "ed25519", 300, 5, false)))
+    }
+    private fun tvDelivery(f: Fixture) = TvCredentialDelivery(AuthTokens("tv-access", "tv-refresh", 3600,
+        "10000000-0000-0000-0000-000000000002", "10000000-0000-0000-0000-000000000003", testUser.id, true), requireNotNull(f.storage.localDeviceId))
     @Test
     fun restoredSessionValidatesCurrentUserBeforeAuthenticated() = runTest {
         val fixture = Fixture()
@@ -642,6 +762,7 @@ class AuthManagerTest {
         val resetClears: MutableList<Pair<String, String?>> = mutableListOf(),
         reconnectScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         reconnectBackoffDelaysMillis: List<Long> = AuthReconnectCoordinator.DEFAULT_BACKOFF_DELAYS_MILLIS,
+        tvProofStore: TvAuthorizationProofStore? = null,
     ) {
         val api = FakeFerrexApi()
         val storage = InMemoryAuthStorage()
@@ -662,6 +783,7 @@ class AuthManagerTest {
             onResetConnectionCacheClear = { serverUrl, userId -> resetClears += serverUrl to userId },
             reconnectScope = reconnectScope,
             reconnectBackoffDelaysMillis = reconnectBackoffDelaysMillis,
+            tvProofStore = tvProofStore,
         )
     }
 
@@ -673,6 +795,7 @@ class AuthManagerTest {
         val loginCalls = mutableListOf<PasswordLoginCall>()
         var refreshCalls = 0
         var currentUserCalls = 0
+        val currentUserBindings = mutableListOf<AuthRequestBinding>()
         var afterLogin: suspend () -> Unit = {}
         var afterCurrentUser: suspend () -> Unit = {}
         var afterRefresh: suspend () -> Unit = {}
@@ -716,6 +839,7 @@ class AuthManagerTest {
 
         override suspend fun currentUser(binding: AuthRequestBinding): ApiResult<CurrentUser> {
             currentUserCalls += 1
+            currentUserBindings += binding
             val result = currentUserResults.removeFirst()
             afterCurrentUser()
             return result

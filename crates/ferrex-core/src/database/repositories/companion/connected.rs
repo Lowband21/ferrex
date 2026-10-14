@@ -24,6 +24,31 @@ fn admission(error: rules::ConnectedError) -> CompanionError {
     }
 }
 impl PostgresCompanionRepository {
+    pub async fn connected_receiver_enrollment(
+        &self,
+        actor: CompanionActor,
+        incarnation: Uuid,
+    ) -> Result<ReceiverEnrollment> {
+        let mut tx = self.begin(actor).await?;
+        let receiver =
+            Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
+        let presence =
+            Self::presence(&mut tx, actor.owner_id, &receiver).await?;
+        let row = sqlx::query("SELECT control_epoch,local_sequence FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
+        let sequence: Option<i64> = sqlx::query_scalar("SELECT sequence FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
+        let enrollment = ReceiverEnrollment {
+            version: rules::VERSION,
+            receiver: presence,
+            control_epoch: row.try_get::<i64, _>("control_epoch")? as u64,
+            local_sequence: row.try_get::<i64, _>("local_sequence")? as u64,
+            snapshot_sequence: sequence.map(|v| v as u64),
+            server_time: Self::now(&mut tx).await?,
+        };
+        Self::finish(tx, actor).await?;
+        Ok(enrollment)
+    }
     pub async fn connected_capabilities(
         &self,
         actor: CompanionActor,
@@ -34,6 +59,8 @@ impl PostgresCompanionRepository {
         capabilities.target_state = true;
         // This is implemented status storage, not enabled remote execution.
         capabilities.contexts = vec![ContextKind::Ordinary];
+        capabilities.actions = self.connected_controls.clone();
+        capabilities.command_lifecycle = !self.connected_controls.is_empty();
         Ok(capabilities)
     }
     async fn connected_own_receiver(
@@ -146,8 +173,9 @@ impl PostgresCompanionRepository {
         )
         .await?
         {
-            let current =
-                Self::connected_grant_on(&mut tx, actor, old.grant_id).await?;
+            let current = self
+                .connected_grant_on(&mut tx, actor, old.grant_id)
+                .await?;
             Self::finish(tx, actor).await?;
             return Ok(current);
         }
@@ -177,7 +205,7 @@ impl PostgresCompanionRepository {
         let id = Uuid::now_v7();
         sqlx::query("INSERT INTO companion_connected_grants(owner_id,id,selection_grant_id,controller_session_id,expires_at) VALUES($1,$2,$3,$4,$5)")
             .bind(actor.owner_id).bind(id).bind(selected.id).bind(actor.auth_session_id).bind(selected.expires_at).execute(&mut *tx).await?;
-        let grant = Self::connected_grant_on(&mut tx, actor, id).await?;
+        let grant = self.connected_grant_on(&mut tx, actor, id).await?;
         Self::save_receipt(
             &mut tx,
             actor,
@@ -192,6 +220,7 @@ impl PostgresCompanionRepository {
         Ok(grant)
     }
     async fn connected_grant_on(
+        &self,
         tx: &mut Tx<'_>,
         actor: CompanionActor,
         id: Uuid,
@@ -216,13 +245,29 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("selection_changed"));
         }
+        let snapshot: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(selection.target.incarnation).fetch_optional(&mut **tx).await?;
+        let snapshot: Option<ReceiverSnapshot> =
+            snapshot.map(serde_json::from_value).transpose()?;
+        let actions = snapshot
+            .filter(|s| {
+                matches!(s.context, Some(PlaybackContext::Ordinary { .. }))
+            })
+            .map(|s| {
+                self.connected_controls
+                    .iter()
+                    .filter(|a| s.capabilities.actions.contains(a))
+                    .copied()
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(ConnectedGrant {
             grant_id: id,
             revision: row.try_get::<i64, _>("revision")? as u64,
             selection_grant_id: selection_id,
             target_incarnation: selection.target.incarnation,
             expires_at: expires.min(selection.expires_at),
-            actions: vec![],
+            actions,
         })
     }
     pub async fn read_connected_state(
@@ -231,7 +276,7 @@ impl PostgresCompanionRepository {
         grant_id: Uuid,
     ) -> Result<Option<ReceiverSnapshot>> {
         let mut tx = self.begin(actor).await?;
-        let grant = Self::connected_grant_on(&mut tx, actor, grant_id).await?;
+        let grant = self.connected_grant_on(&mut tx, actor, grant_id).await?;
         let row =
             Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
                 .await?;
@@ -254,11 +299,20 @@ impl PostgresCompanionRepository {
             .await?;
         }
         if let Some(s) = &mut snapshot {
-            // Native claims are not service capabilities. No control is exposed
-            // until service+receiver+context hooks are deliberately composed.
-            s.capabilities.actions.clear();
+            // A native claim alone cannot enable a service action. Default
+            // repository policy remains empty until actual paths are composed.
+            if matches!(s.context, Some(PlaybackContext::Ordinary { .. })) {
+                s.capabilities
+                    .actions
+                    .retain(|action| self.connected_controls.contains(action));
+            } else {
+                s.capabilities.actions.clear();
+            }
         }
         Self::finish(tx, actor).await?;
         Ok(snapshot)
     }
 }
+
+#[path = "connected_commands.rs"]
+mod commands;

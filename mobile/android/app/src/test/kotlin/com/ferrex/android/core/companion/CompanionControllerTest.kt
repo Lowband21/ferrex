@@ -1,0 +1,214 @@
+package com.ferrex.android.core.companion
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class CompanionControllerTest {
+    private var now = 100L
+    private val authority = CompanionAuthority("https://server.test", "account", "login-1")
+    private val capabilities = CompanionCapability.entries.toSet()
+    private val tv = CompanionTarget(ReceiverKey("tv", "inc-1"), "Living room", CompanionPlatform.AndroidTv, 10_000, capabilities)
+    private val iced = CompanionTarget(ReceiverKey("iced", "inc-2"), "Desktop", CompanionPlatform.Iced, 10_000, capabilities)
+    private val phone = CompanionTarget(ReceiverKey("phone", "inc-3"), "This phone", CompanionPlatform.AndroidPhone, 10_000, capabilities)
+    private val submitted = mutableListOf<Pair<CompanionOperation, (CompanionReceipt) -> Unit>>()
+    private val reads = mutableListOf<Pair<CompanionOperation, (CompanionReceipt) -> Unit>>()
+    private val controller = CompanionController(object : CompanionOperationTransport {
+        override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) { submitted += operation to complete }
+        override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) { reads += operation to complete }
+    }, { now })
+
+    private fun grant(target: CompanionTarget = tv) = CompanionSelection(authority, target, "grant-${target.key.deviceSessionId}", 1, 5_000, capabilities)
+    private fun observation(target: CompanionTarget = tv, sequence: Long = 1) = CompanionObservation(target.key, sequence,
+        "session", 1, 1, "real-context", "Series name", "S02 E03 · Episode title", CompanionPlaybackStatus.Playing,
+        24_000, 300_000, now, 4_000, capabilities, CompanionNext.Episode, .5f, false,
+        listOf(CompanionTrack("audio", "English", true)), listOf(CompanionTrack("sub", "English", true)), 1,
+        listOf(CompanionOneOff("once", "A one-off")))
+    private fun ready(target: CompanionTarget = tv) {
+        controller.bindAuthority(authority)
+        assertTrue(controller.publishTargets(controller.readFence()!!, listOf(tv, iced, phone)))
+        val fence = controller.chooseDestination(target.key)!!
+        assertTrue(controller.publishSelection(fence, grant(target)))
+        assertTrue(controller.publishObservation(fence, observation(target)))
+    }
+    private fun receipt(index: Int, status: CompanionOperationStatus) {
+        val (op, callback) = submitted[index]; callback(CompanionReceipt(op.id, status))
+    }
+
+    @Test fun accountAndLoginReplacementInvalidateTargetsAndEveryDelayedCallback() {
+        ready(); val fence = controller.readFence()!!
+        val completion = controller.request(CompanionCommand.Pause)
+        controller.bindAuthority(authority.copy(loginGeneration = "login-2"))
+        assertEquals(CompanionOperationStatus.Superseded, completion.join().status)
+        assertFalse(controller.publishTargets(fence, listOf(tv)))
+        assertFalse(controller.publishSelection(fence, grant()))
+        assertFalse(controller.publishObservation(fence, observation(sequence = 2)))
+        receipt(0, CompanionOperationStatus.Observed)
+        assertNull(controller.state.value.destination); assertNull(controller.state.value.observation)
+    }
+
+    @Test fun selectionRaceCannotInstallOldTargetAndUnavailableNeverFallsBackToPhone() {
+        ready(); val old = controller.readFence()!!
+        val selectedPhone = controller.chooseDestination(phone.key)!!
+        assertFalse(controller.publishSelection(old, grant()))
+        assertTrue(controller.publishSelection(selectedPhone, grant(phone)))
+        controller.publishTargets(selectedPhone, listOf(tv, iced))
+        assertEquals("This phone", controller.state.value.destination?.label)
+        assertEquals(DestinationStatus.Unavailable, controller.state.value.destinationStatus)
+        assertNull(controller.state.value.selection)
+        assertTrue(controller.request(CompanionCommand.Play).isCompletedExceptionally)
+    }
+
+    @Test fun lostAcknowledgementReadsOriginalOperationAndNeverReplaysOnReconnect() {
+        ready(); controller.request(CompanionCommand.Pause)
+        receipt(0, CompanionOperationStatus.Unknown)
+        assertTrue(controller.request(CompanionCommand.Pause).isCompletedExceptionally)
+        assertTrue(controller.readback()); assertTrue(controller.readback())
+        assertEquals(1, submitted.size)
+        assertEquals(submitted.single().first, reads[0].first)
+        assertEquals(reads[0].first, reads[1].first)
+        reads[1].second(CompanionReceipt(reads[1].first.id, CompanionOperationStatus.Accepted))
+        assertEquals(CompanionPlaybackStatus.Playing, controller.state.value.observation?.status)
+        assertEquals(24_000L, controller.state.value.observation?.positionMillis)
+        assertEquals(CompanionOperationStatus.Accepted, controller.state.value.operation?.status)
+    }
+
+    @Test fun receiptCorrelationAndRemoteSupersessionPreventOldSuccessFromTakingOver() {
+        ready(); val fence = controller.readFence()!!
+        controller.request(CompanionCommand.Pause)
+        submitted[0].second(CompanionReceipt("different", CompanionOperationStatus.Observed))
+        assertEquals(CompanionOperationStatus.Sending, controller.state.value.operation?.status)
+        assertTrue(controller.publishObservation(fence, observation(sequence = 2).copy(controlEpoch = 2)))
+        receipt(0, CompanionOperationStatus.Observed)
+        assertEquals(CompanionOperationStatus.Superseded, controller.state.value.operation?.status)
+    }
+
+    @Test fun ownObservedEpochChangeDoesNotSupersedeTheCorrelatedOperation() {
+        ready(); val fence = controller.readFence()!!
+        controller.request(CompanionCommand.Pause)
+        val id = submitted.single().first.id
+        assertTrue(controller.publishObservation(fence, observation(sequence = 2).copy(controlEpoch = 2,
+            status = CompanionPlaybackStatus.Paused, causedByOperationId = id)))
+        receipt(0, CompanionOperationStatus.Observed)
+        assertEquals(CompanionOperationStatus.Observed, controller.state.value.operation?.status)
+        assertEquals(CompanionPlaybackStatus.Paused, controller.state.value.observation?.status)
+    }
+
+    @Test fun capabilityIntersectionTrackIdsNextKindAndExpiryGateActualCommands() {
+        ready(); val s = controller.state.value
+        assertTrue(CompanionController.canRequest(s, CompanionCommand.Next(CompanionNext.Episode), now))
+        assertFalse(CompanionController.canRequest(s, CompanionCommand.Next(CompanionNext.Turn), now))
+        assertFalse(CompanionController.canRequest(s, CompanionCommand.AudioTrack("invented"), now))
+        assertFalse(CompanionController.canRequest(s, CompanionCommand.Volume(Float.NaN), now))
+        assertFalse(CompanionController.canRequest(s, CompanionCommand.Seek(400_000), now))
+        assertFalse(CompanionController.canRequest(s.copy(selection = grant().copy(allowed = emptySet())), CompanionCommand.Pause, now))
+        assertFalse(CompanionController.canRequest(s, CompanionCommand.Pause, 4_001))
+        now = 10_001; controller.expire()
+        assertEquals(DestinationStatus.Unavailable, controller.state.value.destinationStatus)
+        assertEquals("Living room", controller.state.value.destination?.label)
+    }
+
+    @Test fun anyPairTransferSupportsTvToIcedAndFencesForeignOrSameDestination() {
+        ready()
+        assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Transfer(grant(iced)), now))
+        assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Transfer(grant(phone)), now))
+        assertFalse(CompanionController.canRequest(controller.state.value, CompanionCommand.Transfer(grant()), now))
+        assertFalse(CompanionController.canRequest(controller.state.value,
+            CompanionCommand.Transfer(grant(iced).copy(authority = authority.copy(accountId = "other"))), now))
+        controller.request(CompanionCommand.Transfer(grant(iced)))
+        val op = submitted.single().first
+        assertEquals(tv.key, op.selection.target.key)
+        assertEquals(iced.key, (op.command as CompanionCommand.Transfer).destination.target.key)
+        assertEquals("real-context", controller.state.value.observation?.contextReference)
+    }
+
+    @Test fun oldIncarnationAndConflictingIcedOwnersAreIneligible() {
+        ready(); val fence = controller.readFence()!!
+        assertFalse(controller.publishTargets(fence, listOf(iced, iced.copy(key = iced.key.copy(incarnation = "other-mode")))))
+        assertTrue(controller.publishTargets(fence, listOf(tv.copy(key = tv.key.copy(incarnation = "restarted")), iced, phone)))
+        assertNull(controller.state.value.selection)
+        assertNull(controller.chooseDestination(tv.key))
+        assertEquals(tv.key, controller.state.value.destination?.key)
+    }
+    @Test fun switchingDestinationRetainsUncertainOperationForReadbackWithoutChangingNormalSelection() {
+        ready(); controller.request(CompanionCommand.Pause)
+        val op = submitted.single().first
+        val newFence = controller.chooseDestination(phone.key)!!
+        controller.publishSelection(newFence, grant(phone))
+        controller.publishObservation(newFence, observation(phone))
+        assertEquals(CompanionOperationStatus.Unknown, controller.state.value.operationJournal.single().status)
+        assertTrue(controller.readback(op.id))
+        assertEquals(op, reads.single().first)
+        reads.single().second(CompanionReceipt(op.id, CompanionOperationStatus.Observed))
+        assertEquals(phone.key, controller.state.value.selection?.target?.key)
+        assertEquals(phone.key, controller.state.value.observation?.receiver)
+        assertEquals(CompanionOperationStatus.Observed, controller.state.value.operationJournal.single().status)
+    }
+
+    @Test fun passiveNewerSnapshotKeepsOperationWhileGenerationReplacementFencesIt() {
+        ready(); val fence = controller.readFence()!!
+        controller.request(CompanionCommand.Pause)
+        assertTrue(controller.publishObservation(fence, observation(sequence = 2).copy(positionMillis = 25_000, sessionRevision = 2)))
+        assertEquals(CompanionOperationStatus.Sending, controller.state.value.operation?.status)
+        assertTrue(controller.publishObservation(fence, controller.state.value.observation!!))
+        assertFalse(controller.publishObservation(fence, controller.state.value.observation!!.copy(positionMillis = 26_000)))
+        assertTrue(controller.publishObservation(fence, observation(sequence = 3).copy(localGeneration = 2)))
+        assertEquals(CompanionOperationStatus.Superseded, controller.state.value.operation?.status)
+    }
+
+    @Test fun playNextAllowsOnlyIndividualMoviesAndEpisodesWhileChannelsRequireNow() {
+        ready(); val s = controller.state.value
+        assertTrue(CompanionController.canRequest(s, CompanionCommand.PlayItem(
+            CompanionStartTarget.Movie("movie", CompanionStartIntent.Resume), Placement.Next), now))
+        assertTrue(CompanionController.canRequest(s, CompanionCommand.PlayItem(
+            CompanionStartTarget.Episode("episode", CompanionStartIntent.Resume), Placement.Next), now))
+        assertFalse(CompanionController.canRequest(s, CompanionCommand.PlayItem(CompanionStartTarget.FiniteChannel("finite"), Placement.Next), now))
+        assertFalse(CompanionController.canRequest(s, CompanionCommand.PlayItem(CompanionStartTarget.PersonalChannel("personal"), Placement.Next), now))
+        assertTrue(CompanionController.canRequest(s, CompanionCommand.PlayItem(CompanionStartTarget.PersonalChannel("personal"), Placement.Now), now))
+    }
+
+    @Test fun expiryTickPublishesObservationFreshnessAndCurrentTargetsNarrowBothTransferEndpoints() {
+        ready(); val fence = controller.readFence()!!
+        val active = controller.state.value
+        assertTrue(active.observationFresh)
+        assertTrue(controller.publishTargets(fence, listOf(tv.copy(capabilities = capabilities - CompanionCapability.Seek),
+            iced.copy(capabilities = capabilities - CompanionCapability.Transfer), phone)))
+        assertFalse(CompanionController.canRequest(controller.state.value, CompanionCommand.Seek(20_000), now))
+        assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
+        assertFalse(CompanionController.canRequest(controller.state.value, CompanionCommand.Transfer(grant(iced)), now))
+        val beforeExpiry = controller.state.value
+        now = 4_000
+        controller.expire()
+        assertNotEquals(beforeExpiry, controller.state.value)
+        assertEquals(DestinationStatus.Selected, controller.state.value.destinationStatus)
+        assertFalse(controller.state.value.observationFresh)
+        assertEquals(active.observation, controller.state.value.observation)
+        assertFalse(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
+        assertTrue(controller.publishObservation(fence, observation(sequence = 2).copy(freshUntilMillis = 4_500)))
+        assertTrue(controller.state.value.observationFresh)
+        assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
+    }
+
+    @Test fun transferFollowsReceiverOnlyOnConfirmedCompleteAndFencesLaterExplicitChoice() {
+        ready(); controller.request(CompanionCommand.Transfer(grant(iced)))
+        val id = submitted.single().first.id
+        receipt(0, CompanionOperationStatus.Accepted)
+        assertEquals(tv.key, controller.state.value.destination?.key)
+        assertTrue(controller.publishCompletedTransfer(id, observation(iced)))
+        assertEquals(iced.key, controller.state.value.selection?.target?.key)
+        assertEquals(iced.key, controller.state.value.observation?.receiver)
+        assertEquals(CompanionOperationStatus.Observed, controller.state.value.operation?.status)
+        assertFalse(controller.publishCompletedTransfer(id, observation(iced, sequence = 2)))
+        val fence = controller.chooseDestination(tv.key)!!
+        controller.publishSelection(fence, grant())
+        controller.publishObservation(fence, observation())
+        controller.request(CompanionCommand.Transfer(grant(iced)))
+        val obsolete = submitted.last().first.id
+        receipt(1, CompanionOperationStatus.Unknown)
+        val phoneFence = controller.chooseDestination(phone.key)!!
+        controller.publishSelection(phoneFence, grant(phone))
+        controller.publishObservation(phoneFence, observation(phone))
+        assertFalse(controller.publishCompletedTransfer(obsolete, observation(iced)))
+        assertEquals(phone.key, controller.state.value.destination?.key)
+    }
+
+}

@@ -1,0 +1,146 @@
+package com.ferrex.android.core.playback
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.channels.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToLong
+
+/** Exact frozen Channel DTO, including personal viewing binding/policy/cursor and issued revisions. */
+internal data class ChannelExecutionContext(val channel: ChannelPlaybackContext) : PlaybackContext {
+    override val kind get() = when (channel) {
+        is ChannelPlaybackContext.Finite -> PlaybackContextKind.FiniteChannel
+        is ChannelPlaybackContext.Personal -> PlaybackContextKind.PersonalChannel
+    }
+}
+internal sealed interface ChannelRuntimeCommand {
+    data class Finite(val command: FiniteCommand) : ChannelRuntimeCommand
+    data class Personal(val command: PersonalCommand) : ChannelRuntimeCommand
+}
+
+/**
+ * Implemented by the ONE Channel controller/authority owner. submit enters its durable-before-effect
+ * journal/ordered command path; it must preserve an unknown operation for readback and must not
+ * infer acknowledgement from equal aggregate state. This runtime never mints command IDs or HTTP calls.
+ */
+internal interface ChannelPlaybackRuntimePort {
+    val changes: Flow<*>
+    fun isCurrent(context: ChannelPlaybackContext): Boolean
+    fun expiresInMillis(context: ChannelPlaybackContext): Long
+    fun resolveRoute(context: ChannelPlaybackContext): PlaybackRouteContract?
+    suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?): ApiResult<PreparedPlayback>
+    /** Success can mean local admission only; actual acknowledgement/effects remain with the command owner. */
+    suspend fun submit(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit>
+    fun onAuthFailure(context: ChannelPlaybackContext)
+}
+
+/** Maps real engine observations into existing Channel commands without an ordinary writer. */
+internal class ChannelPlaybackExecutionAdapter(
+    private val host: PlaybackSessionHost,
+    private val port: ChannelPlaybackRuntimePort,
+    private val processScope: CoroutineScope,
+) {
+    private class Attempt(val context: ChannelExecutionContext, val route: PlaybackRouteContract) {
+        var generation: Long? = null
+        var sequence = 0L
+        var steeringConsumed = false
+    }
+    private var active: Attempt? = null
+
+    fun launch(context: ChannelPlaybackContext): Boolean {
+        if (!port.isCurrent(context)) return false
+        val ticket = when (context) {
+            is ChannelPlaybackContext.Finite -> context.ticket.also { it.validate() }
+            is ChannelPlaybackContext.Personal -> context.ticket.also { it.validate() }.ticket
+        }
+        context.binding.validate()
+        if (context.modeRevision < 0 || context.sessionRevision < 0) return false
+        val route = port.resolveRoute(context) ?: return false
+        if (route.logicalMediaId != ticket.media_id.id || route.mediaType.routeValue != ticket.media_id.kind) return false
+        val attempt = Attempt(ChannelExecutionContext(context), route)
+        fun current() = port.isCurrent(context)
+        fun sample(position: Long, duration: Long?): ChannelRuntimeCommand? {
+            val generation = attempt.generation ?: return null
+            if (!current()) return null
+            val sequence = ++attempt.sequence
+            return when (context) {
+                is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Checkpoint(
+                    FiniteObservation(context.ticket, generation, sequence, position.coerceAtLeast(0), duration?.takeIf { it > 0 })))
+                is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Checkpoint(
+                    PersonalObservation(context.ticket, generation, sequence, position.coerceAtLeast(0), duration?.takeIf { it > 0 })))
+            }
+        }
+        fun terminal(position: Long, duration: Long, eof: Boolean) {
+            val observation = sample(position, duration) ?: return
+            val command = when (observation) {
+                is ChannelRuntimeCommand.Finite -> {
+                    val value = (observation.command as FiniteCommand.Checkpoint).observation
+                    ChannelRuntimeCommand.Finite(if (eof) FiniteCommand.Advance(value.ticket, FiniteAdvanceReason.Eof, value) else FiniteCommand.Exit(value))
+                }
+                is ChannelRuntimeCommand.Personal -> {
+                    val value = (observation.command as PersonalCommand.Checkpoint).observation
+                    ChannelRuntimeCommand.Personal(if (eof) PersonalCommand.CompleteItem(value.ticket, value, PersonalCompletionReason.Eof) else PersonalCommand.Exit(value))
+                }
+            }
+            // Capture the entire outgoing context/observation before any dispatcher hop or replacement.
+            processScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                if (current()) port.submit(context, command)
+            }
+        }
+        val binding = BoundPlaybackSession(
+            ticket = null, streamUrl = null, resume = null,
+            progress = object : PlaybackProgressReporter {
+                override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double): ApiResult<Unit> {
+                    if (route != attempt.route || active !== attempt || !current()) return stale()
+                    val command = sample((positionSeconds * 1000).roundToLong(), (durationSeconds * 1000).roundToLong()) ?: return stale()
+                    return port.submit(context, command)
+                }
+            },
+            isCurrent = ::current,
+            onInvalidated = { if (current()) port.onAuthFailure(context) }, onProgress = {},
+            flush = { position, duration -> terminal(position, duration, eof = false) },
+            ended = { position, duration -> terminal(position, duration, eof = true) },
+            expiresInMillis = { port.expiresInMillis(context) }, sessionKey = context.binding.route.sessionKey,
+            preparationSource = PlaybackPreparationSource { position ->
+                if (!current()) return@PlaybackPreparationSource stale()
+                attempt.generation = host.launchId
+                port.prepare(context, route, position)
+            },
+        )
+        if (!host.launchExecution(PlaybackExecution(attempt.context, route, binding, port.changes))) return false
+        active = attempt
+        return true
+    }
+
+    /** Continuation may retain a terminal/quiescent engine, but never a finished or replaced one. */
+    fun ownsPlayback(context: ChannelPlaybackContext): Boolean = active?.let {
+        it.context.channel == context && it.generation == host.launchId && host.context == it.context
+    } == true
+
+    /** Personal Next is ONE skip_turn; finite Next is ONE advance(user_skip). No pre-checkpoint. */
+    suspend fun skipCurrent(): ApiResult<Unit> {
+        val attempt = active ?: return stale()
+        val context = attempt.context.channel
+        val generation = attempt.generation ?: return stale()
+        if (attempt.steeringConsumed || !port.isCurrent(context) || !host.acceptsExecution(generation, attempt.context)) return stale()
+        val player = host.player ?: return stale()
+        // The native read is captured before suspension/reset, never after the destination prepares.
+        val position = player.currentPosition.coerceAtLeast(0)
+        val duration = player.duration.takeIf { it > 0 && it != androidx.media3.common.C.TIME_UNSET }
+        val sequence = ++attempt.sequence
+        val command = when (context) {
+            is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Advance(context.ticket, FiniteAdvanceReason.UserSkip,
+                FiniteObservation(context.ticket, generation, sequence, position, duration)))
+            is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.SkipTurn(context.ticket,
+                PersonalObservation(context.ticket, generation, sequence, position, duration)))
+        }
+        if (!host.quiesceForTransfer(generation, attempt.context)) return stale()
+        attempt.steeringConsumed = true
+        // Rejected/unknown outcomes remain suspended for the command owner's explicit readback/recovery.
+        return port.submit(context, command)
+    }
+
+    private fun stale(): ApiResult.HttpError = ApiResult.HttpError(409, "Channel execution is no longer current or needs reconciliation")
+}

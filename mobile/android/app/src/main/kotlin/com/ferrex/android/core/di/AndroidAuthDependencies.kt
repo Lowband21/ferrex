@@ -180,6 +180,11 @@ internal class AndroidAuthDependencies(
             scopedImageCacheClearer.clearAllImages(scope)
         },
         reconnectScope = authScope,
+        tvProofStore = com.ferrex.android.core.auth.TvAuthorizationProofStore(context),
+    )
+
+    internal val tvAuthorization = com.ferrex.android.navigation.TvAuthorizationCoordinator(
+        authManager, authInterceptor, authScope, deviceName, BuildConfig.VERSION_NAME,
     )
 
     val playbackSessions = com.ferrex.android.core.playback.PlaybackSessionDependencies(
@@ -333,6 +338,9 @@ internal class AndroidAuthDependencies(
                 connectivityManager?.unregisterNetworkCallback(reconnectNetworkCallback)
             }
         } finally {
+            tvAuthorization.close()
+            playbackSessions.close()
+            com.ferrex.android.core.playback.service.PlaybackServiceConnection.close()
             homeController.close()
             layoutPreferences.close()
             authDurability.close()

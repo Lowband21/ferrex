@@ -1,0 +1,765 @@
+//! Native property queries and the existing serialized seek completion path.
+use super::*;
+use crate::companion_receiver::{
+    EngineControlWitness, NativeAction, NativeEffect,
+    control_probe::{PropertyProbe, PropertyStep},
+};
+use std::time::Instant;
+use uuid::Uuid;
+#[derive(Debug)]
+pub(super) enum ControlProbe {
+    Property(PropertyProbe),
+    Seek {
+        correlation: Uuid,
+        request: MpvRequestId,
+        deadline: Instant,
+        baseline: EventSequence,
+        saw_seek: bool,
+    },
+}
+impl ControlProbe {
+    fn correlation(&self) -> Uuid {
+        match self {
+            Self::Property(p) => p.correlation,
+            Self::Seek { correlation, .. } => *correlation,
+        }
+    }
+}
+impl MpvPlaybackAdapter {
+    pub(crate) fn backend_companion_revision(&self) -> Option<u64> {
+        self.backend_control_revision
+    }
+    pub(super) fn advance_backend_control_fence(&mut self) {
+        self.backend_control_revision =
+            self.backend_control_revision.and_then(|n| n.checked_add(1));
+        self.invalidate_companion_pause();
+        self.invalidate_companion_control();
+    }
+    pub(super) fn companion_controls_busy(&self) -> bool {
+        self.companion_control.is_some()
+            || self.companion_control_result.is_some()
+    }
+    pub(crate) fn submit_companion_control(
+        &mut self,
+        correlation: Uuid,
+        action: NativeAction,
+        deadline: Instant,
+    ) -> Result<(), ReceiverRejection> {
+        if self.companion_controls_busy()
+            || self.companion_pause.is_some()
+            || self.companion_pause_result.is_some()
+            || self.absolute_seeks.active.is_some()
+        {
+            return Err(ReceiverRejection::Busy);
+        }
+        if Instant::now() >= deadline {
+            return Err(ReceiverRejection::Expired);
+        }
+        if let NativeAction::Seek(position) = action {
+            let baseline = self
+                .snapshot
+                .last_position_sequence
+                .ok_or(ReceiverRejection::Unsupported)?;
+            self.submit_seek(SeekTarget::Absolute(position))
+                .map_err(|_| ReceiverRejection::SubmissionFailed)?;
+            let request = self
+                .absolute_seeks
+                .active
+                .ok_or(ReceiverRejection::SubmissionFailed)?;
+            self.companion_control = Some(ControlProbe::Seek {
+                correlation,
+                request,
+                deadline,
+                baseline,
+                saw_seek: false,
+            });
+        } else {
+            let (property, value, native_track) = match &action {
+                NativeAction::Volume(level)
+                    if level.is_finite() && (0.0..=1.0).contains(level) =>
+                {
+                    ("volume", MpvNode::Double(level * 100.0), None)
+                }
+                NativeAction::Muted(muted) => {
+                    ("mute", MpvNode::Bool(*muted), None)
+                }
+                NativeAction::Audio(id) => {
+                    let native = *self
+                        .mapper
+                        .audio_ids
+                        .get(id)
+                        .ok_or(ReceiverRejection::Unsupported)?;
+                    ("aid", MpvNode::Int(native), Some(native))
+                }
+                NativeAction::Subtitle(Some(id)) => {
+                    let native = *self
+                        .mapper
+                        .subtitle_ids
+                        .get(id)
+                        .ok_or(ReceiverRejection::Unsupported)?;
+                    ("sid", MpvNode::Int(native), Some(native))
+                }
+                NativeAction::Subtitle(None) => {
+                    ("sid", MpvNode::String("no".into()), None)
+                }
+                _ => return Err(ReceiverRejection::Unsupported),
+            };
+            let request = self
+                .worker()
+                .map_err(|_| ReceiverRejection::Unavailable)?
+                .set_property_async(property, value);
+            let setter = self
+                .track_request(request, PendingAction::CompanionControl)
+                .map_err(|_| ReceiverRejection::SubmissionFailed)?;
+            self.companion_control =
+                Some(ControlProbe::Property(PropertyProbe::new(
+                    correlation,
+                    action.clone(),
+                    deadline,
+                    setter,
+                    native_track,
+                )));
+        }
+        self.companion_control_action = Some(action);
+        Ok(())
+    }
+    pub(crate) fn invalidate_companion_control(&mut self) {
+        let correlation = self
+            .companion_control
+            .take()
+            .map(|p| p.correlation())
+            .or_else(|| {
+                self.companion_control_result.as_ref().map(|(id, _)| *id)
+            });
+        if let Some(id) = correlation {
+            self.companion_control_result = Some((id, Err(())));
+        }
+        self.companion_control_action = None;
+        self.pending
+            .retain(|_, action| *action != PendingAction::CompanionControl);
+    }
+    pub(crate) fn discard_companion_control(&mut self, correlation: Uuid) {
+        if self
+            .companion_control
+            .as_ref()
+            .is_some_and(|p| p.correlation() == correlation)
+        {
+            self.companion_control = None;
+            self.companion_control_action = None;
+            self.pending
+                .retain(|_, action| *action != PendingAction::CompanionControl);
+        }
+        if self
+            .companion_control_result
+            .as_ref()
+            .is_some_and(|(id, _)| *id == correlation)
+        {
+            self.companion_control_result = None;
+            self.companion_control_action = None;
+        }
+    }
+    pub(crate) fn take_companion_control(
+        &mut self,
+        correlation: Uuid,
+    ) -> Option<Result<EngineControlWitness, ()>> {
+        if self
+            .companion_control_result
+            .as_ref()
+            .is_some_and(|(id, _)| *id == correlation)
+        {
+            self.companion_control_action = None;
+            self.companion_control_result
+                .take()
+                .map(|(_, result)| result)
+        } else {
+            None
+        }
+    }
+    pub(super) fn handle_companion_control_reply(
+        &mut self,
+        reply: &MpvAsyncReply,
+    ) {
+        let Some(ControlProbe::Property(mut probe)) =
+            self.companion_control.take()
+        else {
+            return;
+        };
+        let now = Instant::now();
+        match probe.advance(reply, now) {
+            PropertyStep::Ignore => {
+                self.companion_control = Some(ControlProbe::Property(probe))
+            }
+            PropertyStep::Unknown => {
+                self.companion_control_result =
+                    Some((probe.correlation, Err(())))
+            }
+            PropertyStep::Query(query) => {
+                let (property, format) = query.property();
+                let request = self.worker().and_then(|worker| {
+                    worker.get_property_async(property, format).map_err(
+                        |error| {
+                            worker_error(
+                                PlaybackErrorKind::Command,
+                                "companion property read failed",
+                                error,
+                            )
+                        },
+                    )
+                });
+                match request.and_then(|id| {
+                    self.track_request(Ok(id), PendingAction::CompanionControl)
+                }) {
+                    Ok(id) => {
+                        probe.queried(query, id);
+                        self.companion_control =
+                            Some(ControlProbe::Property(probe));
+                    }
+                    Err(_) => {
+                        self.companion_control_result =
+                            Some((probe.correlation, Err(())))
+                    }
+                }
+            }
+            PropertyStep::Confirmed(effect) => {
+                let before = self.next_sequence;
+                match &effect {
+                    NativeEffect::Volume { level, muted } => {
+                        self.record(PlaybackEvent::VolumeChanged(*level));
+                        self.record(PlaybackEvent::MutedChanged(*muted));
+                    }
+                    NativeEffect::Audio(id) => {
+                        let mut tracks = self.snapshot.tracks.clone();
+                        tracks.selected_audio = Some(id.clone());
+                        self.record(PlaybackEvent::TracksChanged(tracks));
+                    }
+                    NativeEffect::Subtitle(id) => {
+                        let mut tracks = self.snapshot.tracks.clone();
+                        tracks.selected_subtitle = id.clone();
+                        self.record(PlaybackEvent::TracksChanged(tracks));
+                    }
+                    _ => {}
+                }
+                let result = self
+                    .snapshot
+                    .last_sequence
+                    .filter(|seq| {
+                        *seq >= before
+                            && !self.mapper.terminal
+                            && self.backend_control_revision.is_some()
+                    })
+                    .map(|sequence| EngineControlWitness {
+                        snapshot: self.snapshot.clone(),
+                        effect,
+                        sequence,
+                        observed_at: now,
+                    })
+                    .ok_or(());
+                self.companion_control_result =
+                    Some((probe.correlation, result));
+            }
+        }
+    }
+    pub(super) fn observe_companion_seek_event(&mut self) {
+        match self.companion_control.as_mut() {
+            Some(ControlProbe::Seek { saw_seek, .. }) if !*saw_seek => {
+                *saw_seek = true
+            }
+            _ => self.advance_backend_control_fence(),
+        }
+        self.invalidate_companion_pause();
+    }
+    pub(super) fn complete_companion_seek(
+        &mut self,
+        request: MpvRequestId,
+        position: Duration,
+        sequence: Option<EventSequence>,
+        reply: &MpvAsyncReply,
+    ) {
+        if !matches!(&self.companion_control,Some(ControlProbe::Seek{request:expected,..}) if *expected==request)
+        {
+            return;
+        }
+        let Some(ControlProbe::Seek {
+            correlation,
+            deadline,
+            baseline,
+            ..
+        }) = self.companion_control.take()
+        else {
+            return;
+        };
+        let now = Instant::now();
+        let result = sequence
+            .filter(|seq| {
+                *seq > baseline
+                    && now < deadline
+                    && !self.mapper.terminal
+                    && reply.kind
+                        == ferrex_player_mpv::MpvRequestKind::GetProperty
+                    && matches!(reply.result, Ok(Some(MpvNode::Double(_))))
+            })
+            .map(|sequence| EngineControlWitness {
+                snapshot: self.snapshot.clone(),
+                effect: NativeEffect::Seek(position),
+                sequence,
+                observed_at: now,
+            })
+            .ok_or(());
+        self.companion_control_result = Some((correlation, result));
+    }
+    pub(super) fn companion_seek_finished(&mut self, request: MpvRequestId) {
+        if matches!(&self.companion_control,Some(ControlProbe::Seek{request:expected,..}) if *expected==request)
+        {
+            self.invalidate_companion_control();
+        }
+    }
+    pub(super) fn observe_companion_control_event(
+        &mut self,
+        event: &PlaybackEvent,
+    ) {
+        let own = &self.companion_control_action;
+        let competing = match event {
+            PlaybackEvent::VolumeChanged(level)
+                if (*level - self.snapshot.volume).abs() > 0.000_001 =>
+            {
+                !matches!(own,Some(NativeAction::Volume(expected)) if (*level-*expected).abs()<=0.000_001)
+            }
+            PlaybackEvent::MutedChanged(muted)
+                if *muted != self.snapshot.muted =>
+            {
+                !matches!(own,Some(NativeAction::Muted(expected)) if muted==expected)
+            }
+            PlaybackEvent::TracksChanged(catalog) => {
+                let mut expected = self.snapshot.tracks.clone();
+                match own {
+                    Some(NativeAction::Audio(id))
+                        if catalog.selected_audio.as_ref() == Some(id) =>
+                    {
+                        expected.selected_audio = Some(id.clone())
+                    }
+                    Some(NativeAction::Subtitle(id))
+                        if catalog.selected_subtitle == *id =>
+                    {
+                        expected.selected_subtitle = id.clone()
+                    }
+                    _ => {}
+                }
+                !crate::companion_receiver::same_track_identity(
+                    &expected, catalog,
+                )
+            }
+            _ => false,
+        };
+        if competing {
+            self.advance_backend_control_fence();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        PlayerDomainState,
+        channel_mode::{ChannelPlaybackTicket, PlaybackContext},
+        session::PlaybackSession,
+    };
+    use ferrex_core::player_prelude::{MediaID, MovieID};
+    use ferrex_player_mpv::{MpvClientApiVersion, MpvObservationId};
+    fn fixture() -> MpvPlaybackAdapter {
+        let generation = SessionGeneration::INITIAL;
+        let mut snapshot = PlaybackSnapshot::new(
+            generation,
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            PlaybackCapabilities::default(),
+        );
+        snapshot.state = PlaybackState::Playing;
+        snapshot.position = Duration::from_secs(10);
+        snapshot.last_sequence = Some(EventSequence::new(2));
+        snapshot.last_position_sequence = Some(EventSequence::new(2));
+        let (_, rx) = mpsc::channel();
+        let source =
+            PlaybackSource::new(url::Url::parse("file:///fixture").unwrap());
+        MpvPlaybackAdapter {
+            worker: None,
+            #[cfg(feature = "mpv-vulkan-composited")]
+            compositor_lease: None,
+            snapshot,
+            next_sequence: EventSequence::new(3),
+            pending: HashMap::new(),
+            absolute_seeks: AbsoluteSeekCoalescer::default(),
+            companion_pause: None,
+            companion_pause_expected: None,
+            companion_pause_result: None,
+            backend_control_revision: Some(0),
+            companion_control: None,
+            companion_control_action: None,
+            companion_control_result: None,
+            mapper: MpvEventMapper {
+                file_loaded: true,
+                ..Default::default()
+            },
+            redactor: MpvSourceRedactor::new(&source),
+            compatibility: MpvCompatibilityReport {
+                bindings: MpvClientApiVersion::new(2, 5),
+                runtime: MpvClientApiVersion::new(2, 5),
+                minimum: MpvClientApiVersion::new(2, 2),
+                compatible: true,
+            },
+            config_policy: MpvConfigPolicy::default(),
+            logging_policy: MpvLoggingPolicy::default(),
+            osc_enabled: false,
+            input_default_bindings_enabled: false,
+            input_vo_keyboard_enabled: false,
+            event_signal: PlaybackEventSignal::new(generation, rx),
+            startup_diagnostics_active: false,
+            native_output_epoch: 0,
+            native_window_observation_revision: 0,
+            native_window_id_refresh: None,
+        }
+    }
+    fn pause(value: bool) -> MpvEvent {
+        MpvEvent::PropertyChanged(MpvPropertyChange {
+            id: MpvObservationId::new(1),
+            name: "pause".into(),
+            value: Some(MpvNode::Bool(value)),
+            registered: true,
+        })
+    }
+    #[test]
+    fn companion_receiver_native_window_input_fences_binding_captured_before_input()
+     {
+        for seek in [false, true] {
+            let mut adapter = fixture();
+            let media_id = MediaID::Movie(MovieID::new_uuid());
+            let ticket = ChannelPlaybackTicket {
+                directive_id: Uuid::new_v4(),
+                channel_id: Uuid::new_v4(),
+                session_id: Uuid::new_v4(),
+                occurrence_id: Uuid::new_v4(),
+                server_generation: 1,
+                lease_epoch: Some(1),
+                media_id,
+                resume_position_ms: 0,
+            };
+            let mut state = PlayerDomainState {
+                playback_attempt: 1,
+                playback_generation: SessionGeneration::INITIAL,
+                current_media_id: Some(media_id),
+                playback_context: PlaybackContext::Channel(ticket),
+                ..Default::default()
+            };
+            let captured = state
+                .capture_companion_binding(adapter.snapshot(), Some(1))
+                .unwrap();
+            adapter.handle_event(MpvEvent::PropertyChanged(
+                MpvPropertyChange {
+                    id: MpvObservationId::new(2),
+                    name: "time-pos".into(),
+                    value: Some(MpvNode::Double(11.0)),
+                    registered: true,
+                },
+            ));
+            assert_eq!(
+                adapter.backend_companion_revision(),
+                Some(0),
+                "passive actual positions must not become local controls"
+            );
+            if seek {
+                adapter.handle_event(MpvEvent::Seek);
+                adapter.handle_event(MpvEvent::PlaybackRestart);
+            } else {
+                adapter.handle_event(pause(true));
+            }
+            assert_eq!(adapter.backend_companion_revision(), Some(1));
+            let plan = PlaybackSession::preflight_mpv_presentation(
+                PlaybackTarget::MPV_NATIVE_WINDOW,
+                SessionGeneration::INITIAL,
+            );
+            state.video_opt = Some(PlaybackSession::from_mpv(
+                adapter,
+                BackendRequest::Auto,
+                plan,
+            ));
+            assert!(
+                matches!(
+                    state.submit_companion_pause(
+                        captured,
+                        Uuid::new_v4(),
+                        false,
+                        Instant::now() + Duration::from_secs(1)
+                    ),
+                    Err(ReceiverRejection::BindingChanged)
+                ),
+                "must reject before reaching the fixture's absent worker"
+            );
+        }
+    }
+    #[test]
+    fn companion_receiver_property_witness_uses_query_reply_once_and_preserves_own_selection()
+     {
+        let mut adapter = fixture();
+        let correlation = Uuid::new_v4();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let action = NativeAction::Subtitle(None);
+        let mut probe = PropertyProbe::new(
+            correlation,
+            action.clone(),
+            deadline,
+            MpvRequestId::new(1),
+            None,
+        );
+        probe.queried(
+            crate::companion_receiver::control_probe::Query::Subtitle,
+            MpvRequestId::new(2),
+        );
+        adapter.companion_control = Some(ControlProbe::Property(probe));
+        adapter.companion_control_action = Some(action);
+        adapter
+            .pending
+            .insert(MpvRequestId::new(2), PendingAction::CompanionControl);
+        adapter.handle_event(MpvEvent::AsyncReply(MpvAsyncReply {
+            id: MpvRequestId::new(2),
+            kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
+            cancellation_requested: false,
+            result: Ok(Some(MpvNode::String("no".into()))),
+        }));
+        let witness = adapter
+            .take_companion_control(correlation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(witness.effect, NativeEffect::Subtitle(None));
+        assert_eq!(witness.sequence, EventSequence::new(3));
+        assert!(adapter.take_companion_control(correlation).is_none());
+    }
+    #[test]
+    fn companion_receiver_seek_requires_its_fresh_completed_query_and_is_consumed_once()
+     {
+        for valid_kind in [true, false] {
+            let mut adapter = fixture();
+            let correlation = Uuid::new_v4();
+            let setter = MpvRequestId::new(1);
+            let query = MpvRequestId::new(2);
+            adapter.absolute_seeks.submitted(setter);
+            adapter.absolute_seeks.accepted(setter);
+            adapter.absolute_seeks.observe(&MpvEvent::Seek);
+            adapter.absolute_seeks.observe(&MpvEvent::PlaybackRestart);
+            adapter.absolute_seeks.query = Some(query);
+            adapter.companion_control = Some(ControlProbe::Seek {
+                correlation,
+                request: setter,
+                deadline: Instant::now() + Duration::from_secs(1),
+                baseline: EventSequence::new(2),
+                saw_seek: true,
+            });
+            adapter.companion_control_action =
+                Some(NativeAction::Seek(Duration::from_secs(60)));
+            adapter
+                .pending
+                .insert(query, PendingAction::SeekPosition(setter));
+            adapter.handle_event(MpvEvent::AsyncReply(MpvAsyncReply {
+                id: query,
+                kind: if valid_kind {
+                    ferrex_player_mpv::MpvRequestKind::GetProperty
+                } else {
+                    ferrex_player_mpv::MpvRequestKind::SetProperty
+                },
+                cancellation_requested: false,
+                result: Ok(Some(MpvNode::Double(59.99))),
+            }));
+            let witness = adapter.take_companion_control(correlation).unwrap();
+            if valid_kind {
+                let witness = witness.unwrap();
+                assert_eq!(witness.sequence, EventSequence::new(3));
+                assert_eq!(
+                    witness.effect,
+                    NativeEffect::Seek(Duration::from_millis(59990))
+                );
+            } else {
+                assert!(witness.is_err());
+            }
+            assert!(adapter.take_companion_control(correlation).is_none());
+        }
+    }
+    #[test]
+    fn observation_handoff_seek_frame_survives_later_passive_position() {
+        let mut adapter = fixture();
+        let correlation = Uuid::new_v4();
+        let setter = MpvRequestId::new(1);
+        let query = MpvRequestId::new(2);
+        adapter.absolute_seeks.submitted(setter);
+        adapter.absolute_seeks.accepted(setter);
+        adapter.absolute_seeks.observe(&MpvEvent::Seek);
+        adapter.absolute_seeks.observe(&MpvEvent::PlaybackRestart);
+        adapter.absolute_seeks.query = Some(query);
+        adapter.companion_control = Some(ControlProbe::Seek {
+            correlation,
+            request: setter,
+            deadline: Instant::now() + Duration::from_secs(1),
+            baseline: EventSequence::new(2),
+            saw_seek: true,
+        });
+        adapter.companion_control_action =
+            Some(NativeAction::Seek(Duration::from_secs(60)));
+        adapter
+            .pending
+            .insert(query, PendingAction::SeekPosition(setter));
+        adapter.handle_event(MpvEvent::AsyncReply(MpvAsyncReply {
+            id: query,
+            kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
+            cancellation_requested: false,
+            result: Ok(Some(MpvNode::Double(59.99))),
+        }));
+        adapter.handle_event(MpvEvent::PropertyChanged(MpvPropertyChange {
+            id: MpvObservationId::new(2),
+            name: "time-pos".into(),
+            value: Some(MpvNode::Double(60.25)),
+            registered: true,
+        }));
+        let engine = adapter
+            .take_companion_control(correlation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(adapter.snapshot.position, Duration::from_millis(60250));
+        assert_eq!(
+            adapter.snapshot.last_position_sequence,
+            Some(EventSequence::new(4))
+        );
+        assert_eq!(engine.snapshot.position, Duration::from_millis(59990));
+        assert_eq!(
+            engine.snapshot.last_position_sequence,
+            Some(engine.sequence)
+        );
+        // Exercise the same lower facade constructor used on extraction. Its
+        // binding may observe passive progress; its sealed frame stays coupled.
+        let media_id = MediaID::Movie(MovieID::new_uuid());
+        let state = PlayerDomainState {
+            playback_attempt: 1,
+            playback_generation: SessionGeneration::INITIAL,
+            current_media_id: Some(media_id),
+            playback_context: PlaybackContext::Channel(ChannelPlaybackTicket {
+                directive_id: Uuid::new_v4(),
+                channel_id: Uuid::new_v4(),
+                session_id: Uuid::new_v4(),
+                occurrence_id: Uuid::new_v4(),
+                server_generation: 1,
+                lease_epoch: Some(1),
+                media_id,
+                resume_position_ms: 0,
+            }),
+            ..Default::default()
+        };
+        let binding = state
+            .capture_companion_binding(adapter.snapshot(), Some(1))
+            .unwrap();
+        let witness =
+            crate::companion_receiver::ConfirmedNativeControl::from_engine(
+                binding,
+                correlation,
+                engine,
+                true,
+            );
+        assert_eq!(
+            witness.readback().snapshot.position,
+            Duration::from_millis(59990)
+        );
+        assert_eq!(
+            witness.readback().snapshot.last_position_sequence,
+            Some(witness.event_sequence)
+        );
+    }
+    #[test]
+    fn observation_handoff_paused_noop_getters_retain_fresh_native_evidence() {
+        use crate::companion_receiver::control_probe::{PropertyStep, Query};
+        for action in [
+            NativeAction::Volume(0.5),
+            NativeAction::Muted(true),
+            NativeAction::Audio(TrackId::new("audio")),
+            NativeAction::Subtitle(Some(TrackId::new("subtitle"))),
+        ] {
+            let mut adapter = fixture();
+            adapter.mapper.paused = true;
+            adapter.snapshot.state = PlaybackState::Paused;
+            adapter.snapshot.volume = 0.5;
+            adapter.snapshot.muted = true;
+            adapter.snapshot.tracks.audio.push(AudioTrack {
+                id: TrackId::new("audio"),
+                title: None,
+                language: None,
+                codec: None,
+                channels: None,
+                sample_rate: None,
+                is_default: false,
+                is_forced: false,
+            });
+            adapter.snapshot.tracks.subtitles.push(SubtitleTrack {
+                id: TrackId::new("subtitle"),
+                title: None,
+                language: None,
+                codec: None,
+                kind: SubtitleKind::Text,
+                is_default: false,
+                is_forced: false,
+                is_external: false,
+            });
+            adapter.snapshot.tracks.selected_audio =
+                Some(TrackId::new("audio"));
+            adapter.snapshot.tracks.selected_subtitle =
+                Some(TrackId::new("subtitle"));
+            let before = adapter.snapshot.clone();
+            let correlation = Uuid::new_v4();
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let native_track = match &action {
+                NativeAction::Audio(_) => Some(1),
+                NativeAction::Subtitle(_) => Some(2),
+                _ => None,
+            };
+            let mut probe = PropertyProbe::new(
+                correlation,
+                action.clone(),
+                deadline,
+                MpvRequestId::new(1),
+                native_track,
+            );
+            let (query, value) = match action {
+                NativeAction::Volume(_) => {
+                    probe.queried(Query::Volume, MpvRequestId::new(2));
+                    assert_eq!(probe.advance(&MpvAsyncReply {id:MpvRequestId::new(2),kind:ferrex_player_mpv::MpvRequestKind::GetProperty,cancellation_requested:false,result:Ok(Some(MpvNode::Double(50.0)))},Instant::now()),PropertyStep::Query(Query::Muted));
+                    (Query::Muted, MpvNode::Bool(true))
+                }
+                NativeAction::Muted(_) => {
+                    probe.queried(Query::Muted, MpvRequestId::new(2));
+                    assert_eq!(probe.advance(&MpvAsyncReply {id:MpvRequestId::new(2),kind:ferrex_player_mpv::MpvRequestKind::GetProperty,cancellation_requested:false,result:Ok(Some(MpvNode::Bool(true)))},Instant::now()),PropertyStep::Query(Query::Volume));
+                    (Query::Volume, MpvNode::Double(50.0))
+                }
+                NativeAction::Audio(_) => (Query::Audio, MpvNode::Int(1)),
+                NativeAction::Subtitle(_) => (Query::Subtitle, MpvNode::Int(2)),
+                _ => unreachable!(),
+            };
+            let request = MpvRequestId::new(3);
+            probe.queried(query, request);
+            adapter.companion_control = Some(ControlProbe::Property(probe));
+            adapter.companion_control_action = Some(action);
+            adapter
+                .pending
+                .insert(request, PendingAction::CompanionControl);
+            adapter.handle_event(MpvEvent::AsyncReply(MpvAsyncReply {
+                id: request,
+                kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
+                cancellation_requested: false,
+                result: Ok(Some(value)),
+            }));
+            let witness = adapter
+                .take_companion_control(correlation)
+                .unwrap()
+                .unwrap();
+            assert!(witness.sequence > before.last_sequence.unwrap());
+            assert_eq!(witness.snapshot.last_sequence, Some(witness.sequence));
+            assert_eq!(witness.snapshot.volume, before.volume);
+            assert_eq!(witness.snapshot.muted, before.muted);
+            assert_eq!(witness.snapshot.tracks, before.tracks);
+            assert_eq!(witness.snapshot.position, before.position);
+            assert_eq!(witness.snapshot.state, PlaybackState::Paused);
+        }
+    }
+}

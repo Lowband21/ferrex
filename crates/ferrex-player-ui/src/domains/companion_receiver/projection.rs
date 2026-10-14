@@ -1,0 +1,318 @@
+//! Feature-owned projection of actual native facts plus acknowledged authority.
+use super::{
+    ReceiverIdentity,
+    driver::{DriverError, millis, validate_native_snapshot, volume_level},
+};
+use ferrex_core::api::types::companion::connected::*;
+use ferrex_player_playback::{
+    companion_receiver::{ConfirmedNativeControl, ReceiverReadback},
+    contract::{
+        EventSequence, PlaybackSnapshot, PlaybackState, SessionGeneration,
+    },
+};
+#[derive(Debug, Clone)]
+pub struct ProjectedSnapshot {
+    pub(super) native: ReceiverReadback,
+    pub(super) snapshot: ReceiverSnapshot,
+}
+impl ProjectedSnapshot {
+    pub fn snapshot(&self) -> &ReceiverSnapshot {
+        &self.snapshot
+    }
+}
+#[derive(Debug)]
+pub struct SnapshotProjector {
+    identity: ReceiverIdentity,
+    epoch: u64,
+    last: Option<ReceiverSnapshot>,
+    local_stamp: Option<(u64, u64)>,
+    remote_stamp: Option<(u64, u64)>,
+    gate: super::driver::EffectFence,
+    last_correlated: Option<(SessionGeneration, EventSequence)>,
+}
+impl SnapshotProjector {
+    /// Epoch must be the service's acknowledged control epoch, never a guessed
+    /// local intent count. Channel context revisions likewise come from its owner.
+    pub fn new(
+        receiver: &super::Receiver,
+        ack: &super::driver::AcknowledgedEpoch,
+    ) -> Result<Self, DriverError> {
+        receiver.check_current().map_err(|_| DriverError::Fenced)?;
+        if ack.epoch == 0
+            || ack.run != receiver.identity().run_id
+            || ack.incarnation != receiver.identity().incarnation
+        {
+            return Err(DriverError::Fenced);
+        }
+        receiver.effect_fence.check(ack.run, ack.local_gate)?;
+        Ok(Self {
+            identity: receiver.identity().clone(),
+            epoch: ack.epoch,
+            last: None,
+            local_stamp: None,
+            remote_stamp: None,
+            gate: receiver.effect_fence.clone(),
+            last_correlated: None,
+        })
+    }
+    pub fn acknowledge_epoch(
+        &mut self,
+        ack: super::driver::AcknowledgedEpoch,
+    ) -> Result<(), DriverError> {
+        self.gate.check(ack.run, ack.local_gate)?;
+        if ack.run != self.identity.run_id
+            || ack.incarnation != self.identity.incarnation
+            || ack.epoch <= self.epoch
+        {
+            return Err(DriverError::Fenced);
+        }
+        self.epoch = ack.epoch;
+        self.local_stamp = None;
+        self.remote_stamp = None;
+        Ok(())
+    }
+    pub fn expect_remote(
+        &mut self,
+        pending: &super::driver::PendingExecution,
+    ) -> Result<(), DriverError> {
+        if pending.run_id() != self.identity.run_id {
+            return Err(DriverError::Fenced);
+        }
+        self.remote_stamp =
+            Some(pending.native_binding().local_control_stamp());
+        Ok(())
+    }
+    pub fn project(
+        &mut self,
+        native: ReceiverReadback,
+        context: PlaybackContext,
+    ) -> Result<ProjectedSnapshot, DriverError> {
+        self.project_inner(native, context, None)
+    }
+    /// Use the actual frame sealed with the getter witness. A later passive
+    /// session snapshot cannot replace its correlated completion sample.
+    pub fn project_observation(
+        &mut self,
+        witness: &ConfirmedNativeControl,
+        context: PlaybackContext,
+    ) -> Result<ProjectedSnapshot, DriverError> {
+        let native = witness.readback();
+        if native.binding != witness.binding
+            || native.snapshot.generation != witness.binding.generation
+            || native.snapshot.last_sequence != Some(witness.event_sequence)
+        {
+            return Err(DriverError::Fenced);
+        }
+        self.project_inner(
+            native.clone(),
+            context,
+            Some((witness.binding.generation, witness.event_sequence)),
+        )
+    }
+    fn project_inner(
+        &mut self,
+        native: ReceiverReadback,
+        context: PlaybackContext,
+        correlated: Option<(SessionGeneration, EventSequence)>,
+    ) -> Result<ProjectedSnapshot, DriverError> {
+        let raw = &native.snapshot;
+        let stamp = native.binding.local_control_stamp();
+        if self.last.as_ref().is_some_and(|old| {
+            old.fence.local_generation == raw.generation.get()
+        }) && self.local_stamp.is_some_and(|old| old != stamp)
+            && self.remote_stamp != Some(stamp)
+        {
+            return Err(DriverError::EpochSynchronizationRequired);
+        }
+
+        let position = retain_position(raw, self.last.as_ref())?;
+        let mut actions = Vec::new();
+        if native.correlated_pause {
+            actions.extend([
+                ActionKind::Play,
+                ActionKind::Pause,
+                ActionKind::SetVolume,
+                ActionKind::SetMuted,
+            ]);
+            if raw.capabilities.seek
+                && raw.capabilities.correlated_seek
+                && position.is_some()
+            {
+                actions.push(ActionKind::Seek);
+            }
+            if raw.capabilities.audio_track_selection
+                && !raw.tracks.audio.is_empty()
+            {
+                actions.push(ActionKind::SelectAudio);
+            }
+            if raw.capabilities.subtitle_track_selection {
+                actions.push(ActionKind::SelectSubtitle);
+            }
+        }
+        let mut snapshot = ReceiverSnapshot {
+            version: 1,
+            fence: ReceiverFence {
+                incarnation: self.identity.incarnation,
+                control_epoch: self.epoch,
+                local_generation: raw.generation.get(),
+            },
+            sequence: self.last.as_ref().map_or(1, |last| last.sequence),
+            context: Some(context.clone()),
+            state: runtime_state(raw.state),
+            position,
+            volume: Some(PlayerVolume {
+                level: volume_level(raw.volume)?,
+                muted: raw.muted,
+            }),
+            audio_tracks: raw
+                .tracks
+                .audio
+                .iter()
+                .map(|track| {
+                    track_projection(
+                        track.id.as_str(),
+                        track.display_name(),
+                        track.language.as_deref(),
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+            subtitle_tracks: raw
+                .tracks
+                .subtitles
+                .iter()
+                .map(|track| {
+                    track_projection(
+                        track.id.as_str(),
+                        track.display_name(),
+                        track.language.as_deref(),
+                    )
+                })
+                .collect::<Result<_, _>>()?,
+            selected_audio: raw
+                .tracks
+                .selected_audio
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+            selected_subtitle: raw
+                .tracks
+                .selected_subtitle
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+            capabilities: ReceiverCapabilities {
+                contexts: vec![context.kind()],
+                actions,
+            },
+        };
+        if snapshot.audio_tracks.len() > 64
+            || snapshot.subtitle_tracks.len() > 64
+        {
+            return Err(DriverError::Unavailable);
+        }
+        validate_native_snapshot(&self.identity, &native, &snapshot)?;
+        self.advance_freshness(&mut snapshot, correlated)?;
+        self.local_stamp = Some(stamp);
+        self.remote_stamp = None;
+        Ok(ProjectedSnapshot { native, snapshot })
+    }
+    fn advance_freshness(
+        &mut self,
+        snapshot: &mut ReceiverSnapshot,
+        correlated: Option<(SessionGeneration, EventSequence)>,
+    ) -> Result<(), DriverError> {
+        if let Some((generation, sequence)) = correlated {
+            if generation.get() != snapshot.fence.local_generation
+                || sequence.get() == 0
+                || self
+                    .last_correlated
+                    .is_some_and(|previous| (generation, sequence) <= previous)
+            {
+                return Err(DriverError::Fenced);
+            }
+        }
+        // Equal values from a fresh correlated getter still constitute a new
+        // command observation. Passive identical frames do not gain that status.
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|old| old != snapshot || correlated.is_some())
+        {
+            snapshot.sequence = snapshot
+                .sequence
+                .checked_add(1)
+                .filter(|value| *value <= i64::MAX as u64)
+                .ok_or(DriverError::Unavailable)?;
+        }
+        if let Some(correlated) = correlated {
+            self.last_correlated = Some(correlated);
+        }
+        self.last = Some(snapshot.clone());
+        Ok(())
+    }
+}
+fn retain_position(
+    raw: &PlaybackSnapshot,
+    last: Option<&ReceiverSnapshot>,
+) -> Result<Option<ConfirmedPosition>, DriverError> {
+    let previous = last
+        .filter(|last| last.fence.local_generation == raw.generation.get())
+        .and_then(|last| last.position.as_ref());
+    match (raw.last_position_sequence, previous) {
+        (None, previous) => Ok(previous.cloned()),
+        (Some(sequence), Some(previous))
+            if sequence.get() < previous.event_sequence =>
+        {
+            Err(DriverError::Fenced)
+        }
+        (Some(sequence), Some(previous))
+            if sequence.get() == previous.event_sequence =>
+        {
+            Ok(Some(previous.clone()))
+        }
+        (Some(sequence), _) if sequence.get() > 0 => {
+            Ok(Some(ConfirmedPosition {
+                event_sequence: sequence.get(),
+                position_ms: millis(raw.position)?,
+                duration_ms: raw.duration.map(millis).transpose()?,
+            }))
+        }
+        _ => Err(DriverError::Invalid),
+    }
+}
+fn runtime_state(state: PlaybackState) -> RuntimeState {
+    match state {
+        PlaybackState::Idle => RuntimeState::Idle,
+        PlaybackState::Loading => RuntimeState::Loading,
+        PlaybackState::Playing | PlaybackState::Buffering => {
+            RuntimeState::Playing
+        }
+        PlaybackState::Paused => RuntimeState::Paused,
+        PlaybackState::Seeking => RuntimeState::Seeking,
+        PlaybackState::Stopping | PlaybackState::Ended => RuntimeState::Ended,
+        PlaybackState::Failed | PlaybackState::Terminated => {
+            RuntimeState::Failed
+        }
+    }
+}
+fn track_projection(
+    id: &str,
+    label: &str,
+    language: Option<&str>,
+) -> Result<Track, DriverError> {
+    if id.is_empty() || id.len() > 128 {
+        return Err(DriverError::Unavailable);
+    }
+    Ok(Track {
+        id: id.into(),
+        label: bounded_label(label),
+        language: language.map(bounded_label),
+    })
+}
+fn bounded_label(value: &str) -> String {
+    let mut end = value.len().min(256);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+#[cfg(test)]
+mod tests;

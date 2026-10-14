@@ -66,11 +66,17 @@ struct GrantRow {
 #[derive(Debug, Clone)]
 pub struct PostgresCompanionRepository {
     pool: PgPool,
+    // Deliberately empty in new(). Integration enables only composed receivers.
+    connected_controls:
+        Vec<crate::api::types::companion::connected::ActionKind>,
 }
 
 impl PostgresCompanionRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            connected_controls: vec![],
+        }
     }
 
     async fn now(tx: &mut Tx<'_>) -> Result<DateTime<Utc>> {
@@ -80,7 +86,10 @@ impl PostgresCompanionRepository {
     }
 
     async fn begin(&self, actor: CompanionActor) -> Result<Tx<'_>> {
-        let mut tx = self.pool.begin().await?;
+        Self::begin_on(self.pool.begin().await?, actor).await
+    }
+
+    async fn begin_on(mut tx: Tx<'_>, actor: CompanionActor) -> Result<Tx<'_>> {
         // All companion operations take this lock first, including reads. It
         // also conflicts with account disable/delete, before endpoint locks.
         let user = sqlx::query!("SELECT is_active, COALESCE(is_locked,false) AS \"is_locked!\", locked_until FROM users WHERE id=$1 FOR UPDATE", actor.owner_id)

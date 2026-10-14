@@ -18,7 +18,6 @@ import java.util.Collections
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import com.ferrex.android.ui.player.PlaybackSessionViewModel
-import com.ferrex.android.ui.player.SessionPlayer
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
@@ -62,7 +61,7 @@ class PlaybackSessionDispatchTest {
                 // UNDISTPATCHED reaches the concrete adapter's IO hop after capturing the old bearer.
                 val pending = async(start = CoroutineStart.UNDISPATCHED) {
                     when (operation) {
-                        "ticket" -> bound.ticket.fetchTicket("file")
+                        "ticket" -> bound.ticket!!.fetchTicket("file")
                         "resume" -> bound.resume!!.fetchResumeProgress("movie")
                         else -> bound.progress!!.reportProgress(route, 12.0, 100.0)
                     }
@@ -81,20 +80,20 @@ class PlaybackSessionDispatchTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val bound = dependencies(this, dispatcher).bind(route)!!
         server.enqueue(ticketResponse()); server.enqueue(ticketResponse())
-        val queued = async(start = CoroutineStart.UNDISPATCHED) { bound.ticket.fetchTicket("file") }
+        val queued = async(start = CoroutineStart.UNDISPATCHED) { bound.ticket!!.fetchTicket("file") }
         assertTrue(auth.setRefreshedAccessToken("fresh", auth.sessionEpoch))
         runCurrent()
         assertTrue(queued.await() is ApiResult.Success)
         assertEquals("Bearer old", server.takeRequest().getHeader("Authorization"))
-        assertTrue(bound.ticket.fetchTicket("file") is ApiResult.Success)
+        assertTrue(bound.ticket!!.fetchTicket("file") is ApiResult.Success)
         assertEquals("Bearer fresh", server.takeRequest().getHeader("Authorization"))
-        assertTrue(bound.streamUrl.streamUrl("file", PlaybackTicket("ticket", 100)).startsWith(server.url("/").toString()))
+        assertTrue(bound.streamUrl!!.streamUrl("file", PlaybackTicket("ticket", 100)).startsWith(server.url("/").toString()))
     }
 
     @Test fun delayedHttpCompletionCannotPublishAcrossRevocation() = runTest {
         server.enqueue(ticketResponse().setBodyDelay(250, TimeUnit.MILLISECONDS))
         val bound = dependencies(this, Dispatchers.IO).bind(route)!!
-        val pending = async { bound.ticket.fetchTicket("file") }
+        val pending = async { bound.ticket!!.fetchTicket("file") }
         withContext(Dispatchers.IO) { assertNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
         login(other.url("/").toString(), "new", "new-login")
         assertFalse(pending.await() is ApiResult.Success)
@@ -124,7 +123,7 @@ class PlaybackSessionDispatchTest {
         assertFalse(bound.progress!!.reportProgress(route, 12.0, 100.0) is ApiResult.Success)
         assertEquals(1, server.requestCount)
         server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/redirect")))
-        assertTrue(dependencies(this, Dispatchers.IO).bind(route)!!.ticket.fetchTicket("file") is ApiResult.HttpError)
+        assertTrue(dependencies(this, Dispatchers.IO).bind(route)!!.ticket!!.fetchTicket("file") is ApiResult.HttpError)
         assertEquals(2, server.requestCount)
         assertEquals(0, other.requestCount)
     }
@@ -133,10 +132,24 @@ class PlaybackSessionDispatchTest {
         val bound = dependencies(this, StandardTestDispatcher(testScheduler)).bind(route)!!
         now = 10000
         assertNull(dependencies(this, Dispatchers.IO).bind(route))
-        assertFalse(bound.ticket.fetchTicket("file") is ApiResult.Success)
+        assertFalse(bound.ticket!!.fetchTicket("file") is ApiResult.Success)
         now = 1000
         authorities.value = authorities.value.copy(snapshot = grant.copy(permittedLibraryIds = emptyList()))
         assertNull(dependencies(this, Dispatchers.IO).bind(route))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun processGraphDisposalImmediatelyFencesCapturedDispatchAndFlush() = runTest {
+        val dependencies = dependencies(this, StandardTestDispatcher(testScheduler))
+        val bound = dependencies.bind(route)!!
+        dependencies.close()
+        assertFalse(bound.isCurrent())
+        assertNull(dependencies.bind(route))
+        assertTrue(bound.ticket!!.fetchTicket("file") is ApiResult.HttpError)
+        assertTrue(bound.resume!!.fetchResumeProgress("movie") is ApiResult.HttpError)
+        assertTrue(bound.progress!!.reportProgress(route, 20.0, 100.0) is ApiResult.HttpError)
+        bound.flush(20000, 100000)
+        runCurrent()
         assertEquals(0, server.requestCount)
     }
 
@@ -436,22 +449,24 @@ class PlaybackSessionDispatchTest {
         val store = ViewModelStore()
         val players = mutableListOf<HttpPlayer>()
         var ownerJob: Job? = null
+        var host: PlaybackSessionHost? = null
         Dispatchers.setMain(main)
         try {
             val dependencies = dependencies(process, Dispatchers.IO)
             val owner = withContext(main) {
-                PlaybackSessionViewModel(
+                PlaybackSessionViewModel(PlaybackSessionHost(
                     dependencies::bind,
                     combine(sessions, authorities) { session, authority -> session to authority },
                     { HttpPlayer().also(players::add) },
-                ).also {
+                    ownerScope = process,
+                ).also { host = it }).also {
                     store.put("owner", it)
                     ownerJob = it.viewModelScope.coroutineContext[Job]
                 }
             }
             withTimeout(10000) { block(owner, players, dependencies, main) }
         } finally {
-            withContext(main) { store.clear() }
+            withContext(main) { store.clear(); host?.close() }
             ownerJob?.join()
             process.coroutineContext[Job]?.cancelAndJoin()
             Dispatchers.resetMain()

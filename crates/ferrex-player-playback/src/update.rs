@@ -648,6 +648,55 @@ where
     let state: &mut PlayerDomainState = context.playback;
     let window_size = context.window_size;
 
+    // Revoke companion work at intent, including channel controls which await
+    // a server response before touching the engine. Rendering/ticks and a
+    // change of desktop presentation mode do not create another receiver.
+    if matches!(
+        &message,
+        PlayerMessage::PlayPersonalChannelDirective { .. }
+            | PlayerMessage::PlayIdentifiedOrdinary { .. }
+            | PlayerMessage::PlayChannelDirective { .. }
+            | PlayerMessage::PlayMedia(_)
+            | PlayerMessage::PlayMediaWithId(_, _)
+            | PlayerMessage::ContinueMediaIfCurrent { .. }
+            | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
+            | PlayerMessage::NavigateBack
+            | PlayerMessage::NavigateHome
+            | PlayerMessage::Play
+            | PlayerMessage::Pause
+            | PlayerMessage::PlayPause
+            | PlayerMessage::Stop
+            | PlayerMessage::StopForNavigation
+            | PlayerMessage::Seek(_)
+            | PlayerMessage::SeekTo(_)
+            | PlayerMessage::SeekRelative(_)
+            | PlayerMessage::SeekRelease
+            | PlayerMessage::SeekDragCancelled
+            | PlayerMessage::SeekBarPressed
+            | PlayerMessage::NextEpisode
+            | PlayerMessage::PreviousEpisode
+            | PlayerMessage::Reload
+            | PlayerMessage::PlayExternal
+            | PlayerMessage::PlayExternalIfCurrent(_)
+            | PlayerMessage::SetStreamSource(_)
+            | PlayerMessage::SetVolume(_)
+            | PlayerMessage::ToggleMute
+            | PlayerMessage::SetPlaybackSpeed(_)
+            | PlayerMessage::QualityProfileSelected(_)
+            | PlayerMessage::AudioTrackSelected(_)
+            | PlayerMessage::SubtitleTrackSelected(_)
+            | PlayerMessage::ChapterSelected(_)
+            | PlayerMessage::EditionSelected(_)
+            | PlayerMessage::ToggleSubtitles
+            | PlayerMessage::ToggleAppsinkBackend
+            | PlayerMessage::CycleAudioTrack
+            | PlayerMessage::CycleSubtitleTrack
+            | PlayerMessage::CycleSubtitleSimple
+            | PlayerMessage::VideoClicked
+    ) {
+        state.invalidate_companion_execution();
+    }
+
     if matches!(message, PlayerMessage::SeekRelease) {
         // Do not turn a late/duplicate release into a seek or advance the
         // confirmed-position fence after capture cancellation.

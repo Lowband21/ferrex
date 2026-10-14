@@ -1,0 +1,282 @@
+package com.ferrex.android.core.companion
+
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Implement only after root reviews connected-playback-v1. No automatic retries or HTTP assumptions. */
+interface CompanionOperationTransport {
+    fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit)
+    fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit)
+}
+
+data class CompanionReadFence(val authority: CompanionAuthority, val generation: Long, val selectionSequence: Long)
+
+/** Service-owned state. Activity recreation may subscribe again, but must not recreate this owner. */
+class CompanionController(
+    private val transport: CompanionOperationTransport,
+    private val nowMillis: () -> Long,
+    private val newOperationId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val lock = Any()
+    private val mutable = MutableStateFlow(CompanionState())
+    val state: StateFlow<CompanionState> = mutable.asStateFlow()
+    private var selectionSequence = 0L
+    private var pendingCompletion: CompletableFuture<CompanionReceipt>? = null
+
+    fun bindAuthority(authority: CompanionAuthority?) = synchronized(lock) {
+        if (state.value.authority == authority) return@synchronized
+        supersedePending()
+        selectionSequence++
+        mutable.value = CompanionState(authority = authority, generation = state.value.generation + 1)
+    }
+
+    fun readFence(): CompanionReadFence? = synchronized(lock) {
+        state.value.authority?.let { CompanionReadFence(it, state.value.generation, selectionSequence) }
+    }
+
+    /** Transport supplies only same-account running receivers. Iced modes never become two targets. */
+    fun publishTargets(fence: CompanionReadFence, targets: List<CompanionTarget>): Boolean = synchronized(lock) {
+        if (!current(fence)) return@synchronized false
+        val eligible = targets.filter { it.eligibleUntilMillis > nowMillis() }
+        // Conflicting duplicate identities fail closed rather than silently selecting an arbitrary owner.
+        if (eligible.map { it.key.deviceSessionId }.distinct().size != eligible.size) return@synchronized false
+        mutable.value = state.value.copy(targets = eligible)
+        expireLocked()
+        true
+    }
+
+    /** Call only from an explicit human choice, including for the local phone participant. */
+    fun chooseDestination(key: ReceiverKey): CompanionReadFence? = synchronized(lock) {
+        expireLocked()
+        val target = state.value.targets.singleOrNull { it.key == key } ?: return@synchronized null
+        detachPending()
+        selectionSequence++
+        mutable.value = state.value.copy(destination = DestinationIntent(key, target.label),
+            destinationStatus = DestinationStatus.Selecting, selection = null, observation = null, observationFresh = false, operation = null, problem = null)
+        readFence()
+    }
+
+    /** A late selection response cannot replace a newer human choice or revive an old incarnation. */
+    fun publishSelection(fence: CompanionReadFence, selection: CompanionSelection): Boolean = synchronized(lock) {
+        if (!current(fence) || selection.authority != fence.authority || state.value.destination?.key != selection.target.key || !eligible(selection)) return@synchronized false
+        mutable.value = state.value.copy(selection = selection, destinationStatus = DestinationStatus.Selected, problem = null)
+        true
+    }
+
+    fun selectionUnavailable(fence: CompanionReadFence): Boolean = synchronized(lock) {
+        if (!current(fence)) return@synchronized false
+        loseSelectionLocked()
+        true
+    }
+
+    fun publishObservation(fence: CompanionReadFence, observation: CompanionObservation): Boolean = synchronized(lock) {
+        expireLocked()
+        val selected = state.value.selection ?: return@synchronized false
+        if (!current(fence) || observation.receiver != selected.target.key || !eligible(selected) ||
+            observation.freshUntilMillis <= nowMillis() || observation.observedAtMillis > nowMillis() ||
+            observation.positionMillis < 0 || observation.durationMillis?.let { it < 0 } == true ||
+            observation.localGeneration < 1 || observation.sequence < 1 || observation.volume?.let { !it.isFinite() || it !in 0f..1f } == true ||
+            observation.sequence < (state.value.observation?.sequence ?: -1)) return@synchronized false
+        val previous = state.value.observation
+        if (previous?.sequence == observation.sequence) return@synchronized previous == observation
+        if (previous != null && (observation.localGeneration < previous.localGeneration ||
+                (observation.localGeneration == previous.localGeneration && observation.controlEpoch < previous.controlEpoch))) return@synchronized false
+        val pending = state.value.operation
+        if (pending != null && observation.causedByOperationId != pending.operation.id && (pending.operation.expectedSessionId != observation.sessionId ||
+                (pending.operation.expectedControlEpoch ?: observation.controlEpoch) < observation.controlEpoch ||
+                pending.operation.expectedObservation?.localGeneration != observation.localGeneration)) {
+            supersedePending()
+            record(pending.copy(status = CompanionOperationStatus.Superseded))
+        }
+        mutable.value = state.value.copy(observation = observation, observationFresh = true)
+        true
+    }
+
+    /** Use for an explicitly chosen source; the command's destination is a separately reviewed grant. */
+    fun request(command: CompanionCommand): CompletableFuture<CompanionReceipt> = synchronized(lock) {
+        expireLocked()
+        val s = state.value
+        val selected = s.selection
+        if (selected == null || s.operationJournal.count { it.status in unsettled } >= 64 || !canRequest(s, command, nowMillis()) || s.operation?.status in unsettled) {
+            return@synchronized failedFuture(IllegalStateException("Companion command unavailable"))
+        }
+        val observation = s.observation
+        val operation = CompanionOperation(newOperationId(), requireNotNull(s.authority), s.generation, selected,
+            observation?.sessionId, observation?.sessionRevision, observation?.controlEpoch, observation?.queueRevision, command, observation, selectionSequence)
+        val completion = CompletableFuture<CompanionReceipt>()
+        pendingCompletion = completion
+        mutable.value = s.copy(problem = null)
+        record(CompanionPendingOperation(operation, CompanionOperationStatus.Sending))
+        // The boundary must enqueue work without blocking. A synchronous failure is uncertain, not a rejection.
+        try { transport.submit(operation) { receipt -> acceptReceipt(operation, receipt) } }
+        catch (_: Exception) { acceptReceipt(operation, CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) }
+        completion
+    }
+
+    /**
+     * Call only for the reviewed transfer's confirmed destination_started_observed completion.
+     * Acceptance/preparation/source pause and generic command receipts never follow a destination.
+     */
+    fun publishCompletedTransfer(operationId: String, destinationObservation: CompanionObservation): Boolean = synchronized(lock) {
+        expireLocked()
+        val s = state.value
+        val pending = s.operationJournal.singleOrNull { it.operation.id == operationId } ?: return@synchronized false
+        val operation = pending.operation
+        val transfer = operation.command as? CompanionCommand.Transfer ?: return@synchronized false
+        val destination = transfer.destination
+        if (pending.status in setOf(CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded) ||
+            s.authority != operation.authority || s.generation != operation.generation || selectionSequence != operation.selectionSequence ||
+            s.destination?.key != operation.selection.target.key || s.selection != operation.selection ||
+            destination.authority != s.authority || !eligible(destination) || destinationObservation.receiver != destination.target.key ||
+            destinationObservation.freshUntilMillis <= nowMillis() || destinationObservation.observedAtMillis > nowMillis() ||
+            destinationObservation.sequence < 1 || destinationObservation.localGeneration < 1 || destinationObservation.positionMillis < 0 ||
+            destinationObservation.durationMillis?.let { it < 0 } == true ||
+            destinationObservation.volume?.let { !it.isFinite() || it !in 0f..1f } == true) return@synchronized false
+        pendingCompletion?.complete(CompanionReceipt(operationId, CompanionOperationStatus.Observed))
+        pendingCompletion = null
+        record(pending.copy(status = CompanionOperationStatus.Observed))
+        selectionSequence++
+        mutable.value = state.value.copy(destination = DestinationIntent(destination.target.key, destination.target.label),
+            destinationStatus = DestinationStatus.Selected, selection = destination, observation = destinationObservation,
+            observationFresh = true, problem = null)
+        true
+    }
+
+    /** Explicit readback of the original immutable operation. Never resubmits, even on absent receipts. */
+    fun readback(operationId: String? = null): Boolean = synchronized(lock) {
+        expireLocked()
+        val pending = if (operationId == null) state.value.operation else state.value.operationJournal.singleOrNull { it.operation.id == operationId }
+        if (pending == null || pending.status !in unsettled || pending.operation.authority != state.value.authority) return@synchronized false
+        try { transport.readback(pending.operation) { receipt -> acceptReceipt(pending.operation, receipt) } }
+        catch (_: Exception) { acceptReceipt(pending.operation, CompanionReceipt(pending.operation.id, CompanionOperationStatus.Unknown)) }
+        true
+    }
+
+    /** Service heartbeat/timer calls this even with no UI visible; expiration never picks another device. */
+    fun expire() = synchronized(lock) { expireLocked() }
+
+    fun retrySelection(): CompanionReadFence? = synchronized(lock) {
+        val intent = state.value.destination ?: return@synchronized null
+        chooseDestination(intent.key)
+    }
+
+    private fun acceptReceipt(operation: CompanionOperation, receipt: CompanionReceipt) = synchronized(lock) {
+        expireLocked()
+        val s = state.value
+        val pending = s.operationJournal.singleOrNull { it.operation == operation } ?: return@synchronized
+        if (s.authority != operation.authority || s.generation != operation.generation ||
+            pending.operation != operation || receipt.operationId != operation.id ||
+            pending.status !in unsettled || receipt.status == CompanionOperationStatus.Sending ||
+            (pending.status == CompanionOperationStatus.Accepted && receipt.status == CompanionOperationStatus.Unknown)) return@synchronized
+        record(pending.copy(status = receipt.status), currentOperation = s.operation?.operation == operation)
+        if (s.operation?.operation == operation && receipt.status == CompanionOperationStatus.Unknown)
+            mutable.value = state.value.copy(problem = "Outcome unknown. Check status before another command.")
+        // Acceptance settles the local invocation, but never fabricates an observation or watch progress.
+        if (s.operation?.operation == operation) { pendingCompletion?.complete(receipt); pendingCompletion = null }
+    }
+
+    private fun current(fence: CompanionReadFence): Boolean =
+        state.value.authority == fence.authority && state.value.generation == fence.generation && selectionSequence == fence.selectionSequence
+
+    private fun eligible(selection: CompanionSelection): Boolean = selection.validUntilMillis > nowMillis() &&
+        selection.target.eligibleUntilMillis > nowMillis() && state.value.targets.any { it.key == selection.target.key && it.eligibleUntilMillis > nowMillis() }
+
+    private fun expireLocked() {
+        val s = state.value
+        if (s.selection != null && !eligible(s.selection)) {
+            loseSelectionLocked()
+        } else if (s.observationFresh && s.observation?.freshUntilMillis?.let { it <= nowMillis() } == true) {
+            // Emit a real StateFlow transition even if grant/presence outlive the observation.
+            // Media3 caches getState(), so checking the clock only while rebuilding is insufficient.
+            mutable.value = s.copy(observationFresh = false)
+        }
+    }
+
+    private fun loseSelectionLocked() {
+        detachPending()
+        selectionSequence++
+        mutable.value = state.value.copy(selection = null, observationFresh = false, destinationStatus = if (state.value.destination == null)
+            DestinationStatus.None else DestinationStatus.Unavailable,
+            operation = state.value.operation,
+            problem = "Selected destination unavailable. Choose or reconnect explicitly.")
+    }
+
+    private fun record(value: CompanionPendingOperation, currentOperation: Boolean = true) {
+        val all = state.value.operationJournal.filterNot { it.operation.id == value.operation.id } + value
+        val retained = all.filter { it.status in unsettled } + all.filter { it.status !in unsettled }.takeLast(64)
+        val journal = retained.distinctBy { it.operation.id }
+        mutable.value = state.value.copy(operationJournal = journal, operation = if (currentOperation) value else state.value.operation)
+    }
+
+    private fun detachPending() {
+        val current = state.value.operation
+        if (current != null && current.status == CompanionOperationStatus.Sending) {
+            record(current.copy(status = CompanionOperationStatus.Unknown))
+        }
+        current?.let { pendingCompletion?.complete(CompanionReceipt(it.operation.id,
+            if (it.status == CompanionOperationStatus.Sending) CompanionOperationStatus.Unknown else it.status)) }
+        pendingCompletion = null
+    }
+
+    private fun supersedePending() {
+        val operation = state.value.operation?.operation
+        if (operation != null) pendingCompletion?.complete(CompanionReceipt(operation.id, CompanionOperationStatus.Superseded))
+        pendingCompletion = null
+    }
+
+    companion object {
+        private val unsettled = setOf(CompanionOperationStatus.Sending, CompanionOperationStatus.Accepted, CompanionOperationStatus.Unknown)
+        private fun <T> failedFuture(error: Throwable) = CompletableFuture<T>().also { it.completeExceptionally(error) }
+
+        fun canRequest(s: CompanionState, command: CompanionCommand, now: Long): Boolean {
+            val selection = s.selection ?: return false
+            if (selection.validUntilMillis <= now || selection.target.eligibleUntilMillis <= now || s.authority == null || selection.authority != s.authority ||
+                s.targets.none { it.key == selection.target.key && it.eligibleUntilMillis > now } || s.operation?.status in unsettled ||
+                s.operationJournal.any { it.operation.selection.target.key == selection.target.key && it.status in unsettled }) return false
+            val currentTarget = s.targets.singleOrNull { it.key == selection.target.key && it.eligibleUntilMillis > now } ?: return false
+            val observation = s.observation?.takeIf { s.observationFresh && it.receiver == selection.target.key && it.freshUntilMillis > now }
+            val capability = when (command) {
+                CompanionCommand.Play -> CompanionCapability.Play
+                CompanionCommand.Pause -> CompanionCapability.Pause
+                is CompanionCommand.Seek -> CompanionCapability.Seek
+                is CompanionCommand.Next -> when (command.kind) { CompanionNext.Episode -> CompanionCapability.NextEpisode; CompanionNext.Item -> CompanionCapability.NextItem; CompanionNext.Turn -> CompanionCapability.NextTurn }
+                is CompanionCommand.Volume -> CompanionCapability.Volume
+                is CompanionCommand.Mute -> CompanionCapability.Mute
+                is CompanionCommand.AudioTrack -> CompanionCapability.AudioTrack
+                is CompanionCommand.SubtitleTrack -> CompanionCapability.SubtitleTrack
+                is CompanionCommand.PlayItem -> if (command.placement == Placement.Now) CompanionCapability.PlayNow else CompanionCapability.PlayNext
+                is CompanionCommand.RemoveOneOff -> CompanionCapability.RemoveOneOff
+                is CompanionCommand.Transfer -> CompanionCapability.Transfer
+            }
+            if (capability !in selection.allowed || capability !in currentTarget.capabilities) return false
+            if (command !is CompanionCommand.PlayItem && (observation == null || capability !in observation.capabilities)) return false
+            return when (command) {
+                is CompanionCommand.Seek -> command.positionMillis >= 0 && observation?.durationMillis?.let { command.positionMillis <= it } == true
+                is CompanionCommand.Volume -> command.value.isFinite() && command.value in 0f..1f && observation?.volume != null
+                is CompanionCommand.Mute -> observation?.muted != null
+                is CompanionCommand.Next -> observation?.next == command.kind && when (command.kind) {
+                    CompanionNext.Episode -> observation.contextKind == CompanionContextKind.OrdinaryEpisode
+                    CompanionNext.Item -> observation.contextKind == CompanionContextKind.FiniteChannel
+                    CompanionNext.Turn -> observation.contextKind == CompanionContextKind.PersonalChannel
+                }
+                is CompanionCommand.AudioTrack -> observation?.audioTracks?.any { it.id == command.id } == true
+                is CompanionCommand.SubtitleTrack -> command.id == null || observation?.subtitleTracks?.any { it.id == command.id } == true
+                is CompanionCommand.PlayItem -> when (val target = command.target) {
+                    is CompanionStartTarget.Movie -> target.mediaId.isNotBlank()
+                    is CompanionStartTarget.Episode -> target.mediaId.isNotBlank()
+                    is CompanionStartTarget.FiniteChannel -> command.placement == Placement.Now && target.channelId.isNotBlank()
+                    is CompanionStartTarget.PersonalChannel -> command.placement == Placement.Now && target.channelId.isNotBlank()
+                }
+                is CompanionCommand.RemoveOneOff -> observation?.oneOffs?.any { it.id == command.id } == true
+                is CompanionCommand.Transfer -> command.destination.authority == s.authority && command.destination.target.key != selection.target.key &&
+                    command.destination.validUntilMillis > now && command.destination.target.eligibleUntilMillis > now &&
+                    CompanionCapability.Transfer in command.destination.allowed && CompanionCapability.Transfer in command.destination.target.capabilities &&
+                    s.targets.any { it.key == command.destination.target.key && it.eligibleUntilMillis > now && CompanionCapability.Transfer in it.capabilities }
+                else -> true
+            }
+        }
+    }
+}

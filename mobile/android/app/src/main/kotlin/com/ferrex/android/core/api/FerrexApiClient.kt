@@ -18,6 +18,7 @@ class AuthRequestBinding internal constructor(
     val generation: Long,
     val epoch: Long,
     internal val bearer: String?,
+    internal val refreshAllowed: Boolean = true,
 ) {
     override fun toString() = "AuthRequestBinding(redacted)"
 }
@@ -47,6 +48,10 @@ class FerrexApiClient(
     private val boundClient = httpClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .build()
+    private val credentialValidationClient = boundClient.newBuilder()
+        .authenticator(okhttp3.Authenticator.NONE)
+        .retryOnConnectionFailure(false)
         .build()
 
     override suspend fun getSetupStatus(serverUrl: String): ApiResult<SetupStatus> =
@@ -135,7 +140,8 @@ class FerrexApiClient(
 
         return withContext(ioDispatcher) {
             try {
-                (if (binding == null) httpClient else boundClient).newCall(request).execute().use { response ->
+                (if (binding == null) httpClient else if (!binding.refreshAllowed) credentialValidationClient else boundClient)
+                    .newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         return@withContext ApiResult.HttpError(
                             response.code,

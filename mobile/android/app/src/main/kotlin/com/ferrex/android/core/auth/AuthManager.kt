@@ -11,6 +11,7 @@ import com.ferrex.android.core.api.RefreshInvalidationReason
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
 import com.ferrex.android.core.api.messageOrFallback
+import com.ferrex.android.core.auth.tv.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -50,9 +51,13 @@ class AuthManager(
     private val durability: AuthDurabilityCoordinator = AuthDurabilityCoordinator(storage),
     reconnectScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     reconnectBackoffDelaysMillis: List<Long> = AuthReconnectCoordinator.DEFAULT_BACKOFF_DELAYS_MILLIS,
+    private val tvProofStore: TvAuthorizationProofStore? = null,
 ) {
     private val _sessionState = MutableStateFlow<SessionState>(SessionState.Loading)
     val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
+    private val _serverAuthSessionId = MutableStateFlow<String?>(null)
+    /** Full-session refresh may replace this identity without changing the logical app login. */
+    internal val serverAuthSessionId: StateFlow<String?> = _serverAuthSessionId.asStateFlow()
 
     // The application supplies this process-owned scope. A screen only awaits the
     // command; its disposal cannot cancel accepted authentication work. Attempt
@@ -84,19 +89,144 @@ class AuthManager(
     private var revision = 0L
     private var commandGeneration = 0L
     private var record: AuthSessionRecord? = null
+        set(value) {
+            field = value
+            // Every record publication is under the auth monitor, after its load/durable commit.
+            _serverAuthSessionId.value = value?.sessionId
+        }
     private var pendingClear = false
     private var pendingReset = false
+    private var tvConnectionGeneration = 0L
+    private var tvServerBinding: TvServerBinding? = null
     private data class Attempt(val revision: Long, val server: String)
     private data class CommandIntent(val generation: Long, val acceptedAt: Attempt)
     private fun attempt() = Attempt(revision, serverConfig.serverUrl)
     private fun current(a: Attempt) = a.revision == revision && a.server == serverConfig.serverUrl
     private fun current(intent: CommandIntent) = intent.generation == commandGeneration && current(intent.acceptedAt)
 
-    private fun advance() {
+    private fun advance(invalidateTv: Boolean = true) {
         revision++
         commandGeneration++
+        if (invalidateTv) { tvConnectionGeneration++; tvServerBinding = null }
         authInterceptor.beginAuthOperation(serverConfig.serverUrl)
     }
+
+    /** Capability discovery is bound to this selected unauthenticated connection, never a QR URL. */
+    fun tvAuthorizationLocation(): TvServerLocation? = synchronized(lock) {
+        val url = com.ferrex.android.core.library.ServerCacheScope.canonicalizeServerUrl(serverConfig.serverUrl)
+        if (url.isBlank() || record == null || pendingClear || _sessionState.value is SessionState.Loading ||
+            _sessionState.value is SessionState.Authenticated || record?.accessToken != null) null
+        else TvServerLocation(url, tvConnectionGeneration)
+    }
+
+    fun bindTvAuthorizationServer(location: TvServerLocation, capabilities: TvCapabilities): TvServerBinding? = synchronized(lock) {
+        if (tvAuthorizationLocation() != location) return@synchronized null
+        val value = runCatching { TvServerBinding(location.origin, capabilities.server_id, location.generation) }.getOrNull()
+            ?.takeIf { capabilities.supported(it) } ?: return@synchronized null
+        value.also { tvServerBinding = it }
+    }
+
+    fun isCurrentTvAuthorization(value: TvServerBinding): Boolean = synchronized(lock) {
+        value == tvServerBinding && tvAuthorizationLocation() == TvServerLocation(value.origin, value.generation)
+    }
+    /** Disposing this root fences an unfinished admission without affecting an accepted session. */
+    fun releaseTvAuthorizationServer(value: TvServerBinding) = synchronized(lock) {
+        if (tvServerBinding == value) { tvServerBinding = null; tvConnectionGeneration++ }
+    }
+
+    /** Creates a key only for a previously unkeyed device, after the normal UUID is durable. */
+    suspend fun prepareTvProofIdentity(): TvLocalProofIdentity? = authCommand { intent ->
+        val store = tvProofStore ?: return@authCommand null
+        if (!load()) return@authCommand null
+        val existingProofId = try { withContext(Dispatchers.IO) { store.existingDeviceId() } } catch (_: Exception) { return@authCommand null }
+        val captured = synchronized(lock) {
+            if (!current(intent) || pendingClear) return@authCommand null
+            val id = record!!.localDeviceId ?: existingProofId ?: UUID.randomUUID().toString()
+            if (!canonicalTvUuid(id) || existingProofId != null && existingProofId != id) return@authCommand null
+            attempt() to id
+        }
+        if (!persist(captured.first, { old ->
+                check(old.localDeviceId == null || old.localDeviceId == captured.second)
+                old.copy(localDeviceId = captured.second)
+            })) return@authCommand null
+        val identity = try { withContext(Dispatchers.IO) { store.open(captured.second) } } catch (_: Exception) { return@authCommand null }
+        synchronized(lock) { identity.takeIf { current(captured.first) && record?.localDeviceId == it.deviceId } }
+    }
+
+    /** One delivered credential is validated and committed; this never redeems or refreshes it. */
+    suspend fun admitTvAuthorization(server: TvServerBinding, delivery: TvCredentialDelivery): TvAdmissionResult = authCommand { intent ->
+        if (!load()) return@authCommand TvAdmissionResult.Retryable
+        val tokens = delivery.tokens
+        if (tokens.accessToken.isBlank() || tokens.refreshToken.isBlank() || tokens.accessToken.length > 65536 ||
+            tokens.refreshToken.length > 65536 || tokens.expiresIn <= 0 || !canonicalTvUuid(tokens.userId) ||
+            !canonicalTvUuid(tokens.sessionId) || !canonicalTvUuid(tokens.deviceSessionId) || !canonicalTvUuid(delivery.deviceId))
+            return@authCommand TvAdmissionResult.Rejected
+        val proofOwner = try { withContext(Dispatchers.IO) { tvProofStore?.existingDeviceId() } }
+            catch (_: Exception) { return@authCommand TvAdmissionResult.Retryable }
+        val a = synchronized(lock) {
+            if (!current(intent) || !isCurrentTvAuthorization(server) || pendingClear ||
+                record?.localDeviceId != delivery.deviceId || proofOwner != delivery.deviceId) return@authCommand TvAdmissionResult.Rejected
+            advance(invalidateTv = false)
+            reconnectCoordinator.cancel()
+            authInterceptor.clearAccessToken()
+            attempt()
+        }
+        val userBinding = synchronized(lock) {
+            if (!current(a) || !isCurrentTvAuthorization(server)) return@authCommand TvAdmissionResult.Rejected
+            val request = authInterceptor.bindAuthRequest(a.server)
+            AuthRequestBinding(request.baseUrl, request.generation, request.epoch, tokens.accessToken, refreshAllowed = false)
+        }
+        val user = api.currentUser(userBinding)
+        synchronized(lock) {
+            if (!current(a) || !isCurrentTvAuthorization(server)) return@authCommand TvAdmissionResult.Rejected
+        }
+        if (user !is ApiResult.Success) return@authCommand when (user) {
+            is ApiResult.NetworkError -> TvAdmissionResult.Retryable
+            is ApiResult.HttpError -> if (user.code.isTemporaryHttpError()) TvAdmissionResult.Retryable else TvAdmissionResult.Rejected
+            else -> TvAdmissionResult.Rejected
+        }
+        if (user.data.id != tokens.userId || user.data.username.isBlank()) return@authCommand TvAdmissionResult.Rejected
+        val generation = UUID.randomUUID().toString()
+        val receipt = synchronized(lock) {
+            if (!current(a) || !isCurrentTvAuthorization(server)) return@authCommand TvAdmissionResult.Rejected
+            durability.submit(current = { synchronized(lock) { current(a) && isCurrentTvAuthorization(server) } },
+                change = { old ->
+                    check(old.localDeviceId == delivery.deviceId && old.accessToken == null)
+                    old.withoutAuthentication().withTokens(tokens).copy(username = user.data.username, userDisplayName = user.data.displayName,
+                        userAvatarUrl = user.data.avatarUrl, loginGeneration = generation)
+                }, rollbackIfSuperseded = true,
+                completed = { result -> synchronized(lock) {
+                    // Acceptance is linearized here, after durable IO but under the authority monitor.
+                    // Rejecting a just-committed stale delivery makes the same writer undo it before
+                    // its receipt or a queued replacement can proceed.
+                    check(result.isFailure || current(a) && isCurrentTvAuthorization(server)) { "TV admission superseded before publication" }
+                    if (current(a) && isCurrentTvAuthorization(server)) result.fold(onSuccess = { stored ->
+                        record = stored
+                        authInterceptor.setAccessToken(stored.accessToken)
+                        _sessionState.value = SessionState.Authenticated(a.server, user.data, stored.requiresPinSetup,
+                            sessionKey = authenticatedSessionKey(user.data.id), loginGeneration = stored.loginGeneration)
+                        tvServerBinding = null; tvConnectionGeneration++
+                        reconnectCoordinator.markOnline()
+                    }, onFailure = {
+                        // Keep the current selected TV connection and in-memory delivery retryable.
+                        authInterceptor.clearAccessToken()
+                    })
+                } })
+        }
+        val committed = receipt.await()
+        synchronized(lock) {
+            val authenticated = _sessionState.value as? SessionState.Authenticated
+            when {
+                committed.isSuccess && current(a) && authenticated?.loginGeneration == generation -> TvAdmissionResult.Accepted
+                !current(a) -> TvAdmissionResult.Rejected
+                else -> TvAdmissionResult.Retryable
+            }
+        }
+    }
+
+    private fun canonicalTvUuid(value: String?) = value != null && runCatching {
+        UUID.fromString(value).let { it.toString() == value && it != UUID(0, 0) }
+    }.getOrDefault(false)
 
     private suspend fun load(): Boolean {
         val a = synchronized(lock) {
@@ -285,9 +415,15 @@ class AuthManager(
             _sessionState.value = SessionState.NeedsLogin(url)
             attempt()
         }
+        // Reset clears the ordinary connection UUID but deliberately retains the proof key.
+        // Consult that retained owner before allocating another device for password fallback.
+        val needsDeviceId = synchronized(lock) { record?.localDeviceId?.trim()?.takeIf { UUID_REGEX.matches(it) } == null }
+        val retainedProofId = if (needsDeviceId) try {
+            withContext(Dispatchers.IO) { tvProofStore?.existingDeviceId() }
+        } catch (_: Exception) { return LoginResult.Error(STORAGE_MESSAGE) } else null
         if (!persist(a, { stored ->
                 val id = stored.localDeviceId?.trim()?.takeIf { UUID_REGEX.matches(it) }
-                    ?.let { UUID.fromString(it).toString() } ?: UUID.randomUUID().toString()
+                    ?.let { UUID.fromString(it).toString() } ?: retainedProofId ?: UUID.randomUUID().toString()
                 stored.copy(localDeviceId = id)
             })) return LoginResult.Error(STORAGE_MESSAGE)
         val binding = binding(a) ?: return LoginResult.Error("Sign-in request is no longer current.")

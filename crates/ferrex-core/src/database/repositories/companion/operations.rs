@@ -783,6 +783,8 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::Conflict("local_event_changed"));
         }
         let epoch=sqlx::query_scalar!("UPDATE companion_receivers SET control_epoch=control_epoch+1,local_sequence=$3 WHERE owner_id=$1 AND incarnation=$2 RETURNING control_epoch",actor.owner_id,inc,r.local_sequence).fetch_one(&mut *tx).await?;
+        Self::supersede_connected_commands(&mut tx, actor.owner_id, inc)
+            .await?;
         // Supersession is factual fencing, not implementation of a Stop/Skip.
         let ids=sqlx::query_scalar!("SELECT id FROM companion_operations WHERE owner_id=$1 AND incarnation=$2 AND receipt->>'execution' IN ('authorized','unknown')",actor.owner_id,inc).fetch_all(&mut *tx).await?;
         for id in ids {

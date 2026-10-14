@@ -19,6 +19,7 @@ class AuthDurabilityCoordinator(
         val change: ((AuthSessionRecord) -> AuthSessionRecord)?,
         val completed: (Result<AuthSessionRecord>) -> Unit,
         val receipt: CompletableDeferred<Result<AuthSessionRecord>>,
+        val rollbackIfSuperseded: Boolean,
     )
 
     private val commands = Channel<Command>(Channel.UNLIMITED)
@@ -29,7 +30,8 @@ class AuthDurabilityCoordinator(
         CoroutineScope(owner + dispatcher).launch {
             try {
                 for (command in commands) {
-                    val result = runCatching {
+                    var undo: AuthSessionRecord? = null
+                    var result = runCatching {
                         check(command.current()) { "Auth operation superseded" }
                         val previous = committed ?: storage.readSession().also { committed = it }
                         val change = command.change
@@ -37,15 +39,31 @@ class AuthDurabilityCoordinator(
                             val next = change(previous)
                             check(command.current()) { "Auth operation superseded" }
                             check(storage.commitSession(next)) { "Auth storage commit failed" }
+                            if (command.rollbackIfSuperseded) {
+                                undo = previous
+                                check(command.current()) { "Auth operation superseded during commit" }
+                            }
                             committed = next
                             next
                         }
                     }
+                    fun rollback(failure: Throwable): Result<AuthSessionRecord> {
+                        val previous = checkNotNull(undo)
+                        return try {
+                            check(storage.commitSession(previous)) { "Superseded auth rollback failed" }
+                            committed = previous
+                            Result.failure(failure)
+                        } catch (rollbackFailure: Exception) {
+                            committed = null // Do not treat either physical record as known durable state.
+                            Result.failure(rollbackFailure)
+                        } finally { undo = null }
+                    }
+                    if (result.isFailure && undo != null) result = rollback(result.exceptionOrNull()!!)
                     // This callback may briefly acquire the publication monitor, after all I/O.
                     val delivered = runCatching { command.completed(result) }
-                    command.receipt.complete(
-                        delivered.exceptionOrNull()?.let { Result.failure(it) } ?: result,
-                    )
+                    if (delivered.isFailure) result = if (undo != null) rollback(delivered.exceptionOrNull()!!)
+                        else Result.failure(delivered.exceptionOrNull()!!)
+                    command.receipt.complete(result)
                 }
             } finally {
                 owner.complete()
@@ -57,9 +75,10 @@ class AuthDurabilityCoordinator(
         current: () -> Boolean,
         change: ((AuthSessionRecord) -> AuthSessionRecord)? = null,
         completed: (Result<AuthSessionRecord>) -> Unit = {},
+        rollbackIfSuperseded: Boolean = false,
     ): Deferred<Result<AuthSessionRecord>> {
         val receipt = CompletableDeferred<Result<AuthSessionRecord>>()
-        if (commands.trySend(Command(current, change, completed, receipt)).isFailure) {
+        if (commands.trySend(Command(current, change, completed, receipt, rollbackIfSuperseded)).isFailure) {
             receipt.complete(Result.failure(IllegalStateException("Auth storage owner closed")))
         }
         return receipt

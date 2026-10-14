@@ -32,6 +32,7 @@ class TokenRefreshAuthenticator(
     private val json = FerrexApiClient.DefaultJson
 
     override fun authenticate(route: Route?, response: Response): Request? {
+        if (response.request.tag(AuthRequestBinding::class.java)?.refreshAllowed == false) return null
         val expectedEpoch = response.request.tag(AuthRequestEpoch::class.java)?.value ?: authInterceptor.sessionEpoch
         if (expectedEpoch != authInterceptor.sessionEpoch) return null
         val path = response.request.url.encodedPath

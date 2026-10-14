@@ -214,6 +214,7 @@ internal fun PhoneHomeScreen(
     onPlaybackSessionInvalidated: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onCollectionNavigationObserved: (String) -> Unit = {},
+    onOpenTvAuthorization: (() -> Unit)? = null,
 ) {
     val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
     val scope = remember(state.serverUrl, state.user.id, indexAuthority.snapshot?.cacheKey, indexAuthority.epoch) { ServerCacheScope.from(state.serverUrl, state.user.id) }
@@ -1112,8 +1113,13 @@ internal fun PhoneHomeScreen(
                             metadataLoading = collectionCardState.loading, metadataError = collectionCardState.error,
                         presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
                     } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
-                    PhoneShellDestination.AccountServer -> AccountServerDestinationContent(
-                        contentPadding = contentPadding,
+                    PhoneShellDestination.AccountServer -> Column(Modifier.fillMaxSize().padding(contentPadding)) {
+                        onOpenTvAuthorization?.let { open ->
+                            FerrexActionButton("Sign in to a TV", open,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), role = FerrexActionRole.Secondary)
+                        }
+                        Box(Modifier.weight(1f)) { AccountServerDestinationContent(
+                        contentPadding = PaddingValues(0.dp),
                         state = state,
                         connectionStatus = homeConnectionUi,
                         freshness = when (selectedTab) {
@@ -1129,6 +1135,8 @@ internal fun PhoneHomeScreen(
                         onResetConnection = onResetConnection,
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
+                        }
+                    }
                 }
             }
             }

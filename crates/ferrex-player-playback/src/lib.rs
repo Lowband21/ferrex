@@ -7,6 +7,8 @@
 
 /// Explicit channel engine binding and controller command port.
 pub mod channel_mode;
+/// Mode-independent companion execution and factual engine readback.
+pub mod companion_receiver;
 /// Playback constants shared by controls, shortcuts, and update logic.
 pub mod constants;
 /// Backend-neutral playback commands, events, snapshots, and selection policy.

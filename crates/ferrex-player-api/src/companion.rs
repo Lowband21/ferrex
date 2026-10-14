@@ -8,6 +8,7 @@ use ferrex_core::{
             native_capabilities::NativeCapabilities,
         },
     },
+    domain::users::auth::domain::value_objects::SessionScope,
     player_prelude::AuthToken,
 };
 use reqwest::{Client, Method};
@@ -25,6 +26,8 @@ use uuid::Uuid;
 
 const REQUEST_LIMIT: usize = 16 * 1024;
 const RESPONSE_LIMIT: usize = 512 * 1024;
+/// Connected playback transport using the exact released Core DTOs.
+pub mod connected;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     NotDispatched,
@@ -290,9 +293,9 @@ impl CompanionSession {
             .device_session_id
             .filter(|id| !id.is_nil())
             .ok_or_else(missing)?;
-        if token.access_token.is_empty()
-            || token.scope != ferrex_core::domain::users::auth::domain::value_objects::SessionScope::Full
-        { return Err(missing()); }
+        if token.access_token.is_empty() || token.scope != SessionScope::Full {
+            return Err(missing());
+        }
         let unavailable = || {
             CompanionError::new(Failure::Unavailable, Delivery::NotDispatched)
         };
@@ -342,8 +345,17 @@ impl CompanionSession {
         path: String,
         body: Option<Vec<u8>>,
     ) -> Result<PreparedCompanion<T>> {
+        self.prepare_with_limit(method, path, body, REQUEST_LIMIT)
+    }
+    fn prepare_with_limit<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<Vec<u8>>,
+        limit: usize,
+    ) -> Result<PreparedCompanion<T>> {
         self.check_current()?;
-        if body.as_ref().is_some_and(|v| v.len() > REQUEST_LIMIT) {
+        if body.as_ref().is_some_and(|v| v.len() > limit) {
             return Err(CompanionError::new(
                 Failure::InvalidRequest,
                 Delivery::NotDispatched,

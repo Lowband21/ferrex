@@ -1,0 +1,391 @@
+package com.ferrex.android.core.playback
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.common.Player
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+
+import com.ferrex.android.ui.player.PlaybackReturnSurface
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+
+/** One service-owned runtime. UI attachment never creates, prepares, or disposes an engine. */
+internal class PlaybackSessionHost(
+    private val bind: (PlaybackRouteContract) -> BoundPlaybackSession?,
+    private val changes: Flow<*>,
+    private val makePlayer: () -> SessionPlayer,
+    private val ownerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    private val requestService: () -> Boolean = { true },
+    serviceReady: Boolean = true,
+) {
+    private var readiness = CompletableDeferred<Unit>().also { if (serviceReady) it.complete(Unit) }
+    var onLocalPlayerChanged: (Player?) -> Unit = {}
+    var onPlaybackChanged: () -> Unit = {}
+    private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
+    val engine = _engine.asStateFlow()
+    private var eventSequence = 0L
+    private var transferSuspended = false
+    private var transferAfterEvent = 0L
+    var muted = false
+        private set
+    private var volumeBeforeMute = 1f
+
+    var activeRoute: PlaybackRouteContract? by mutableStateOf(null)
+        private set
+    var returnSurface: PlaybackReturnSurface? = null
+        private set
+    var launchId by mutableStateOf(0L)
+        private set
+    private val _state = MutableStateFlow<PlaybackPlayerState>(PlaybackPlayerState.Idle)
+    val state = _state.asStateFlow()
+    private val _audioWarning = MutableStateFlow<String?>(null)
+    val audioWarning = _audioWarning.asStateFlow()
+    private val _updates = MutableStateFlow(0L)
+    val updates = _updates.asStateFlow()
+    private var live: Live? = null
+    private var attachmentSequence = 0L
+    private var currentAttachment: Long? = null
+    private var cleared = false
+    val player: Player? get() = live?.player?.media3
+    val screenPlayer: Player? get() = live?.screenPlayer
+    val context: PlaybackContext? get() = live?.context
+    private var companion: CompanionSessionBridge? = null
+    private var companionConfiguration: (() -> CompanionSessionBridge)? = null
+    private var companionOwner: com.ferrex.android.core.companion.CompanionController? = null
+    private var remote: RemotePlaybackBinding? = null
+    private var remoteMonitor: Job? = null
+    private var remoteSelected = false
+    var controlGeneration = 0L
+        private set
+    val notificationPlayer: Player? get() = if (remoteSelected) remote?.takeIf { it.isCurrent() }?.player else player
+    val notificationControlsCurrent get() = if (remoteSelected) remote?.isCurrent() == true
+        else live?.let { !transferSuspended && accepts(it.id) &&
+            (!it.terminalReported || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
+    val remoteControlSelected get() = remoteSelected
+
+
+    private class Live(
+        val id: Long,
+        val context: PlaybackContext?,
+        val dependencies: BoundPlaybackSession,
+        var player: SessionPlayer?,
+        val scope: CoroutineScope,
+        val controller: PlaybackController,
+    ) {
+        var screenPlayer: Player? = null
+        var preparation = -1L
+        var terminalReported = false
+    }
+
+    fun launch(
+        route: PlaybackRouteContract,
+        caller: PlaybackReturnSurface? = null,
+        expectedSessionKey: String? = null,
+    ): Boolean {
+        if (cleared) return false
+        val dependencies = bind(route) ?: return false
+        if (expectedSessionKey != null && dependencies.sessionKey != expectedSessionKey) return false
+        return launchBound(route, caller, dependencies, null, changes)
+    }
+
+    fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null): Boolean {
+        // Even ordinary connected contexts require an issued preparation/identified progress owner.
+        if (execution.binding.preparationSource == null) return false
+        return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes)
+    }
+
+    private fun launchBound(
+        route: PlaybackRouteContract, caller: PlaybackReturnSurface?, dependencies: BoundPlaybackSession,
+        context: PlaybackContext?, changes: Flow<*>,
+    ): Boolean {
+        if (cleared || !dependencies.isCurrent() || !requestService()) return false
+        finish()
+        transferSuspended = false
+        muted = false
+        volumeBeforeMute = 1f
+        val id = ++launchId
+        val scope = CoroutineScope(ownerScope.coroutineContext + SupervisorJob(ownerScope.coroutineContext[Job]))
+        val controller = PlaybackController(
+            route = route,
+            ticketTransport = dependencies.ticket,
+            streamUrlFactory = dependencies.streamUrl,
+            progressReporter = dependencies.progress,
+            resumeProgressProvider = dependencies.resume,
+            scope = scope,
+            preparationSource = dependencies.preparationSource,
+            retryPolicy = if (dependencies.preparationSource != null) PlaybackRetryPolicy(maxAutoRetries = 0) else PlaybackRetryPolicy(),
+            onSessionInvalidated = {
+                if (live?.id == id && dependencies.isCurrent()) {
+                    finish(id, authorized = false)
+                    dependencies.onInvalidated()
+                }
+            },
+            onProgressCommitted = dependencies.onProgress,
+            isCurrent = { live?.id == id && dependencies.isCurrent() },
+        )
+        val session = Live(id, context, dependencies, null, scope, controller)
+        live = session
+        activeRoute = route
+        returnSurface = caller
+        _state.value = PlaybackPlayerState.Loading()
+        _audioWarning.value = null
+        scope.launch {
+            changes.collectLatest {
+                while (live?.id == id) {
+                    if (!dependencies.isCurrent()) {
+                        finish(id, authorized = false)
+                        break
+                    }
+                    delay(dependencies.expiresInMillis().coerceAtLeast(1))
+                }
+            }
+        }
+        scope.launch {
+            readiness.await()
+            if (!accepts(id)) return@launch
+            val player = makePlayer()
+            session.player = player
+            session.screenPlayer = player.media3?.let { actual ->
+                FencedPlaybackPlayer(actual) {
+                    accepts(id) && !transferSuspended && state.value is PlaybackPlayerState.Ready &&
+                        (!session.terminalReported || dependencies.preparationSource == null)
+                }
+            }
+            onLocalPlayerChanged(player.media3)
+            player.listen(object : SessionPlayer.Events {
+                override fun changed() {
+                    if (accepts(id)) {
+                        _updates.value += 1
+                        player.media3?.let { _engine.value = PlaybackEngineSnapshot.capture(id, context, ++eventSequence, it, muted) }
+                        onPlaybackChanged()
+                    }
+                }
+                override fun ready() {
+                    if (accepts(id)) controller.onPlaybackReady()
+                }
+                override fun activity() {
+                    if (dependencies.preparationSource == null && accepts(id) && !transferSuspended && session.terminalReported) {
+                        // A real seek/replay starts another reporting segment, not another player launch.
+                        dependencies.rearmProgress()
+                        session.terminalReported = false
+                    }
+                }
+                override fun ended() {
+                    if (accepts(id) && !transferSuspended && !session.terminalReported) {
+                        session.terminalReported = true
+                        dependencies.ended(player.durationMs, player.durationMs)
+                    }
+                }
+                override fun paused() {
+                    report(session)
+                }
+                override fun error(failure: PlaybackFailure) {
+                    if (accepts(id)) controller.onPlayerError(failure, player.positionMs)
+                }
+                override fun audioWarning(warning: String?) {
+                    if (accepts(id)) _audioWarning.value = warning
+                }
+            })
+            launch {
+                controller.state.collect { state ->
+                    if (!accepts(id)) return@collect
+                    if (state is PlaybackPlayerState.Ready && state.preparationId != session.preparation) {
+                        session.preparation = state.preparationId
+                        player.prepare(state.prepared)
+                    }
+                    _state.value = state
+                    onPlaybackChanged()
+                }
+            }
+            scope.launch {
+                while (isActive) {
+                    delay(10_000)
+                    if (session.player?.playing == true) report(session)
+                }
+            }
+            controller.prepare()
+        }
+        return true
+    }
+
+    private fun accepts(id: Long): Boolean = live?.let { it.id == id && it.dependencies.isCurrent() } == true
+    private fun report(session: Live) {
+        if (accepts(session.id) && !transferSuspended && !session.terminalReported && (session.player?.durationMs ?: 0) > 0) {
+            session.player?.let { session.controller.reportProgress(it.positionMs, it.durationMs) }
+        }
+    }
+    fun retry(id: Long) {
+        if (!transferSuspended && readiness.isCompleted && accepts(id)) live?.controller?.retry()
+    }
+    fun attach(id: Long): Long? {
+        if (!accepts(id)) return null
+        return (++attachmentSequence).also { currentAttachment = it }
+    }
+    fun detach(token: Long) {
+        if (currentAttachment == token) currentAttachment = null
+    }
+    internal fun attached(token: Long) = !transferSuspended && currentAttachment == token && live?.dependencies?.isCurrent() == true
+
+    fun finish(id: Long = launchId, authorized: Boolean = true) {
+        val session = live?.takeIf { it.id == id } ?: return
+        live = null // Revoke every callback before cancelling or releasing.
+        currentAttachment = null
+        activeRoute = null
+        _engine.value = null
+        returnSurface = null
+        _state.value = PlaybackPlayerState.Idle
+        val position = session.player?.positionMs ?: 0
+        val duration = session.player?.durationMs ?: 0
+        session.controller.close()
+        session.scope.cancel()
+        onLocalPlayerChanged(null)
+        session.player?.release()
+        onPlaybackChanged()
+        if (authorized && !transferSuspended && !session.terminalReported && session.dependencies.isCurrent() && duration > 0) {
+            session.terminalReported = true
+            session.dependencies.flush(position, duration)
+        }
+    }
+
+    fun currentEngineSnapshot(): PlaybackEngineSnapshot? = engine.value?.takeIf { accepts(it.launchId) }
+
+    /** Caller must hold the full authorized receiver fence; runtime additionally checks its engine generation. */
+    fun acceptsExecution(id: Long, expectedContext: PlaybackContext): Boolean =
+        !transferSuspended && accepts(id) && live?.terminalReported == false && context == expectedContext && state.value is PlaybackPlayerState.Ready
+
+    fun setVolume(volume: Float) {
+        val actual = player ?: return
+        volumeBeforeMute = volume
+        muted = false // Explicit level selection restores audible player control.
+        actual.volume = volume
+    }
+
+    fun setMuted(value: Boolean) {
+        val actual = player ?: return
+        if (muted == value) return
+        if (value) volumeBeforeMute = actual.volume
+        muted = value
+        actual.volume = if (value) 0f else volumeBeforeMute
+    }
+
+    /** Native source primitive only: no transfer capability is advertised without the server's two-grant hook. */
+    fun quiesceForTransfer(id: Long, expectedContext: PlaybackContext): Boolean {
+        if (!acceptsExecution(id, expectedContext)) return false
+        val actual = player ?: return false
+        if (!actual.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) return false
+        transferAfterEvent = eventSequence
+        transferSuspended = true // Suppress pause/end progress before touching the engine.
+        actual.pause()
+        onPlaybackChanged()
+        return true
+    }
+
+    fun retireTransferred(id: Long, expectedContext: PlaybackContext): Boolean {
+        val actual = player ?: return false
+        val witness = engine.value ?: return false
+        if (!transferSuspended || !accepts(id) || context != expectedContext || actual.isPlaying || actual.playWhenReady ||
+            witness.eventSequence <= transferAfterEvent || witness.playing || witness.playWhenReady) return false
+        finish(id, authorized = false) // Completion/continuation remains with the authoritative handoff transaction.
+        return true
+    }
+
+    fun cancelTransferSuspension(id: Long, expectedContext: PlaybackContext): Boolean {
+        if (!transferSuspended || !accepts(id) || context != expectedContext) return false
+        transferSuspended = false // Explicit reconciliation only; never autoplay on an uncertain transfer.
+        onPlaybackChanged()
+        return true
+    }
+
+    fun bindCompanion(
+        controller: com.ferrex.android.core.companion.CompanionController,
+        nowMillis: () -> Long,
+        isLocalDestination: (com.ferrex.android.core.companion.ReceiverKey) -> Boolean,
+    ) {
+        check(!cleared)
+        check(companionOwner == null || companionOwner === controller) { "Companion controller already belongs to this process host" }
+        companionOwner = controller
+        companionConfiguration = { CompanionSessionBridge(this, controller, ownerScope, nowMillis, isLocalDestination) }
+        if (companion == null) companion = companionConfiguration?.invoke()
+    }
+
+    fun requestRemote(
+        command: com.ferrex.android.core.companion.CompanionCommand,
+        expectedControlGeneration: Long,
+    ): com.google.common.util.concurrent.ListenableFuture<*> = companion?.request(command, expectedControlGeneration)
+        ?: com.google.common.util.concurrent.Futures.immediateFailedFuture<Unit>(IllegalStateException("Companion controller unavailable"))
+
+    /** Switching a control target neither starts nor stops the local engine. */
+    fun selectRemote(binding: RemotePlaybackBinding): Boolean {
+        if (cleared || !binding.isCurrent() || !requestService()) return false
+        val old = remote
+        remoteMonitor?.cancel()
+        remoteSelected = true
+        remote = binding
+        controlGeneration += 1
+        onLocalPlayerChanged(player)
+        old?.takeIf { it !== binding }?.close()
+        remoteMonitor = ownerScope.launch {
+            binding.changes.collectLatest {
+                while (remote === binding) {
+                    if (!binding.isCurrent()) {
+                        remote = null
+                        controlGeneration += 1
+                        onLocalPlayerChanged(player) // Keep remote selection fenced; do not retarget old controls to local.
+                        binding.close()
+                        break
+                    }
+                    delay(binding.expiresInMillis().coerceAtLeast(1))
+                }
+            }
+        }
+        onPlaybackChanged()
+        return true
+    }
+
+    fun selectLocal() {
+        remoteMonitor?.cancel()
+        remoteMonitor = null
+        val old = remote
+        remote = null
+        remoteSelected = false
+        controlGeneration += 1
+        onLocalPlayerChanged(player)
+        old?.close()
+        onPlaybackChanged()
+    }
+
+    fun serviceAttached() {
+        readiness.complete(Unit)
+        if (companion == null) companion = companionConfiguration?.invoke()
+    }
+    fun serviceDetached() {
+        companion?.close()
+        companion = null
+        finish()
+        selectLocal()
+        readiness = CompletableDeferred()
+        onLocalPlayerChanged = {}
+        onPlaybackChanged = {}
+    }
+    fun close() {
+        companion?.close()
+        companion = null
+        companionConfiguration = null
+        companionOwner = null
+        cleared = true
+        finish()
+        selectLocal()
+        ownerScope.cancel()
+    }
+}

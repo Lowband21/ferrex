@@ -1,0 +1,124 @@
+package com.ferrex.android.core.playback
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.channels.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Foundation constructs this once and shares controller with every channel surface. The released
+ * controller remains the only command/journal/revision owner. This class only routes engine events.
+ */
+internal class ChannelRuntimeControllerBinding(
+    private val host: PlaybackSessionHost,
+    transport: ChannelTransport,
+    pendingStore: ChannelPendingStore,
+    scope: CoroutineScope,
+    private val authorityCurrent: (ChannelBinding) -> Boolean,
+    authorityChanges: Flow<*>,
+    leaseRemaining: (ChannelBinding) -> Long,
+    routeResolver: (ChannelPlaybackContext) -> PlaybackRouteContract?,
+    streamPreparation: suspend (ChannelPlaybackContext, PlaybackRouteContract, Long?) -> ApiResult<PreparedPlayback>,
+    acknowledged: (ChannelBinding, ChannelMutation, ChannelMutationValue) -> Unit,
+    authFailed: (ChannelBinding) -> Unit,
+    launchRejected: (ChannelPlaybackContext) -> Unit,
+    now: () -> Long = System::currentTimeMillis,
+) {
+    private val admissions = Mutex()
+    private var waiting = 0
+    private var admitting: ChannelPlaybackContext? = null
+    private lateinit var adapter: ChannelPlaybackExecutionAdapter
+
+    val controller = ChannelController(transport, pendingStore, scope, authorityCurrent,
+        effects = object : ChannelEffects {
+            override fun onPlayback(context: ChannelPlaybackContext) {
+                // A synchronous terminal reply may arrive during admission after explicit Back.
+                // Its observation may settle, but the outgoing player must still own continuation.
+                val origin = admitting
+                if (origin != null && !adapter.ownsPlayback(origin)) return
+                if (!adapter.launch(context)) launchRejected(context)
+            }
+            override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) =
+                acknowledged(binding, mutation, value)
+            override fun onAuthFailure(binding: ChannelBinding) { if (authorityCurrent(binding)) authFailed(binding) }
+        },
+        playbackCurrent = { context ->
+            authorityCurrent(context.binding) && (admitting == context || adapter.ownsPlayback(context))
+        }, now = now,
+    )
+
+    private val changes = combine(controller.state, authorityChanges.map { Unit }.onStart { emit(Unit) }) { _, _ -> Unit }
+    init {
+        adapter = ChannelPlaybackExecutionAdapter(host, object : ChannelPlaybackRuntimePort {
+            override val changes: Flow<*> get() = this@ChannelRuntimeControllerBinding.changes
+            override fun isCurrent(context: ChannelPlaybackContext) = current(context)
+            override fun expiresInMillis(context: ChannelPlaybackContext) = leaseRemaining(context.binding)
+            override fun resolveRoute(context: ChannelPlaybackContext) = routeResolver(context)
+            override suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?) = streamPreparation(context, route, positionMs)
+            override suspend fun submit(context: ChannelPlaybackContext, command: ChannelRuntimeCommand) = enqueue(context, command)
+            override fun onAuthFailure(context: ChannelPlaybackContext) { if (authorityCurrent(context.binding)) authFailed(context.binding) }
+        }, scope)
+    }
+
+    suspend fun skipCurrent(): ApiResult<Unit> = adapter.skipCurrent()
+
+    private fun current(context: ChannelPlaybackContext): Boolean {
+        if (!authorityCurrent(context.binding)) return false
+        val state = controller.admittedState()
+        val mode = state.mode ?: return false
+        val ticket = when (context) {
+            is ChannelPlaybackContext.Finite -> context.ticket
+            is ChannelPlaybackContext.Personal -> context.ticket.ticket
+        }
+        // The scene's selected session may be detached or show another channel. Exact ticket checks
+        // remain in the controller's retained session at admission, never in a second UI cache.
+        return state.binding == context.binding && mode.active_channel_id == ticket.channel_id &&
+            mode.device_id == context.binding.deviceId && mode.generation == ticket.server_generation
+    }
+
+    /** Success means local admission only. Controller state/effects carry actual settlement. */
+    private suspend fun enqueue(context: ChannelPlaybackContext, command: ChannelRuntimeCommand): ApiResult<Unit> {
+        val checkpoint = when (command) {
+            is ChannelRuntimeCommand.Finite -> command.command is FiniteCommand.Checkpoint
+            is ChannelRuntimeCommand.Personal -> command.command is PersonalCommand.Checkpoint
+        }
+        // Bound unsent samples; reserve a slot for the one terminal/steering event. No new journal.
+        if (waiting >= if (checkpoint) 8 else 9) return ApiResult.NetworkError("Channel observation admission capacity reached")
+        waiting++
+        try {
+            return admissions.withLock {
+                changes.first {
+                    val state = controller.admittedState()
+                    !current(context) || (state.recoveryRestored && state.pending == null && !state.sending && state.failure == null)
+                }
+                // Ready publication precedes the controller job's completion. Defer admission
+                // one main-loop turn; this is not a network retry or inferred acknowledgement.
+                yield()
+                if (!current(context)) return@withLock stale()
+                admitting = context
+                val accepted = try {
+                    when (context) {
+                        is ChannelPlaybackContext.Finite -> {
+                            val finite = command as? ChannelRuntimeCommand.Finite ?: return@withLock stale()
+                            controller.finite(context.binding, context.ticket.channel_id, finite.command, context)
+                        }
+                        is ChannelPlaybackContext.Personal -> {
+                            val personal = command as? ChannelRuntimeCommand.Personal ?: return@withLock stale()
+                            controller.personal(context.binding, context.ticket.ticket.channel_id, personal.command, context)
+                        }
+                    }
+                } finally { admitting = null }
+                if (accepted) ApiResult.Success(Unit) else stale()
+            }
+        } finally { waiting-- }
+    }
+
+    private fun stale() = ApiResult.HttpError(409, "Channel observation was not admitted; use the original controller recovery state")
+}
