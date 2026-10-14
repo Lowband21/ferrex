@@ -131,7 +131,9 @@ internal data class LibraryBrowseQuery(
             q.watchStatus, q.search, q.sort.wire, q.direction.wire)
     }
 
-    fun normalizedQuery(libraryId: String, kind: BrowseMediaType): JsonObject {
+    fun normalizedQuery(libraryId: String, kind: BrowseMediaType): JsonObject = normalizedForLibraries(listOf(libraryId), kind)
+    fun normalizedAllForCollection(libraries: Set<String>, kind: BrowseMediaType?): JsonObject = normalizedForLibraries(libraries.sorted(), kind)
+    private fun normalizedForLibraries(libraries: List<String>, kind: BrowseMediaType?): JsonObject {
         val q = canonical()
         fun ScalarRange?.wireRange(): JsonElement = this?.let { buildJsonObject { put("min", it.min); put("max", it.max) } } ?: JsonNull
         return buildJsonObject {
@@ -140,7 +142,8 @@ internal data class LibraryBrowseQuery(
                 put("text", text); putJsonArray("fields") { add("title"); add("overview") }; put("fuzzy", false)
             } } ?: JsonNull)
             putJsonObject("filters") {
-                put("media_type", kind.routeValue); putJsonArray("library_ids") { add(libraryId) }
+                put("media_type", kind?.routeValue?.let(::JsonPrimitive) ?: JsonNull)
+                putJsonArray("library_ids") { libraries.forEach { add(it) } }
                 put("genres", JsonArray(q.genres.map(::JsonPrimitive)))
                 put("year_range", q.yearRange.wireRange()); put("rating_range", q.ratingRange.wireRange())
                 put("resolution_range", q.resolutionRange.wireRange()); put("watch_status", q.watchStatus?.wireValue() ?: JsonNull)

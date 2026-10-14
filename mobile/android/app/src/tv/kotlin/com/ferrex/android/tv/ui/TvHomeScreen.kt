@@ -126,6 +126,8 @@ internal fun TvHomeScreen(
     collectionSaveController: CollectionSaveController? = null,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
     onCollectionNavigationObserved: (String) -> Unit = {},
+    searchPresentationProvider: com.ferrex.android.tv.ui.search.TvSearchPresentationProvider? = null,
+    channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
 ) {
     key(state.serverUrl, state.user.id, state.sessionKey) {
     val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
@@ -1037,7 +1039,10 @@ internal fun TvHomeScreen(
         }
     }
     collectionSaveController?.let { controller ->
-        TvCollectionSaveOverlay(collectionState,controller,collectionCards,imageResolutions,imageLoader,scope,onInspect={inspectCollection(it.destination.identity.id,it.destination.title)},onDismissed={},onFocusObserved={modalFocus=it})
+        TvCollectionSaveOverlay(collectionState,controller,collectionCards,imageResolutions,imageLoader,scope,onInspect={inspectCollection(it.destination.identity.id,it.destination.title)},onDismissed={},onFocusObserved={modalFocus=it},
+            viewCurrent={ playbackSession?.activeRoute == null &&
+                com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
+                admittedCollectionAuthority() == collectionState.authority })
     }
     }
     }

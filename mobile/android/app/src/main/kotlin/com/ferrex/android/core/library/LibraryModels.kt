@@ -97,6 +97,7 @@ sealed interface CachedMediaReference {
         val seasonId: String,
         val seasonNumber: Int,
         val episodeNumber: Int,
+        val seriesTitle: String? = null,
     ) : CachedMediaReference
 }
 

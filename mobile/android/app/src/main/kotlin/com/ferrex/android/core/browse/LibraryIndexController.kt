@@ -1,6 +1,8 @@
 package com.ferrex.android.core.browse
 
 import com.ferrex.android.core.image.BackdropImageSize
+import com.ferrex.android.core.collections.CollectionViewQueryIndex
+import com.ferrex.android.core.collections.CollectionViewQueryReader
 import com.ferrex.android.core.library.CachedMovieLibrary
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryKind
@@ -12,7 +14,7 @@ import kotlinx.coroutines.withContext
 internal class LibraryIndexController(
     private val transport: LibraryIndexTransport,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
-) {
+) : CollectionViewQueryReader {
     private val lock = Any()
     private var generation = 0L
     private var closed = false
@@ -21,6 +23,40 @@ internal class LibraryIndexController(
     fun admitted(order: ResolvedLibraryMovieOrder) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
     fun admitted(order: ResolvedLibrarySeriesIndex) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
     fun admitted(order: ResolvedLibraryQueryIndex) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
+    override fun isCurrent(binding: LibraryIndexBinding) = synchronized(lock) { !closed && transport.isCurrent(binding) }
+    override fun admitted(index: CollectionViewQueryIndex) = synchronized(lock) { !closed && index.generation == generation && transport.isCurrent(index.binding) }
+    override suspend fun read(binding: LibraryIndexBinding, query: LibraryBrowseQuery, mediaType: BrowseMediaType?) =
+        loadAllForCollection(binding, query, mediaType)
+
+    suspend fun loadAllForCollection(binding: LibraryIndexBinding, query: LibraryBrowseQuery,
+                                    mediaType: BrowseMediaType?): LibraryIndexResult<CollectionViewQueryIndex> {
+        val token = synchronized(lock) { if (closed) return LibraryIndexResult.Failure("Collection view reader is closed") else ++generation }
+        fun current() = synchronized(lock) { !closed && generation == token && transport.isCurrent(binding) }
+        fun changed() = LibraryIndexResult.Failure("Collection view query authority or generation changed")
+        if (!current()) return changed()
+        if (mediaType !in setOf(null, BrowseMediaType.Movie, BrowseMediaType.Series))
+            return LibraryIndexResult.Unsupported("This server cannot filter Season or Episode collection occurrences")
+        val canonical = try { query.canonical() } catch (_: Exception) {
+            return LibraryIndexResult.Failure("Collection view query bounds are invalid; request not submitted")
+        }
+        val capability = transport.capabilities(binding)
+        if (!current()) return changed()
+        if (capability !is LibraryIndexResult.Success) return capability.failureOnly()
+        if (!capability.value.supportsAllForCollection(canonical))
+            return LibraryIndexResult.Unsupported("This server cannot apply the complete collection view query")
+        val request = LibraryCatalogRequest.forCollection(canonical, mediaType)
+        val read = transport.read(binding, request)
+        if (!current()) return changed()
+        if (read !is LibraryIndexResult.Success) return read.failureOnly()
+        val result = withContext(dispatcher) {
+            try {
+                read.value.validateAllForCollection(binding, request, capability.value.max_members)
+                LibraryIndexResult.Success(CollectionViewQueryIndex(binding, canonical, mediaType, read.value.stamp,
+                    read.value.items, read.value.normalized_query, read.value.complete, token))
+            } catch (_: Exception) { LibraryIndexResult.Failure("Collection view index query, identity, scope or completeness did not match") }
+        }
+        return synchronized(lock) { if (current()) result else changed() }
+    }
 
     suspend fun load(binding: LibraryIndexBinding, library: LibraryInfo, query: LibraryBrowseQuery,
                      onCapabilities: (LibraryIndexCapabilities) -> Unit = {}): LibraryIndexResult<ResolvedLibraryQueryIndex>? {

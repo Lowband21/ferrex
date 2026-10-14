@@ -484,6 +484,9 @@ class SeriesLibraryAccessor internal constructor(
             seasonId = seasonId.toUuidString(),
             seasonNumber = season,
             episodeNumber = episode,
+            seriesTitle = seriesById(seriesId.toUuidString())?.takeIf {
+                it.libraryId.toUuidString() == libraryId.toUuidString()
+            }?.title,
         )
     }
 

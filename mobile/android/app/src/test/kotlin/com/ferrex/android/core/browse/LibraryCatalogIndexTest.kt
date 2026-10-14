@@ -34,7 +34,7 @@ internal fun indexCapabilities() = LibraryIndexCapabilities(1, true, true,
 internal fun indexResponse(binding: LibraryIndexBinding, request: LibraryCatalogRequest, ids: List<Int> = listOf(3, 5, 4), total: Int = 3) =
     LibraryCatalogResponse(1, request.request_id,
         LibraryIndexStamp(binding.route.identity.accountId, binding.route.identity.serverId, binding.policy, binding.corpus, 4, 2),
-        ids.map { LibraryCatalogEntry(CollectionMediaId("movie", indexMovie(it)), request.library_id) },
+        ids.map { LibraryCatalogEntry(CollectionMediaId("movie", indexMovie(it)), requireNotNull(request.library_id)) },
         ids.indices.toList(), emptyList(), LibraryPartitionCounts(LibraryPartitionCount(total, ids.size), LibraryPartitionCount(0, 0)), true,
         buildJsonObject {
             put("expression", JsonNull); put("search", JsonNull)

@@ -46,7 +46,7 @@ class SeriesCatalogIndexTest {
     private fun response(binding: LibraryIndexBinding, request: LibraryCatalogRequest, ids: List<Int>, total: Int = ids.size): LibraryCatalogResponse {
         val movie = indexResponse(binding, request, ids, total)
         val query = movie.normalized_query!!
-        return movie.copy(items = ids.map { LibraryCatalogEntry(CollectionMediaId("series", indexMovie(it)), request.library_id) },
+        return movie.copy(items = ids.map { LibraryCatalogEntry(CollectionMediaId("series", indexMovie(it)), requireNotNull(request.library_id)) },
             movies = emptyList(), series = ids.indices.toList(),
             counts = LibraryPartitionCounts(LibraryPartitionCount(0, 0), LibraryPartitionCount(total, ids.size)),
             normalized_query = JsonObject(query + ("filters" to JsonObject(query.getValue("filters").jsonObject + ("media_type" to JsonPrimitive("series"))))))

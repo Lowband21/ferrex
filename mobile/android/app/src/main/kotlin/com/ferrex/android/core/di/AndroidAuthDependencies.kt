@@ -116,6 +116,8 @@ internal class AndroidAuthDependencies(
             }.getOrNull()
         }
     })
+    private val collectionViewQueries = com.ferrex.android.core.browse.LibraryIndexController(libraryIndexTransport)
+    val collectionViewQueryReader: com.ferrex.android.core.collections.CollectionViewQueryReader get() = collectionViewQueries
     val watchStateInvalidationBus = WatchStateInvalidationBus()
 
     val continueWatchingRepository = ContinueWatchingRepository(
@@ -212,7 +214,7 @@ internal class AndroidAuthDependencies(
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         check(!closed) { "Android dependencies are closed" }
         return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, authInterceptor,
-            libraryRepository, playbackSessions, streamingHttpClient, httpClient, authScope, watchStateInvalidationBus)
+            libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus)
             .also { connectedPlaybackRoot = it }
     }
 
@@ -350,6 +352,7 @@ internal class AndroidAuthDependencies(
             }
         } finally {
             connectedPlaybackRoot?.close()
+            collectionViewQueries.close()
             tvAuthorization.close()
             playbackSessions.close()
             com.ferrex.android.core.playback.service.PlaybackServiceConnection.close()

@@ -20,7 +20,9 @@ class TvMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dependencies = this.dependencies
-        dependencies.connectedPlayback()
+        val connectedPlayback = dependencies.connectedPlayback()
+        val channelFeature = com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings(
+            connectedPlayback.channelFeature, connectedPlayback::playChannelLocal, connectedPlayback::nextChannelTurn)
         val playbackSession = ViewModelProvider(this, viewModelFactory {
             initializer { PlaybackSessionViewModel(applicationContext, dependencies.playbackSessions, dependencies.streamingHttpClient) }
         })[PlaybackSessionViewModel::class.java]
@@ -30,6 +32,7 @@ class TvMainActivity : ComponentActivity() {
                 TvFerrexNavGraph(
                     authManager = dependencies.authManager,
                     tvAuthorization = dependencies.tvAuthorization,
+                    channelFeature = channelFeature,
                     playbackSession = playbackSession,
                     layoutPreferences = dependencies.layoutPreferences,
                     collectionSaveController = dependencies.collectionSaveController,

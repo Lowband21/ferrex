@@ -2,6 +2,9 @@ package com.ferrex.android.core.browse
 
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.collections.CollectionBrowseObservation
+import com.ferrex.android.core.collections.CollectionAuthoringAuthority
+import com.ferrex.android.core.collections.collectionCanonicalHash
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.library.CachedMovieLibrary
@@ -10,6 +13,8 @@ import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.library.toUuidString
 import com.ferrex.android.navigation.RouteRestoreBinding
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.*
 import java.util.UUID
 
@@ -52,10 +57,16 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
         val q = query.canonical()
         usable && q.sort in availableSortFields && supported_filter_modes.containsAll(q.requiredFilterModes)
     }.getOrDefault(false)
+    fun supportsAllForCollection(query: LibraryBrowseQuery): Boolean = runCatching {
+        val q = query.canonical()
+        schema_version == 1 && all_libraries_v1 && max_members in 1..LIBRARY_INDEX_MAX_MEMBERS &&
+            supported_sorts.size <= 32 && supported_filter_modes.size <= 32 &&
+            q.sort.wire in supported_sorts && supported_filter_modes.containsAll(q.requiredFilterModes)
+    }.getOrDefault(false)
 }
 
 @Serializable internal data class MovieFilterIndicesRequest(
-    val media_type: String = "movie", val genres: List<String> = emptyList(),
+    val media_type: String? = "movie", val genres: List<String> = emptyList(),
     val year_range: ScalarRange? = null, val rating_range: ScalarRange? = null,
     val resolution_range: ScalarRange? = null, val watch_status: BrowseWatchStatus? = null, val search: String? = null,
     val sort: String, val order: String,
@@ -65,11 +76,18 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
         resolution_range, watch_status, search).canonical()
 }
 @Serializable internal data class ScalarRange(val min: Int, val max: Int)
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable internal data class LibraryCatalogRequest(
-    val schema_version: Int = 1, val request_id: String, val library_id: String,
+    val schema_version: Int = 1, val request_id: String,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val library_id: String? = null,
     val filters: MovieFilterIndicesRequest, val expected: LibraryIndexStamp? = null,
 ) {
     companion object {
+        fun forCollection(query: LibraryBrowseQuery, mediaType: BrowseMediaType?, expected: LibraryIndexStamp? = null): LibraryCatalogRequest {
+            require(mediaType in setOf(null, BrowseMediaType.Movie, BrowseMediaType.Series))
+            return LibraryCatalogRequest(request_id = UUID.randomUUID().toString(),
+                filters = query.requestFilters(BrowseMediaType.Movie).copy(media_type = mediaType?.routeValue), expected = expected)
+        }
         fun create(library: String, kind: BrowseMediaType, query: LibraryBrowseQuery) = LibraryCatalogRequest(
             request_id = UUID.randomUUID().toString(), library_id = library, filters = query.requestFilters(kind))
         fun create(library: String, sort: MovieSortMode, filter: MovieFilterMode) = LibraryCatalogRequest(
@@ -97,17 +115,19 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
     val items: List<LibraryCatalogEntry>, val movies: List<Int>, val series: List<Int>,
     val counts: LibraryPartitionCounts, val complete: Boolean,
     val normalized_query: JsonObject? = null,
+    val observation: CollectionBrowseObservation? = null,
 ) {
     fun validate(binding: LibraryIndexBinding, request: LibraryCatalogRequest, maximum: Int) {
+        val library = requireNotNull(request.library_id)
         require(schema_version == 1 && request_id == request.request_id && complete)
         require(UUID.fromString(request_id).toString() == request_id && UUID.fromString(request_id) != UUID(0, 0))
-        require(request.library_id in binding.route.permittedLibraries)
-        require(listOf(stamp.account_id, stamp.server_id, request.library_id).all { UUID.fromString(it).toString() == it && UUID.fromString(it) != UUID(0, 0) })
+        require(library in binding.route.permittedLibraries)
+        require(listOf(stamp.account_id, stamp.server_id, library).all { UUID.fromString(it).toString() == it && UUID.fromString(it) != UUID(0, 0) })
         require(stamp.account_id == binding.route.identity.accountId && stamp.server_id == binding.route.identity.serverId &&
             stamp.policy_revision == binding.policy && stamp.corpus_revision == binding.corpus &&
             stamp.catalog_sequence >= 0 && stamp.watch_sequence >= 0)
         require(items.size <= minOf(maximum, LIBRARY_INDEX_MAX_MEMBERS) && items.map { it.media_id }.toSet().size == items.size)
-        val kind = request.filters.media_type
+        val kind = requireNotNull(request.filters.media_type)
         require(kind in setOf("movie", "series"))
         require(items.all { it.library_id == request.library_id && it.media_id.kind == kind && UUID.fromString(it.media_id.id) != UUID(0, 0) })
         // These positions belong only to this response's identity vector, never to the batch accessor.
@@ -120,7 +140,42 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
         val submitted = request.filters.query()
         if (!submitted.narrowsMembership) require(count.total == items.size)
         // A scoped response always includes its normalized controls, including for an empty library.
-        require(normalized_query == submitted.normalizedQuery(request.library_id, BrowseMediaType.fromApi(kind)))
+        require(normalized_query == submitted.normalizedQuery(library, BrowseMediaType.fromApi(kind)))
+    }
+    /** Internal collection view; concrete Browse never calls or borrows this scope. */
+    fun validateAllForCollection(binding: LibraryIndexBinding, request: LibraryCatalogRequest, maximum: Int) {
+        require(request.library_id == null && request.schema_version == 1)
+        require(schema_version == 1 && request_id == request.request_id && complete)
+        fun uuid(value: String) = UUID.fromString(value).let { it.toString() == value && it != UUID(0, 0) }
+        require(uuid(request_id) && uuid(stamp.account_id) && uuid(stamp.server_id))
+        require(stamp.account_id == binding.route.identity.accountId && stamp.server_id == binding.route.identity.serverId &&
+            stamp.policy_revision == binding.policy && stamp.corpus_revision == binding.corpus &&
+            stamp.catalog_sequence >= 0 && stamp.watch_sequence >= 0 && (request.expected == null || request.expected == stamp))
+        require(maximum in 1..LIBRARY_INDEX_MAX_MEMBERS && items.size <= maximum && items.map { it.media_id }.distinct().size == items.size)
+        val kind = request.filters.media_type
+        require(kind in setOf(null, "movie", "series"))
+        require(items.all { uuid(it.library_id) && it.library_id in binding.route.permittedLibraries && uuid(it.media_id.id) &&
+            it.media_id.kind in setOf("movie", "series") && (kind == null || it.media_id.kind == kind) })
+        require(movies == items.indices.filter { items[it].media_id.kind == "movie" } &&
+            series == items.indices.filter { items[it].media_id.kind == "series" })
+        require(counts.movies.matched == movies.size && counts.series.matched == series.size &&
+            counts.movies.total >= counts.movies.matched && counts.series.total >= counts.series.matched)
+        val query = request.filters.query()
+        if (!query.narrowsMembership) {
+            if (kind == null || kind == "movie") require(counts.movies.total == movies.size)
+            if (kind == null || kind == "series") require(counts.series.total == series.size)
+        }
+        if (binding.route.permittedLibraries.isEmpty()) {
+            require(items.isEmpty() && counts.movies.total == 0 && counts.series.total == 0 && normalized_query == null && observation == null)
+        } else {
+            require(binding.route.permittedLibraries.all(::uuid))
+            val normalized = query.normalizedAllForCollection(binding.route.permittedLibraries, kind?.let(BrowseMediaType::fromApi))
+            require(normalized_query == normalized)
+            val proof = requireNotNull(observation)
+            require(proof.authority == CollectionAuthoringAuthority(stamp.server_id, stamp.policy_revision, stamp.corpus_revision) &&
+                proof.query_hash == collectionCanonicalHash(normalized) && proof.member_count == items.size &&
+                proof.ordered_membership_hash == collectionCanonicalHash(indexJson.encodeToJsonElement(items.map { it.media_id })))
+        }
     }
 }
 
