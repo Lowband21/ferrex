@@ -1796,6 +1796,7 @@ where
         }
 
         PlayerMessage::ToggleSettings => {
+            state.update_controls(true);
             state.show_settings = !state.show_settings;
 
             // Close subtitle menu if open
@@ -1928,6 +1929,7 @@ where
 
         // Track selection messages
         PlayerMessage::AudioTrackSelected(index) => {
+            state.update_controls(true);
             if let Err(e) = state.select_audio_track(index) {
                 error!("{}", e);
             }
@@ -1935,6 +1937,7 @@ where
         }
 
         PlayerMessage::SubtitleTrackSelected(index) => {
+            state.update_controls(true);
             if let Err(e) = state.select_subtitle_track(index) {
                 error!("{}", e);
             }
@@ -1967,6 +1970,7 @@ where
         }
 
         PlayerMessage::ToggleSubtitleMenu => {
+            state.update_controls(true);
             state.show_subtitle_menu = !state.show_subtitle_menu;
             // Close settings if open
             if state.show_subtitle_menu {
