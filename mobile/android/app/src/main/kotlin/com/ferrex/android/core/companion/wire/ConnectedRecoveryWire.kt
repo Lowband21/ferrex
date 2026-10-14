@@ -14,11 +14,13 @@ import kotlinx.serialization.Serializable
     @SerialName("requires_fresh_selection") val requiresFreshSelection: Boolean,
     @SerialName("last_receipt") val lastReceipt: CommandReceipt,
     @SerialName("effect_unknown") val effectUnknown: Boolean,
+    @SerialName("target_failed_before_effect") val targetFailedBeforeEffect: ReplacementTargetBeforeEffect? = null,
 ) {
     fun validate() {
         require(version == 1 && authorityRetired && requiresFreshSelection)
         require(effectUnknown == (lastReceipt.execution != Execution.Observed && lastReceipt.execution != Execution.FailedBeforeEffect))
         require(lastReceipt.observedWitnessPresent())
+        targetFailedBeforeEffect?.let { require(effectUnknown); it.validateFor(lastReceipt) }
     }
 }
 @Serializable data class ReceiverEnrollment(

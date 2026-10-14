@@ -3,9 +3,13 @@ package com.ferrex.android.core.companion
 import com.ferrex.android.core.companion.wire.*
 import java.util.concurrent.atomic.AtomicBoolean
 
+enum class ReceiverAuthorizationPurpose { Control, IdleOrdinaryLoad, OrdinarySourceQuiesce, OrdinaryReplacementLoad }
+
 /** Only a fresh successful authorization POST creates this handoff. Facts GETs cannot recreate one. */
 class FreshReceiverAuthorization private constructor(val authority: CompanionAuthority, val permit: ExecutionPermit,
-    val payloadDigest: String, val authorizationJson: String, val permitJson: String, private val publicationCurrent: () -> Boolean) {
+    val payloadDigest: String, val authorizationJson: String, val permitJson: String, val originalExpected: ExpectedPlayback,
+    private val publicationCurrent: () -> Boolean,
+    val purpose: ReceiverAuthorizationPurpose) {
     private val consumed = AtomicBoolean()
     /** Runtime alone takes this once, then durably enqueues it through its admitted sole executor/journal. */
     fun takeForExecutor(): FreshReceiverAuthorization? =
@@ -13,7 +17,12 @@ class FreshReceiverAuthorization private constructor(val authority: CompanionAut
     override fun toString() = "FreshReceiverAuthorization(operationId=${permit.operationId.value})"
     companion object {
         internal fun captured(authority: CompanionAuthority, permit: ExecutionPermit, digest: String, body: String, permitJson: String,
-                              publicationCurrent: () -> Boolean) =
-            FreshReceiverAuthorization(authority, permit, digest, body, permitJson, publicationCurrent)
+                              originalExpected: ExpectedPlayback, publicationCurrent: () -> Boolean, purpose: ReceiverAuthorizationPurpose = ReceiverAuthorizationPurpose.Control) =
+            FreshReceiverAuthorization(authority, permit, digest, body, permitJson, originalExpected, publicationCurrent, purpose)
     }
+}
+
+sealed interface OrdinaryReplacementResult {
+    data class Prepared(val receipt: CommandReceipt, val authorization: FreshReceiverAuthorization) : OrdinaryReplacementResult
+    data class Facts(val receipt: CommandReceipt, val targetFailedBeforeEffect: ReplacementTargetBeforeEffect? = null) : OrdinaryReplacementResult
 }

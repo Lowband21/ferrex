@@ -28,10 +28,12 @@ import kotlinx.serialization.Serializable
     @SerialName("requires_fresh_selection") val requiresFreshSelection: Boolean,
     @SerialName("effect_unknown") val effectUnknown: Boolean,
     val receipt: CommandReceipt,
+    @SerialName("target_failed_before_effect") val targetFailedBeforeEffect: ReplacementTargetBeforeEffect? = null,
 ) {
     fun validate() {
         require(version == 1 && authorityRetired && requiresFreshSelection && receipt.operationId == operationId)
         require(effectUnknown == (receipt.execution !in setOf(Execution.Observed, Execution.FailedBeforeEffect)))
         require(receipt.observedWitnessPresent())
+        targetFailedBeforeEffect?.let { require(effectUnknown); it.validateFor(receipt) }
     }
 }

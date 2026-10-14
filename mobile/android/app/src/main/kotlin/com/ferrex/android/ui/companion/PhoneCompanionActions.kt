@@ -7,7 +7,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class PhonePlayChoice(val target: CompanionStartTarget, val destination: String, val currentTitle: String?,
-    val nowAvailable: Boolean, val nextAvailable: Boolean, internal val fence: CompanionReadFence)
+    val nowAvailable: Boolean, val nextAvailable: Boolean, internal val fence: CompanionReadFence,
+    internal val source: CompanionObservation)
 data class PhoneTransferChoice(val from: CompanionPairEndpoint, val to: CompanionPairEndpoint,
     val replacesPlayback: Boolean, internal val fence: CompanionReadFence)
 
@@ -31,12 +32,18 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         val next = CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())
         if (!now && !next) return false
         mutablePlay.value = PhonePlayChoice(target, state.destination?.label ?: return false,
-            state.observation?.takeIf { it.sessionId != null }?.title, now, next, fence)
+            state.observation?.takeIf { it.sessionId != null }?.title, now, next, fence, state.observation ?: return false)
         return true
     }
     fun choosePlacement(placement: Placement): CompletableFuture<CompanionReceipt>? {
         val choice = playChoice.value ?: return null
-        if (choice.fence != gateway.controller.readFence()) { mutablePlay.value = null; return null }
+        val current = gateway.controller.state.value.observation
+        if (choice.fence != gateway.controller.readFence() || current == null ||
+            current.receiver != choice.source.receiver || current.sessionId != choice.source.sessionId ||
+            current.sessionRevision != choice.source.sessionRevision || current.controlEpoch != choice.source.controlEpoch ||
+            current.localGeneration != choice.source.localGeneration || current.contextKind != choice.source.contextKind) {
+            mutablePlay.value = null; return null
+        }
         val command = CompanionCommand.PlayItem(choice.target, placement)
         if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return null
         mutablePlay.value = null
