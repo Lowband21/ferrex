@@ -606,6 +606,111 @@ pub(crate) async fn begin_ordinary_viewing_in_transaction(
     Ok(response)
 }
 
+/// Reconcile only a fresh first ordinary issuance with proven no native dispatch.
+/// Services validates the original Full receiver/execution proof and captures
+/// this request before calling, after users/auth/receiver/mode locks. Absence of
+/// watch observations never establishes that proof. Caller alone commits this
+/// fact atomically with its positive failure report; unknown effects stay open.
+pub(crate) async fn cancel_unobserved_ordinary_in_transaction(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    request: &CancelUnobservedOrdinaryViewingRequest,
+) -> Result<CancelUnobservedOrdinaryViewingReceipt> {
+    if request.command_id.is_nil()
+        || request.start_command_id.is_nil()
+        || request.command_id == request.start_command_id
+        || request.device_id.is_nil()
+        || request.binding.version != 1
+        || request.binding.device_id != request.device_id
+        || request.binding.progress_policy != ChannelProgressPolicy::Ordinary
+    {
+        return Err(invalid("watch_cancellation_request_invalid"));
+    }
+    if request.dispatch_evidence
+        != OrdinaryStartDispatchEvidence::NoDispatchProven
+    {
+        return Err(conflict("watch_no_dispatch_proof_required"));
+    }
+    PostgresWatchStatusRepository::lock_identified_on(tx, corpus).await?;
+    let owner = corpus.account_id();
+    let (media, key) = resolve_on(tx, corpus, request.binding.media_id).await?;
+    if media != request.binding.media_id
+        || key != request.binding.canonical_media_key
+    {
+        return Err(conflict("watch_start_receipt_mismatch"));
+    }
+    let start: Option<(Value, Value)> = sqlx::query_as("SELECT request,response FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2")
+        .bind(owner).bind(request.start_command_id).fetch_optional(&mut **tx).await?;
+    let (saved_request, saved_binding) =
+        start.ok_or_else(|| conflict("watch_start_receipt_unavailable"))?;
+    let original: BeginOrdinaryViewingRequest = serde_json::from_value(
+        saved_request
+            .get("begin_ordinary_viewing")
+            .cloned()
+            .ok_or_else(|| conflict("watch_start_receipt_mismatch"))?,
+    )
+    .map_err(|_| conflict("watch_start_receipt_mismatch"))?;
+    if original.command_id != request.start_command_id
+        || saved_request
+            != json!({"begin_ordinary_viewing":original,"device_id":request.device_id})
+        || saved_binding != serde_json::to_value(&request.binding)?
+    {
+        return Err(conflict("watch_start_receipt_mismatch"));
+    }
+    // Existing 053 guards retain this domain receipt without another schema.
+    let input =
+        json!({"playback_domain":{"cancel_unobserved_ordinary":request}});
+    if let Some(receipt) =
+        receipt_on(tx, owner, request.command_id, &input).await?
+    {
+        return Ok(receipt);
+    }
+    // Begin also reissues existing Resume viewings and clears their native fields.
+    // Only first issuance (051 counters start at zero) proves no older observation.
+    if original.resume_viewing_id.is_some()
+        || request.binding.server_generation != 1
+        || request.binding.revision != 1
+        || request.initial_viewing_revision != 1
+    {
+        return Err(conflict("watch_unobserved_viewing_changed"));
+    }
+    let row = viewing_on(tx, owner, request.binding.viewing_id).await?;
+    if row.channel_id.is_some()
+        || row.cursor_id.is_some()
+        || row.cursor_cycle.is_some()
+        || row.progress_policy != "ordinary"
+        || row.canonical_media_key != key.storage_key()
+        || row.media_id != serde_json::to_value(media)?
+        || row.device_id != Some(request.device_id)
+        || row.delivery_id != Some(request.binding.delivery_id)
+        || row.server_generation != 1
+        || row.delivery_revision != 1
+        || row.revision != 1
+        || row.local_engine_generation.is_some()
+        || row.event_sequence.is_some()
+        || row.position_ms != 0
+        || row.duration_ms.is_some()
+        || row.completion_recorded
+        || row.playback_closed
+    {
+        return Err(conflict("watch_unobserved_viewing_changed"));
+    }
+    let revision: i64 = sqlx::query_scalar("UPDATE watch_viewings SET playback_closed=true,delivery_id=NULL,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND revision=$3 AND delivery_id=$4 RETURNING revision")
+        .bind(owner).bind(row.viewing_id).bind(row.revision).bind(request.binding.delivery_id).fetch_one(&mut **tx).await?;
+    let receipt = CancelUnobservedOrdinaryViewingReceipt {
+        command_id: request.command_id,
+        start_command_id: request.start_command_id,
+        viewing_id: row.viewing_id,
+        device_id: request.device_id,
+        delivery_id: request.binding.delivery_id,
+        server_generation: request.binding.server_generation,
+        delivery_revision: request.binding.revision,
+        closed_viewing_revision: unsigned(revision)?,
+    };
+    store_receipt_on(tx, corpus, request.command_id, input, &receipt).await?;
+    Ok(receipt)
+}
+
 /// Apply an ordinary watch operation in the caller's transaction.
 ///
 /// The caller must lock users and auth/device authority before channel mode or
