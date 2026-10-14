@@ -14,6 +14,12 @@ const RETENTION_DAYS: i64 = 7;
 const MAX_OPERATIONS: i64 = 4096;
 const MAX_ACTIVE: i64 = 64;
 
+#[path = "connected_selected_start.rs"]
+mod selected_start;
+
+#[path = "connected_ordinary_replacement.rs"]
+mod ordinary_replacement;
+
 struct StoredCommand {
     controller: Uuid,
     receiver: Uuid,
@@ -22,7 +28,7 @@ struct StoredCommand {
     delivered: bool,
     operation: ConnectedOperation,
 }
-fn execution_name(execution: Execution) -> &'static str {
+pub(super) fn execution_name(execution: Execution) -> &'static str {
     match execution {
         Execution::Pending => "pending",
         Execution::Authorized => "authorized",
@@ -77,17 +83,69 @@ impl PostgresCompanionRepository {
     }
     fn control_support(&self) -> ReceiverCapabilities {
         let mut actions = self.connected_controls.clone();
+        if self.connected_idle_starts || self.connected_ordinary_replacements {
+            actions.push(ActionKind::PlaySelected);
+        }
         if self.connected_queue_enabled {
-            actions.extend([
-                ActionKind::PlaySelected,
-                ActionKind::QueueRemove,
-                ActionKind::QueueMove,
-            ]);
+            if !actions.contains(&ActionKind::PlaySelected) {
+                actions.push(ActionKind::PlaySelected);
+            }
+            actions.extend([ActionKind::QueueRemove, ActionKind::QueueMove]);
         }
         ReceiverCapabilities {
             contexts: vec![ContextKind::Ordinary],
             actions,
         }
+    }
+    pub(super) fn connected_actions_for_snapshot(
+        &self,
+        snapshot: &ReceiverSnapshot,
+    ) -> Vec<ActionKind> {
+        let mut actions = if matches!(
+            snapshot.context,
+            Some(PlaybackContext::Ordinary { .. })
+        ) {
+            self.connected_controls.clone()
+        } else {
+            vec![]
+        };
+        if self.connected_idle_starts
+            && snapshot.context.is_none()
+            && snapshot.state == RuntimeState::Idle
+            && snapshot
+                .capabilities
+                .contexts
+                .contains(&ContextKind::Ordinary)
+        {
+            actions.push(ActionKind::PlaySelected);
+        }
+        if self.connected_queue_enabled
+            && matches!(
+                snapshot.context,
+                Some(PlaybackContext::Ordinary { .. })
+            )
+        {
+            actions.extend([
+                ActionKind::PlaySelected,
+                ActionKind::QueueMove,
+                ActionKind::QueueRemove,
+            ]);
+        }
+        if self.connected_ordinary_replacements
+            && matches!(
+                snapshot.context,
+                Some(PlaybackContext::Ordinary { .. })
+            )
+            && matches!(
+                snapshot.state,
+                RuntimeState::Playing | RuntimeState::Paused
+            )
+            && !actions.contains(&ActionKind::PlaySelected)
+        {
+            actions.push(ActionKind::PlaySelected);
+        }
+        actions.retain(|action| snapshot.capabilities.actions.contains(action));
+        actions
     }
     pub(super) async fn connected_command_tx(
         &self,
@@ -247,12 +305,8 @@ impl PostgresCompanionRepository {
                     .await;
                     match current {
                         Ok(snapshot)
-                            if snapshot.fence
-                                == stored
-                                    .operation
-                                    .request()
-                                    .expected
-                                    .fence => {}
+                            if &snapshot.fence
+                                == stored.operation.current_fence() => {}
                         Ok(_) => {
                             stored
                                 .operation
@@ -312,6 +366,16 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         command: &StoredCommand,
     ) -> Result<()> {
+        if let Action::PlaySelected {
+            target,
+            placement: Placement::Now,
+        } = &command.operation.request().action
+        {
+            let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut **tx, owner)
+                .await.map_err(domain_error)?;
+            Self::typed_queue_target(tx, &corpus, target).await?;
+            return Ok(());
+        }
         let media = command
             .operation
             .request()
@@ -359,19 +423,20 @@ impl PostgresCompanionRepository {
             return Ok(receipt);
         }
         let queue_command = Self::is_connected_queue_action(&request.action);
-        if matches!(
+        let selected_start = matches!(
             request.action,
             Action::PlaySelected {
                 placement: Placement::Now,
                 ..
             }
-        ) {
-            // The two-phase selected-start path is composed separately. Queue
-            // persistence support cannot accidentally enable an unimplemented Now.
-            return Err(CompanionError::Conflict("unsupported_action"));
-        }
+        );
         if (queue_command && !self.connected_queue_enabled)
-            || (!queue_command && self.connected_controls.is_empty())
+            || (selected_start
+                && !self.connected_idle_starts
+                && !self.connected_ordinary_replacements)
+            || (!queue_command
+                && !selected_start
+                && self.connected_controls.is_empty())
         {
             return Err(CompanionError::Conflict("unsupported_action"));
         }
@@ -444,10 +509,48 @@ impl PostgresCompanionRepository {
         if count >= MAX_OPERATIONS || (!queue_command && active >= MAX_ACTIVE) {
             return Err(CompanionError::Capacity);
         }
-        Self::ordinary_control_authority(
-            &mut tx, actor, corpus, &receiver, &snapshot, true,
-        )
-        .await?;
+        if selected_start {
+            if snapshot.context.is_some() {
+                if !self.connected_ordinary_replacements {
+                    return Err(CompanionError::Conflict(
+                        "busy_start_requires_quiescence",
+                    ));
+                }
+                if !matches!(
+                    snapshot.state,
+                    RuntimeState::Playing | RuntimeState::Paused
+                ) {
+                    return Err(CompanionError::Conflict("context_changed"));
+                }
+                Self::ordinary_control_authority(
+                    &mut tx, actor, corpus, &receiver, &snapshot, true,
+                )
+                .await?;
+                let Action::PlaySelected { target, .. } = &request.action
+                else {
+                    unreachable!()
+                };
+                Self::typed_queue_target(&mut tx, corpus, target).await?;
+            } else {
+                if !self.connected_idle_starts {
+                    return Err(CompanionError::Conflict("unsupported_action"));
+                }
+                Self::idle_selected_authority(
+                    &mut tx,
+                    actor,
+                    corpus,
+                    &receiver,
+                    &snapshot,
+                    &request.action,
+                )
+                .await?;
+            }
+        } else {
+            Self::ordinary_control_authority(
+                &mut tx, actor, corpus, &receiver, &snapshot, true,
+            )
+            .await?;
+        }
         let now = Self::now(&mut tx).await?;
         let mut operation = ConnectedOperation::accept(
             request.clone(),
@@ -623,26 +726,77 @@ impl PostgresCompanionRepository {
             Self::snapshot_on(&mut tx, actor.owner_id, stored.incarnation)
                 .await?;
         request.snapshot.admit_after(&latest).map_err(admission)?;
-        Self::ordinary_control_authority(
-            &mut tx,
-            actor,
-            corpus,
-            &receiver,
-            &request.snapshot,
-            true,
-        )
-        .await?;
-        let now = Self::now(&mut tx).await?;
-        let permit = stored
-            .operation
-            .authorize_until(
-                Uuid::now_v7(),
+        let permit = if matches!(
+            stored.operation.request().action,
+            Action::PlaySelected {
+                placement: Placement::Now,
+                ..
+            }
+        ) {
+            if stored.operation.request().expected.context.is_some() {
+                if !self.connected_ordinary_replacements {
+                    return Err(CompanionError::Conflict("unsupported_action"));
+                }
+                Self::ordinary_control_authority(
+                    &mut tx,
+                    actor,
+                    corpus,
+                    &receiver,
+                    &request.snapshot,
+                    true,
+                )
+                .await?;
+                let Action::PlaySelected { target, .. } =
+                    &stored.operation.request().action
+                else {
+                    unreachable!()
+                };
+                Self::typed_queue_target(&mut tx, corpus, target).await?;
+                stored
+                    .operation
+                    .authorize_ordinary_quiesce(
+                        Uuid::now_v7(),
+                        &request.snapshot,
+                        &self.control_support(),
+                        Self::now(&mut tx).await?,
+                        authority_expires_at,
+                    )
+                    .map_err(admission)?
+            } else {
+                self.authorize_idle_selected(
+                    &mut tx,
+                    actor,
+                    corpus,
+                    &receiver,
+                    &mut stored,
+                    &request.snapshot,
+                    &latest,
+                    authority_expires_at,
+                )
+                .await?
+            }
+        } else {
+            Self::ordinary_control_authority(
+                &mut tx,
+                actor,
+                corpus,
+                &receiver,
                 &request.snapshot,
-                &self.control_support(),
-                now,
-                authority_expires_at,
+                true,
             )
-            .map_err(admission)?;
+            .await?;
+            let now = Self::now(&mut tx).await?;
+            stored
+                .operation
+                .authorize_until(
+                    Uuid::now_v7(),
+                    &request.snapshot,
+                    &self.control_support(),
+                    now,
+                    authority_expires_at,
+                )
+                .map_err(admission)?
+        };
         // Publish the actual authorization baseline and one-shot execution fact
         // in the same commit. An uncertain response never creates a new permit.
         sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
@@ -707,7 +861,12 @@ impl PostgresCompanionRepository {
             // Settle its own evidence without rewinding the latest projection.
             let publish_status = if report.snapshot.sequence >= latest.sequence
             {
-                report.snapshot.admit_after(&latest).map_err(admission)?
+                if stored.operation.admits_started_transition(&report, &latest)
+                {
+                    true
+                } else {
+                    report.snapshot.admit_after(&latest).map_err(admission)?
+                }
             } else {
                 if report.snapshot.fence != latest.fence {
                     return Err(CompanionError::Conflict("context_changed"));
@@ -812,11 +971,35 @@ impl PostgresCompanionRepository {
         if stored.receiver != actor.auth_session_id {
             return Err(CompanionError::NotFound);
         }
-        Self::connected_own_receiver(&mut tx, actor, stored.incarnation)
-            .await?;
-        Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+        let receiver =
+            Self::connected_own_receiver(&mut tx, actor, stored.incarnation)
+                .await?;
         let before = stored.operation.receipt().sequence;
-        stored.operation.fail(&report).map_err(admission)?;
+        if report.kind == FailureKind::BeforeEffect
+            && matches!(
+                stored.operation.prepared_start(),
+                Some(PreparedPlayback::Ordinary { .. })
+            )
+        {
+            // Ordinary cancellation touches only the issued target. Establish
+            // mode before corpus/watch even if a newer local context exists.
+            sqlx::query("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE")
+                .bind(actor.owner_id).fetch_optional(&mut *tx).await?;
+            let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut *tx, actor.owner_id)
+                .await.map_err(domain_error)?;
+            stored.operation.fail(&report).map_err(admission)?;
+            Self::cancel_connected_ordinary_start(
+                &mut tx,
+                &corpus,
+                receiver.client_device_id,
+                &mut stored.operation,
+                &report,
+            )
+            .await?;
+        } else {
+            Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+            stored.operation.fail(&report).map_err(admission)?;
+        }
         if before != stored.operation.receipt().sequence {
             Self::save_command(&mut tx, actor.owner_id, &stored).await?;
         }

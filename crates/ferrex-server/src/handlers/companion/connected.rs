@@ -19,10 +19,14 @@ mod queue;
 #[path = "connected_retirement.rs"]
 mod retirement;
 
+#[path = "connected_selected.rs"]
+mod selected;
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .merge(queue::routes())
         .merge(retirement::routes())
+        .merge(selected::routes())
         .route(
             "/api/v1/companion/connected/capabilities",
             get(capabilities),

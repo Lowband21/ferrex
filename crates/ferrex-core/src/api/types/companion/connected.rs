@@ -376,6 +376,9 @@ mod recovery;
 pub use recovery::*;
 mod queue;
 pub use queue::*;
+
+mod selected;
+pub use selected::*;
 /// Link the exact normal reporter request, preserving generation, terminal intent
 /// and the ordinary watch-row revision separately from its binding delivery fence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

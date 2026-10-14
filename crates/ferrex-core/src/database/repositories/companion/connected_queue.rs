@@ -80,7 +80,7 @@ impl PostgresCompanionRepository {
             .await?;
         Ok((queue.snapshot().revision, entry_id))
     }
-    async fn typed_queue_target(
+    pub(super) async fn typed_queue_target(
         tx: &mut Tx<'_>,
         corpus: &AuthorizedCorpus,
         target: &StartTarget,

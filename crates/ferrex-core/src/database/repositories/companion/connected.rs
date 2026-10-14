@@ -250,16 +250,7 @@ impl PostgresCompanionRepository {
         let snapshot: Option<ReceiverSnapshot> =
             snapshot.map(serde_json::from_value).transpose()?;
         let actions = snapshot
-            .filter(|s| {
-                matches!(s.context, Some(PlaybackContext::Ordinary { .. }))
-            })
-            .map(|s| {
-                self.connected_controls
-                    .iter()
-                    .filter(|a| s.capabilities.actions.contains(a))
-                    .copied()
-                    .collect()
-            })
+            .map(|s| self.connected_actions_for_snapshot(&s))
             .unwrap_or_default();
         Ok(ConnectedGrant {
             grant_id: id,
@@ -301,13 +292,7 @@ impl PostgresCompanionRepository {
         if let Some(s) = &mut snapshot {
             // A native claim alone cannot enable a service action. Default
             // repository policy remains empty until actual paths are composed.
-            if matches!(s.context, Some(PlaybackContext::Ordinary { .. })) {
-                s.capabilities
-                    .actions
-                    .retain(|action| self.connected_controls.contains(action));
-            } else {
-                s.capabilities.actions.clear();
-            }
+            s.capabilities.actions = self.connected_actions_for_snapshot(s);
         }
         Self::finish(tx, actor).await?;
         Ok(snapshot)

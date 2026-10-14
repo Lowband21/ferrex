@@ -2,12 +2,15 @@
 //! request accepts phase JSON, and a captured fact cannot produce a permit.
 use super::*;
 use crate::domain::watch::{
-    BeginOrdinaryViewingRequest, OrdinaryViewingBinding,
     OrdinaryViewingObservationRequest, OrdinaryViewingReceipt,
 };
 
 #[path = "connected_domain.rs"]
 mod domain;
+
+#[path = "connected_ordinary_start.rs"]
+mod ordinary_start;
+pub(super) use ordinary_start::{OrdinaryClosePhase, OrdinaryStartPhase};
 
 mod sealed {
     pub trait Request {}
@@ -50,20 +53,6 @@ pub(super) trait PhaseRequest:
     const PHASE: Phase;
     fn command_id(&self) -> Uuid;
     fn input_token_id(&self) -> Option<Uuid> {
-        None
-    }
-}
-impl sealed::Request for BeginOrdinaryViewingRequest {}
-impl PhaseRequest for BeginOrdinaryViewingRequest {
-    type Fact = OrdinaryViewingBinding;
-    const PHASE: Phase = Phase::Start;
-    fn command_id(&self) -> Uuid {
-        self.command_id
-    }
-}
-impl sealed::Fact for OrdinaryViewingBinding {}
-impl PhaseFact for OrdinaryViewingBinding {
-    fn command_id(&self) -> Option<Uuid> {
         None
     }
 }

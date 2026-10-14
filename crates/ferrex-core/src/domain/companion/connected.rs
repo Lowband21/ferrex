@@ -19,6 +19,9 @@ const MAX_WIRE_INTEGER: u64 = i64::MAX as u64;
 #[path = "connected_queue.rs"]
 pub(crate) mod queue;
 
+#[path = "connected_selected.rs"]
+mod selected;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectedError {
     #[error("invalid_request")]
@@ -395,6 +398,14 @@ pub struct ConnectedOperation {
     report: Option<ObservedCommand>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     retirement: Option<RetireReceiverCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prepared_start: Option<PreparedPlayback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<AuthorizeOrdinaryReplacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement_target_before_effect: Option<ReplacementTargetBeforeEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start_cancellation: Option<selected::OrdinaryStartCancellation>,
 }
 impl ConnectedOperation {
     pub fn accept(
@@ -445,10 +456,22 @@ impl ConnectedOperation {
             execution_deadline: None,
             report: None,
             retirement: None,
+            prepared_start: None,
+            replacement: None,
+            replacement_target_before_effect: None,
+            start_cancellation: None,
         })
     }
     pub(crate) fn request(&self) -> &SubmitCommand {
         &self.request
+    }
+    pub(crate) fn target_failed_before_effect(
+        &self,
+    ) -> Option<&ReplacementTargetBeforeEffect> {
+        self.replacement_target_before_effect.as_ref()
+    }
+    pub(crate) fn prepared_start(&self) -> Option<&PreparedPlayback> {
+        self.prepared_start.as_ref()
     }
     pub(crate) fn fail(
         &mut self,
@@ -457,11 +480,49 @@ impl ConnectedOperation {
         if self.receipt.execution_id != Some(report.execution_id) {
             return Err(ConnectedError::ObservationMismatch);
         }
+        if !matches!(
+            self.receipt.execution,
+            Execution::Authorized | Execution::Unknown
+        ) && !matches!(
+            (self.receipt.execution, report.kind),
+            (Execution::FailedBeforeEffect, FailureKind::BeforeEffect)
+        ) {
+            return Err(ConnectedError::NotPending);
+        }
+        let new_target_fact = if self.replacement.is_some()
+            && report.kind == FailureKind::BeforeEffect
+            && self.replacement_target_before_effect.is_none()
+        {
+            Some(ReplacementTargetBeforeEffect {
+                execution_id: report.execution_id,
+                expected: self
+                    .authorization_snapshot
+                    .as_ref()
+                    .ok_or(ConnectedError::ObservationMismatch)?
+                    .fence
+                    .clone(),
+            })
+        } else {
+            None
+        };
         let state = match report.kind {
+            // Source Stop has already committed in this phase. A target load
+            // failure cannot certify that the whole replacement had no effect.
+            FailureKind::BeforeEffect if self.replacement.is_some() => {
+                Execution::Unknown
+            }
             FailureKind::BeforeEffect => Execution::FailedBeforeEffect,
             FailureKind::Unknown => Execution::Unknown,
         };
         if self.receipt.execution == state {
+            if new_target_fact.is_some() {
+                self.advance(Execution::Unknown)?;
+                self.replacement_target_before_effect = new_target_fact;
+                self.receipt.reason = Some(
+                    "replacement_source_closed_load_failed_before_effect"
+                        .into(),
+                );
+            }
             return Ok(&self.receipt);
         }
         if !matches!(
@@ -471,6 +532,22 @@ impl ConnectedOperation {
             return Err(ConnectedError::NotPending);
         }
         self.advance(state)?;
+        if new_target_fact.is_some() {
+            self.replacement_target_before_effect = new_target_fact;
+        }
+        if self.replacement.is_some() {
+            self.receipt.reason = Some(
+                match report.kind {
+                    FailureKind::BeforeEffect => {
+                        "replacement_source_closed_load_failed_before_effect"
+                    }
+                    FailureKind::Unknown => {
+                        "replacement_source_closed_load_unconfirmed"
+                    }
+                }
+                .into(),
+            );
+        }
         Ok(&self.receipt)
     }
     pub(crate) fn invalidate(
@@ -536,6 +613,13 @@ impl ConnectedOperation {
         {
             return Err(ConnectedError::ObservationMismatch);
         }
+        if self.replacement.as_ref().is_some_and(|old| {
+            old.closed_executor.witness_id == request.quiescence.witness_id
+                || old.closed_executor.executor_instance_id
+                    == request.quiescence.executor_instance_id
+        }) {
+            return Err(ConnectedError::ObservationMismatch);
+        }
         if !matches!(
             self.receipt.execution,
             Execution::Observed | Execution::FailedBeforeEffect
@@ -589,6 +673,104 @@ impl ConnectedOperation {
         self.receipt.execution = state;
         Ok(())
     }
+    pub(crate) fn current_fence(&self) -> &ReceiverFence {
+        self.authorization_snapshot
+            .as_ref()
+            .map(|s| &s.fence)
+            .unwrap_or(&self.request.expected.fence)
+    }
+
+    /// An idle selected start binds an actual newly allocated empty runtime.
+    /// Only the transaction owner may supply the acknowledged domain start.
+    pub(crate) fn authorize_idle_start(
+        &mut self,
+        execution_id: Uuid,
+        snapshot: &ReceiverSnapshot,
+        service: &ReceiverCapabilities,
+        prepared: PreparedPlayback,
+        now: DateTime<Utc>,
+        authority_expires_at: DateTime<Utc>,
+    ) -> Result<ExecutionPermit> {
+        if self.receipt.execution_id.is_some() {
+            return Err(ConnectedError::AlreadyAuthorized);
+        }
+        if self.receipt.execution != Execution::Pending {
+            return Err(ConnectedError::NotPending);
+        }
+        let Action::PlaySelected {
+            target: StartTarget::OrdinaryMedia { media_id, .. },
+            placement: Placement::Now,
+        } = &self.request.action
+        else {
+            return Err(ConnectedError::UnsupportedAction);
+        };
+        let PreparedPlayback::Ordinary {
+            binding,
+            initial_viewing_revision,
+            ..
+        } = &prepared
+        else {
+            return Err(ConnectedError::UnsupportedContext);
+        };
+        PlaybackContext::Ordinary {
+            binding: binding.clone(),
+        }
+        .validate()?;
+        snapshot.validate()?;
+        let old = &self.request.expected;
+        if old.context.is_some()
+            || snapshot.context.is_some()
+            || snapshot.state != RuntimeState::Idle
+            || snapshot.fence.incarnation != old.fence.incarnation
+            || snapshot.fence.control_epoch != old.fence.control_epoch
+            || snapshot.fence.local_generation <= old.fence.local_generation
+            || snapshot.sequence <= old.snapshot_sequence
+            || binding.media_id != *media_id
+            || *initial_viewing_revision == 0
+            || !number(*initial_viewing_revision)
+        {
+            return Err(ConnectedError::ContextChanged);
+        }
+        admit_action(&self.request.action, snapshot, service)?;
+        require(!execution_id.is_nil())?;
+        let deadline = (now + Duration::seconds(EXECUTION_SECONDS))
+            .min(self.request.expires_at)
+            .min(authority_expires_at);
+        if deadline <= now {
+            return Err(ConnectedError::Expired);
+        }
+        self.advance(Execution::Authorized)?;
+        self.receipt.execution_id = Some(execution_id);
+        self.authorization_snapshot = Some(snapshot.clone());
+        self.execution_deadline = Some(deadline);
+        self.prepared_start = Some(prepared.clone());
+        Ok(ExecutionPermit {
+            execution_id,
+            operation_id: self.request.operation_id,
+            expires_at: deadline,
+            expected: snapshot.expected(),
+            action: self.request.action.clone(),
+            prepared: Some(prepared),
+        })
+    }
+
+    /// Only the correlated Started path may bind a prepared context to its empty
+    /// runtime. Passive status cannot perform this transition by itself.
+    pub(crate) fn admits_started_transition(
+        &self,
+        report: &ObservedCommand,
+        latest: &ReceiverSnapshot,
+    ) -> bool {
+        self.prepared_start.is_some()
+            && latest.context.is_none()
+            && latest.state == RuntimeState::Idle
+            && latest.fence == report.snapshot.fence
+            && latest.sequence < report.snapshot.sequence
+            && self.authorization_snapshot.as_ref().is_some_and(|s| {
+                s.fence == latest.fence && latest.sequence >= s.sequence
+            })
+    }
+
     pub fn authorize(
         &mut self,
         execution_id: Uuid,
@@ -691,6 +873,9 @@ impl ConnectedOperation {
             }
             return Err(ConnectedError::ObservationMismatch);
         }
+        if self.replacement_target_before_effect.is_some() {
+            return Err(ConnectedError::ObservationMismatch);
+        }
         if !matches!(
             self.receipt.execution,
             Execution::Authorized | Execution::Unknown
@@ -703,14 +888,47 @@ impl ConnectedOperation {
             .as_ref()
             .ok_or(ConnectedError::ObservationMismatch)?;
         report.snapshot.validate()?;
+        let selected_context = match &self.prepared_start {
+            Some(PreparedPlayback::Ordinary { binding, .. }) => {
+                Some(PlaybackContext::Ordinary {
+                    binding: binding.clone(),
+                })
+            }
+            _ => None,
+        };
+        let selected_start = selected_context.is_some();
         if report.snapshot.fence != baseline.fence
-            || !compatible_context(&baseline.context, &report.snapshot.context)
             || report.snapshot.sequence <= baseline.sequence
+            || if selected_start {
+                report.snapshot.context != selected_context
+            } else {
+                !compatible_context(&baseline.context, &report.snapshot.context)
+            }
         {
             return Err(ConnectedError::ObservationMismatch);
         }
-        report.snapshot.admit_after(baseline)?;
+        if !selected_start {
+            report.snapshot.admit_after(baseline)?;
+        }
         let matches = match (&self.request.action, &report.effect) {
+            (
+                Action::PlaySelected {
+                    placement: Placement::Now,
+                    ..
+                },
+                ObservedEffect::Started {
+                    context,
+                    first_position,
+                },
+            ) => {
+                selected_start
+                    && Some(context) == report.snapshot.context.as_ref()
+                    && first_position == &report.snapshot.position
+                    && matches!(
+                        report.snapshot.state,
+                        RuntimeState::Playing | RuntimeState::Paused
+                    )
+            }
             (Action::Play, ObservedEffect::PlaybackState { playing: true }) => {
                 report.snapshot.state == RuntimeState::Playing
             }

@@ -1,5 +1,5 @@
 //! Factual reconciliation after a Full-session replacement. Never executable.
-use super::{CommandReceipt, ReceiverFence};
+use super::{CommandReceipt, ReceiverFence, ReplacementTargetBeforeEffect};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -33,6 +33,10 @@ pub struct RetiredCommandFacts {
     pub last_receipt: CommandReceipt,
     /// False only for a persisted Observed or positively FailedBeforeEffect fact.
     pub effect_unknown: bool,
+    /// Independent target-stage evidence; aggregate uncertainty/retirement
+    /// does not erase this positively known no-load fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_failed_before_effect: Option<ReplacementTargetBeforeEffect>,
 }
 
 /// Constructed by a cooperating receiver only after its original durable
@@ -69,4 +73,6 @@ pub struct RetiredReceiverFacts {
     pub requires_fresh_selection: bool,
     pub effect_unknown: bool,
     pub receipt: CommandReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_failed_before_effect: Option<ReplacementTargetBeforeEffect>,
 }

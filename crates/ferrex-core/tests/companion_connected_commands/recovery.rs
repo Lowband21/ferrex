@@ -11,13 +11,13 @@ use std::sync::Arc;
 #[path = "retirement.rs"]
 mod retirement;
 
-fn crypto() -> Result<Arc<AuthCrypto>> {
+pub(super) fn crypto() -> Result<Arc<AuthCrypto>> {
     Ok(Arc::new(AuthCrypto::new(
         "connected-fixture-pepper",
         "connected-fixture-key",
     )?))
 }
-async fn refresh_token(
+pub(super) async fn refresh_token(
     pool: &PgPool,
     c: &AuthCrypto,
     actor: CompanionActor,
@@ -32,7 +32,7 @@ async fn refresh_token(
         .bind(token.issued_at()).bind(token.expires_at()).bind(token.family_id()).execute(pool).await?;
     Ok(token)
 }
-async fn rotate(
+pub(super) async fn rotate(
     pool: &PgPool,
     c: Arc<AuthCrypto>,
     token: &RefreshToken,

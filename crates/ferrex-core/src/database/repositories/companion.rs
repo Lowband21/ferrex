@@ -70,6 +70,8 @@ pub struct PostgresCompanionRepository {
     connected_controls:
         Vec<crate::api::types::companion::connected::ActionKind>,
     connected_queue_enabled: bool,
+    connected_idle_starts: bool,
+    connected_ordinary_replacements: bool,
 }
 
 impl PostgresCompanionRepository {
@@ -78,6 +80,8 @@ impl PostgresCompanionRepository {
             pool,
             connected_controls: vec![],
             connected_queue_enabled: false,
+            connected_idle_starts: false,
+            connected_ordinary_replacements: false,
         }
     }
 

@@ -27,6 +27,10 @@ impl PostgresCompanionRepository {
                 Execution::Observed | Execution::FailedBeforeEffect
             ),
             last_receipt,
+            target_failed_before_effect: stored
+                .operation
+                .target_failed_before_effect()
+                .cloned(),
         };
         Self::finish(tx, actor).await?;
         Ok(facts)

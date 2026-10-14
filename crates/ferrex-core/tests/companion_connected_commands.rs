@@ -1,8 +1,12 @@
 //! Real PostgreSQL connected service controls; no native adapter or real account.
+#[path = "companion_connected_commands/ordinary_replacement.rs"]
+mod ordinary_replacement;
 #[path = "companion_connected_commands/queue_storage.rs"]
 mod queue_storage;
 #[path = "companion_connected_commands/recovery.rs"]
 mod recovery;
+#[path = "companion_connected_commands/selected_start.rs"]
+mod selected_start;
 use anyhow::Result;
 use chrono::{Duration, Utc};
 use ferrex_core::{
