@@ -1,0 +1,47 @@
+package com.ferrex.android.core.playback.ordinary
+
+import com.ferrex.android.core.companion.*
+import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.playback.receiver.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.encodeToString
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+
+class OrdinaryViewingHttpTransportTest {
+    @Test fun existingWatchRoutesUseCapturedFullSessionAndImmutableIssuedBinding() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val origin = server.url("/").toString().trimEnd('/')
+            val scope = rxEndpoint().copy(serverOrigin = origin)
+            var current = true
+            val authority = CompanionAuthority(origin, scope.accountId.value, "fixture-login", "fixture-publication",
+                scope.serverAuthSessionId.value, scope.deviceSessionId.value, scope.clientDeviceId.value)
+            val httpBinding = CompanionHttpBinding(authority, origin, "fixture-never-live") { current }
+            val client = OrdinaryViewingHttpTransport(scope, httpBinding, OkHttpClient.Builder().addInterceptor { chain ->
+                throw AssertionError("An unrelated mutable auth interceptor must be removed")
+            }.build())
+            val binding = (rxContext() as PlaybackContext.Ordinary).binding.copy(revision = 7)
+            server.enqueue(MockResponse().setBody("{\"status\":\"success\",\"data\":" + connectedJson.encodeToString(binding) + ",\"error\":null}"))
+            val begin = BeginOrdinaryViewingRequest(StartIntent.Resume, rxId(20), binding.mediaId, null)
+            assertTrue(client.begin(connectedJson.encodeToString(begin)) is OrdinaryHttpResult.Success)
+            val recorded = server.takeRequest()
+            assertEquals("/api/v1/watch/viewings", recorded.path)
+            assertEquals("Bearer fixture-never-live", recorded.getHeader("Authorization"))
+            assertEquals(begin, connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(recorded.body.readUtf8()))
+            val observation = OrdinaryViewingObservationRequest(rxId(21), binding, 3, 1, 12000, 100000, OrdinaryTerminal.Heartbeat, 7)
+            val receipt = OrdinaryViewingReceipt(rxId(21), binding.viewingId, 1, 8, 12, 13, false, false)
+            server.enqueue(MockResponse().setBody("{\"status\":\"success\",\"data\":" + connectedJson.encodeToString(receipt) + ",\"error\":null}"))
+            assertTrue(client.observe(binding.viewingId, connectedJson.encodeToString(observation)) is OrdinaryHttpResult.Success)
+            val progress = server.takeRequest()
+            assertEquals("/api/v1/watch/viewings/${binding.viewingId.value}/observations", progress.path)
+            assertEquals(observation, connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(progress.body.readUtf8()))
+            current = false
+            assertEquals(CompanionDelivery.NotDispatched, (client.begin(connectedJson.encodeToString(begin)) as OrdinaryHttpResult.Failure).delivery)
+            assertEquals(2, server.requestCount)
+        } finally { server.shutdown() }
+    }
+}

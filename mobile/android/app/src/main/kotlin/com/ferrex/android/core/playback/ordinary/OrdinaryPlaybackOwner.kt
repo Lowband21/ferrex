@@ -1,0 +1,243 @@
+package com.ferrex.android.core.playback.ordinary
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.companion.CompanionDelivery
+import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.companion.wire.PlaybackContext as WirePlaybackContext
+import com.ferrex.android.core.playback.*
+import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext
+import com.ferrex.android.core.playback.receiver.receiverUuidV7
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlin.math.roundToLong
+
+/** Process-only load capability. A journal/readback fact cannot construct one or autoplay. */
+internal class IssuedOrdinaryPlayback private constructor(val context: ServiceIssuedPlaybackContext,
+    val route: PlaybackRouteContract, internal val owner: Any, internal val operationId: WireUuid) {
+    internal var installed = false
+    companion object {
+        internal fun fromFreshBegin(binding: OrdinaryViewingBinding, route: PlaybackRouteContract, owner: Any, operationId: WireUuid) =
+            // This exact fresh Begin SQL returns the new row revision and identical delivery revision in one transaction.
+            // Hold mutable reporter revision separately afterward; this rule never applies to replay/transfer Prepared.
+            IssuedOrdinaryPlayback(ServiceIssuedPlaybackContext(WirePlaybackContext.Ordinary(binding), binding.revision), route, owner, operationId)
+    }
+}
+internal sealed interface OrdinaryStartResult {
+    data class Issued(val playback: IssuedOrdinaryPlayback) : OrdinaryStartResult
+    data class Refused(val failure: OrdinaryHttpResult.Failure) : OrdinaryStartResult
+}
+/** Sole identified ordinary watch writer. Foundation supplies the existing captured stream preparation only. */
+internal class OrdinaryPlaybackOwner(
+    private val host: PlaybackSessionHost,
+    private val endpoint: ReceiverEndpointIdentity,
+    private val transport: OrdinaryViewingTransport,
+    private val store: OrdinaryViewingStore,
+    private val processScope: CoroutineScope,
+    private val changes: Flow<*>,
+    private val authorized: (PlaybackRouteContract) -> Boolean,
+    private val nativeOwnerCurrent: (ReceiverEndpointIdentity, PlaybackRouteContract) -> Boolean,
+    private val prepareStream: suspend (IssuedOrdinaryPlayback, Long?) -> ApiResult<com.ferrex.android.core.playback.PreparedPlayback>,
+    private val leaseRemaining: () -> Long,
+    private val invalidated: () -> Unit,
+    private val progressCommitted: () -> Unit,
+    private val newId: () -> WireUuid = { receiverUuidV7() },
+) {
+    init { require(transport.scope == endpoint) }
+    private val starts = Mutex()
+    private val mutable = MutableStateFlow<OrdinaryViewingRecord?>(null)
+    val state = mutable.asStateFlow()
+    private var pendingStart: OrdinaryViewingRecord? = null
+    private var pendingRoute: PlaybackRouteContract? = null
+    private val sessions = mutableMapOf<WireUuid, Session>()
+    private inner class Session(val issued: IssuedOrdinaryPlayback, var record: OrdinaryViewingRecord) {
+        val serial = Mutex()
+        var staged: OrdinaryViewingRecord? = null
+        var writer = transport
+        var streamPreparation = prepareStream
+        fun nativeCurrent() = nativeOwnerCurrent(endpoint, issued.route) && record.phase !in setOf(OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)
+        fun current() = nativeCurrent() && writer.current() && authorized(issued.route)
+    }
+    private fun failure(code: String, delivery: CompanionDelivery = CompanionDelivery.NotDispatched) = OrdinaryStartResult.Refused(OrdinaryHttpResult.Failure(delivery, code = code))
+    suspend fun begin(route: PlaybackRouteContract, resumeViewingId: WireUuid? = null): OrdinaryStartResult = starts.withLock {
+        if (pendingStart != null || !transport.current() || !authorized(route)) return@withLock failure("ordinary_begin_needs_reconciliation")
+        val kind = when (route.mediaType.routeValue) { "movie" -> MediaId.Kind.Movie; "episode" -> MediaId.Kind.Episode; else -> return@withLock failure("ordinary_media_not_playable") }
+        val request = runCatching { BeginOrdinaryViewingRequest(if (route.startOver) StartIntent.ReplayFromBeginning else StartIntent.Resume,
+            newId(), MediaId(kind, WireUuid(route.logicalMediaId)), resumeViewingId) }.getOrNull() ?: return@withLock failure("ordinary_request_invalid")
+        if (route.startOver && resumeViewingId != null) return@withLock failure("watch_replay_resume_conflict")
+        var record = OrdinaryViewingRecord(scope = endpoint, operationId = request.commandId, beginBody = connectedJson.encodeToString(request), phase = OrdinaryJournalPhase.Prepared)
+        try { store.write(record) } catch (_: Exception) { return@withLock failure("ordinary_journal_unavailable") }
+        pendingStart = record; pendingRoute = route
+        dispatchBegin(record, route)
+    }
+    /** Explicit same-process reconciliation only; no new request ID/body and no second Begin on stream retry. */
+    suspend fun retryBegin(id: WireUuid): OrdinaryStartResult = starts.withLock {
+        val record = pendingStart?.takeIf { it.operationId == id } ?: return@withLock failure("ordinary_begin_not_pending")
+        val route = pendingRoute ?: return@withLock failure("ordinary_begin_factual_only")
+        dispatchBegin(record, route)
+    }
+    /** Cold inspection returns facts only and does not populate pending executable state. */
+    suspend fun recoverFacts(id: WireUuid): OrdinaryViewingRecord? = store.read(endpoint, id)
+
+    private suspend fun dispatchBegin(original: OrdinaryViewingRecord, route: PlaybackRouteContract): OrdinaryStartResult {
+        if (!transport.current() || !authorized(route)) return failure("ordinary_authority_changed")
+        var record = original
+        var dispatched = false
+        try {
+            if (record.phase == OrdinaryJournalPhase.Prepared) {
+                val intent = record.copy(phase = OrdinaryJournalPhase.DispatchIntent)
+                store.write(intent) // Confirmation precedes advancing the in-memory dispatch phase.
+                record = intent; pendingStart = record
+            }
+            dispatched = true
+            val result = withContext(NonCancellable) { transport.begin(record.beginBody) }
+            if (result is OrdinaryHttpResult.Failure) {
+                val next = record.copy(phase = if (result.delivery == CompanionDelivery.Rejected) OrdinaryJournalPhase.Rejected else OrdinaryJournalPhase.Uncertain)
+                store.write(next); record = next; mutable.value = record
+                pendingStart = record.takeIf { it.phase == OrdinaryJournalPhase.Uncertain }
+                return OrdinaryStartResult.Refused(result)
+            }
+            val binding = (result as OrdinaryHttpResult.Success).value
+            val request = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(record.beginBody)
+            WirePlaybackContext.Ordinary(binding).validate()
+            require(binding.mediaId == request.mediaId && binding.deviceId == endpoint.clientDeviceId)
+            val issuedRecord = record.copy(phase = OrdinaryJournalPhase.Issued, binding = binding, reporterRevision = binding.revision)
+            store.write(issuedRecord); record = issuedRecord; mutable.value = record; pendingStart = null; pendingRoute = null
+            if (!transport.current() || !authorized(route)) return failure("ordinary_authority_changed", CompanionDelivery.Uncertain)
+            val issued = IssuedOrdinaryPlayback.fromFreshBegin(binding, route, this, record.operationId)
+            sessions[record.operationId] = Session(issued, record)
+            return OrdinaryStartResult.Issued(issued)
+        } catch (_: Exception) {
+            // No caller cancellation can turn dispatched Begin into a definite before-effect rejection.
+            pendingStart = record
+            mutable.value = record
+            return failure(if (dispatched) "ordinary_begin_result_unconfirmed" else "ordinary_journal_unavailable",
+                if (dispatched) CompanionDelivery.Uncertain else CompanionDelivery.NotDispatched)
+        }
+    }
+
+    fun launch(issued: IssuedOrdinaryPlayback): Boolean {
+        val session = sessions[issued.operationId] ?: return false
+        if (issued.owner !== this || session.issued !== issued || issued.installed || !session.current()) return false
+        val binding = BoundPlaybackSession(ticket = null, streamUrl = null, resume = null,
+            progress = object : PlaybackProgressReporter {
+                override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double): ApiResult<Unit> {
+                    if (route != issued.route || !session.current()) return stale()
+                    return observation(session, (positionSeconds * 1000).roundToLong(), (durationSeconds * 1000).roundToLong(), OrdinaryTerminal.Heartbeat)
+                }
+            }, isCurrent = session::nativeCurrent, onInvalidated = invalidated, onProgress = progressCommitted,
+            sessionKey = endpoint.serverAuthSessionId.value, expiresInMillis = leaseRemaining,
+            preparationSource = PlaybackPreparationSource { position ->
+                session.serial.withLock {
+                    if (!session.current()) return@withLock stale()
+                    if (session.record.phase == OrdinaryJournalPhase.Issued) {
+                        try { persist(session, session.staged ?: session.record.copy(phase = OrdinaryJournalPhase.Installed, reporterGeneration = host.launchId)) }
+                        catch (_: Exception) { return@withLock storageFailure() }
+                    }
+                    // Reprepare retains this viewing/delivery and watch reporter generation. Native receiver generation rotates separately.
+                    session.streamPreparation(issued, position)
+                }
+            }, flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
+            ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) })
+        if (!host.launchExecution(PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit })))) return false
+        issued.installed = true
+        return true
+    }
+    private fun terminal(session: Session, position: Long, duration: Long, terminal: OrdinaryTerminal) {
+        // Captured before any asynchronous hop/replacement. EOF/Stop has one terminal slot.
+        val generation = session.record.reporterGeneration ?: return
+        val commandId = newId()
+        processScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            session.serial.withLock {
+                if (!session.nativeCurrent() || session.record.terminalIntent != null || session.record.phase == OrdinaryJournalPhase.Closed) return@withLock
+                val basis = session.staged ?: session.record
+                val intent = OrdinaryTerminalIntent(commandId, generation, basis.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal)
+                try {
+                    persist(session, basis.copy(eventSequence = intent.eventSequence, terminalIntent = intent))
+                    if (session.record.pending == null) sendTerminal(session)
+                } catch (_: Exception) { mutable.value = session.staged ?: session.record }
+            }
+        }
+    }
+    private suspend fun observation(session: Session, position: Long, duration: Long, terminal: OrdinaryTerminal): ApiResult<Unit> = try { session.serial.withLock {
+        if (!session.current() || session.staged != null || session.record.pending != null || session.record.terminalIntent != null) return@withLock stale()
+        val generation = session.record.reporterGeneration ?: return@withLock stale()
+        val request = OrdinaryViewingObservationRequest(newId(), requireNotNull(session.record.binding), generation,
+            session.record.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal, requireNotNull(session.record.reporterRevision))
+        persist(session, session.record.copy(eventSequence = request.eventSequence, pending = OrdinaryPendingObservation(connectedJson.encodeToString(request))))
+        sendPending(session)
+    } } catch (_: Exception) { mutable.value = session.staged ?: session.record; storageFailure() }
+    private suspend fun sendTerminal(session: Session): ApiResult<Unit> {
+        val intent = session.record.terminalIntent ?: return stale()
+        val request = OrdinaryViewingObservationRequest(intent.commandId, requireNotNull(session.record.binding), intent.generation,
+            intent.eventSequence, intent.positionMs, intent.durationMs, intent.terminal, requireNotNull(session.record.reporterRevision))
+        persist(session, session.record.copy(pending = OrdinaryPendingObservation(connectedJson.encodeToString(request))))
+        return sendPending(session)
+    }
+    /** Explicit original-operation recovery. A success may then admit the already captured terminal event. */
+    suspend fun retryObservation(beginOperationId: WireUuid): ApiResult<Unit> {
+        val session = sessions[beginOperationId] ?: return stale()
+        return try { session.serial.withLock {
+            if (!session.current()) return@withLock stale()
+            session.staged?.let { persist(session, it) }
+            if (session.record.pending == null) return@withLock when {
+                session.record.phase == OrdinaryJournalPhase.Closed -> ApiResult.Success(Unit)
+                session.record.terminalIntent != null -> sendTerminal(session)
+                else -> stale()
+            }
+            val result = sendPending(session)
+            if (result is ApiResult.Success && session.record.terminalIntent != null && session.record.phase != OrdinaryJournalPhase.Closed) sendTerminal(session) else result
+        } } catch (_: Exception) { mutable.value = session.staged ?: session.record; storageFailure() }
+    }
+    private suspend fun sendPending(session: Session): ApiResult<Unit> {
+        val pending = session.record.pending ?: return stale()
+        val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(pending.body)
+        if (!session.current()) return stale()
+        // Reconfirm even a recovered/retried pending body before HTTP; never trust an unconfirmed draft.
+        val sender = session.writer // Capture this exact authority before any persistence/dispatcher hop.
+        persist(session, session.record.copy(lastDispatchEndpoint = sender.scope))
+        val result = withContext(NonCancellable) { sender.observe(request.binding.viewingId, pending.body) }
+        if (result is OrdinaryHttpResult.Failure) {
+            persist(session, if (result.delivery == CompanionDelivery.Rejected) session.record.copy(phase = OrdinaryJournalPhase.Rejected)
+                else session.record.copy(pending = pending.copy(uncertain = true)))
+            return if (result.delivery == CompanionDelivery.Rejected) ApiResult.HttpError(result.status ?: 409, result.code ?: "Ordinary observation rejected")
+                else ApiResult.NetworkError("Ordinary result is unconfirmed; retry the original observation")
+        }
+        val receipt = (result as OrdinaryHttpResult.Success).value
+        if (receipt.commandId != request.commandId || receipt.viewingId != request.binding.viewingId || receipt.acceptedEventSequence != request.eventSequence ||
+            receipt.viewingRevision <= request.expectedViewingRevision || receipt.ordinaryWatchRevision < 0 || receipt.globalWatchRevision < 0 ||
+            receipt.playbackClosed != (request.terminal != OrdinaryTerminal.Heartbeat)) {
+            persist(session, session.record.copy(pending = pending.copy(uncertain = true)))
+            return ApiResult.NetworkError("Ordinary receipt is unconfirmed")
+        }
+        persist(session, session.record.copy(reporterRevision = receipt.viewingRevision, lastReceipt = receipt, pending = null,
+            phase = if (receipt.playbackClosed) OrdinaryJournalPhase.Closed else OrdinaryJournalPhase.Installed))
+        if (session.writer.current() && nativeOwnerCurrent(session.writer.scope, session.issued.route) && authorized(session.issued.route)) progressCommitted()
+        return ApiResult.Success(Unit)
+    }
+    /** Explicit same-native-owner binding after Foundation verifies current identity/family. No effects or automatic replay. */
+    fun rebindReporter(beginOperationId: WireUuid, replacement: OrdinaryViewingTransport,
+        replacementStream: suspend (IssuedOrdinaryPlayback, Long?) -> ApiResult<com.ferrex.android.core.playback.PreparedPlayback>): Boolean {
+        val session = sessions[beginOperationId] ?: return false
+        if (!endpoint.sameNativePlaybackOwner(replacement.scope) || !replacement.current() ||
+            !nativeOwnerCurrent(replacement.scope, session.issued.route) || !session.nativeCurrent()) return false
+        session.writer = replacement
+        session.streamPreparation = replacementStream
+        return true
+    }
+
+    private suspend fun persist(session: Session, next: OrdinaryViewingRecord) {
+        session.staged = next // Original request/intent survives a failed or cancelled store call.
+        store.write(next)
+        session.record = next; session.staged = null; mutable.value = next
+    }
+    private fun storageFailure() = ApiResult.NetworkError("Ordinary journal write was not confirmed; keep the original request")
+    private fun stale() = ApiResult.HttpError(409, "Ordinary viewing needs its original request or authority reconciliation")
+}

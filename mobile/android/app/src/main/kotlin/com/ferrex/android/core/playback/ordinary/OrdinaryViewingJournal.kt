@@ -1,0 +1,119 @@
+package com.ferrex.android.core.playback.ordinary
+
+import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import com.ferrex.android.core.playback.receiver.receiverSha256
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption.*
+import java.util.UUID
+
+@Serializable internal enum class OrdinaryJournalPhase { Prepared, DispatchIntent, Uncertain, Issued, Installed, Closed, Rejected }
+@Serializable internal data class OrdinaryPendingObservation(val body: String, val uncertain: Boolean = false)
+@Serializable internal data class OrdinaryTerminalIntent(val commandId: WireUuid, val generation: Long, val eventSequence: Long,
+    val positionMs: Long, val durationMs: Long?, val terminal: OrdinaryTerminal)
+@Serializable internal data class OrdinaryViewingRecord(
+    val version: Int = 1,
+    val scope: ReceiverEndpointIdentity,
+    val operationId: WireUuid,
+    val beginBody: String,
+    val phase: OrdinaryJournalPhase,
+    val binding: OrdinaryViewingBinding? = null,
+    val reporterRevision: Long? = null,
+    val reporterGeneration: Long? = null,
+    val eventSequence: Long = 0,
+    val pending: OrdinaryPendingObservation? = null,
+    val terminalIntent: OrdinaryTerminalIntent? = null,
+    val lastReceipt: OrdinaryViewingReceipt? = null,
+    val lastDispatchEndpoint: ReceiverEndpointIdentity? = null,
+) {
+    fun validate() {
+        require(version == 1 && beginBody.toByteArray().size <= 65536 && eventSequence >= 0)
+        val request = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(beginBody)
+        require(request.commandId == operationId && request.mediaId.playable)
+        if (binding != null) {
+            PlaybackContext.Ordinary(binding).validate()
+            require(binding.deviceId == scope.clientDeviceId && binding.mediaId == request.mediaId && reporterRevision != null && reporterRevision >= binding.revision)
+        }
+        require(phase !in setOf(OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Installed, OrdinaryJournalPhase.Closed) || binding != null)
+        require(reporterGeneration == null || reporterGeneration > 0)
+        require(lastDispatchEndpoint == null || scope.sameNativePlaybackOwner(lastDispatchEndpoint))
+        pending?.let {
+            require(it.body.toByteArray().size <= 65536)
+            val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body)
+            require(observation.binding == binding && observation.localEngineGeneration == reporterGeneration && observation.eventSequence <= eventSequence &&
+                observation.positionMs >= 0 && observation.expectedViewingRevision == reporterRevision)
+        }
+    }
+}
+internal interface OrdinaryViewingStore {
+    suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid): OrdinaryViewingRecord?
+    suspend fun write(record: OrdinaryViewingRecord)
+}
+/** Foundation supplies an application-private no-backup directory; no credentials are retained. */
+internal class OrdinaryViewingFileStore(private val directory: () -> Path, private val io: CoroutineDispatcher = Dispatchers.IO) : OrdinaryViewingStore {
+    companion object { private val locks = java.util.concurrent.ConcurrentHashMap<Path, Mutex>() }
+    private fun root() = Files.createDirectories(directory()).toRealPath()
+    private fun readText(file: Path): String {
+        require(Files.size(file) <= 262144)
+        return Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT).decode(ByteBuffer.wrap(Files.readAllBytes(file))).toString()
+    }
+    private fun path(root: Path, scope: ReceiverEndpointIdentity, id: WireUuid): Path =
+        root.resolve(receiverSha256(connectedJson.encodeToString(scope).toByteArray()) + "-${id.value}.json")
+    override suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid): OrdinaryViewingRecord? = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            val file = path(root, scope, id)
+            if (!Files.exists(file)) return@withLock null
+            require(Files.size(file) <= 262144)
+            connectedJson.decodeFromString<OrdinaryViewingRecord>(readText(file)).also {
+                it.validate(); require(it.scope == scope && it.operationId == id)
+            }
+        }
+    }
+    override suspend fun write(record: OrdinaryViewingRecord) = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            record.validate()
+            val file = path(root, record.scope, record.operationId)
+            if (Files.exists(file)) {
+                val old = connectedJson.decodeFromString<OrdinaryViewingRecord>(readText(file))
+                require(old.scope == record.scope && old.operationId == record.operationId && old.beginBody == record.beginBody)
+                require(old.binding == null || old.binding == record.binding)
+                require(record.eventSequence >= old.eventSequence && (old.reporterRevision == null || (record.reporterRevision ?: -1) >= old.reporterRevision))
+                val allowed = when (old.phase) {
+                    OrdinaryJournalPhase.Prepared -> setOf(OrdinaryJournalPhase.DispatchIntent, OrdinaryJournalPhase.Rejected)
+                    OrdinaryJournalPhase.DispatchIntent -> setOf(OrdinaryJournalPhase.Uncertain, OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Rejected)
+                    OrdinaryJournalPhase.Uncertain -> setOf(OrdinaryJournalPhase.Uncertain, OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Rejected)
+                    OrdinaryJournalPhase.Issued -> setOf(OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Installed)
+                    OrdinaryJournalPhase.Installed -> setOf(OrdinaryJournalPhase.Installed, OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)
+                    OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected -> emptySet()
+                }
+                require(record == old || record.phase in allowed)
+                require(old.pending == null || (record.pending?.body == old.pending.body && (!old.pending.uncertain || record.pending.uncertain)) || record.lastReceipt?.commandId == connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(old.pending.body).commandId)
+            }
+            val bytes = connectedJson.encodeToString(record).toByteArray()
+            require(bytes.size <= 262144)
+            val temporary = root.resolve(".ordinary-${UUID.randomUUID()}.tmp")
+            try {
+                FileChannel.open(temporary, CREATE_NEW, WRITE).use { channel ->
+                    val data = ByteBuffer.wrap(bytes); while (data.hasRemaining()) channel.write(data)
+                    channel.force(true)
+                }
+                Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                FileChannel.open(root, READ).use { it.force(true) }
+            } finally { Files.deleteIfExists(temporary) }
+        }
+    }
+}

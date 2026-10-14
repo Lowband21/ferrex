@@ -1,0 +1,86 @@
+package com.ferrex.android.core.playback.ordinary
+
+import com.ferrex.android.core.companion.CompanionDelivery
+import com.ferrex.android.core.companion.CompanionHttpBinding
+import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import okhttp3.Authenticator
+import okhttp3.CookieJar
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayOutputStream
+
+internal sealed interface OrdinaryHttpResult<out T> {
+    data class Success<T>(val value: T) : OrdinaryHttpResult<T>
+    data class Failure(val delivery: CompanionDelivery, val status: Int? = null, val code: String? = null) : OrdinaryHttpResult<Nothing>
+}
+internal interface OrdinaryViewingTransport {
+    val scope: ReceiverEndpointIdentity
+    fun current(): Boolean
+    suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding>
+    suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt>
+}
+/** Captured actual Full-session/device/origin. No mutable interceptor, redirect or transparent retry. */
+internal class OrdinaryViewingHttpTransport(
+    override val scope: ReceiverEndpointIdentity,
+    private val binding: CompanionHttpBinding,
+    http: OkHttpClient,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : OrdinaryViewingTransport {
+    init {
+        val authority = binding.authority
+        require(authority.serverOrigin.trimEnd('/') == scope.serverOrigin.trimEnd('/') && authority.accountId == scope.accountId.value &&
+            authority.serverAuthSessionId == scope.serverAuthSessionId.value && authority.controllerDeviceSessionId == scope.deviceSessionId.value &&
+            authority.controllerClientDeviceId == scope.clientDeviceId.value)
+    }
+    private val client = http.newBuilder().apply {
+        interceptors().clear(); networkInterceptors().clear()
+        authenticator(Authenticator.NONE); proxyAuthenticator(Authenticator.NONE); cookieJar(CookieJar.NO_COOKIES)
+        followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
+    }.build()
+    override fun current() = binding.current()
+    override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> = post("/api/v1/watch/viewings", body)
+    override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> =
+        post("/api/v1/watch/viewings/${viewingId.value}/observations", body)
+    private suspend inline fun <reified T> post(path: String, body: String): OrdinaryHttpResult<T> = withContext(io) {
+        if (!current()) return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.NotDispatched, code = "ordinary_authority_changed")
+        var dispatched = false
+        try {
+            require(body.toByteArray().size <= 65536)
+            val request = binding.request(path).post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+            if (!current()) return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.NotDispatched, code = "ordinary_authority_changed")
+            dispatched = true
+            client.newCall(request).execute().use { response ->
+                if (!current()) return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, code = "ordinary_authority_changed")
+                val bytes = ByteArrayOutputStream()
+                val stream = response.body?.byteStream() ?: return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain)
+                stream.use {
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val read = it.read(buffer); if (read < 0) break
+                        if (bytes.size() + read > 131072) return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, code = "ordinary_response_too_large")
+                        bytes.write(buffer,0,read)
+                    }
+                }
+                val packet = connectedJson.parseToJsonElement(bytes.toString(Charsets.UTF_8.name())).jsonObject
+                if (!response.isSuccessful) {
+                    val code = (packet["error"] as? JsonObject)?.get("code")?.jsonPrimitive?.contentOrNull
+                    return@withContext OrdinaryHttpResult.Failure(
+                        if (response.code in setOf(400,401,403,404,405,409,410,413,422,429)) CompanionDelivery.Rejected else CompanionDelivery.Uncertain,
+                        response.code, code)
+                }
+                if (packet["status"]?.jsonPrimitive?.content != "success" || !packet.containsKey("data") ||
+                    (packet["error"] != null && packet["error"] != JsonNull)) return@withContext OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, code = "ordinary_response_invalid")
+                val value = connectedJson.decodeFromJsonElement<T>(packet.getValue("data"))
+                if (!current()) OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain, code = "ordinary_authority_changed") else OrdinaryHttpResult.Success(value)
+            }
+        } catch (_: Exception) {
+            OrdinaryHttpResult.Failure(if (dispatched) CompanionDelivery.Uncertain else CompanionDelivery.NotDispatched)
+        }
+    }
+}

@@ -1,0 +1,249 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+package com.ferrex.android.core.playback.ordinary
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.companion.CompanionDelivery
+import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.playback.*
+import com.ferrex.android.core.playback.receiver.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.*
+import kotlinx.serialization.encodeToString
+import org.junit.*
+import org.junit.Assert.*
+import java.nio.file.Files
+import java.nio.file.Path
+
+class OrdinaryPlaybackOwnerTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val roots = mutableListOf<Path>()
+    @Before fun setup() { Dispatchers.setMain(dispatcher) }
+    @After fun cleanup() { Dispatchers.resetMain(); roots.forEach { it.toFile().deleteRecursively() } }
+    private inner class Fixture(scope: CoroutineScope) {
+        val endpoint = rxEndpoint()
+        val changes = MutableStateFlow(0)
+        var current = true
+        var nativeOwned = true
+        var preparations = 0
+        var position = 12000L
+        lateinit var events: SessionPlayer.Events
+        val beginBodies = mutableListOf<String>()
+        val observations = mutableListOf<OrdinaryViewingObservationRequest>()
+        var loseBegin = false
+        var loseObservation = false
+        var gate: CompletableDeferred<Unit>? = null
+        val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7)
+        val route = PlaybackRouteContract("file", binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false, "source")
+        val transport = object : OrdinaryViewingTransport {
+            override val scope get() = endpoint
+            override fun current() = current
+            override suspend fun begin(body: String): OrdinaryHttpResult<OrdinaryViewingBinding> {
+                beginBodies += body
+                if (loseBegin) { loseBegin = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain) }
+                return OrdinaryHttpResult.Success(binding)
+            }
+            override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
+                val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
+                observations += request
+                gate?.await()
+                if (loseObservation) { loseObservation = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain) }
+                return OrdinaryHttpResult.Success(OrdinaryViewingReceipt(request.commandId, viewingId, request.eventSequence,
+                    request.expectedViewingRevision + 1, 40, 41, false, request.terminal != OrdinaryTerminal.Heartbeat))
+            }
+        }
+        val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "ordinary-fixtures")), "owner-").also(roots::add)
+        val disk = OrdinaryViewingFileStore({ root }, Dispatchers.Unconfined)
+        var failedDispatchWrites = 0
+        var failedObservationWrites = 0
+        var failedTerminalWrites = 0
+        val store = object : OrdinaryViewingStore {
+            override suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid) = disk.read(scope, id)
+            override suspend fun write(record: OrdinaryViewingRecord) {
+                if (record.phase == OrdinaryJournalPhase.DispatchIntent && failedDispatchWrites > 0) {
+                    failedDispatchWrites--; throw java.io.IOException("Injected unconfirmed intent persistence")
+                }
+                if (record.terminalIntent != null && record.pending == null && failedTerminalWrites > 0) {
+                    failedTerminalWrites--; throw java.io.IOException("Injected unconfirmed terminal persistence")
+                }
+                if (record.pending != null && failedObservationWrites > 0) {
+                    failedObservationWrites--; throw java.io.IOException("Injected unconfirmed observation persistence")
+                }
+                disk.write(record)
+            }
+        }
+        val host = PlaybackSessionHost({ error("No ordinary legacy writer") }, changes, {
+            object : SessionPlayer {
+                override val media3: androidx.media3.common.Player? = null
+                override val positionMs get() = position
+                override val durationMs = 100000L
+                override val playing = true
+                override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { preparations++ }
+                override fun listen(value: SessionPlayer.Events) { events = value }
+                override fun release() {}
+            }
+        })
+        var id = 20
+        val owner = makeOwner(scope)
+        fun makeOwner(scope: CoroutineScope) = OrdinaryPlaybackOwner(host, endpoint, transport, store, scope, changes,
+            { true }, { _, _ -> nativeOwned }, { issued, offset -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", offset ?: 12000, 60)) },
+            { 60000 }, {}, {}, { rxId(id++) })
+        suspend fun start(): IssuedOrdinaryPlayback = (owner.begin(route) as OrdinaryStartResult.Issued).playback.also { assertTrue(owner.launch(it)) }
+    }
+
+    @Test fun failedTerminalIntentWriteRetriesTheCapturedEofWithoutALaterSampleOrNewIdentity() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            f.failedTerminalWrites = 1
+            f.events.ended(); runCurrent()
+            val intent = f.owner.state.value!!.terminalIntent!!
+            assertTrue(f.observations.isEmpty())
+            assertNull(f.owner.recoverFacts(issued.operationId)!!.terminalIntent)
+            f.position = 99
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success); runCurrent()
+            val eof = f.observations.single()
+            assertEquals(intent.commandId, eof.commandId)
+            assertEquals(intent.eventSequence, eof.eventSequence)
+            assertEquals(100000L, eof.positionMs)
+            assertEquals(OrdinaryTerminal.Eof, eof.terminal)
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.recoverFacts(issued.operationId)!!.phase)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun credentialReplacementPreservesPositiveNativeOwnerWithoutBorrowingHttpOrAutoplay() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            val generation = f.host.nativeGeneration
+            f.current = false; f.changes.value++; runCurrent()
+            assertSame(issued.context, f.host.context)
+            assertEquals(generation, f.host.nativeGeneration)
+            advanceTimeBy(10000); runCurrent()
+            assertTrue(f.observations.isEmpty())
+            val replacement = object : OrdinaryViewingTransport by f.transport {
+                override val scope = f.endpoint.copy(serverAuthSessionId = rxId(16))
+                override fun current() = true
+            }
+            assertTrue(f.owner.rebindReporter(issued.operationId, replacement) { context, offset ->
+                ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(context.route, "https://example.test/unused", offset ?: 12000, 60))
+            })
+            assertTrue(f.observations.isEmpty()) // Rebinding itself never replays or prepares.
+            advanceTimeBy(10000); runCurrent()
+            assertEquals(1, f.observations.size)
+            val facts = f.owner.recoverFacts(issued.operationId)!!
+            assertEquals(f.endpoint, facts.scope)
+            assertEquals(replacement.scope, facts.lastDispatchEndpoint)
+            assertEquals(1, f.beginBodies.size)
+            assertEquals(1, f.preparations)
+            f.nativeOwned = false; f.changes.value++; runCurrent()
+            assertNull(f.host.activeRoute)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun failedDispatchIntentPersistenceCannotBeSkippedByExplicitBeginRetry() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.failedDispatchWrites = 2
+            val first = f.owner.begin(f.route) as OrdinaryStartResult.Refused
+            assertEquals(CompanionDelivery.NotDispatched, first.failure.delivery)
+            val original = f.owner.state.value!!
+            assertEquals(OrdinaryJournalPhase.Prepared, original.phase)
+            assertEquals(0, f.beginBodies.size)
+            assertTrue(f.owner.retryBegin(original.operationId) is OrdinaryStartResult.Refused)
+            assertEquals(0, f.beginBodies.size)
+            assertEquals(OrdinaryJournalPhase.Prepared, f.owner.recoverFacts(original.operationId)!!.phase)
+            assertTrue(f.owner.retryBegin(original.operationId) is OrdinaryStartResult.Issued)
+            assertEquals(listOf(original.beginBody), f.beginBodies)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun failedObservationPersistenceKeepsOriginalDraftAndRetryMustConfirmItBeforeHttp() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            f.failedObservationWrites = 2
+            advanceTimeBy(10000); runCurrent()
+            val originalBody = f.owner.state.value!!.pending!!.body
+            assertEquals(0, f.observations.size)
+            assertNull(f.owner.recoverFacts(issued.operationId)!!.pending)
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.NetworkError)
+            assertEquals(0, f.observations.size)
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success)
+            assertEquals(1, f.observations.size)
+            assertEquals(connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(originalBody), f.observations.single())
+            assertEquals(8L, f.owner.recoverFacts(issued.operationId)!!.reporterRevision)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun uncertainBeginRetainsOriginalIdentityAndColdFactsCannotBecomeAPlayer() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            f.loseBegin = true
+            val refused = f.owner.begin(f.route) as OrdinaryStartResult.Refused
+            assertEquals(CompanionDelivery.Uncertain, refused.failure.delivery)
+            val original = f.owner.state.value!!
+            val cold = f.makeOwner(process)
+            assertEquals(original, cold.recoverFacts(original.operationId))
+            assertTrue(cold.retryBegin(original.operationId) is OrdinaryStartResult.Refused)
+            assertEquals(1, f.beginBodies.size)
+            val issued = (f.owner.retryBegin(original.operationId) as OrdinaryStartResult.Issued).playback
+            assertEquals(listOf(original.beginBody, original.beginBody), f.beginBodies)
+            assertEquals(0, f.preparations)
+            assertTrue(f.owner.launch(issued)); runCurrent()
+            assertEquals(1, f.preparations)
+            assertFalse(f.owner.launch(issued))
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun reporterUsesAcknowledgedRevisionWithoutMutatingTheIssuedDeliveryOrRepeatingBeginOnRetry() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            advanceTimeBy(10000); runCurrent()
+            assertEquals(7L, f.observations.single().expectedViewingRevision)
+            assertEquals(7L, f.observations.single().binding.revision)
+            f.position = 24000
+            advanceTimeBy(10000); runCurrent()
+            assertEquals(8L, f.observations.last().expectedViewingRevision)
+            assertEquals(7L, f.observations.last().binding.revision)
+            assertEquals(issued.context.issued, f.host.context.let { (it as ServiceIssuedPlaybackContext).issued })
+            val nativeGeneration = f.host.nativeGeneration
+            f.host.retry(f.host.launchId); runCurrent()
+            assertTrue(f.host.nativeGeneration > nativeGeneration)
+            assertEquals(1, f.beginBodies.size)
+            assertEquals(2, f.preparations)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun capturedEofWaitsForOriginalUncertainHeartbeatAndCannotUseALaterPlayerSample() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            f.loseObservation = true
+            advanceTimeBy(10000); runCurrent()
+            val original = f.observations.single()
+            f.events.ended(); runCurrent()
+            f.position = 99
+            assertEquals(1, f.observations.size)
+            assertNotNull(f.owner.state.value!!.terminalIntent)
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success); runCurrent()
+            assertEquals(original, f.observations[1])
+            val eof = f.observations[2]
+            assertEquals(OrdinaryTerminal.Eof, eof.terminal)
+            assertEquals(100000L, eof.positionMs)
+            assertEquals(8L, eof.expectedViewingRevision)
+            assertTrue(eof.eventSequence > original.eventSequence)
+            assertEquals(OrdinaryJournalPhase.Closed, f.owner.recoverFacts(issued.operationId)!!.phase)
+            assertEquals(3, f.observations.size)
+        } finally { f.host.close(); process.cancel() }
+    }
+}
