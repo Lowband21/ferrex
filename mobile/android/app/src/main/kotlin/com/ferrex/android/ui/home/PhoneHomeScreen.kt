@@ -1141,8 +1141,7 @@ internal fun PhoneHomeScreen(
                 dismissButton = { TextButton(onClick = dismissAction) { Text(if (collectionActionBusy) "Cancel" else "Close") } })
         }
         if (browseEditorOpen && browseVisible) {
-            androidx.compose.ui.window.Dialog(onDismissRequest = ::cancelBrowseEditor,
-                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            PhoneBrowseEditorDialog(onDismissRequest = ::cancelBrowseEditor) {
                 com.ferrex.android.ui.theme.ModernBrowseTypography {
                     SelectedBackgroundHost(enabled = true) {
                         com.ferrex.android.ui.library.PhoneBrowseQueryEditor(browseQuery.state, browseCallbacks)

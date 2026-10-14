@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -60,13 +61,13 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val scene = intent.getStringExtra("scene") ?: "home"
         // This authored host draws dark saved artwork behind the system bars.
         // Keep this policy local: production MainActivity retains its own window behavior.
-        enableEdgeToEdge(
+        if (scene != "browse-editor") enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        val scene = intent.getStringExtra("scene") ?: "home"
         val variant = intent.getStringExtra("variant") ?: "normal"
         val layout = intent.getStringExtra("layout") ?: "posters"
         val homeActionsMode = AuthoredHomeActionMode.from(intent.getStringExtra("home_actions") ?: "full")
@@ -123,6 +124,11 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
                                 text = { Text("$callback\n\nCallback recorded. No authentication check, network action or playback occurred.") },
                                 confirmButton = { TextButton(onClick = { action = null }) { Text("Return") } })
                         }
+                        if (scene == "browse-editor") {
+                            AuthoredBrowseEditorDialog(legacy = intent.getStringExtra("dialog_measurement") == "legacy") { values ->
+                                journal.putAll(values); writeJournal()
+                            }
+                        }
                     }
                 }
             }
@@ -152,6 +158,56 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
                 row.getValue("genres").jsonArray.map { it.jsonPrimitive.content }, row.getValue("synopsis").jsonPrimitive.content.let { if (variant == "long" && index == 0) "$it $it" else it }), poster, backdrop)
         }
     }
+}
+
+/** Existing debug host only: real editor/window, authored controls, no transport or admission. */
+@Composable
+private fun AuthoredBrowseEditorDialog(legacy: Boolean, record: (Map<String, JsonElement>) -> Unit) {
+    var selection by remember { mutableStateOf(LibraryBrowseSelection()) }
+    var open by remember { mutableStateOf(true) }
+    if (!open) return
+    val parsed = selection.inputs?.parse(selection.draft)
+    val state = LibraryBrowseControlsState(library = LibraryInfo(MOVIE_LIBRARY, "Authored Movies", LibraryKind.Movies),
+        selection = selection, capabilities = LibraryIndexCapabilities(1, true, true,
+            BrowseSortField.entries.map { it.wire }, BrowseFilterField.entries.map { it.capability }, 100000),
+        draftError = parsed?.errors?.values?.firstOrNull(), inputErrors = parsed?.errors.orEmpty())
+    val callbacks = LibraryBrowseControlsCallbacks(onDraftChange = { value ->
+        val inputs = selection.inputs?.mergeTypedChanges(selection.draft, value)
+        selection = selection.copy(draft = inputs?.parse(value)?.query ?: value, inputs = inputs)
+    }, onInput = { intent ->
+        val previous = selection.inputs ?: LibraryBrowseDraftInputs.from(selection.draft)
+        val inputs = when (intent) {
+            is BrowseDraftInputIntent.Text -> previous.edit(intent.field, intent.value)
+            is BrowseDraftInputIntent.Watch -> previous.copy(watch = intent.choice)
+        }
+        selection = selection.copy(draft = inputs.parse(selection.draft).query ?: selection.draft, inputs = inputs)
+    }, onApply = { record(mapOf("editor_callback" to JsonPrimitive("authored-apply-no-server-query"))); open = false },
+        onCancel = { record(mapOf("editor_callback" to JsonPrimitive("authored-cancel"))); open = false },
+        onClearFilters = { selection = selection.copy(draft = selection.draft.copy(genres = emptyList(), yearRange = null,
+            ratingRange = null, resolutionRange = null, watchStatus = null, search = null), inputs = null) })
+    val content: @Composable () -> Unit = {
+        val density = LocalDensity.current
+        val safe = WindowInsets.safeDrawing
+        val ime = WindowInsets.ime
+        val nav = WindowInsets.navigationBars
+        val safeBottom = safe.getBottom(density)
+        val navigationBottom = nav.getBottom(density)
+        val imeBottom = ime.getBottom(density)
+        SideEffect { record(mapOf("dialog_measurement" to JsonPrimitive(if (legacy) "legacy" else "window"),
+            "dialog_safe_bottom_px" to JsonPrimitive(safeBottom),
+            "dialog_navigation_bottom_px" to JsonPrimitive(navigationBottom),
+            "dialog_ime_bottom_px" to JsonPrimitive(imeBottom))) }
+        SelectedBackgroundHost(enabled = true, modifier = Modifier.onGloballyPositioned { coordinates ->
+            val position = coordinates.positionInWindow()
+            record(mapOf("dialog_content_bounds_px" to JsonArray(listOf(position.x.toInt(), position.y.toInt(),
+                coordinates.size.width, coordinates.size.height).map(::JsonPrimitive))))
+        }) {
+            com.ferrex.android.ui.library.PhoneBrowseQueryEditor(state, callbacks)
+        }
+    }
+    if (legacy) androidx.compose.ui.window.Dialog(onDismissRequest = callbacks.onCancel,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false), content = content)
+    else com.ferrex.android.ui.home.PhoneBrowseEditorDialog(onDismissRequest = callbacks.onCancel, content = content)
 }
 
 private const val MOVIE_LIBRARY = "636f6c6c-6c69-7000-8000-000000000001"
