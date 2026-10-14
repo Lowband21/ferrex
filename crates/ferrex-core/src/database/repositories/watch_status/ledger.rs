@@ -272,7 +272,7 @@ pub(crate) async fn receipt_on<T: serde::de::DeserializeOwned>(
         Ok(None)
     }
 }
-async fn store_receipt_on(
+pub(crate) async fn store_receipt_on(
     tx: &mut Tx<'_>,
     corpus: &AuthorizedCorpus,
     id: Uuid,
@@ -1018,4 +1018,87 @@ pub(crate) async fn finite_viewing_on(
     )
     .await?;
     Ok(Some(id))
+}
+
+/// Strict identified finite lookup: no creation, resume, or rebind fallback.
+pub(crate) async fn open_finite_viewing_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    session: &crate::api::types::channels::ChannelSession,
+    ticket: &ferrex_model::channels::ChannelPlaybackTicket,
+    device: Uuid,
+) -> Result<ViewingRow> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND finite_occurrence_id=$4 FOR UPDATE")
+        .bind(owner).bind(session.id).bind(session.lineup.id).bind(ticket.occurrence_id)
+        .fetch_optional(&mut **tx).await?;
+    let row = viewing_on(
+        tx,
+        owner,
+        id.ok_or_else(|| conflict("playback_domain_unsupported"))?,
+    )
+    .await?;
+    if row.playback_closed
+        || row.channel_id != Some(session.channel_id)
+        || row.progress_policy != "ordinary"
+        || row.cursor_id.is_some()
+        || row.media_id != serde_json::to_value(ticket.media_id)?
+        || row.device_id != Some(device)
+        || row.delivery_id != Some(ticket.directive_id)
+        || row.server_generation != signed(ticket.server_generation)?
+    {
+        return Err(conflict("playback_domain_unsupported"));
+    }
+    Ok(row)
+}
+
+/// Revoke execution without closing/counting the open viewing.
+pub(crate) async fn suspend_viewing_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    id: Uuid,
+) -> Result<()> {
+    let row = viewing_on(tx, owner, id).await?;
+    if row.playback_closed {
+        return Err(conflict("playback_domain_superseded"));
+    }
+    sqlx::query("UPDATE watch_viewings SET delivery_id=NULL,server_generation=server_generation+1,revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(owner).bind(id).execute(&mut **tx).await?;
+    Ok(())
+}
+
+/// One nonterminal ownership/delivery rotation. Immutable viewing identity stays.
+pub(crate) async fn rotate_delivery_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    id: Uuid,
+    device: Uuid,
+    generation: Option<u64>,
+) -> Result<ViewingRow> {
+    let row = viewing_on(tx, owner, id).await?;
+    if row.playback_closed {
+        return Err(conflict("playback_domain_unsupported"));
+    }
+    let generation = generation.map(signed).transpose()?.unwrap_or(
+        row.server_generation
+            .checked_add(1)
+            .ok_or_else(|| conflict("watch_counter_exhausted"))?,
+    );
+    if generation <= row.server_generation {
+        return Err(conflict("playback_domain_superseded"));
+    }
+    sqlx::query("UPDATE watch_viewings SET device_id=$3,delivery_id=$4,server_generation=$5,delivery_revision=revision+1,revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(owner).bind(id).bind(device).bind(Uuid::now_v7()).bind(generation).execute(&mut **tx).await?;
+    viewing_on(tx, owner, id).await
+}
+
+/// Existing channel issuance does not expose a row revision; capture it explicitly.
+pub(crate) async fn acknowledge_channel_issue_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    id: Uuid,
+) -> Result<ViewingRow> {
+    sqlx::query("UPDATE watch_viewings SET delivery_revision=revision+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL")
+        .bind(owner).bind(id).execute(&mut **tx).await?;
+    viewing_on(tx, owner, id).await
 }

@@ -16,10 +16,10 @@ use sqlx::Acquire;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Serialize, Deserialize)]
-struct StoredPersonal {
+pub(super) struct StoredPersonal {
     kind: String,
-    definition: PersonalChannelDefinitionV2,
-    session: PersonalChannelSessionV2,
+    pub(super) definition: PersonalChannelDefinitionV2,
+    pub(super) session: PersonalChannelSessionV2,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredPersonalTurn {
@@ -210,7 +210,7 @@ impl PostgresChannelRepository {
     ) -> Result<bool> {
         Ok(sqlx::query_scalar!("SELECT COALESCE(document->>'kind','finite')='personal' AS \"personal!\" FROM channels WHERE owner_id=$1 AND id=$2" ,owner,id).fetch_optional(&mut **tx).await?.unwrap_or(false))
     }
-    async fn load_personal_on(
+    pub(super) async fn load_personal_on(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         owner: Uuid,
@@ -219,7 +219,7 @@ impl PostgresChannelRepository {
         let value=sqlx::query_scalar!("SELECT document FROM channels WHERE owner_id=$1 AND id=$2 AND document->>'kind'='personal'" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(not_found)?;
         Ok(serde_json::from_value(value)?)
     }
-    async fn store_personal_on(
+    pub(super) async fn store_personal_on(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         owner: Uuid,
@@ -1088,10 +1088,41 @@ impl PostgresChannelRepository {
         request: PersonalChannelCommandRequest,
         negotiation: ChannelNegotiation,
     ) -> Result<PersonalChannelCommandResponse> {
+        self.personal_command_with_disposition_in_transaction(
+            tx,
+            owner,
+            request,
+            negotiation,
+            CompletionDisposition::AdvanceNormally,
+        )
+        .await
+    }
+
+    pub(super) async fn personal_command_with_disposition_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        request: PersonalChannelCommandRequest,
+        negotiation: ChannelNegotiation,
+        disposition: CompletionDisposition,
+    ) -> Result<PersonalChannelCommandResponse> {
         require_personal(negotiation)?;
+        let retain = disposition == CompletionDisposition::RetainContinuation;
+        if retain
+            && !matches!(
+                request.command,
+                PersonalChannelCommand::CompleteItem { .. }
+            )
+        {
+            return Err(invalid("retained completion requires EOF"));
+        }
         let mut mode = self.lock_mode(owner, tx).await?;
         let corpus = corpus_on(tx, owner).await?;
-        let input = json!({"personal_command":request});
+        let input = if retain {
+            json!({"personal_command":request,"completion_disposition":"retain_continuation"})
+        } else {
+            json!({"personal_command":request})
+        };
         if let Some(value) =
             receipt(owner, request.command_id, &input, tx).await?
         {
@@ -1163,14 +1194,18 @@ impl PostgresChannelRepository {
         }
         // Source resolution errors must not erase a valid current observation.
         // Capture them before the watch lock, then commit waiting/no-load below.
-        let resolved = resolve_sources_on(
-            self,
-            tx,
-            &corpus,
-            &stored.definition.sources,
-            false,
-        )
-        .await;
+        let resolved = if retain {
+            Err(conflict("continuation_future_deferred"))
+        } else {
+            resolve_sources_on(
+                self,
+                tx,
+                &corpus,
+                &stored.definition.sources,
+                false,
+            )
+            .await
+        };
         PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;
         if !matches!(
             request.command,
@@ -1391,6 +1426,15 @@ impl PostgresChannelRepository {
                 check_current_ticket(&mode, &stored.session, ticket)?;
                 stored.session.status = PersonalSessionStatus::NeedsAttention;
             }
+        }
+        if retain {
+            select = false;
+            deliver = false;
+            stored.session.status = PersonalSessionStatus::Paused;
+            stored.session.ticket = None;
+            mode.active_channel_id = None;
+            mode.device_id = None;
+            bump(&mut mode.generation)?;
         }
         if select || deliver {
             mode.active_channel_id = Some(target);

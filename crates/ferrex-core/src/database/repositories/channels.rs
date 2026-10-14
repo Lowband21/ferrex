@@ -2,6 +2,7 @@
 mod collection_source;
 #[cfg(test)]
 mod connected_hook_tests;
+pub(crate) mod continuation;
 mod personal;
 mod personal_source;
 use crate::database::repositories::content_access::PostgresContentAccessRepository;
@@ -9,8 +10,8 @@ use crate::database::repository_ports::content_access::ContentAccessRepository;
 use crate::{
     api::types::{channels::*, collections::*},
     application::channels::{
-        apply_channel_command, channel_content_hash, channel_lineup_hash,
-        new_channel_session,
+        CompletionDisposition, apply_channel_command_with_disposition,
+        channel_content_hash, channel_lineup_hash, new_channel_session,
     },
     database::{
         repositories::{
@@ -586,6 +587,24 @@ impl PostgresChannelRepository {
         request: ChannelCommandRequest,
         source_version: Option<u16>,
     ) -> Result<ChannelCommandResponse> {
+        self.command_with_source_disposition_in_transaction(
+            tx,
+            owner,
+            request,
+            source_version,
+            CompletionDisposition::AdvanceNormally,
+        )
+        .await
+    }
+
+    async fn command_with_source_disposition_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        request: ChannelCommandRequest,
+        source_version: Option<u16>,
+        disposition: CompletionDisposition,
+    ) -> Result<ChannelCommandResponse> {
         if source_version.is_some() {
             collection_source::negotiated(source_version)?;
         }
@@ -601,7 +620,13 @@ impl PostgresChannelRepository {
                 return Err(conflict("channel_personal_upgrade_required"));
             }
         }
-        let request_value = json!({"command":request});
+        let request_value = if disposition
+            == CompletionDisposition::RetainContinuation
+        {
+            json!({"command":request,"completion_disposition":"retain_continuation"})
+        } else {
+            json!({"command":request})
+        };
         if let Some(response) =
             receipt(owner, request.command_id, &request_value, tx).await?
         {
@@ -615,7 +640,13 @@ impl PostgresChannelRepository {
             Self::disclose_command_on(tx, owner, &response).await?;
             return Ok(response);
         }
-        let mut stored = self.load_all(owner, Some(tx)).await?;
+        let mut stored =
+            if disposition == CompletionDisposition::RetainContinuation {
+                let id = mode.active_channel_id.ok_or_else(not_found)?;
+                vec![self.connected_finite_on(tx, owner, id).await?]
+            } else {
+                self.load_all(owner, Some(tx)).await?
+            };
         // A revoked lineup cannot be disclosed, but its owner must still be
         // able to release playback using the existing reducer and CAS checks.
         let hidden_exit = self
@@ -699,9 +730,13 @@ impl PostgresChannelRepository {
         }
         let mut sessions: Vec<_> =
             stored.iter().map(|c| c.session.clone()).collect();
-        let mut transition =
-            apply_channel_command(&mut mode, &mut sessions, &request)
-                .map_err(contract_error)?;
+        let mut transition = apply_channel_command_with_disposition(
+            &mut mode,
+            &mut sessions,
+            &request,
+            disposition,
+        )
+        .map_err(contract_error)?;
         // A newly unavailable next occurrence stays visible for explicit recovery.
         // Retain its scoped ticket for Skip, but do not instruct the engine to load it.
         if let Some(ticket) = transition.response.directive.clone() {

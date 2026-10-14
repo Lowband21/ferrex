@@ -104,15 +104,48 @@ pub fn new_channel_session(definition: &ChannelDefinition) -> ChannelSession {
     }
 }
 
+/// Connected EOF may retain the committed remainder before issuing another load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompletionDisposition {
+    AdvanceNormally,
+    RetainContinuation,
+}
+
 /// Errors leave both supplied values unchanged, including failure late in a switch/edit.
 pub fn apply_channel_command(
     mode: &mut ChannelMode,
     sessions: &mut [ChannelSession],
     request: &ChannelCommandRequest,
 ) -> Result<ChannelTransition, ChannelContractError> {
+    apply_channel_command_with_disposition(
+        mode,
+        sessions,
+        request,
+        CompletionDisposition::AdvanceNormally,
+    )
+}
+
+pub(crate) fn apply_channel_command_with_disposition(
+    mode: &mut ChannelMode,
+    sessions: &mut [ChannelSession],
+    request: &ChannelCommandRequest,
+    disposition: CompletionDisposition,
+) -> Result<ChannelTransition, ChannelContractError> {
+    if disposition == CompletionDisposition::RetainContinuation
+        && !matches!(
+            request.command,
+            ChannelCommand::Advance {
+                reason: ChannelAdvanceReason::Eof,
+                ..
+            }
+        )
+    {
+        return Err(invalid("retained completion requires EOF"));
+    }
     let mut next_mode = mode.clone();
     let mut next_sessions = sessions.to_vec();
-    let transition = transition(&mut next_mode, &mut next_sessions, request)?;
+    let transition =
+        transition(&mut next_mode, &mut next_sessions, request, disposition)?;
     *mode = next_mode;
     sessions.clone_from_slice(&next_sessions);
     Ok(transition)
@@ -258,6 +291,7 @@ fn transition(
     mode: &mut ChannelMode,
     sessions: &mut [ChannelSession],
     r: &ChannelCommandRequest,
+    disposition: CompletionDisposition,
 ) -> Result<ChannelTransition, ChannelContractError> {
     if mode.revision != r.expected_mode_revision {
         return Err(conflict(
@@ -428,10 +462,23 @@ fn transition(
             {
                 sessions[i].position_ms = entry.resume_position_ms;
                 sessions[i].duration_ms = entry.duration_ms;
-                directive = Some(play(mode, &mut sessions[i], r.device_id)?);
+                if disposition == CompletionDisposition::AdvanceNormally {
+                    directive =
+                        Some(play(mode, &mut sessions[i], r.device_id)?);
+                } else {
+                    sessions[i].status = ChannelSessionStatus::Paused;
+                }
             } else {
                 sessions[i].status = ChannelSessionStatus::Exhausted;
                 sessions[i].duration_ms = None;
+            }
+            if disposition == CompletionDisposition::RetainContinuation {
+                mode.active_channel_id = None;
+                mode.device_id = None;
+                mode.generation = mode
+                    .generation
+                    .checked_add(1)
+                    .ok_or_else(|| conflict("channel generation exhausted"))?;
             }
             sessions[i].revision += 1;
             response_index = Some(i);

@@ -1,4 +1,5 @@
 //! Caller-owned atomicity, receipt replay and source-negotiation checks.
+mod connected_domain;
 use super::*;
 use crate::{
     database::{
