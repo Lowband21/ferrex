@@ -703,3 +703,103 @@ async fn connected_lost_authorize_ack_reads_facts_without_another_post() {
         1
     );
 }
+
+#[tokio::test]
+async fn executor_retirement_enrollment_reads_real_zero_epoch_and_sequence() {
+    use ferrex_core::api::types::companion::connected::ReceiverEnrollment;
+    let http = Http::new(|request| {
+        assert_eq!(request.method, "GET");
+        assert_eq!(
+            request.target,
+            format!(
+                "/api/v1/companion/connected/receivers/{}/enrollment",
+                presence().incarnation
+            )
+        );
+        Reply::data(ReceiverEnrollment {
+            version: 1,
+            receiver: presence(),
+            control_epoch: 0,
+            local_sequence: 0,
+            snapshot_sequence: Some(15),
+            server_time: Utc::now(),
+        })
+    });
+    let (_, session) = http.session().await;
+    let facts = session
+        .connected_enrollment(presence().incarnation)
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(facts.control_epoch, 0);
+    assert_eq!(facts.local_sequence, 0);
+    assert_eq!(facts.snapshot_sequence, Some(15));
+    assert!(http.seen()[0].body.is_empty());
+}
+#[tokio::test]
+async fn executor_retirement_full_recovery_uses_current_publication_and_retains_authorized_facts()
+ {
+    use ferrex_core::api::types::companion::connected::*;
+    let operation = Uuid::from_u128(20);
+    let original = Uuid::from_u128(1);
+    let http = Http::new(move |request| {
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.bearer, "Bearer current");
+        assert_eq!(
+            request.target,
+            format!(
+                "/api/v1/companion/connected/commands/{operation}/recovery?original_auth_session_id={original}"
+            )
+        );
+        Reply::data(RetiredCommandFacts {
+            version: 1,
+            original_auth_session_id: original,
+            endpoint: RecoveredEndpoint::Receiver,
+            authority_retired: true,
+            requires_fresh_selection: true,
+            effect_unknown: true,
+            last_receipt: CommandReceipt {
+                version: 1,
+                operation_id: operation,
+                sequence: 2,
+                accepted_at: Utc::now(),
+                expires_at: Utc::now() + chrono::Duration::seconds(30),
+                expected: connected_snapshot().expected(),
+                action: Action::Pause,
+                execution: Execution::Authorized,
+                execution_id: Some(Uuid::from_u128(21)),
+                observed: None,
+                reason: None,
+            },
+        })
+    });
+    let (client, old) = http.session().await;
+    let old_read = old.connected_receipt(operation).unwrap();
+    let mut renewed = token("current");
+    renewed.session_id = Some(Uuid::from_u128(22));
+    client.set_refreshed_token(renewed).await;
+    assert_eq!(
+        old_read.send().await.unwrap_err().delivery,
+        Delivery::NotDispatched
+    );
+    let current = client.companion_session().await.unwrap();
+    assert!(
+        current
+            .connected_recovery(operation, current.identity().auth_session_id)
+            .is_err()
+    );
+    let facts = current
+        .connected_recovery(operation, original)
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(facts.last_receipt.execution, Execution::Authorized);
+    assert!(
+        facts.effect_unknown
+            && facts.authority_retired
+            && facts.requires_fresh_selection
+    );
+    assert_eq!(http.seen().len(), 1);
+}

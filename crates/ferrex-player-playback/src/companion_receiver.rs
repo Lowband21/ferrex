@@ -16,6 +16,11 @@ use crate::{
 use uuid::Uuid;
 
 mod controls;
+mod quiescence;
+pub use quiescence::{
+    ExecutorDrainFailure, ExecutorRetirementReadback, NativeExecutorQuiescence,
+    NativeOwnerIdentity, PendingExecutorRetirement,
+};
 #[cfg(feature = "mpv")]
 pub(crate) mod pause_probe;
 pub(crate) use controls::EngineControlWitness;

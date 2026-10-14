@@ -5,7 +5,12 @@
 //! Iced/wgpu. The adapter translates only Ferrex-owned commands and copied mpv
 //! events.
 
-use std::{collections::HashMap, ffi::OsStr, sync::mpsc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsStr,
+    sync::mpsc,
+    time::Duration,
+};
 
 #[cfg(any(target_os = "macos", feature = "mpv-vulkan-composited"))]
 use std::sync::Arc;
@@ -307,6 +312,11 @@ pub(crate) struct MpvPlaybackAdapter {
     snapshot: PlaybackSnapshot,
     next_sequence: EventSequence,
     pending: HashMap<MpvRequestId, PendingAction>,
+    companion_outstanding: HashSet<MpvRequestId>,
+    companion_seek_requests: HashSet<MpvRequestId>,
+    companion_retired_requests: HashSet<MpvRequestId>,
+    companion_drain_failure:
+        Option<crate::companion_receiver::ExecutorDrainFailure>,
     absolute_seeks: AbsoluteSeekCoalescer,
     companion_pause: Option<PauseProbe>,
     backend_control_revision: Option<u64>,
@@ -643,6 +653,10 @@ impl MpvPlaybackAdapter {
             snapshot,
             next_sequence: EventSequence::FIRST,
             pending: HashMap::new(),
+            companion_outstanding: HashSet::new(),
+            companion_seek_requests: HashSet::new(),
+            companion_retired_requests: HashSet::new(),
+            companion_drain_failure: None,
             absolute_seeks: AbsoluteSeekCoalescer::default(),
             companion_pause: None,
             backend_control_revision: Some(0),
@@ -1395,6 +1409,7 @@ impl MpvPlaybackAdapter {
     }
 
     fn finish_seek(&mut self, seek: MpvRequestId) {
+        self.companion_seek_requests.remove(&seek);
         self.companion_seek_finished(seek);
         if let Some(target) = self.absolute_seeks.completed(seek)
             && let Err(error) = self.submit_seek(target)
@@ -1423,6 +1438,9 @@ impl MpvPlaybackAdapter {
             Ok(query) => {
                 self.pending
                     .insert(query, PendingAction::SeekPosition(seek));
+                if self.is_companion_seek(seek) {
+                    self.companion_outstanding.insert(query);
+                }
                 self.absolute_seeks.query = Some(query);
             }
             Err(error) => {
@@ -1533,6 +1551,12 @@ impl MpvPlaybackAdapter {
                 error,
             )
         })?;
+        if matches!(
+            action,
+            PendingAction::CompanionPause | PendingAction::CompanionControl
+        ) {
+            self.companion_outstanding.insert(id);
+        }
         self.pending.insert(id, action);
         Ok(id)
     }
@@ -1557,6 +1581,10 @@ impl MpvPlaybackAdapter {
                 }
             }
             MpvEvent::AsyncReply(reply) => {
+                self.companion_outstanding.remove(&reply.id);
+                if self.companion_retired_requests.contains(&reply.id) {
+                    return;
+                }
                 let action = self.pending.remove(&reply.id);
                 if action == Some(PendingAction::CompanionControl) {
                     self.handle_companion_control_reply(&reply);
@@ -1591,7 +1619,10 @@ impl MpvPlaybackAdapter {
                     return;
                 }
                 if matches!(action, Some(PendingAction::Seek)) {
-                    if reply.result.is_ok() && !reply.cancellation_requested {
+                    if reply.result.is_ok()
+                        && (!reply.cancellation_requested
+                            || self.is_companion_seek(reply.id))
+                    {
                         self.absolute_seeks.accepted(reply.id);
                         self.query_completed_seek();
                     } else {
@@ -1697,6 +1728,9 @@ impl MpvPlaybackAdapter {
                 );
             }
             MpvEvent::ProtocolError { event_id, message } => {
+                if !self.companion_requests_quiescent() {
+                    self.companion_drain_failure = Some(crate::companion_receiver::ExecutorDrainFailure::NativeEventLoss);
+                }
                 self.mapper.terminal = true;
                 self.record(PlaybackEvent::Error(mpv_error(
                     PlaybackErrorKind::Protocol,
@@ -1706,6 +1740,9 @@ impl MpvPlaybackAdapter {
                 self.finish_startup_diagnostics();
             }
             MpvEvent::QueueOverflow => {
+                if !self.companion_requests_quiescent() {
+                    self.companion_drain_failure = Some(crate::companion_receiver::ExecutorDrainFailure::NativeEventLoss);
+                }
                 self.mapper.terminal = true;
                 self.record(PlaybackEvent::Error(mpv_error(
                     PlaybackErrorKind::Protocol,
@@ -1725,6 +1762,14 @@ impl MpvPlaybackAdapter {
                         | MpvEvent::Shutdown
                 ) {
                     self.advance_backend_control_fence();
+                    // Resetting the presentation/coalescer is not a join of a
+                    // previously accepted companion seek. Without its exact
+                    // completion, retirement remains unresolved for this owner.
+                    if !self.companion_seek_requests.is_empty()
+                        && self.companion_drain_failure.is_none()
+                    {
+                        self.companion_drain_failure = Some(crate::companion_receiver::ExecutorDrainFailure::SeekCompletionLost);
+                    }
                     self.absolute_seeks.clear();
                 }
                 self.absolute_seeks.observe(&other);

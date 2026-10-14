@@ -21,6 +21,7 @@ class ChannelRuntimeControllerBindingTest {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val changes = MutableStateFlow(0)
         var authority = true
+        var serviceAccepted = true
         var preparations = 0
         var ordinary = 0
         var position = 700L
@@ -37,7 +38,7 @@ class ChannelRuntimeControllerBindingTest {
                 override fun listen(events: SessionPlayer.Events) { this@Fixture.events = events }
                 override fun release() {}
             }
-        })
+        }, requestService = { serviceAccepted })
         val acknowledgements = mutableListOf<ChannelMutation>()
         val rejectedLoads = mutableListOf<ChannelPlaybackContext>()
         val binding = ChannelRuntimeControllerBinding(host, transport, store, owner, { authority }, changes,
@@ -110,6 +111,46 @@ class ChannelRuntimeControllerBindingTest {
             assertEquals(CH_OPERATION, context.ticket.viewing_binding.viewing_id)
             assertTrue(f.rejectedLoads.isEmpty())
             assertEquals(0, f.ordinary)
+        } finally { f.close() }
+    }
+
+
+    @Test fun refusedAcknowledgedLoadRetriesTheExactTicketOnceWithoutAnotherResume() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.serviceAccepted = false
+            f.start(); runCurrent()
+            val issued = f.rejectedLoads.single()
+            assertEquals(listOf("resume"), f.kinds())
+            assertEquals(0, f.preparations)
+            assertFalse(f.binding.retryRefusedLaunch(issued))
+            f.serviceAccepted = true
+            assertTrue(f.binding.retryRefusedLaunch(issued)); runCurrent()
+            assertEquals(1, f.preparations)
+            assertFalse(f.binding.retryRefusedLaunch(issued))
+            assertEquals(listOf("resume"), f.kinds())
+            assertEquals(0, f.ordinary)
+        } finally { f.close() }
+    }
+
+    @Test fun refusedLoadCannotReplaceAnInterveningEngineOrOutliveAuthority() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.serviceAccepted = false
+            f.start(); runCurrent()
+            val issued = f.rejectedLoads.single()
+            f.authority = false; f.serviceAccepted = true
+            assertFalse(f.binding.retryRefusedLaunch(issued))
+            f.authority = true
+            val route = PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.0, false, "different")
+            val binding = BoundPlaybackSession(ticket = null, streamUrl = null, resume = null, progress = object : PlaybackProgressReporter {
+                override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double) = ApiResult.Success(Unit)
+            }, isCurrent = { true }, onInvalidated = {}, onProgress = {}, flush = { _, _ -> }, expiresInMillis = { 60000 }, sessionKey = "other",
+                preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", 0, 60)) })
+            assertTrue(f.host.launchExecution(PlaybackExecution(ChannelExecutionContext(issued), route, binding, f.changes)))
+            runCurrent()
+            assertFalse(f.binding.retryRefusedLaunch(issued))
+            assertEquals(listOf("resume"), f.kinds())
         } finally { f.close() }
     }
 

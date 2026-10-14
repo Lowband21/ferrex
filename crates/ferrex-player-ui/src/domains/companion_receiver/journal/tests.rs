@@ -196,3 +196,277 @@ fn companion_receiver_journal_namespace_capacity_never_evicts_another_scope() {
             .unwrap();
     assert_eq!(index.len(), 8);
 }
+
+#[tokio::test]
+async fn executor_retirement_dispatch_barrier_survives_cancelled_wait_and_blocks_later_dispatch()
+ {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("receiver");
+    let (journal, _) = Journal::open(root.clone(), scope()).await.unwrap();
+    let received = journal
+        .submit(0, Transition::Received(page()))
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    let operation = page().events[0].receipt.operation_id;
+    let record = ExecutorRecord {
+        instance_id: Uuid::from_u128(10),
+        native_owner_id: Uuid::from_u128(11),
+        local_generation: 1,
+        run_id: Uuid::from_u128(12),
+        client_device_id: Uuid::from_u128(13),
+        dispatch_sequence: 0,
+        closed_at: None,
+    };
+    let attached = journal
+        .submit(received.version, Transition::AttachExecutor(record.clone()))
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    let wire = AuthorizeCommand {
+        payload_digest: "server-supplied-digest".into(),
+        snapshot: ReceiverSnapshot {
+            version: 1,
+            fence: page().events[0].receipt.expected.fence.clone(),
+            sequence: 1,
+            context: None,
+            state: RuntimeState::Idle,
+            position: None,
+            volume: None,
+            audio_tracks: vec![],
+            subtitle_tracks: vec![],
+            selected_audio: None,
+            selected_subtitle: None,
+            capabilities: ReceiverCapabilities::default(),
+        },
+    };
+    let authorized = journal
+        .submit(
+            attached.version,
+            Transition::Authorization {
+                operation,
+                request: StoredRequest {
+                    bytes: serde_json::to_vec(&wire).unwrap(),
+                    request: wire,
+                },
+            },
+        )
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    let permit = ExecutionPermit {
+        operation_id: operation,
+        execution_id: Uuid::from_u128(14),
+        expected: page().events[0].receipt.expected.clone(),
+        action: page().events[0].receipt.action.clone(),
+        prepared: None,
+        expires_at: Utc::now() + chrono::Duration::seconds(30),
+    };
+    let permitted = journal
+        .submit(authorized.version, Transition::Permit(permit.clone()))
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    drop(
+        journal
+            .submit(
+                permitted.version,
+                Transition::Dispatch {
+                    operation,
+                    execution: permit.execution_id,
+                },
+            )
+            .unwrap(),
+    );
+    journal.close().await.unwrap();
+    let (journal, snapshot) =
+        Journal::open(root.clone(), scope()).await.unwrap();
+    assert_eq!(snapshot.executor.as_ref().unwrap().dispatch_sequence, 1);
+    assert_eq!(snapshot.records[&operation].dispatch_sequence, Some(1));
+    assert_eq!(
+        snapshot.executor.as_ref().unwrap().instance_id,
+        record.instance_id
+    );
+    assert!(matches!(
+        journal
+            .submit(
+                snapshot.version,
+                Transition::CloseExecutor {
+                    instance_id: record.instance_id,
+                    dispatch_barrier: 0
+                }
+            )
+            .unwrap()
+            .finish()
+            .await,
+        Err(JournalError::Conflict)
+    ));
+    let closed = journal
+        .submit(
+            snapshot.version,
+            Transition::CloseExecutor {
+                instance_id: record.instance_id,
+                dispatch_barrier: 1,
+            },
+        )
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    assert_eq!(
+        closed.snapshot.executor.as_ref().unwrap().closed_at,
+        Some(1)
+    );
+    assert!(matches!(
+        journal
+            .submit(
+                closed.version,
+                Transition::Dispatch {
+                    operation,
+                    execution: permit.execution_id
+                }
+            )
+            .unwrap()
+            .finish()
+            .await,
+        Err(JournalError::Conflict)
+    ));
+    journal.close().await.unwrap();
+    let (journal, snapshot) = Journal::open(root, scope()).await.unwrap();
+    assert_eq!(snapshot.executor.as_ref().unwrap().closed_at, Some(1));
+    journal.close().await.unwrap();
+}
+#[tokio::test]
+async fn executor_retirement_legacy_checksum_is_preserved_and_prior_dispatch_is_not_backfilled()
+ {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("receiver");
+    let (journal, _) = Journal::open(root.clone(), scope()).await.unwrap();
+    let saved = journal
+        .submit(0, Transition::Received(page()))
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    journal.close().await.unwrap();
+    let index: Vec<String> =
+        serde_json::from_slice(&fs::read(root.join("index.json")).unwrap())
+            .unwrap();
+    let path = root.join(&index[0]).join("state.json");
+    let mut legacy = saved.snapshot;
+    legacy.records.values_mut().next().unwrap().dispatch_started = true;
+    let value = serde_json::to_value(&legacy).unwrap();
+    assert!(value.get("executor").is_none());
+    assert!(value.get("enrollment").is_none());
+    assert!(
+        value["records"]
+            .as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .get("dispatch_sequence")
+            .is_none()
+    );
+    write_snapshot(&path, &legacy).unwrap();
+    let original_bytes = fs::read(&path).unwrap();
+    let (journal, snapshot) = Journal::open(root, scope()).await.unwrap();
+    assert_eq!(snapshot, legacy);
+    assert_eq!(fs::read(path).unwrap(), original_bytes);
+    assert!(matches!(
+        journal
+            .submit(
+                snapshot.version,
+                Transition::AttachExecutor(ExecutorRecord {
+                    instance_id: Uuid::new_v4(),
+                    native_owner_id: Uuid::new_v4(),
+                    local_generation: 1,
+                    run_id: Uuid::new_v4(),
+                    client_device_id: Uuid::new_v4(),
+                    dispatch_sequence: 0,
+                    closed_at: None,
+                })
+            )
+            .unwrap()
+            .finish()
+            .await,
+        Err(JournalError::Conflict)
+    ));
+    journal.close().await.unwrap();
+}
+#[tokio::test]
+async fn executor_retirement_factual_enrollment_zero_and_pending_epoch_reconciliation()
+ {
+    let temporary = tempfile::tempdir().unwrap();
+    let (journal, _) =
+        Journal::open(temporary.path().join("receiver"), scope())
+            .await
+            .unwrap();
+    let seed = EnrollmentSeed {
+        control_epoch: 0,
+        local_sequence: 0,
+        snapshot_sequence: Some(15),
+    };
+    let enrolled = journal
+        .submit(0, Transition::Enrolled(seed.clone()))
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    assert_eq!(enrolled.snapshot.enrollment, Some(seed));
+    let wire =
+        ferrex_core::api::types::companion::operations::LocalSupersession {
+            expected_control_epoch: 0,
+            local_sequence: 1,
+        };
+    let prepared = journal
+        .submit(
+            enrolled.version,
+            Transition::EpochPrepared(EpochRequest {
+                expected_control_epoch: 0,
+                local_sequence: 1,
+                bytes: serde_json::to_vec(&wire).unwrap(),
+            }),
+        )
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    let settled = journal
+        .submit(
+            prepared.version,
+            Transition::Enrolled(EnrollmentSeed {
+                control_epoch: 1,
+                local_sequence: 1,
+                snapshot_sequence: Some(15),
+            }),
+        )
+        .unwrap()
+        .finish()
+        .await
+        .unwrap();
+    assert_eq!(
+        settled.snapshot.epoch.as_ref().unwrap().acknowledged,
+        Some(1)
+    );
+    assert!(matches!(
+        journal
+            .submit(
+                settled.version,
+                Transition::Enrolled(EnrollmentSeed {
+                    control_epoch: 0,
+                    local_sequence: 0,
+                    snapshot_sequence: Some(15)
+                })
+            )
+            .unwrap()
+            .finish()
+            .await,
+        Err(JournalError::Conflict)
+    ));
+    journal.close().await.unwrap();
+}

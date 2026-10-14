@@ -26,6 +26,36 @@ impl ControlProbe {
     }
 }
 impl MpvPlaybackAdapter {
+    pub(crate) fn retire_companion_requests(&mut self) {
+        // Keep physical seek completion bookkeeping so ordinary queued local
+        // seeks still run. Its callbacks can only produce actual engine facts;
+        // the revoked companion probe cannot produce a new remote effect.
+        self.companion_retired_requests.clear();
+        self.companion_retired_requests.extend(
+            self.companion_outstanding.iter().copied().filter(|id| {
+                !matches!(
+                    self.pending.get(id),
+                    Some(PendingAction::Seek | PendingAction::SeekPosition(_))
+                )
+            }),
+        );
+        self.pending
+            .retain(|id, _| !self.companion_retired_requests.contains(id));
+        self.invalidate_companion_pause();
+        self.invalidate_companion_control();
+    }
+    pub(crate) fn companion_requests_quiescent(&self) -> bool {
+        self.companion_outstanding.is_empty()
+            && self.companion_seek_requests.is_empty()
+    }
+    pub(crate) fn companion_drain_failure(
+        &self,
+    ) -> Option<crate::companion_receiver::ExecutorDrainFailure> {
+        self.companion_drain_failure
+    }
+    pub(super) fn is_companion_seek(&self, seek: MpvRequestId) -> bool {
+        self.companion_seek_requests.contains(&seek)
+    }
     pub(crate) fn backend_companion_revision(&self) -> Option<u64> {
         self.backend_control_revision
     }
@@ -66,6 +96,8 @@ impl MpvPlaybackAdapter {
                 .absolute_seeks
                 .active
                 .ok_or(ReceiverRejection::SubmissionFailed)?;
+            self.companion_outstanding.insert(request);
+            self.companion_seek_requests.insert(request);
             self.companion_control = Some(ControlProbe::Seek {
                 correlation,
                 request,
@@ -387,6 +419,10 @@ mod tests {
             snapshot,
             next_sequence: EventSequence::new(3),
             pending: HashMap::new(),
+            companion_outstanding: HashSet::new(),
+            companion_seek_requests: HashSet::new(),
+            companion_retired_requests: HashSet::new(),
+            companion_drain_failure: None,
             absolute_seeks: AbsoluteSeekCoalescer::default(),
             companion_pause: None,
             companion_pause_expected: None,
@@ -761,5 +797,156 @@ mod tests {
             assert_eq!(witness.snapshot.position, before.position);
             assert_eq!(witness.snapshot.state, PlaybackState::Paused);
         }
+    }
+    fn terminal_reply(id: MpvRequestId) -> MpvEvent {
+        MpvEvent::AsyncReply(MpvAsyncReply {
+            id,
+            kind: ferrex_player_mpv::MpvRequestKind::SetProperty,
+            cancellation_requested: false,
+            result: Ok(None),
+        })
+    }
+    #[test]
+    fn executor_retirement_joins_actual_requests_without_sampling_revoked_callbacks()
+     {
+        let mut adapter = fixture();
+        let id = MpvRequestId::new(40);
+        let correlation = Uuid::new_v4();
+        adapter.companion_control =
+            Some(ControlProbe::Property(PropertyProbe::new(
+                correlation,
+                NativeAction::Volume(0.7),
+                Instant::now() + Duration::from_secs(1),
+                id,
+                None,
+            )));
+        adapter.companion_control_action = Some(NativeAction::Volume(0.7));
+        adapter
+            .track_request(Ok(id), PendingAction::CompanionControl)
+            .unwrap();
+        let before = adapter.snapshot.clone();
+        adapter.retire_companion_requests();
+        assert!(!adapter.companion_requests_quiescent());
+        adapter.handle_event(terminal_reply(MpvRequestId::new(99)));
+        assert!(!adapter.companion_requests_quiescent());
+        adapter.handle_event(terminal_reply(id));
+        assert!(adapter.companion_requests_quiescent());
+        assert_eq!(adapter.snapshot, before);
+        assert!(matches!(
+            adapter.take_companion_control(correlation),
+            Some(Err(()))
+        ));
+        assert!(adapter.take_companion_control(correlation).is_none());
+        assert!(adapter.pending.is_empty());
+        // A duplicated retired reply also cannot create a new probe/query.
+        adapter.handle_event(terminal_reply(id));
+        assert_eq!(adapter.snapshot, before);
+    }
+    #[test]
+    fn executor_retirement_keeps_physical_seek_join_and_queued_local_intent() {
+        let mut adapter = fixture();
+        let setter = MpvRequestId::new(41);
+        let query = MpvRequestId::new(42);
+        adapter.absolute_seeks.submitted(setter);
+        adapter.companion_seek_requests.insert(setter);
+        adapter.companion_outstanding.insert(setter);
+        adapter.pending.insert(setter, PendingAction::Seek);
+        let local_target = SeekTarget::Absolute(Duration::from_secs(75));
+        adapter.absolute_seeks.enqueue(local_target).unwrap();
+        adapter.retire_companion_requests();
+        assert_eq!(adapter.absolute_seeks.queued, Some(local_target));
+        adapter.handle_event(MpvEvent::AsyncReply(MpvAsyncReply {
+            id: setter,
+            kind: ferrex_player_mpv::MpvRequestKind::Command,
+            cancellation_requested: true,
+            result: Ok(None),
+        }));
+        assert!(
+            !adapter.companion_requests_quiescent(),
+            "a cancellation request with a successful setter is not a seek join"
+        );
+        adapter.absolute_seeks.observe(&MpvEvent::Seek);
+        adapter.absolute_seeks.observe(&MpvEvent::PlaybackRestart);
+        adapter.absolute_seeks.query = Some(query);
+        adapter.companion_outstanding.insert(query);
+        adapter
+            .pending
+            .insert(query, PendingAction::SeekPosition(setter));
+        assert_eq!(adapter.absolute_seeks.queued, Some(local_target));
+        adapter.handle_event(MpvEvent::AsyncReply(MpvAsyncReply {
+            id: query,
+            kind: ferrex_player_mpv::MpvRequestKind::GetProperty,
+            cancellation_requested: false,
+            result: Ok(Some(MpvNode::Double(60.0))),
+        }));
+        assert!(adapter.companion_requests_quiescent());
+        assert!(adapter.companion_control_result.is_none());
+    }
+    #[test]
+    fn executor_retirement_does_not_turn_lost_seek_completion_into_quiescence()
+    {
+        let mut adapter = fixture();
+        let setter = MpvRequestId::new(43);
+        adapter.absolute_seeks.submitted(setter);
+        adapter.companion_seek_requests.insert(setter);
+        adapter.companion_outstanding.insert(setter);
+        adapter.pending.insert(setter, PendingAction::Seek);
+        adapter.retire_companion_requests();
+        adapter.handle_event(MpvEvent::AsyncReply(MpvAsyncReply {
+            id: setter,
+            kind: ferrex_player_mpv::MpvRequestKind::Command,
+            cancellation_requested: false,
+            result: Ok(None),
+        }));
+        adapter.handle_event(MpvEvent::QueueOverflow);
+        adapter.handle_event(MpvEvent::Shutdown);
+        assert!(!adapter.companion_requests_quiescent());
+        assert!(adapter.companion_seek_requests.contains(&setter));
+    }
+    fn session_fixture() -> PlaybackSession {
+        let plan = PlaybackSession::preflight_mpv_presentation(
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            SessionGeneration::INITIAL,
+        );
+        PlaybackSession::from_mpv(fixture(), BackendRequest::Auto, plan)
+    }
+    #[test]
+    fn executor_retirement_witness_is_consumed_only_by_the_original_native_owner()
+     {
+        use crate::companion_receiver::ExecutorRetirementReadback;
+        let mut original = session_fixture();
+        let before = original.snapshot().clone();
+        let pending = original.retire_companion_executor().unwrap();
+        assert!(!original.supports_companion_pause());
+        let witness = match original.read_executor_retirement(pending) {
+            ExecutorRetirementReadback::Quiescent(value) => value,
+            value => panic!("unexpected retirement {value:?}"),
+        };
+        let mut different = session_fixture();
+        assert_ne!(
+            original.native_owner_identity(),
+            different.native_owner_identity()
+        );
+        assert!(!different.reopen_companion_executor(witness));
+        assert_eq!(original.snapshot(), &before);
+        assert!(matches!(
+            original.retire_companion_executor(),
+            Err(ReceiverRejection::Busy)
+        ));
+        let mut original = session_fixture();
+        let pending = original.retire_companion_executor().unwrap();
+        assert!(matches!(
+            different.read_executor_retirement(pending),
+            ExecutorRetirementReadback::OwnerChanged
+        ));
+        let mut original = session_fixture();
+        let pending = original.retire_companion_executor().unwrap();
+        let ExecutorRetirementReadback::Quiescent(witness) =
+            original.read_executor_retirement(pending)
+        else {
+            panic!()
+        };
+        assert!(original.reopen_companion_executor(witness));
+        assert!(original.supports_companion_pause());
     }
 }

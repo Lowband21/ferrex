@@ -4,7 +4,13 @@ use super::{Receiver, driver::*, projection::*};
 use ferrex_core::api::types::companion::{
     connected::*, operations::LocalSupersession,
 };
-use ferrex_player_playback::PlayerDomainState;
+use ferrex_player_playback::{
+    PlayerDomainState,
+    companion_receiver::{
+        ExecutorRetirementReadback, NativeExecutorQuiescence,
+        PendingExecutorRetirement,
+    },
+};
 use iced::Task;
 use std::{
     collections::VecDeque,
@@ -31,6 +37,10 @@ pub struct Runtime {
     next_poll: Instant,
     next_presence: Instant,
     local_intent_pending: bool,
+    retirement_pending: Option<PendingExecutorRetirement>,
+    retirement_native: Option<NativeExecutorQuiescence>,
+    retired_executor: Option<RetiredExecutor>,
+    retirement_refused: bool,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -52,6 +62,7 @@ enum IoOutcome {
     Authorized(Result<AuthorizedExecution, DriverError>),
     Report(Result<CommandReceipt, DriverError>),
     Reconciled(Result<CommandReceipt, DriverError>),
+    Retired(Result<RetiredExecutor, DriverError>),
 }
 impl Runtime {
     pub async fn open(
@@ -75,6 +86,10 @@ impl Runtime {
             next_poll: now,
             next_presence: now + Duration::from_secs(10),
             local_intent_pending: false,
+            retirement_pending: None,
+            retirement_native: None,
+            retired_executor: None,
+            retirement_refused: false,
         })
     }
     pub fn identity(&self) -> &super::ReceiverIdentity {
@@ -84,16 +99,80 @@ impl Runtime {
         self.status
     }
     pub fn revoke(&mut self, player: &mut PlayerDomainState) {
+        if self.status == RuntimeStatus::Revoked {
+            return;
+        }
         self.receiver.revoke(player);
         if let Some(pending) = self.pending.take() {
             player.abandon_companion_control(pending.native_handle());
         }
         self.status = RuntimeStatus::Revoked;
+        match player.retire_companion_executor() {
+            Ok(pending) => self.retirement_pending = Some(pending),
+            Err(_) => self.retirement_refused = true,
+        }
+    }
+    pub fn take_retired_executor(&mut self) -> Option<RetiredExecutor> {
+        self.retired_executor.take()
+    }
+    pub fn retirement_refused(&self) -> bool {
+        self.retirement_refused
+    }
+    fn tick_retirement(
+        &mut self,
+        player: &mut PlayerDomainState,
+    ) -> Task<Message> {
+        if self.retirement_refused || self.retired_executor.is_some() {
+            return Task::none();
+        }
+        if let Some(pending) = self.retirement_pending.take() {
+            match player.read_executor_retirement(pending) {
+                ExecutorRetirementReadback::Pending(pending) => {
+                    self.retirement_pending = Some(pending)
+                }
+                ExecutorRetirementReadback::Quiescent(native) => {
+                    self.retirement_native = Some(native)
+                }
+                ExecutorRetirementReadback::OwnerChanged => {
+                    self.retirement_refused = true
+                }
+                ExecutorRetirementReadback::Unprovable(_) => {
+                    self.retirement_refused = true
+                }
+            }
+        }
+        // Taking the sole Driver joins its prior async task and all durable
+        // submissions before fixing the barrier. No timeout/drop counts as join.
+        if self.driver.is_none() || self.retirement_native.is_none() {
+            return Task::none();
+        }
+        let mut driver = self.driver.take().unwrap();
+        let native = self.retirement_native.take().unwrap();
+        let run = self.identity().run_id;
+        task(run, async move {
+            let result = driver.close_executor(native).await;
+            (driver, IoOutcome::Retired(result))
+        })
     }
     pub fn local_intent(&mut self, player: &mut PlayerDomainState) {
         self.local_intent_pending = true;
         self.receiver.effect_fence().invalidate();
         player.invalidate_companion_execution();
+    }
+    /// Factual own-receiver counters are persisted before snapshot publication.
+    /// Epoch zero is a valid service result; no hidden local-event bootstrap.
+    pub fn bootstrap_enrollment(&mut self) -> Task<Message> {
+        if self.status == RuntimeStatus::Revoked {
+            return Task::none();
+        }
+        let Some(mut driver) = self.driver.take() else {
+            return Task::none();
+        };
+        let run = self.identity().run_id;
+        task(run, async move {
+            let result = driver.bootstrap_enrollment().await;
+            (driver, IoOutcome::Epoch(result))
+        })
     }
     /// Only a known server/bootstrap LocalSupersession is accepted. This never
     /// guesses initial epochs, restarts a receiver or repeats a Start for revisions.
@@ -122,9 +201,17 @@ impl Runtime {
         context: Option<PlaybackContext>,
         progress: Option<IdentifiedObservation>,
     ) -> Task<Message> {
-        if self.status == RuntimeStatus::Revoked
-            || self.receiver.check_current().is_err()
-        {
+        if self.status == RuntimeStatus::Revoked {
+            return self.tick_retirement(player);
+        }
+        if self.receiver.check_current().is_err() {
+            if matches!(
+                self.receiver.check_current(),
+                Err(super::ReceiverRejection::BindingChanged)
+            ) {
+                self.revoke(player);
+                return self.tick_retirement(player);
+            }
             if let Some(pending) = self.pending.take() {
                 player.abandon_companion_control(pending.native_handle());
             }
@@ -234,9 +321,14 @@ impl Runtime {
             return Task::none();
         }
         if let Some(received) = self.queue.pop_front() {
+            let Some(owner) = player.native_owner_identity() else {
+                self.driver = Some(driver);
+                self.status = RuntimeStatus::Unavailable;
+                return Task::none();
+            };
             let run = self.identity().run_id;
             return task(run, async move {
-                let result = driver.authorize(received, projected).await;
+                let result = driver.authorize(received, projected, owner).await;
                 (driver, IoOutcome::Authorized(result))
             });
         }
@@ -261,6 +353,11 @@ impl Runtime {
         player: &mut PlayerDomainState,
         context: Option<PlaybackContext>,
     ) -> Task<Message> {
+        if self.status == RuntimeStatus::Revoked
+            && !matches!(&message, Message::Completed(_))
+        {
+            return Task::none();
+        }
         match message {
             Message::RetryPresence => {
                 let Some(mut driver) = self.driver.take() else {
@@ -295,6 +392,12 @@ impl Runtime {
                     return Task::none();
                 };
                 if self.status == RuntimeStatus::Revoked {
+                    if let IoOutcome::Retired(result) = outcome {
+                        match result {
+                            Ok(proof) => self.retired_executor = Some(proof),
+                            Err(_) => self.retirement_refused = true,
+                        }
+                    }
                     self.driver = Some(driver);
                     return Task::none();
                 }
@@ -313,16 +416,19 @@ impl Runtime {
                 if self.status == RuntimeStatus::Revoked
                     || self.receiver.check_current().is_err()
                 {
+                    if matches!(
+                        self.receiver.check_current(),
+                        Err(super::ReceiverRejection::Expired)
+                    ) {
+                        self.status = RuntimeStatus::Unavailable;
+                    } else {
+                        self.revoke(player);
+                    }
                     self.driver = Some(driver);
-                    self.status = match self.receiver.check_current() {
-                        Err(super::ReceiverRejection::Expired) => {
-                            RuntimeStatus::Unavailable
-                        }
-                        _ => RuntimeStatus::Revoked,
-                    };
                     return Task::none();
                 }
                 match outcome {
+                    IoOutcome::Retired(_) => self.retirement_refused = true,
                     IoOutcome::Poll(Ok(received)) => {
                         if self.queue.len() + received.len() > 64 {
                             self.status = RuntimeStatus::NeedsRecovery;
@@ -351,6 +457,12 @@ impl Runtime {
                                 let result = driver.reconcile(operation).await;
                                 (driver, IoOutcome::Reconciled(result))
                             });
+                        } else {
+                            self.status = if driver.has_unresolved_recovery() {
+                                RuntimeStatus::NeedsRecovery
+                            } else {
+                                RuntimeStatus::Ready
+                            };
                         }
                     }
                     IoOutcome::Presence(Ok(lease)) => {

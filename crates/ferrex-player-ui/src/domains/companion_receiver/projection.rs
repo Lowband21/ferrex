@@ -29,6 +29,7 @@ pub struct SnapshotProjector {
     remote_stamp: Option<(u64, u64)>,
     gate: super::driver::EffectFence,
     last_correlated: Option<(SessionGeneration, EventSequence)>,
+    first_sequence: u64,
 }
 impl SnapshotProjector {
     /// Epoch must be the service's acknowledged control epoch, never a guessed
@@ -38,8 +39,7 @@ impl SnapshotProjector {
         ack: &super::driver::AcknowledgedEpoch,
     ) -> Result<Self, DriverError> {
         receiver.check_current().map_err(|_| DriverError::Fenced)?;
-        if ack.epoch == 0
-            || ack.run != receiver.identity().run_id
+        if ack.run != receiver.identity().run_id
             || ack.incarnation != receiver.identity().incarnation
         {
             return Err(DriverError::Fenced);
@@ -53,6 +53,11 @@ impl SnapshotProjector {
             remote_stamp: None,
             gate: receiver.effect_fence.clone(),
             last_correlated: None,
+            first_sequence: ack
+                .snapshot_sequence
+                .map_or(Some(1), |sequence| sequence.checked_add(1))
+                .filter(|sequence| *sequence <= i64::MAX as u64)
+                .ok_or(DriverError::Unavailable)?,
         })
     }
     pub fn acknowledge_epoch(
@@ -156,7 +161,10 @@ impl SnapshotProjector {
                 control_epoch: self.epoch,
                 local_generation: raw.generation.get(),
             },
-            sequence: self.last.as_ref().map_or(1, |last| last.sequence),
+            sequence: self
+                .last
+                .as_ref()
+                .map_or(self.first_sequence, |last| last.sequence),
             context: Some(context.clone()),
             state: runtime_state(raw.state),
             position,

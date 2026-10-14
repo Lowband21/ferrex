@@ -35,6 +35,9 @@ internal class ChannelRuntimeControllerBinding(
     private var waiting = 0
     private var admitting: ChannelPlaybackContext? = null
     private lateinit var adapter: ChannelPlaybackExecutionAdapter
+    private data class RefusedLaunch(val context: ChannelPlaybackContext, val launchId: Long,
+        val previousContext: PlaybackContext?, val previousRoute: PlaybackRouteContract?)
+    private var refusedLaunch: RefusedLaunch? = null
 
     val controller = ChannelController(transport, pendingStore, scope, authorityCurrent,
         effects = object : ChannelEffects {
@@ -43,7 +46,12 @@ internal class ChannelRuntimeControllerBinding(
                 // Its observation may settle, but the outgoing player must still own continuation.
                 val origin = admitting
                 if (origin != null && !adapter.ownsPlayback(origin)) return
-                if (!adapter.launch(context)) launchRejected(context)
+                refusedLaunch = null
+                val refusal = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
+                if (!adapter.launch(context)) {
+                    refusedLaunch = refusal
+                    launchRejected(context)
+                }
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) =
                 acknowledged(binding, mutation, value)
@@ -68,6 +76,24 @@ internal class ChannelRuntimeControllerBinding(
     }
 
     suspend fun skipCurrent(): ApiResult<Unit> = adapter.skipCurrent()
+
+    /** Explicit retry of this process's acknowledged but refused load. Never issues Begin/Start. */
+    fun retryRefusedLaunch(expected: ChannelPlaybackContext): Boolean {
+        val refused = refusedLaunch ?: return false
+        if (refused.context != expected || host.launchId != refused.launchId ||
+            host.context != refused.previousContext || host.activeRoute != refused.previousRoute || !current(expected)) return false
+        val state = controller.admittedState()
+        if (!state.recoveryRestored || state.pending != null || state.sending || state.failure != null) return false
+        // A factual read can fence this retry but cannot create it. Require the exact issued ticket.
+        val ticketCurrent = when (expected) {
+            is ChannelPlaybackContext.Finite -> (state.session as? ChannelSessionDocument.Finite)?.session?.ticket == expected.ticket
+            is ChannelPlaybackContext.Personal -> (state.session as? ChannelSessionDocument.Personal)?.session?.ticket == expected.ticket
+        }
+        if (!ticketCurrent) return false
+        if (!adapter.launch(expected)) return false
+        refusedLaunch = null
+        return true
+    }
 
     private fun current(context: ChannelPlaybackContext): Boolean {
         if (!authorityCurrent(context.binding)) return false

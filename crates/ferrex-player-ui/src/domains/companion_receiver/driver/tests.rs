@@ -111,6 +111,7 @@ async fn historical_permit(driver: &mut Driver) -> ExecutionPermit {
         .write(Transition::Permit(permit.clone()))
         .await
         .unwrap();
+    attach_historical_executor(driver).await;
     driver
         .write(Transition::Dispatch {
             operation,
@@ -223,6 +224,7 @@ async fn observation_handoff_report_keeps_seek_frame_through_durable_http() {
         .write(Transition::Permit(permit.clone()))
         .await
         .unwrap();
+    attach_historical_executor(&mut driver).await;
     driver
         .write(Transition::Dispatch {
             operation,
@@ -347,5 +349,167 @@ async fn observation_handoff_report_keeps_seek_frame_through_durable_http() {
             .request,
         captured
     );
+    driver.close().await.unwrap();
+}
+
+async fn attach_historical_executor(driver: &mut Driver) {
+    driver
+        .write(Transition::AttachExecutor(journal::ExecutorRecord {
+            instance_id: Uuid::from_u128(90),
+            native_owner_id: Uuid::from_u128(91),
+            local_generation: 1,
+            run_id: driver.identity.run_id,
+            client_device_id: driver.identity.client_device_id,
+            dispatch_sequence: 0,
+            closed_at: None,
+        }))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn executor_retirement_driver_enrollment_uses_factual_zero_without_a_local_event()
+ {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let receiver =
+        receiver(format!("http://{}", listener.local_addr().unwrap())).await;
+    let temporary = tempfile::tempdir().unwrap();
+    let mut driver = Driver::open(&receiver, temporary.path().join("receiver"))
+        .await
+        .unwrap();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = [0; 4096];
+        let n = socket.read(&mut request).unwrap();
+        assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET /api/v1/companion/connected/receivers/00000000-0000-0000-0000-000000000005/enrollment "));
+        let now = chrono::Utc::now();
+        let data = ReceiverEnrollment {
+            version: 1,
+            receiver: ferrex_core::api::types::companion::ReceiverPresence {
+                incarnation: Uuid::from_u128(5),
+                device_session_id: Uuid::from_u128(4),
+                client_device_id: Uuid::from_u128(9),
+                device_name: "Fixture".into(),
+                platform:
+                    ferrex_core::api::types::companion::ReceiverPlatform::Iced,
+                sequence: 0,
+                expires_at: now + chrono::Duration::seconds(30),
+                state: ferrex_core::api::types::companion::PresenceState::Fresh,
+            },
+            control_epoch: 0,
+            local_sequence: 0,
+            snapshot_sequence: Some(15),
+            server_time: now,
+        };
+        let body =
+            serde_json::json!({"status":"success","data":data}).to_string();
+        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+    });
+    let ack = driver.bootstrap_enrollment().await.unwrap();
+    server.join().unwrap();
+    assert_eq!(ack.epoch, 0);
+    assert_eq!(ack.snapshot_sequence, Some(15));
+    assert!(
+        driver.durable.epoch.is_none(),
+        "factual startup cannot invent a local-event POST"
+    );
+    assert_eq!(driver.durable.enrollment.as_ref().unwrap().control_epoch, 0);
+    super::super::projection::SnapshotProjector::new(&receiver, &ack).unwrap();
+    driver.close().await.unwrap();
+}
+#[tokio::test]
+async fn executor_retirement_driver_full_recovery_retains_original_authorized_facts_without_replay()
+ {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let receiver = receiver(url.clone()).await;
+    let temporary = tempfile::tempdir().unwrap();
+    let mut driver = Driver::open(&receiver, temporary.path().join("receiver"))
+        .await
+        .unwrap();
+    let permit = historical_permit(&mut driver).await;
+    let before = driver.durable.records[&permit.operation_id].clone();
+    driver.fence.revoke();
+    let current_api = ApiClient::new(url);
+    current_api
+        .set_token(Some(AuthToken {
+            access_token: "renewed".into(),
+            refresh_token: "fixture".into(),
+            expires_in: 3600,
+            session_id: Some(Uuid::from_u128(30)),
+            device_session_id: Some(Uuid::from_u128(4)),
+            user_id: Some(Uuid::from_u128(2)),
+            scope: Default::default(),
+        }))
+        .await;
+    let current = current_api.companion_session().await.unwrap();
+    let operation = permit.operation_id;
+    let mut old_receipt = receipt();
+    old_receipt.execution = Execution::Authorized;
+    old_receipt.sequence = 2;
+    old_receipt.execution_id = Some(permit.execution_id);
+    let facts = RetiredCommandFacts {
+        version: 1,
+        original_auth_session_id: Uuid::from_u128(3),
+        endpoint: RecoveredEndpoint::Receiver,
+        authority_retired: true,
+        requires_fresh_selection: true,
+        last_receipt: old_receipt,
+        effect_unknown: true,
+    };
+    let returned = facts.clone();
+    let server = thread::spawn(move || {
+        for index in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|b| b == b"\r\n\r\n") {
+                let mut buffer = [0; 4096];
+                let n = socket.read(&mut buffer).unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&buffer[..n]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with("GET "));
+            let path = request.split_whitespace().nth(1).unwrap();
+            let data = if index == 0 {
+                assert_eq!(
+                    path,
+                    ferrex_core::api::routes::v1::native::CAPABILITIES
+                );
+                serde_json::json!({"schema_version":1,"server_id":Uuid::from_u128(1),"home":null,"history":null,"discovery_progress":null})
+            } else {
+                assert_eq!(
+                    path,
+                    format!(
+                        "/api/v1/companion/connected/commands/{operation}/recovery?original_auth_session_id={}",
+                        Uuid::from_u128(3)
+                    )
+                );
+                serde_json::to_value(&returned).unwrap()
+            };
+            let body =
+                serde_json::json!({"status":"success","data":data}).to_string();
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        }
+    });
+    let recovered = driver.reconcile_retired(current, operation).await.unwrap();
+    server.join().unwrap();
+    assert_eq!(recovered, facts);
+    let record = &driver.durable.records[&operation];
+    assert_eq!(record.retired_facts, Some(facts));
+    assert_eq!(record.permit, before.permit);
+    assert_eq!(record.receipt, before.receipt);
+    assert_eq!(record.dispatch_sequence, Some(1));
+    assert!(
+        driver.live_owner.is_none(),
+        "historical fixture metadata cannot acquire native executor ownership"
+    );
+    assert!(driver.current().is_err());
     driver.close().await.unwrap();
 }

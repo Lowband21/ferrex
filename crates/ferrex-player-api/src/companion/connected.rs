@@ -22,6 +22,38 @@ impl CompanionSession {
     ) -> Result<PreparedCompanion<ConnectedServiceCapabilities>> {
         self.read(format!("{ROOT}/capabilities"))
     }
+    pub fn connected_enrollment(
+        &self,
+        incarnation: Uuid,
+    ) -> Result<PreparedCompanion<ReceiverEnrollment>> {
+        self.read(format!("{ROOT}/receivers/{incarnation}/enrollment"))
+            .map(|p| {
+                p.expect_id("/receiver/incarnation", incarnation).expect_id(
+                    "/receiver/device_session_id",
+                    self.identity().device_session_id,
+                )
+            })
+    }
+    /// Current Full authority reads original immutable facts. The old session
+    /// UUID is only a locator, never a restored permit or grant.
+    pub fn connected_recovery(
+        &self,
+        operation: Uuid,
+        original_auth_session_id: Uuid,
+    ) -> Result<PreparedCompanion<RetiredCommandFacts>> {
+        if operation.is_nil()
+            || original_auth_session_id.is_nil()
+            || original_auth_session_id == self.identity().auth_session_id
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.read(format!("{ROOT}/commands/{operation}/recovery?original_auth_session_id={original_auth_session_id}"))
+            .map(|p| p.expect_id("/original_auth_session_id", original_auth_session_id)
+                .expect_id("/last_receipt/operation_id", operation))
+    }
     pub fn connected_publish(
         &self,
         incarnation: Uuid,

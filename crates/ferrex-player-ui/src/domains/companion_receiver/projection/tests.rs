@@ -64,6 +64,7 @@ async fn observation_handoff_equal_values_need_correlated_freshness() {
         incarnation: receiver.identity().incarnation,
         epoch: 1,
         local_gate: 1,
+        snapshot_sequence: None,
     };
     let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
     let mut baseline = ReceiverSnapshot {
@@ -132,4 +133,22 @@ async fn observation_handoff_equal_values_need_correlated_freshness() {
         .advance_freshness(&mut passive_again, None)
         .unwrap();
     assert_eq!(passive_again.sequence, 21);
+}
+
+#[tokio::test]
+async fn executor_retirement_enrollment_epoch_zero_seeds_actual_snapshot_sequence()
+ {
+    let receiver =
+        super::super::driver::tests::receiver("http://fixture.invalid".into())
+            .await;
+    let ack = super::super::driver::AcknowledgedEpoch {
+        run: receiver.identity().run_id,
+        incarnation: receiver.identity().incarnation,
+        epoch: 0,
+        local_gate: 1,
+        snapshot_sequence: Some(15),
+    };
+    let projector = SnapshotProjector::new(&receiver, &ack).unwrap();
+    assert_eq!(projector.epoch, 0);
+    assert_eq!(projector.first_sequence, 16);
 }

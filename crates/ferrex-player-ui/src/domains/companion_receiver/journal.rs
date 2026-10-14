@@ -54,6 +54,10 @@ pub struct Record {
     pub observation: Option<StoredRequest<ObservedCommand>>,
     pub receipt: Option<CommandReceipt>,
     pub unknown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_sequence: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_facts: Option<RetiredCommandFacts>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochRequest {
@@ -67,15 +71,43 @@ pub struct EpochRecord {
     pub acknowledged: Option<i64>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrollmentSeed {
+    pub control_epoch: u64,
+    pub local_sequence: u64,
+    pub snapshot_sequence: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutorRecord {
+    pub instance_id: Uuid,
+    pub native_owner_id: Uuid,
+    pub local_generation: u64,
+    pub run_id: Uuid,
+    pub client_device_id: Uuid,
+    pub dispatch_sequence: u64,
+    pub closed_at: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub epoch: Option<EpochRecord>,
     pub scope: Scope,
     pub version: u64,
     pub cursor: u64,
     pub records: BTreeMap<Uuid, Record>,
+    /// Omitted in old schema1 bytes, so existing checksums remain unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrollment: Option<EnrollmentSeed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor: Option<ExecutorRecord>,
 }
 #[derive(Debug, Clone)]
 pub enum Transition {
+    Enrolled(EnrollmentSeed),
+    AttachExecutor(ExecutorRecord),
+    CloseExecutor {
+        instance_id: Uuid,
+        dispatch_barrier: u64,
+    },
+    RetiredFacts(RetiredCommandFacts),
     Received(CommandEventPage),
     EpochPrepared(EpochRequest),
     EpochAcknowledged(i64),
@@ -323,6 +355,8 @@ impl Store {
                 version: 0,
                 cursor: 0,
                 records: BTreeMap::new(),
+                enrollment: None,
+                executor: None,
             };
             write_snapshot(&path, &snapshot)?;
             index.push(key);
@@ -372,6 +406,104 @@ fn apply(
     transition: Transition,
 ) -> Result<(), JournalError> {
     match transition {
+        Transition::RetiredFacts(facts) => {
+            let record = snapshot
+                .records
+                .get_mut(&facts.last_receipt.operation_id)
+                .ok_or(JournalError::Invalid)?;
+            if facts.version != 1
+                || !facts.authority_retired
+                || !facts.requires_fresh_selection
+                || facts.endpoint != RecoveredEndpoint::Receiver
+                || facts.original_auth_session_id
+                    != snapshot.scope.auth_session_id
+                || facts.last_receipt.action != record.delivery.receipt.action
+                || facts.last_receipt.expected
+                    != record.delivery.receipt.expected
+                || facts.effect_unknown
+                    == matches!(
+                        facts.last_receipt.execution,
+                        Execution::Observed | Execution::FailedBeforeEffect
+                    )
+                || record.permit.as_ref().is_some_and(|permit| {
+                    facts.last_receipt.execution_id != Some(permit.execution_id)
+                })
+                || record.retired_facts.as_ref().is_some_and(|old| {
+                    facts.last_receipt.sequence < old.last_receipt.sequence
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+            record.retired_facts = Some(facts);
+        }
+        Transition::AttachExecutor(executor) => {
+            if snapshot.executor.is_some()
+                || snapshot
+                    .records
+                    .values()
+                    .any(|record| record.dispatch_started)
+                || executor.instance_id.is_nil()
+                || executor.native_owner_id.is_nil()
+                || executor.run_id.is_nil()
+                || executor.client_device_id.is_nil()
+                || executor.local_generation == 0
+                || executor.dispatch_sequence != 0
+                || executor.closed_at.is_some()
+            {
+                return Err(JournalError::Conflict);
+            }
+            snapshot.executor = Some(executor);
+        }
+        Transition::CloseExecutor {
+            instance_id,
+            dispatch_barrier,
+        } => {
+            let executor =
+                snapshot.executor.as_mut().ok_or(JournalError::Conflict)?;
+            if executor.instance_id != instance_id
+                || executor.dispatch_sequence != dispatch_barrier
+                || executor
+                    .closed_at
+                    .is_some_and(|barrier| barrier != dispatch_barrier)
+            {
+                return Err(JournalError::Conflict);
+            }
+            executor.closed_at = Some(dispatch_barrier);
+        }
+        Transition::Enrolled(seed) => {
+            if seed.control_epoch > i64::MAX as u64
+                || seed.local_sequence > i64::MAX as u64
+                || seed.snapshot_sequence.is_some_and(|sequence| sequence == 0 || sequence >= i64::MAX as u64)
+                || snapshot.enrollment.as_ref().is_some_and(|old| {
+                    seed.control_epoch < old.control_epoch || seed.local_sequence < old.local_sequence
+                        || matches!((old.snapshot_sequence, seed.snapshot_sequence), (Some(old), Some(new)) if new < old)
+                        || (old.snapshot_sequence.is_some() && seed.snapshot_sequence.is_none())
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+            if let Some(epoch) = snapshot.epoch.as_mut() {
+                if seed.control_epoch
+                    < u64::try_from(
+                        epoch
+                            .acknowledged
+                            .unwrap_or(epoch.request.expected_control_epoch),
+                    )
+                    .map_err(|_| JournalError::Invalid)?
+                {
+                    return Err(JournalError::Conflict);
+                }
+                if epoch.acknowledged.is_none()
+                    && epoch.request.expected_control_epoch.checked_add(1)
+                        == i64::try_from(seed.control_epoch).ok()
+                    && u64::try_from(epoch.request.local_sequence).ok()
+                        == Some(seed.local_sequence)
+                {
+                    epoch.acknowledged = i64::try_from(seed.control_epoch).ok();
+                }
+            }
+            snapshot.enrollment = Some(seed);
+        }
         Transition::EpochPrepared(request) => {
             let wire:ferrex_core::api::types::companion::operations::LocalSupersession=serde_json::from_slice(&request.bytes).map_err(|_|JournalError::Invalid)?;
             if request.bytes.len() > 64 * 1024
@@ -381,9 +513,19 @@ fn apply(
                 || wire.local_sequence <= 0
                 || snapshot.epoch.as_ref().is_some_and(|old| {
                     old.acknowledged.is_none()
-                        || old.acknowledged
+                        || (old.acknowledged
                             != Some(request.expected_control_epoch)
+                            && snapshot.enrollment.as_ref().is_none_or(
+                                |seed| {
+                                    i64::try_from(seed.control_epoch).ok()
+                                        != Some(request.expected_control_epoch)
+                                },
+                            ))
                         || request.local_sequence <= old.request.local_sequence
+                })
+                || snapshot.enrollment.as_ref().is_some_and(|seed| {
+                    u64::try_from(request.local_sequence)
+                        .is_ok_and(|sequence| sequence <= seed.local_sequence)
                 })
             {
                 return Err(JournalError::Conflict);
@@ -445,6 +587,8 @@ fn apply(
                             observation: None,
                             receipt: None,
                             unknown: false,
+                            dispatch_sequence: None,
+                            retired_facts: None,
                         },
                     );
                 }
@@ -486,6 +630,16 @@ fn apply(
             operation,
             execution,
         } => {
+            let executor =
+                snapshot.executor.as_mut().ok_or(JournalError::Conflict)?;
+            if executor.closed_at.is_some() {
+                return Err(JournalError::Conflict);
+            }
+            let sequence = executor
+                .dispatch_sequence
+                .checked_add(1)
+                .filter(|sequence| *sequence <= i64::MAX as u64)
+                .ok_or(JournalError::Capacity)?;
             let record = snapshot
                 .records
                 .get_mut(&operation)
@@ -500,6 +654,8 @@ fn apply(
                 return Err(JournalError::Conflict);
             }
             record.dispatch_started = true;
+            record.dispatch_sequence = Some(sequence);
+            executor.dispatch_sequence = sequence;
         }
         Transition::Observation { operation, request } => {
             validate_bytes(&request)?;

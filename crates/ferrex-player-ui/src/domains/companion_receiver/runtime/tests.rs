@@ -134,6 +134,11 @@ async fn companion_receiver_runtime_epoch_http_follows_durable_bytes_and_late_re
         assert_eq!(runtime.projector.is_some(), !revoke);
         if revoke {
             assert_eq!(runtime.status(), RuntimeStatus::Revoked);
+            assert!(runtime.retirement_refused());
+            assert!(
+                runtime.take_retired_executor().is_none(),
+                "an absent native owner cannot prove a drain"
+            );
         }
         runtime.driver.take().unwrap().close().await.unwrap();
     }

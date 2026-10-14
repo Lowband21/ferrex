@@ -38,6 +38,9 @@ use crate::{
 /// concrete engine. Capability and target differences are read from
 /// [`PlaybackSnapshot`].
 pub struct PlaybackSession {
+    native_owner_id: uuid::Uuid,
+    companion_retirement: Option<u64>,
+    companion_retirement_counter: u64,
     companion_revision: Option<u64>,
     requested_backend: BackendRequest,
     backend: BackendSession,
@@ -370,6 +373,9 @@ impl PlaybackSession {
             requested_backend,
             backend: BackendSession::Subwave(Box::new(adapter)),
             companion_revision: Some(1),
+            native_owner_id: uuid::Uuid::new_v4(),
+            companion_retirement: None,
+            companion_retirement_counter: 0,
         }
     }
 
@@ -389,6 +395,9 @@ impl PlaybackSession {
                 adapter, plan,
             ))),
             companion_revision: Some(1),
+            native_owner_id: uuid::Uuid::new_v4(),
+            companion_retirement: None,
+            companion_retirement_counter: 0,
         }
     }
 
@@ -457,6 +466,9 @@ impl PlaybackSession {
     }
 
     pub(crate) fn supports_companion_pause(&self) -> bool {
+        if self.companion_retirement.is_some() {
+            return false;
+        }
         match &self.backend {
             BackendSession::Subwave(_) => false,
             #[cfg(feature = "mpv")]
@@ -471,6 +483,9 @@ impl PlaybackSession {
         deadline: std::time::Instant,
     ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
         use crate::companion_receiver::ReceiverRejection;
+        if self.companion_retirement.is_some() {
+            return Err(ReceiverRejection::Unavailable);
+        }
         let next = self
             .companion_revision
             .and_then(|n| n.checked_add(1))
@@ -524,6 +539,11 @@ impl PlaybackSession {
         action: crate::companion_receiver::NativeAction,
         deadline: std::time::Instant,
     ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
+        if self.companion_retirement.is_some() {
+            return Err(
+                crate::companion_receiver::ReceiverRejection::Unavailable,
+            );
+        }
         let next = self
             .companion_revision
             .and_then(|n| n.checked_add(1))
@@ -570,6 +590,96 @@ impl PlaybackSession {
             adapter.discard_companion_control(correlation);
         }
         let _ = correlation;
+    }
+    pub fn native_owner_identity(
+        &self,
+    ) -> crate::companion_receiver::NativeOwnerIdentity {
+        crate::companion_receiver::NativeOwnerIdentity {
+            id: self.native_owner_id,
+            generation: self.snapshot().generation,
+        }
+    }
+    pub(crate) fn retire_companion_executor(
+        &mut self,
+    ) -> Result<
+        crate::companion_receiver::PendingExecutorRetirement,
+        crate::companion_receiver::ReceiverRejection,
+    > {
+        if self.companion_retirement.is_some() {
+            return Err(crate::companion_receiver::ReceiverRejection::Busy);
+        }
+        let retirement = self
+            .companion_retirement_counter
+            .checked_add(1)
+            .ok_or(crate::companion_receiver::ReceiverRejection::Unavailable)?;
+        self.companion_retirement_counter = retirement;
+        self.companion_retirement = Some(retirement);
+        self.invalidate_companion_execution();
+        #[cfg(feature = "mpv")]
+        if let BackendSession::Mpv(adapter) = &mut self.backend {
+            adapter.retire_companion_requests();
+        }
+        Ok(crate::companion_receiver::PendingExecutorRetirement {
+            owner: self.native_owner_identity(),
+            retirement,
+        })
+    }
+    pub(crate) fn read_executor_retirement(
+        &mut self,
+        pending: crate::companion_receiver::PendingExecutorRetirement,
+    ) -> crate::companion_receiver::ExecutorRetirementReadback {
+        use crate::companion_receiver::{
+            ExecutorRetirementReadback, NativeExecutorQuiescence,
+        };
+        if pending.owner != self.native_owner_identity()
+            || self.companion_retirement != Some(pending.retirement)
+        {
+            return ExecutorRetirementReadback::OwnerChanged;
+        }
+        self.synchronize_snapshot();
+        if pending.owner != self.native_owner_identity() {
+            return ExecutorRetirementReadback::OwnerChanged;
+        }
+        #[cfg(feature = "mpv")]
+        if let BackendSession::Mpv(adapter) = &self.backend
+            && let Some(reason) = adapter.companion_drain_failure()
+        {
+            return ExecutorRetirementReadback::Unprovable(reason);
+        }
+        let quiescent = match &self.backend {
+            BackendSession::Subwave(_) => true,
+            #[cfg(feature = "mpv")]
+            BackendSession::Mpv(adapter) => {
+                adapter.companion_requests_quiescent()
+            }
+        };
+        if !quiescent {
+            return ExecutorRetirementReadback::Pending(pending);
+        }
+        ExecutorRetirementReadback::Quiescent(NativeExecutorQuiescence {
+            owner: pending.owner,
+            retirement: pending.retirement,
+        })
+    }
+    pub(crate) fn reopen_companion_executor(
+        &mut self,
+        witness: crate::companion_receiver::NativeExecutorQuiescence,
+    ) -> bool {
+        if witness.owner != self.native_owner_identity()
+            || self.companion_retirement != Some(witness.retirement)
+        {
+            return false;
+        }
+        #[cfg(feature = "mpv")]
+        if let BackendSession::Mpv(adapter) = &self.backend
+            && (!adapter.companion_requests_quiescent()
+                || adapter.companion_drain_failure().is_some())
+        {
+            return false;
+        }
+        self.invalidate_companion_execution();
+        self.companion_retirement = None;
+        true
     }
     pub fn refresh_tracks(&mut self) -> TrackCatalog {
         match &mut self.backend {

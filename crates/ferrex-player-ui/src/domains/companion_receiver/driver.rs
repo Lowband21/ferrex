@@ -15,8 +15,8 @@ use ferrex_player_playback::{
     PlayerDomainState,
     companion_receiver::{
         ConfirmedNativeControl, NativeAction, NativeBinding,
-        NativeControlReadback, NativeEffect, PendingNativeControl,
-        ReceiverReadback,
+        NativeControlReadback, NativeEffect, NativeExecutorQuiescence,
+        NativeOwnerIdentity, PendingNativeControl, ReceiverReadback,
     },
 };
 use std::{
@@ -103,6 +103,7 @@ pub struct AcknowledgedEpoch {
     pub(super) incarnation: Uuid,
     pub(super) epoch: u64,
     pub(super) local_gate: u64,
+    pub(super) snapshot_sequence: Option<u64>,
 }
 #[derive(Debug)]
 pub struct PresenceLease {
@@ -132,6 +133,42 @@ pub struct AuthorizedExecution {
     run: Uuid,
     epoch: u64,
     baseline: Option<ConfirmedPosition>,
+    owner: NativeOwnerIdentity,
+}
+/// Original executor plus its durable closed dispatch barrier. This is native
+/// drain evidence, not a statement that the old command had no effect.
+#[derive(Debug)]
+pub struct RetiredExecutor {
+    scope: journal::Scope,
+    witness_id: Uuid,
+    executor_instance_id: Uuid,
+    dispatch_barrier: u64,
+    native: NativeExecutorQuiescence,
+}
+impl RetiredExecutor {
+    pub fn scope(&self) -> &journal::Scope {
+        &self.scope
+    }
+    pub fn witness_id(&self) -> Uuid {
+        self.witness_id
+    }
+    pub fn executor_instance_id(&self) -> Uuid {
+        self.executor_instance_id
+    }
+    pub fn dispatch_barrier(&self) -> u64 {
+        self.dispatch_barrier
+    }
+    pub fn drained_through(&self) -> u64 {
+        self.dispatch_barrier
+    }
+    pub fn native_owner(&self) -> NativeOwnerIdentity {
+        self.native.owner()
+    }
+    /// Re-enrollment may consume this only after same account/origin/device and
+    /// original-native-owner checks. It neither loads media nor grants control.
+    pub fn into_native_quiescence(self) -> NativeExecutorQuiescence {
+        self.native
+    }
 }
 #[derive(Debug)]
 pub struct PendingExecution {
@@ -172,6 +209,7 @@ pub struct Driver {
     clock_server: chrono::DateTime<chrono::Utc>,
     clock_started: Instant,
     lease_deadline: Instant,
+    live_owner: Option<NativeOwnerIdentity>,
 }
 impl Driver {
     pub async fn open(
@@ -205,6 +243,7 @@ impl Driver {
             clock_server: receiver.clock_server,
             clock_started: receiver.clock_started,
             lease_deadline: receiver.lease_deadline,
+            live_owner: None,
         })
     }
     pub fn fence(&self) -> EffectFence {
@@ -215,6 +254,139 @@ impl Driver {
     }
     pub fn active_operation(&self) -> Option<Uuid> {
         self.active
+    }
+    async fn bind_executor(
+        &mut self,
+        owner: NativeOwnerIdentity,
+    ) -> Result<(), DriverError> {
+        if self.live_owner == Some(owner) {
+            return Ok(());
+        }
+        if self.durable.executor.is_some()
+            || self
+                .durable
+                .records
+                .values()
+                .any(|record| record.dispatch_started)
+        {
+            // A cold process cannot backfill or take ownership of a historical
+            // executor, even when its factual receipts are terminal.
+            return Err(DriverError::RecoveryRequired);
+        }
+        self.write(Transition::AttachExecutor(journal::ExecutorRecord {
+            instance_id: Uuid::new_v4(),
+            native_owner_id: owner.instance_id(),
+            local_generation: owner.generation().get(),
+            run_id: self.identity.run_id,
+            client_device_id: self.identity.client_device_id,
+            dispatch_sequence: 0,
+            closed_at: None,
+        }))
+        .await?;
+        self.live_owner = Some(owner);
+        Ok(())
+    }
+    /// Call only after the Runtime owns Driver again (all prior async feature
+    /// work joined) and lower playback has closed/drained the original owner.
+    pub async fn close_executor(
+        &mut self,
+        native: NativeExecutorQuiescence,
+    ) -> Result<RetiredExecutor, DriverError> {
+        let owner = native.owner();
+        if !self.fence.revoked.load(Ordering::SeqCst)
+            || self.live_owner != Some(owner)
+        {
+            return Err(DriverError::Fenced);
+        }
+        let executor = self
+            .durable
+            .executor
+            .as_ref()
+            .ok_or(DriverError::RecoveryRequired)?;
+        if executor.native_owner_id != owner.instance_id()
+            || executor.local_generation != owner.generation().get()
+            || executor.run_id != self.identity.run_id
+            || executor.client_device_id != self.identity.client_device_id
+            || self.durable.records.values().any(|record| {
+                record.dispatch_started && record.dispatch_sequence.is_none()
+            })
+        {
+            return Err(DriverError::RecoveryRequired);
+        }
+        let instance_id = executor.instance_id;
+        let dispatch_barrier = executor.dispatch_sequence;
+        self.write(Transition::CloseExecutor {
+            instance_id,
+            dispatch_barrier,
+        })
+        .await?;
+        Ok(RetiredExecutor {
+            scope: self.durable.scope.clone(),
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: instance_id,
+            dispatch_barrier,
+            native,
+        })
+    }
+    pub async fn bootstrap_enrollment(
+        &mut self,
+    ) -> Result<AcknowledgedEpoch, DriverError> {
+        use ferrex_core::api::types::companion::{
+            PresenceState, ReceiverPlatform,
+        };
+        self.current()?;
+        let started = Instant::now();
+        let local_gate = self.fence.epoch.load(Ordering::SeqCst);
+        let enrollment = self
+            .session
+            .connected_enrollment(self.identity.incarnation)
+            .map_err(DriverError::Transport)?
+            .send()
+            .await
+            .map_err(DriverError::Transport)?;
+        self.current()?;
+        self.fence.check(self.identity.run_id, local_gate)?;
+        if enrollment.version != 1
+            || enrollment.receiver.incarnation != self.identity.incarnation
+            || enrollment.receiver.device_session_id
+                != self.identity.credentials.device_session_id
+            || enrollment.receiver.client_device_id
+                != self.identity.client_device_id
+            || enrollment.receiver.platform != ReceiverPlatform::Iced
+            || enrollment.receiver.state != PresenceState::Fresh
+        {
+            return Err(DriverError::Invalid);
+        }
+        let lease = enrollment
+            .receiver
+            .expires_at
+            .signed_duration_since(enrollment.server_time)
+            .to_std()
+            .map_err(|_| DriverError::Expired)?
+            .min(Duration::from_secs(30));
+        let deadline =
+            started.checked_add(lease).ok_or(DriverError::Expired)?;
+        if Instant::now() >= deadline {
+            return Err(DriverError::Expired);
+        }
+        self.write(Transition::Enrolled(journal::EnrollmentSeed {
+            control_epoch: enrollment.control_epoch,
+            local_sequence: enrollment.local_sequence,
+            snapshot_sequence: enrollment.snapshot_sequence,
+        }))
+        .await?;
+        self.current()?;
+        self.fence.check(self.identity.run_id, local_gate)?;
+        self.lease_deadline = deadline;
+        self.clock_server = enrollment.server_time;
+        self.clock_started = started;
+        Ok(AcknowledgedEpoch {
+            run: self.identity.run_id,
+            incarnation: self.identity.incarnation,
+            epoch: enrollment.control_epoch,
+            local_gate,
+            snapshot_sequence: enrollment.snapshot_sequence,
+        })
     }
     pub async fn publish(
         &mut self,
@@ -357,6 +529,7 @@ impl Driver {
         &mut self,
         received: ReceivedOperation,
         projected: ProjectedSnapshot,
+        owner: NativeOwnerIdentity,
     ) -> Result<AuthorizedExecution, DriverError> {
         self.current()?;
         let epoch = self.fence.epoch.load(Ordering::SeqCst);
@@ -367,6 +540,9 @@ impl Driver {
             return Err(DriverError::RecoveryRequired);
         }
         let ProjectedSnapshot { native, snapshot } = projected;
+        if owner.generation() != native.snapshot.generation {
+            return Err(DriverError::Fenced);
+        }
         if received.run != self.identity.run_id
             || self.recovered.contains(&received.operation)
         {
@@ -429,6 +605,7 @@ impl Driver {
             request,
             bytes: prepared.body().ok_or(DriverError::Invalid)?.to_vec(),
         };
+        self.bind_executor(owner).await?;
         self.fence.check(received.run, epoch)?;
         self.active = Some(received.operation);
         self.write(Transition::Authorization {
@@ -497,6 +674,7 @@ impl Driver {
             run: received.run,
             epoch,
             baseline: snapshot.position,
+            owner,
         })
     }
     /// The feature consumes the durable live permit and applies the primitive.
@@ -510,6 +688,7 @@ impl Driver {
         self.current()?;
         self.fence.check(authorization.run, authorization.epoch)?;
         if self.active != Some(authorization.permit.operation_id)
+            || playback.native_owner_identity() != Some(authorization.owner)
             || Instant::now() >= authorization.deadline
             || !compatible(&authorization.permit.expected, &current.snapshot)
         {
@@ -699,6 +878,45 @@ impl Driver {
         }
         Ok(receipt)
     }
+    /// Factual read under a current Full publication. Original authority stays
+    /// revoked; historical Authorized bytes never return as AuthorizedExecution.
+    pub async fn reconcile_retired(
+        &mut self,
+        current: CompanionSession,
+        operation: Uuid,
+    ) -> Result<RetiredCommandFacts, DriverError> {
+        let original = &self.identity.credentials;
+        if !self.fence.revoked.load(Ordering::SeqCst)
+            || current.identity().origin != original.origin
+            || current.identity().account_id != original.account_id
+            || current.identity().device_session_id
+                != original.device_session_id
+            || current.identity().auth_session_id == original.auth_session_id
+            || !self.durable.records.contains_key(&operation)
+        {
+            return Err(DriverError::Fenced);
+        }
+        let capabilities = current
+            .native_capabilities()
+            .map_err(DriverError::Transport)?
+            .send()
+            .await
+            .map_err(DriverError::Transport)?;
+        if capabilities.schema_version != 1
+            || capabilities.server_id != self.identity.server_id
+        {
+            return Err(DriverError::Fenced);
+        }
+        let facts = current
+            .connected_recovery(operation, original.auth_session_id)
+            .map_err(DriverError::Transport)?
+            .send()
+            .await
+            .map_err(DriverError::Transport)?;
+        current.check_current().map_err(DriverError::Transport)?;
+        self.write(Transition::RetiredFacts(facts.clone())).await?;
+        Ok(facts)
+    }
     /// Exact local-event bytes are durable before the one send. Root supplies a
     /// known bootstrap fence; later events derive from this driver's durable ACK.
     pub async fn rotate_control_epoch(
@@ -729,21 +947,48 @@ impl Driver {
             incarnation: self.identity.incarnation,
             epoch: u64::try_from(epoch).map_err(|_| DriverError::Invalid)?,
             local_gate,
+            snapshot_sequence: self
+                .durable
+                .enrollment
+                .as_ref()
+                .and_then(|seed| seed.snapshot_sequence),
         })
     }
     pub async fn rotate_local_control(
         &mut self,
     ) -> Result<AcknowledgedEpoch, DriverError> {
-        let old = self
-            .durable
-            .epoch
-            .as_ref()
-            .ok_or(DriverError::EpochSynchronizationRequired)?;
-        let expected_control_epoch =
-            old.acknowledged.ok_or(DriverError::RecoveryRequired)?;
-        let local_sequence = old
-            .request
-            .local_sequence
+        let (mut expected_control_epoch, mut previous_sequence) =
+            match self.durable.epoch.as_ref() {
+                Some(old) => (
+                    old.acknowledged.ok_or(DriverError::RecoveryRequired)?,
+                    old.request.local_sequence,
+                ),
+                None => {
+                    let seed = self
+                        .durable
+                        .enrollment
+                        .as_ref()
+                        .ok_or(DriverError::EpochSynchronizationRequired)?;
+                    (
+                        i64::try_from(seed.control_epoch)
+                            .map_err(|_| DriverError::Invalid)?,
+                        i64::try_from(seed.local_sequence)
+                            .map_err(|_| DriverError::Invalid)?,
+                    )
+                }
+            };
+        if let Some(seed) = self.durable.enrollment.as_ref() {
+            let epoch = i64::try_from(seed.control_epoch)
+                .map_err(|_| DriverError::Invalid)?;
+            if epoch >= expected_control_epoch {
+                expected_control_epoch = epoch;
+                previous_sequence = previous_sequence.max(
+                    i64::try_from(seed.local_sequence)
+                        .map_err(|_| DriverError::Invalid)?,
+                );
+            }
+        }
+        let local_sequence = previous_sequence
             .checked_add(1)
             .ok_or(DriverError::Unavailable)?;
         self.rotate_control_epoch(
