@@ -285,7 +285,36 @@ pub(super) fn filtered(
     }
     result
 }
+/// Display defaults qualify first edits without entering the persistence plan.
+fn projection(
+    selectors: &SelectorMap,
+    members: &BTreeSet<String>,
+) -> Result<SelectorMap> {
+    let mut projected = selectors.clone();
+    for text in members {
+        if !projected.contains_key(text) {
+            projected.insert(
+                text.clone(),
+                Selector {
+                    key: key_on(text)?,
+                    revision: 0,
+                    selection: IndependentSeriesSelectionV1::All,
+                },
+            );
+        }
+    }
+    Ok(projected)
+}
 pub(super) async fn qualified_on(
+    tx: &mut Transaction<'_, Postgres>,
+    corpus: &AuthorizedCorpus,
+    selectors: &SelectorMap,
+    members: &BTreeSet<String>,
+) -> Result<Vec<QualifiedIndependentSelectionV1>> {
+    let projected = projection(selectors, members)?;
+    qualified_rows_on(tx, corpus, &projected, members).await
+}
+async fn qualified_rows_on(
     tx: &mut Transaction<'_, Postgres>,
     corpus: &AuthorizedCorpus,
     selectors: &SelectorMap,
@@ -325,6 +354,7 @@ struct Cursor {
     definition: u64,
     policy: i64,
     content: i64,
+    membership: String,
     after: String,
 }
 impl PostgresChannelRepository {
@@ -340,7 +370,7 @@ impl PostgresChannelRepository {
         let corpus = corpus_on(&mut tx, owner).await?;
         let stored = self.load_personal_on(&mut tx, owner, channel).await?;
         let selectors = load_on(&mut tx, owner, channel).await?;
-        let after = if let Some(cursor) = query.cursor {
+        let cursor = if let Some(cursor) = query.cursor {
             if cursor.len() > 2048 {
                 return Err(conflict("channel_reconcile_required"));
             }
@@ -358,7 +388,7 @@ impl PostgresChannelRepository {
             {
                 return Err(conflict("channel_reconcile_required"));
             }
-            Some(cursor.after)
+            Some(cursor)
         } else {
             None
         };
@@ -371,7 +401,16 @@ impl PostgresChannelRepository {
         )
         .await?;
         let members = membership(&sources);
-        let page: SelectorMap = selectors
+        let membership_revision =
+            channel_content_hash(&members).map_err(contract_error)?;
+        if cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.membership != membership_revision)
+        {
+            return Err(conflict("channel_reconcile_required"));
+        }
+        let after = cursor.map(|cursor| cursor.after);
+        let page: SelectorMap = projection(&selectors, &members)?
             .into_iter()
             .filter(|(key, _)| after.as_ref().is_none_or(|after| key > after))
             .take(limit + 1)
@@ -385,12 +424,14 @@ impl PostgresChannelRepository {
                 definition: stored.definition.revision,
                 policy: corpus.policy_revision(),
                 content: corpus.corpus_revision(),
+                membership: membership_revision,
                 after: page.last_key_value().ok_or_else(not_found)?.0.clone(),
             })?))
         } else {
             None
         };
-        let items = qualified_on(&mut tx, &corpus, &page, &members).await?;
+        let items =
+            qualified_rows_on(&mut tx, &corpus, &page, &members).await?;
         tx.commit().await?;
         Ok(IndependentSelectionsV1 {
             version: INDEPENDENT_SELECTION_VERSION,

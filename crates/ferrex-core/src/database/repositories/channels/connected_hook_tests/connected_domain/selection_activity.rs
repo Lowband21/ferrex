@@ -83,6 +83,11 @@ async fn canonical_selector_filters_future_overlap_and_preserves_legacy_current_
     another_episode(&mut f, 3).await?;
     let repo = PostgresChannelRepository::new(f.pool.clone());
     let device = Uuid::now_v7();
+    // Existing preview mode initialization is fixture setup, separate from the
+    // display projection's no selector/progress writes.
+    let mut tx = domain_tx(&f, &repo).await?;
+    repo.lock_mode(f.owner, &mut tx).await?;
+    tx.commit().await?;
     PostgresWatchStatusRepository::new(f.pool.clone())
         .update_watch_progress(
             f.owner,
@@ -127,6 +132,36 @@ async fn canonical_selector_filters_future_overlap_and_preserves_legacy_current_
             .await?;
     sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,700052,'Empty logical member')").bind(empty_series).bind(library).execute(&f.pool).await?;
     sqlx::query("INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key) VALUES($1,$2,'series',$3,200)").bind(f.collection.0).bind(format!("series:{empty_series}")).bind(empty_series).execute(&f.pool).await?;
+    // The collection overlap is a qualified Episode; the other Series member
+    // has no episodes. Neither first-use row may need a client-supplied edit.
+    sqlx::query("UPDATE collection_manual_memberships SET item_key=$3,media_type='episode',media_id=$4 WHERE collection_id=$1 AND media_id=$2")
+        .bind(f.collection.0).bind(f.series.as_uuid()).bind(format!("episode:{}",f.episode.as_uuid())).bind(f.episode.as_uuid()).execute(&f.pool).await?;
+    let mut collection_only = draft.clone();
+    collection_only.sources = vec![collection.clone()];
+    let before = snapshot_all(&f).await?;
+    let episode_qualified = repo
+        .selection_preview(
+            f.owner,
+            SelectionAwarePersonalPreviewRequestV1 {
+                version: 1,
+                preview: PersonalChannelPreviewRequest {
+                    channel_id: None,
+                    expected_definition_revision: None,
+                    draft: collection_only,
+                },
+                edits: vec![],
+            },
+            negotiation(),
+        )
+        .await?;
+    assert_eq!(episode_qualified.selections.len(), 2);
+    assert!(episode_qualified.selections.iter().all(|row| row.selection
+        == IndependentSeriesSelectionV1::All
+        && row.selection_revision == 0
+        && row.editable
+        && row.series_id.is_some()
+        && row.title.is_some()));
+    assert_eq!(snapshot_all(&f).await?, before);
     let empty_edit = IndependentSelectionEditV1 {
         series_id: MediaID::Series(SeriesID(empty_series)),
         expected_selection_revision: 0,
@@ -142,15 +177,81 @@ async fn canonical_selector_filters_future_overlap_and_preserves_legacy_current_
                     expected_definition_revision: None,
                     draft: draft.clone(),
                 },
-                edits: vec![empty_edit.clone()],
+                edits: vec![],
             },
             negotiation(),
         )
         .await?;
-    assert_eq!(logical.selections.len(), 1);
-    assert_eq!(logical.selections[0].canonical_series_key.series_id, 700052);
-    assert!(logical.selections[0].editable);
+    assert_eq!(logical.selections.len(), 2);
+    let primary = logical
+        .selections
+        .iter()
+        .find(|row| row.canonical_series_key.series_id == 700051)
+        .unwrap()
+        .clone();
+    assert!(
+        primary.editable
+            && primary.series_id.is_some()
+            && primary.title.is_some()
+    );
+    assert_eq!(primary.selection, IndependentSeriesSelectionV1::All);
+    assert_eq!(primary.selection_revision, 0);
+    let captured:Value=sqlx::query_scalar("SELECT document->'selector_plan' FROM channel_previews WHERE owner_id=$1 AND id=$2").bind(f.owner).bind(logical.preview.preview_id).fetch_one(&f.pool).await?;
+    assert_eq!(captured, json!({"base":{},"proposed":{}}));
+    assert_eq!(snapshot_all(&f).await?, before);
+    // Saving a source-only preview persists no displayed implicit defaults.
+    let unfiltered = repo
+        .save_personal(
+            f.owner,
+            SaveChannelRequest {
+                preview_id: logical.preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            negotiation(),
+        )
+        .await?;
+    let stored_count:i64=sqlx::query_scalar("SELECT count(*) FROM channel_independent_selections WHERE owner_id=$1 AND channel_id=$2").bind(f.owner).bind(unfiltered.id).fetch_one(&f.pool).await?;
+    assert_eq!(stored_count, 0);
+    let before_read = snapshot_all(&f).await?;
+    let first_page = repo
+        .independent_selections(
+            f.owner,
+            unfiltered.id,
+            SelectionActivityQueryV1 {
+                limit: Some(1),
+                ..query()
+            },
+        )
+        .await?;
+    assert_eq!(first_page.items.len(), 1);
+    assert_eq!(
+        first_page.items[0].canonical_series_key,
+        primary.canonical_series_key
+    );
+    assert_eq!(first_page.items[0].selection_revision, 0);
+    let old_cursor = first_page.next_cursor.unwrap();
+    let second_page = repo
+        .independent_selections(
+            f.owner,
+            unfiltered.id,
+            SelectionActivityQueryV1 {
+                limit: Some(1),
+                cursor: Some(old_cursor.clone()),
+                ..query()
+            },
+        )
+        .await?;
+    assert_eq!(second_page.items.len(), 1);
+    assert_eq!(second_page.items[0].canonical_series_key.series_id, 700052);
+    assert_eq!(second_page.items[0].selection_revision, 0);
+    assert!(second_page.next_cursor.is_none());
+    assert_eq!(snapshot_all(&f).await?, before_read);
     sqlx::query("DELETE FROM collection_manual_memberships WHERE collection_id=$1 AND media_id=$2").bind(f.collection.0).bind(empty_series).execute(&f.pool).await?;
+    let before = snapshot_all(&f).await?;
+    assert!(
+        matches!(repo.independent_selections(f.owner, unfiltered.id, SelectionActivityQueryV1 { limit: Some(1), cursor: Some(old_cursor), ..query() }).await, Err(MediaError::Conflict(code)) if code == "channel_reconcile_required")
+    );
+    assert_eq!(snapshot_all(&f).await?, before);
     assert!(
         matches!(repo.selection_preview(f.owner, SelectionAwarePersonalPreviewRequestV1 {
         version: 1,
@@ -158,19 +259,64 @@ async fn canonical_selector_filters_future_overlap_and_preserves_legacy_current_
         edits: vec![empty_edit],
     }, negotiation()).await, Err(MediaError::Conflict(code)) if code == "channel_selection_membership_changed")
     );
-    let def = accept(
-        &f,
-        &repo,
-        None,
-        None,
-        draft.clone(),
-        vec![IndependentSelectionEditV1 {
-            series_id: f.series,
-            expected_selection_revision: 0,
-            selection: only(2, 3),
-        }],
-    )
-    .await?;
+    // The first Set uses only the server-qualified locator and revision; the
+    // existing update Save atomically commits its first stored Only revision.
+    let before = snapshot_all(&f).await?;
+    let first_only = repo
+        .selection_preview(
+            f.owner,
+            SelectionAwarePersonalPreviewRequestV1 {
+                version: 1,
+                preview: PersonalChannelPreviewRequest {
+                    channel_id: Some(unfiltered.id),
+                    expected_definition_revision: Some(unfiltered.revision),
+                    draft: draft.clone(),
+                },
+                edits: vec![IndependentSelectionEditV1 {
+                    series_id: primary.series_id.unwrap(),
+                    expected_selection_revision: primary.selection_revision,
+                    selection: only(2, 3),
+                }],
+            },
+            negotiation(),
+        )
+        .await?;
+    assert_eq!(first_only.selections.len(), 1);
+    assert_eq!(
+        first_only.selections[0].canonical_series_key,
+        primary.canonical_series_key
+    );
+    assert_eq!(first_only.selections[0].selection_revision, 0);
+    assert_eq!(first_only.selections[0].selection, only(2, 3));
+    assert_eq!(snapshot_all(&f).await?, before);
+    let def = repo
+        .update_personal(
+            f.owner,
+            unfiltered.id,
+            UpdateChannelRequest {
+                preview_id: first_only.preview.preview_id,
+                command_id: Uuid::now_v7(),
+                expected_revision: unfiltered.revision,
+            },
+            negotiation(),
+        )
+        .await?;
+    let after = snapshot_all(&f).await?;
+    for field in [
+        "mode",
+        "cursors",
+        "items",
+        "ordinary",
+        "episode",
+        "global",
+        "events",
+        "mutations",
+    ] {
+        assert_eq!(
+            after["domain"]["state"][field], before["domain"]["state"][field],
+            "first Only Save changed {field}"
+        );
+    }
     let selectors = repo
         .independent_selections(f.owner, def.id, query())
         .await?;
@@ -205,7 +351,16 @@ async fn canonical_selector_filters_future_overlap_and_preserves_legacy_current_
         vec![2, 3]
     );
     let cursor:Value=sqlx::query_scalar("SELECT jsonb_build_object('rows',(SELECT jsonb_agg(to_jsonb(c) ORDER BY cursor_id) FROM channel_shared_cursors c WHERE owner_id=$1 AND channel_id=$2),'items',(SELECT jsonb_agg(to_jsonb(p) ORDER BY canonical_media_key) FROM channel_item_progress p WHERE owner_id=$1 AND cursor_id IN (SELECT cursor_id FROM channel_shared_cursors WHERE owner_id=$1 AND channel_id=$2)))").bind(f.owner).bind(def.id).fetch_one(&f.pool).await?;
-    assert_eq!(cursor["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(cursor["rows"].as_array().unwrap().len(), 2); // removed empty member stays initialized
+    assert_eq!(
+        cursor["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["canonical_key"] == "v1:tmdb:series:700051")
+            .count(),
+        1
+    ); // overlap shares one cursor
     assert!(cursor["items"].as_array().unwrap().iter().any(|item| {
         item["canonical_media_key"]
             .as_str()
