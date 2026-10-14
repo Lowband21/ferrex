@@ -77,8 +77,10 @@ internal class ReceiverNativeExecutor(
             val closureJson = source.sourceClosureJson ?: return@withLock null
             require(source.stage == ReceiverExecutionStage.Unknown && source.scope == closed.scope && closed.dispatchBarrier == closed.drainedThrough)
             val inventory = store.read(closed.scope)
+            val retained = inventory.records.single { it.executionId == sourceExecutionId }
             require(inventory.executorInstanceId == closed.executorInstanceId && inventory.lastDispatchSequence == closed.dispatchBarrier &&
-                inventory.records.single { it.executionId == sourceExecutionId } == source)
+                retained.sameImmutableRequest(source) && retained.stage == source.stage && retained.sourceClosureJson == source.sourceClosureJson &&
+                retained.observedPacketJson == source.observedPacketJson)
             val request = ReceiverReplacementAuthorizationRequest(scope, closed.scope, source.operationId, sourceExecutionId,
                 source.permitJson, closureJson, source.payloadDigest, originalExpected, body, captured.localMutationSequence).also { it.validate() }
             require(request.request().runtime == captured.snapshot && request.request().closedExecutor == RetiredExecutorQuiescence(
@@ -248,6 +250,51 @@ internal class ReceiverNativeExecutor(
     }
 
     suspend fun factualRecord(executionId: WireUuid): ReceiverExecutionRecord? = store.read(scope).records.find { it.executionId == executionId }
+
+    /** Exact forced request only after THIS original process executor's positive native drain. */
+    suspend fun captureReceiverRetirement(closed: ReceiverExecutorDrain, executionId: WireUuid, capturedBody: String): ReceiverRetirementSubmission? = serial.withLock {
+        if (closed !== drain || closed.scope != scope) return@withLock null
+        try {
+            val original = closed.records.single { it.executionId == executionId }
+            val record = store.read(scope).records.single { it.executionId == executionId }
+            require(record.sameImmutableRequest(original) && record.stage == original.stage && record.sourceClosureJson == original.sourceClosureJson &&
+                record.observedPacketJson == original.observedPacketJson)
+            val request = validateReceiverRetirementBody(record, capturedBody)
+            require(request.quiescence == RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough))
+            require(record.retirementBodyJson == null || record.retirementBodyJson == capturedBody)
+            withContext(NonCancellable) { store.write(record.copy(retirementBodyJson = capturedBody)) }
+            ReceiverRetirementSubmission(scope.endpoint, connectedJson.decodeFromString(record.permitJson), requireNotNull(record.originalExpected),
+                capturedBody, record.stage == ReceiverExecutionStage.RetiredBeforeDispatch)
+        } catch (_: Exception) { null }
+    }
+
+    /** Only already validated Companion HTTP facts; no native packet, stage, permit, counter or dispatch is created. */
+    suspend fun mergeFactualReceipt(executionId: WireUuid, receipt: CommandReceipt,
+        targetFailedBeforeEffect: ReplacementTargetBeforeEffect? = null): ReceiverExecutionRecord? = serial.withLock {
+        persistFactualReceipt(executionId, ReceiverServerExecutionFacts(receipt, targetFailedBeforeEffect))
+    }
+    suspend fun mergeRetiredReceiverFacts(executionId: WireUuid, facts: RetiredReceiverFacts): ReceiverExecutionRecord? = serial.withLock {
+        try {
+            facts.validate()
+            val record = store.read(scope).records.single { it.executionId == executionId }
+            val request = validateReceiverRetirementBody(record, requireNotNull(record.retirementBodyJson))
+            require(facts.requestId == request.requestId && facts.witnessId == request.quiescence.witnessId && facts.operationId == record.operationId)
+            persistFactualReceipt(executionId, ReceiverServerExecutionFacts(facts.receipt, facts.targetFailedBeforeEffect, true))
+        } catch (_: Exception) { null }
+    }
+    suspend fun mergeRetiredRecoveryFacts(executionId: WireUuid, facts: RetiredCommandFacts): ReceiverExecutionRecord? = serial.withLock {
+        try {
+            facts.validate()
+            require(facts.endpoint == RecoveredEndpoint.Receiver && facts.originalAuthSessionId == scope.endpoint.serverAuthSessionId)
+            persistFactualReceipt(executionId, ReceiverServerExecutionFacts(facts.lastReceipt, facts.targetFailedBeforeEffect, true))
+        } catch (_: Exception) { null }
+    }
+    private suspend fun persistFactualReceipt(executionId: WireUuid, incoming: ReceiverServerExecutionFacts): ReceiverExecutionRecord? = try {
+        val record = store.read(scope).records.single { it.executionId == executionId }
+        val merged = record.copy(serverFacts = mergeReceiverFacts(record, record.serverFacts, incoming))
+        withContext(NonCancellable) { store.write(merged) }
+        merged
+    } catch (_: Exception) { null }
 
     /** Synchronous native dispatch closure. Does not claim native tasks have completed. */
     fun fence(): Long {

@@ -47,6 +47,8 @@ internal data class ReceiverExecutionRecord(
     /** Original delivered receipt identity; allocated permit authority is independently immutable. */
     val originalExpected: ExpectedPlayback? = null,
     val authorizationKind: ReceiverAuthorizationKind = ReceiverAuthorizationKind.Standard,
+    val retirementBodyJson: String? = null,
+    val serverFacts: ReceiverServerExecutionFacts? = null,
 ) {
     fun authorizationBaseline(): ReceiverSnapshot = when (authorizationKind) {
         ReceiverAuthorizationKind.Standard -> connectedJson.decodeFromString<AuthorizeCommand>(authorizationJson).also {
@@ -75,8 +77,11 @@ internal data class ReceiverExecutionRecord(
         require(observedPacketJson == null || observedPacketJson.toByteArray(Charsets.UTF_8).size <= 131072)
         require(stage != ReceiverExecutionStage.Observed || observedPacketJson != null)
         require(sourceClosureJson == null || sourceClosureJson.toByteArray().size <= 131072)
+        retirementBodyJson?.let { validateReceiverRetirementBody(this, it) }
+        serverFacts?.let { validateReceiverFacts(this, it) }
     }
-    fun sameImmutableRequest(other: ReceiverExecutionRecord) = copy(stage = other.stage, observedPacketJson = other.observedPacketJson, sourceClosureJson = other.sourceClosureJson) == other
+    fun sameImmutableRequest(other: ReceiverExecutionRecord) = copy(stage = other.stage, observedPacketJson = other.observedPacketJson,
+        sourceClosureJson = other.sourceClosureJson, retirementBodyJson = other.retirementBodyJson, serverFacts = other.serverFacts) == other
     override fun toString() = "ReceiverExecutionRecord(operation=${operationId.value}, execution=${executionId.value}, stage=$stage)"
 }
 
@@ -124,6 +129,12 @@ internal fun mergeReceiverRecord(old: ReceiverExecutionRecord?, next: ReceiverEx
     if (old == next) return old
     require(old.sourceClosureJson == null || old.sourceClosureJson == next.sourceClosureJson) { "Source closure changed" }
     require(old.observedPacketJson == null || old.observedPacketJson == next.observedPacketJson) { "Observed packet changed" }
+    require(old.retirementBodyJson == null || old.retirementBodyJson == next.retirementBodyJson) { "Original retirement body changed" }
+    if (old.serverFacts != next.serverFacts) require(next.serverFacts != null && mergeReceiverFacts(next, old.serverFacts, next.serverFacts) == next.serverFacts)
+    if (old.stage == next.stage) {
+        require(old.observedPacketJson == next.observedPacketJson && old.sourceClosureJson == next.sourceClosureJson) { "Factual metadata cannot create a native witness" }
+        return next
+    }
     val allowed = when (old.stage) {
         ReceiverExecutionStage.Authorized -> setOf(ReceiverExecutionStage.DispatchIntent, ReceiverExecutionStage.RetiredBeforeDispatch, ReceiverExecutionStage.Unknown)
         ReceiverExecutionStage.DispatchIntent -> setOf(ReceiverExecutionStage.Observed, ReceiverExecutionStage.Unknown)
