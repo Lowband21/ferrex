@@ -189,3 +189,7 @@ pub struct SubmitTransferRecovery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_queue_revision: Option<u64>,
 }
+
+/// Same explicit recovery envelope, with a positively unused Resume/Next/Skip
+/// command as origin rather than a paired transfer. Uses /playback-recoveries.
+pub type SubmitPlaybackRecovery = SubmitTransferRecovery;

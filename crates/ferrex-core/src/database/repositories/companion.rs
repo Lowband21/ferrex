@@ -77,6 +77,7 @@ pub struct PostgresCompanionRepository {
     connected_next_episode: bool,
     connected_channel_controls: bool,
     connected_transfers_enabled: bool,
+    connected_channel_next: bool,
 }
 
 impl PostgresCompanionRepository {
@@ -92,6 +93,7 @@ impl PostgresCompanionRepository {
             connected_next_episode: false,
             connected_channel_controls: false,
             connected_transfers_enabled: false,
+            connected_channel_next: false,
         }
     }
 

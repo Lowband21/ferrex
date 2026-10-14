@@ -92,6 +92,22 @@ pub struct AuthorizeChannelSourceReplacement {
     pub runtime: ReceiverSnapshot,
 }
 
+/// Actual native closure before canonical manual Next. Finite supplies its
+/// original normal Checkpoint; personal supplies its original SkipTurn request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizeChannelNext {
+    pub version: u16,
+    pub request_id: Uuid,
+    pub issued_at: DateTime<Utc>,
+    pub source_execution_id: Uuid,
+    pub expected_queue_revision: u64,
+    pub source_snapshot: ReceiverSnapshot,
+    pub closed_executor: RetiredExecutorQuiescence,
+    pub observation: IdentifiedObservation,
+    pub runtime: ReceiverSnapshot,
+}
+
 /// New explicit intent to resume a retained channel queue return. The opaque
 /// locator stays server-owned; no original EOF observation is submitted again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

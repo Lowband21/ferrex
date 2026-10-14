@@ -1,6 +1,6 @@
 use super::*;
 
-async fn source(pool: &PgPool, kind: u8) -> Result<Fixture> {
+pub(super) async fn source(pool: &PgPool, kind: u8) -> Result<Fixture> {
     if kind == 0 {
         return fixture(pool).await;
     }
@@ -52,7 +52,7 @@ async fn source(pool: &PgPool, kind: u8) -> Result<Fixture> {
         .await?;
     Ok(f)
 }
-async fn authorize(
+pub(super) async fn authorize(
     f: &Fixture,
     recovery: &SubmitTransferRecovery,
     packet: AuthorizeCommand,

@@ -1,13 +1,16 @@
 //! Continuation phase bridge against frozen domain aa1191db/053. All requests
 //! and results below remain domain-owned server-only types.
 use super::*;
-use crate::api::types::channels::ChannelNegotiation;
+use crate::api::types::channels::{
+    ChannelCommandRequest, ChannelNegotiation, PersonalChannelCommandRequest,
+};
 use crate::database::repositories::channels::{
     PostgresChannelRepository,
     continuation::{
-        ChannelIssuanceOrigin, DomainHookError, DomainHookResult,
-        DomainReceipt, FinishRequest, PreparedDomainPlayback, ResumeRequest,
-        RetainNoDispatchChannelRequest, RetainNoDispatchTransferRequest,
+        ChannelIssuanceOrigin, DomainContext, DomainHookError,
+        DomainHookResult, DomainReceipt, FinishRequest, PlaybackIssuanceOrigin,
+        PreparedDomainPlayback, ResumeRequest, RetainNoDispatchChannelRequest,
+        RetainNoDispatchPlaybackRequest, RetainNoDispatchTransferRequest,
         StartChannelRequest, SupersedeChannelReturnRequest, SuspendRequest,
         TransferRequest,
     },
@@ -49,6 +52,67 @@ pub(crate) struct NegotiatedPhase<R> {
     pub request: R,
     pub negotiation: ChannelNegotiation,
 }
+
+/// Exact canonical request and post-checkpoint source context in the free
+/// Finish slot. The raw channel and domain namespaces share this command ID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ChannelNextPhase {
+    Finite {
+        expected: DomainContext,
+        request: ChannelCommandRequest,
+    },
+    Personal {
+        expected: DomainContext,
+        request: PersonalChannelCommandRequest,
+    },
+}
+#[async_trait::async_trait]
+impl ContinuationPhase for ChannelNextPhase {
+    const PHASE: Phase = Phase::Finish;
+    fn command_id(&self) -> Uuid {
+        match self {
+            Self::Finite { request, .. } => request.command_id,
+            Self::Personal { request, .. } => request.command_id,
+        }
+    }
+    fn input_token_id(&self) -> Option<Uuid> {
+        None
+    }
+    async fn invoke(
+        &self,
+        repository: &PostgresChannelRepository,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        negotiation: ChannelNegotiation,
+    ) -> std::result::Result<DomainHookResult, DomainHookError> {
+        match self {
+            Self::Finite { expected, request } => {
+                repository
+                    .next_finite_item_in_transaction(
+                        tx,
+                        corpus,
+                        expected,
+                        request,
+                        negotiation,
+                    )
+                    .await
+            }
+            Self::Personal { expected, request } => {
+                repository
+                    .skip_personal_turn_in_transaction(
+                        tx,
+                        corpus,
+                        expected,
+                        request,
+                        negotiation,
+                    )
+                    .await
+            }
+        }
+    }
+}
+
 impl<R: ContinuationPhase> sealed::Request for NegotiatedPhase<R> {}
 impl<R: ContinuationPhase> PhaseRequest for NegotiatedPhase<R> {
     type Fact = DomainReceipt;
@@ -97,6 +161,16 @@ continuation_phase!(
         ChannelIssuanceOrigin::Start { .. } => None,
         ChannelIssuanceOrigin::Resume { request } =>
             Some(request.continuation.token_id),
+    }
+);
+continuation_phase!(
+    RetainNoDispatchPlaybackRequest,
+    Suspend,
+    retain_no_dispatch_playback_in_transaction,
+    |r: &RetainNoDispatchPlaybackRequest| match &r.origin {
+        PlaybackIssuanceOrigin::OrdinaryResume { request } =>
+            Some(request.continuation.token_id),
+        _ => None,
     }
 );
 continuation_phase!(

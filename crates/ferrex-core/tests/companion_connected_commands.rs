@@ -3,6 +3,8 @@
 mod boundary;
 #[path = "companion_connected_commands/channel_controls.rs"]
 mod channel_controls;
+#[path = "companion_connected_commands/channel_next.rs"]
+mod channel_next;
 #[path = "companion_connected_commands/channel_source.rs"]
 mod channel_source;
 #[path = "companion_connected_commands/channel_start.rs"]
@@ -17,6 +19,8 @@ mod now_return;
 mod ordinary_replacement;
 #[path = "companion_connected_commands/personal.rs"]
 mod personal;
+#[path = "companion_connected_commands/playback_recovery.rs"]
+mod playback_recovery;
 #[path = "companion_connected_commands/queue_resume.rs"]
 mod queue_resume;
 #[path = "companion_connected_commands/queue_storage.rs"]

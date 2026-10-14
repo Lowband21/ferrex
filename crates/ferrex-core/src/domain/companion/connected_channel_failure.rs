@@ -249,6 +249,46 @@ pub(crate) struct TransferRecoverySelection {
     pub retained_token_id: Option<Uuid>,
     pub source_channels: Vec<Uuid>,
     pub held_ordinary_viewing: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub command_origin: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlaybackNoDispatchHold {
+    pub request: crate::database::repositories::channels::continuation::RetainNoDispatchPlaybackRequest,
+    pub negotiation: ChannelNegotiation,
+    pub retained: crate::database::repositories::channels::continuation::DomainReceipt,
+}
+impl ConnectedOperation {
+    pub(crate) fn playback_no_dispatch(
+        &self,
+    ) -> Option<&PlaybackNoDispatchHold> {
+        self.playback_no_dispatch.as_deref()
+    }
+    pub(crate) fn record_playback_no_dispatch(
+        &mut self,
+        hold: PlaybackNoDispatchHold,
+    ) -> Result<()> {
+        require(self.target_failed_before_effect().is_some())?;
+        self.playback_no_dispatch = Some(Box::new(hold));
+        Ok(())
+    }
+    pub(crate) fn playback_recovery_consumed(&self) -> bool {
+        self.playback_recovery_successor.is_some()
+    }
+    pub(crate) fn claim_playback_recovery(
+        &mut self,
+        successor: Uuid,
+    ) -> Result<()> {
+        require(
+            !successor.is_nil()
+                && self.playback_no_dispatch.is_some()
+                && self.playback_recovery_successor.is_none(),
+        )?;
+        self.playback_recovery_successor = Some(successor);
+        Ok(())
+    }
 }
 impl ConnectedOperation {
     pub(crate) fn transfer_recovery(

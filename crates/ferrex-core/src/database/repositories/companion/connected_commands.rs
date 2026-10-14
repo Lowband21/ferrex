@@ -20,6 +20,8 @@ mod selected_start;
 #[path = "connected_ordinary_replacement.rs"]
 mod ordinary_replacement;
 
+#[path = "connected_channel_next.rs"]
+mod channel_next;
 #[path = "connected_channel_source.rs"]
 mod channel_source;
 
@@ -29,6 +31,8 @@ mod channel_controls;
 #[path = "connected_next_episode.rs"]
 mod next_episode;
 
+#[path = "connected_playback_recovery.rs"]
+mod playback_recovery;
 #[path = "connected_transfer_resume.rs"]
 mod transfer_resume;
 
@@ -116,6 +120,9 @@ impl PostgresCompanionRepository {
         if self.connected_next_episode {
             actions.push(ActionKind::NextEpisode);
         }
+        if self.connected_channel_next {
+            actions.extend([ActionKind::NextItem, ActionKind::NextTurn]);
+        }
         if self.connected_transfers_enabled {
             actions.push(ActionKind::Transfer);
         }
@@ -138,6 +145,7 @@ impl PostgresCompanionRepository {
                 || self.connected_channel_replacements
                 || self.connected_channel_controls
                 || self.connected_transfers_enabled
+                || self.connected_channel_next
             {
                 vec![
                     ContextKind::Ordinary,
@@ -272,6 +280,22 @@ impl PostgresCompanionRepository {
             )
         {
             actions.push(ActionKind::NextEpisode);
+        }
+        if self.connected_channel_next
+            && matches!(
+                snapshot.state,
+                RuntimeState::Playing | RuntimeState::Paused
+            )
+        {
+            match snapshot.context {
+                Some(PlaybackContext::FiniteChannel { .. }) => {
+                    actions.push(ActionKind::NextItem)
+                }
+                Some(PlaybackContext::PersonalChannel { .. }) => {
+                    actions.push(ActionKind::NextTurn)
+                }
+                _ => {}
+            }
         }
         actions.retain(|action| snapshot.capabilities.actions.contains(action));
         actions
@@ -561,6 +585,8 @@ impl PostgresCompanionRepository {
             return Ok(receipt);
         }
         let queue_command = Self::is_connected_queue_action(&request.action);
+        let channel_next =
+            matches!(request.action, Action::NextItem | Action::NextTurn);
         let selected_start = matches!(
             request.action,
             Action::NextEpisode
@@ -569,7 +595,8 @@ impl PostgresCompanionRepository {
                     ..
                 }
         );
-        if (queue_command && !self.connected_queue_enabled)
+        if (channel_next && !self.connected_channel_next)
+            || (queue_command && !self.connected_queue_enabled)
             || (selected_start
                 && !self.connected_idle_starts
                 && !self.connected_ordinary_replacements
@@ -577,6 +604,7 @@ impl PostgresCompanionRepository {
                 && !self.connected_channel_replacements)
             || (!queue_command
                 && !selected_start
+                && !channel_next
                 && self.connected_controls.is_empty())
         {
             return Err(CompanionError::Conflict("unsupported_action"));
@@ -766,6 +794,11 @@ impl PostgresCompanionRepository {
             }
         } else if channel_selection.is_some() {
             // Selection captured after complete-source preflight above.
+        } else if channel_next {
+            self.preflight_connected_channel_next(
+                &mut tx, actor, corpus, &receiver, &snapshot, None,
+            )
+            .await?;
         } else if queue_command && snapshot.context.is_none() {
             self.idle_connected_queue_authority(
                 &mut tx, actor, corpus, &receiver, &snapshot,
@@ -1023,6 +1056,26 @@ impl PostgresCompanionRepository {
                 authority_expires_at,
             ))
             .await?
+        } else if stored.operation.is_channel_next() {
+            self.preflight_connected_channel_next(
+                &mut tx,
+                actor,
+                corpus,
+                &receiver,
+                &request.snapshot,
+                None,
+            )
+            .await?;
+            stored
+                .operation
+                .authorize_selected_quiesce(
+                    Uuid::now_v7(),
+                    &request.snapshot,
+                    &self.control_support(),
+                    Self::now(&mut tx).await?,
+                    authority_expires_at,
+                )
+                .map_err(admission)?
         } else if matches!(
             stored.operation.request().action,
             Action::NextEpisode
@@ -1163,7 +1216,10 @@ impl PostgresCompanionRepository {
             }
             if matches!(
                 stored.operation.request().action,
-                Action::PlaySelected { .. } | Action::NextEpisode
+                Action::PlaySelected { .. }
+                    | Action::NextEpisode
+                    | Action::NextItem
+                    | Action::NextTurn
             ) {
                 self.connected_context(
                     &mut tx,
@@ -1348,6 +1404,7 @@ impl PostgresCompanionRepository {
             )
             .await?;
         } else if report.kind == FailureKind::BeforeEffect
+            && !stored.operation.is_channel_next()
             && matches!(
                 stored.operation.prepared_start(),
                 Some(

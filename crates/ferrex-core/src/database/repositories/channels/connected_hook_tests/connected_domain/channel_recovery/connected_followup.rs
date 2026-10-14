@@ -843,3 +843,669 @@ async fn personal_skip_keeps_resumable_turn_and_real_skip_sample_never_completes
     }
     Ok(())
 }
+
+fn unused_issuance_request(
+    origin: PlaybackIssuanceOrigin,
+    expected: DomainContext,
+    device_id: Uuid,
+) -> RetainNoDispatchPlaybackRequest {
+    RetainNoDispatchPlaybackRequest {
+        command_id: Uuid::now_v7(),
+        device_id,
+        origin,
+        expected,
+        dispatch_evidence: ChannelIssueDispatchEvidence::NoDispatchProven {
+            proof: ChannelNoDispatchProof {
+                operation_id: Uuid::now_v7(),
+                execution_id: Uuid::now_v7(),
+                receiver_incarnation: Uuid::now_v7(),
+                control_epoch: 1,
+                local_generation: 1,
+            },
+        },
+    }
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn unused_issuance_ordinary_resume_keeps_transferred_history_and_consumed_holds(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let source = Uuid::now_v7();
+    let destination = Uuid::now_v7();
+    let repo = PostgresChannelRepository::new(f.pool.clone());
+    let context = ordinary(&f, source).await?;
+    let id = current_viewing(&f, &context).await?;
+    let transfer = TransferRequest {
+        command_id: Uuid::now_v7(),
+        source_device_id: source,
+        destination_device_id: destination,
+        expected: context.clone(),
+        quiescent_heartbeat: progress(&context, source, false, 570_000),
+        retained_continuation: None,
+    };
+    let mut tx = domain_tx(&f, &repo).await?;
+    let (_, prepared) = applied(
+        repo.transfer_open_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &transfer,
+            negotiation(),
+        )
+        .await?,
+    );
+    let transferred = context_from_prepared(prepared.unwrap());
+    tx.commit().await?;
+    let proof = ChannelIssueDispatchEvidence::NoDispatchProven {
+        proof: ChannelNoDispatchProof {
+            operation_id: Uuid::now_v7(),
+            execution_id: Uuid::now_v7(),
+            receiver_incarnation: Uuid::now_v7(),
+            control_epoch: 1,
+            local_generation: 1,
+        },
+    };
+    let retire_transfer = RetainNoDispatchTransferRequest {
+        command_id: Uuid::now_v7(),
+        device_id: destination,
+        origin: transfer,
+        expected: transferred,
+        dispatch_evidence: proof.clone(),
+    };
+    let mut tx = domain_tx(&f, &repo).await?;
+    let (held, _) = applied(
+        repo.retain_no_dispatch_transfer_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &retire_transfer,
+            negotiation(),
+        )
+        .await?,
+    );
+    tx.commit().await?;
+    let original_hold = held.continuation.unwrap();
+    let (origin, current) = resume(&f, original_hold, destination).await?;
+    let ChannelIssuanceOrigin::Resume {
+        request: original_resume,
+    } = origin
+    else {
+        unreachable!()
+    };
+    let request = unused_issuance_request(
+        PlaybackIssuanceOrigin::OrdinaryResume {
+            request: original_resume.clone(),
+        },
+        current.clone(),
+        destination,
+    );
+    let before = domain_snapshot(&f).await?;
+    assert_eq!(viewing(&before, id)["position_ms"], 570_000);
+    assert_eq!(viewing(&before, id)["completion_recorded"], true);
+    assert_eq!(
+        token(&before, original_hold)["consumed_command_id"],
+        json!(original_resume.command_id)
+    );
+    for variant in 0..5 {
+        let mut wrong = request.clone();
+        match variant {
+            0 => {
+                wrong.dispatch_evidence =
+                    ChannelIssueDispatchEvidence::EffectUnknown
+            }
+            1 => wrong.device_id = source,
+            2 => {
+                if let PlaybackIssuanceOrigin::OrdinaryResume { request } =
+                    &mut wrong.origin
+                {
+                    request.continuation.token_id = Uuid::now_v7();
+                }
+            }
+            3 => {
+                if let DomainContext::Ordinary { binding, .. } =
+                    &mut wrong.expected
+                {
+                    binding.revision += 1;
+                }
+            }
+            4 => {
+                if let DomainContext::Ordinary {
+                    viewing_revision, ..
+                } = &mut wrong.expected
+                {
+                    *viewing_revision += 1;
+                }
+            }
+            _ => unreachable!(),
+        }
+        let mut tx = domain_tx(&f, &repo).await?;
+        assert!(
+            repo.retain_no_dispatch_playback_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &wrong,
+                negotiation()
+            )
+            .await
+            .is_err()
+        );
+        tx.commit().await?;
+        assert_eq!(domain_snapshot(&f).await?, before);
+    }
+    // A current GET/context revision cannot reinterpret an observed delivery as unused.
+    let mut tx = domain_tx(&f, &repo).await?;
+    let ProgressIdentity::Ordinary {
+        request: sample, ..
+    } = progress(&current, destination, false, 580_000)
+    else {
+        unreachable!()
+    };
+    ledger::observe_ordinary_viewing_in_transaction(
+        &mut tx,
+        &f.corpus,
+        destination,
+        id,
+        &sample,
+    )
+    .await?;
+    let mut observed = request.clone();
+    observed.expected = repo
+        .current_domain_context_in_transaction(
+            &mut tx,
+            &f.corpus,
+            destination,
+            &current,
+        )
+        .await?;
+    assert!(
+        repo.retain_no_dispatch_playback_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &observed,
+            negotiation()
+        )
+        .await
+        .is_err()
+    );
+    tx.rollback().await?;
+    assert_eq!(domain_snapshot(&f).await?, before);
+    let mut tx = domain_tx(&f, &repo).await?;
+    applied(
+        repo.retain_no_dispatch_playback_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &request,
+            negotiation(),
+        )
+        .await?,
+    );
+    assert!(sqlx::query("SELECT 1/0").execute(&mut *tx).await.is_err());
+    tx.rollback().await?;
+    assert_eq!(domain_snapshot(&f).await?, before);
+    let mut tx = domain_tx(&f, &repo).await?;
+    let (retained, p) = applied(
+        repo.retain_no_dispatch_playback_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &request,
+            negotiation(),
+        )
+        .await?,
+    );
+    assert_eq!(retained.outcome, DomainOutcome::Retained);
+    assert!(
+        p.is_none()
+            && retained.issued.is_none()
+            && retained.observation_command_id.is_none()
+    );
+    tx.commit().await?;
+    let after = domain_snapshot(&f).await?;
+    unchanged_progress(&before, &after);
+    unchanged_history(&before, &after, id);
+    assert_eq!(viewing(&after, id)["device_id"], json!(destination));
+    assert_eq!(viewing(&after, id)["delivery_id"], Value::Null);
+    assert_eq!(token(&after, original_hold), token(&before, original_hold));
+    let hold = retained.continuation.unwrap();
+    assert_ne!(hold, original_hold);
+    let (_, recovered) = resume(&f, hold, destination).await?;
+    assert_eq!(current_viewing(&f, &recovered).await?, id);
+    let recovered_state = domain_snapshot(&f).await?;
+    unchanged_history(&before, &recovered_state, id);
+    let mut tx = domain_tx(&f, &repo).await?;
+    assert!(
+        matches!(repo.retain_no_dispatch_playback_in_transaction(&mut tx, &f.corpus, &request, negotiation()).await?, DomainHookResult::Replayed { receipt } if receipt == retained)
+    );
+    tx.commit().await?;
+    assert_eq!(domain_snapshot(&f).await?, recovered_state);
+    assert_eq!(
+        token(&recovered_state, original_hold),
+        token(&before, original_hold)
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn unused_issuance_channel_step_keeps_advancement_and_resumes_the_new_item(
+    pool: PgPool,
+) -> Result<()> {
+    for personal in [false, true] {
+        let mut f = fixture(&pool).await?;
+        another_episode(&mut f, 2).await?;
+        let device = Uuid::now_v7();
+        let repo = PostgresChannelRepository::new(f.pool.clone());
+        let source = if personal {
+            let preview = repo
+                .personal_preview(
+                    f.owner,
+                    PersonalChannelPreviewRequest {
+                        channel_id: None,
+                        expected_definition_revision: None,
+                        draft: PersonalChannelDraft {
+                            title: "Two real Skip sources".into(),
+                            source_order: SourceOrder::Ordered,
+                            turn_length: TurnLength::EpisodeCount {
+                                episodes: 2,
+                            },
+                            sources: vec![
+                                SourceEntryDraft {
+                                    source_id: Uuid::now_v7(),
+                                    source: PersonalChannelSource::Series {
+                                        media_id: f.series,
+                                    },
+                                    collection_processing:
+                                        CollectionProcessing::AfterTurn,
+                                    progress_policy:
+                                        ChannelProgressPolicy::Ordinary,
+                                    independent_start: None,
+                                    caught_up: CaughtUpBehavior::Wait,
+                                },
+                                SourceEntryDraft {
+                                    source_id: Uuid::now_v7(),
+                                    source: PersonalChannelSource::Collection {
+                                        collection_id: f.collection,
+                                    },
+                                    collection_processing:
+                                        CollectionProcessing::AfterTurn,
+                                    progress_policy:
+                                        ChannelProgressPolicy::Independent,
+                                    independent_start: Some(
+                                        IndependentStart::Beginning,
+                                    ),
+                                    caught_up: CaughtUpBehavior::Wait,
+                                },
+                            ],
+                        },
+                    },
+                    negotiation(),
+                )
+                .await?;
+            let saved = repo
+                .save_personal(
+                    f.owner,
+                    SaveChannelRequest {
+                        preview_id: preview.preview_id,
+                        command_id: Uuid::now_v7(),
+                    },
+                    negotiation(),
+                )
+                .await?;
+            start_existing(&f, true, saved.id, saved.revision, device)
+                .await?
+                .1
+        } else {
+            let (_, initial) = start(&f, false, device).await?;
+            let ProgressIdentity::Finite {
+                request: checkpoint,
+                ..
+            } = progress(&initial, device, false, 123_000)
+            else {
+                unreachable!()
+            };
+            let mut tx = domain_tx(&f, &repo).await?;
+            repo.command_with_source_in_transaction(
+                &mut tx,
+                f.owner,
+                checkpoint,
+                Some(1),
+            )
+            .await?;
+            let latest = repo
+                .current_domain_context_in_transaction(
+                    &mut tx, &f.corpus, device, &initial,
+                )
+                .await?;
+            tx.commit().await?;
+            latest
+        };
+        let old_id = current_viewing(&f, &source).await?;
+        let mut tx = domain_tx(&f, &repo).await?;
+        let (origin, issued, prepared) = if personal {
+            let DomainContext::Personal {
+                ticket,
+                mode_revision,
+                session_revision,
+                ..
+            } = &source
+            else {
+                unreachable!()
+            };
+            let raw = PersonalChannelCommandRequest {
+                command_id: Uuid::now_v7(),
+                device_id: device,
+                expected_mode_revision: *mode_revision,
+                expected_session_revision: Some(*session_revision),
+                expected_definition_revision: Some(1),
+                command: PersonalChannelCommand::SkipTurn {
+                    ticket: ticket.clone(),
+                    observation: Some(PersonalChannelPlaybackObservation {
+                        ticket: ticket.clone(),
+                        local_engine_generation: 1,
+                        event_sequence: 1,
+                        position_ms: 123_000,
+                        duration_ms: Some(600_000),
+                    }),
+                },
+            };
+            let (receipt, prepared) = applied(
+                repo.skip_personal_turn_in_transaction(
+                    &mut tx,
+                    &f.corpus,
+                    &source,
+                    &raw,
+                    negotiation(),
+                )
+                .await?,
+            );
+            assert_eq!(receipt.observation_command_id, Some(raw.command_id));
+            (
+                PlaybackIssuanceOrigin::PersonalSkip {
+                    expected: source.clone(),
+                    request: raw,
+                },
+                receipt,
+                prepared,
+            )
+        } else {
+            let raw = finite_next(&source, device);
+            let (receipt, prepared) = applied(
+                repo.next_finite_item_in_transaction(
+                    &mut tx,
+                    &f.corpus,
+                    &source,
+                    &raw,
+                    negotiation(),
+                )
+                .await?,
+            );
+            (
+                PlaybackIssuanceOrigin::FiniteNext {
+                    expected: source.clone(),
+                    request: raw,
+                },
+                receipt,
+                prepared,
+            )
+        };
+        let current = context_from_prepared(prepared.unwrap());
+        tx.commit().await?;
+        let id = current_viewing(&f, &current).await?;
+        assert_ne!(id, old_id);
+        if let (
+            DomainContext::Personal { ticket: old, .. },
+            DomainContext::Personal { ticket: new, .. },
+        ) = (&source, &current)
+        {
+            assert_ne!(
+                old.viewing_binding.turn_id,
+                new.viewing_binding.turn_id
+            );
+            assert_ne!(
+                old.viewing_binding.source_id,
+                new.viewing_binding.source_id
+            );
+        }
+        let request = unused_issuance_request(origin, current.clone(), device);
+        let before = domain_snapshot(&f).await?;
+        assert_eq!(viewing(&before, old_id)["position_ms"], 123_000);
+        let mut tx = domain_tx(&f, &repo).await?;
+        assert!(
+            repo.current_domain_context_in_transaction(
+                &mut tx, &f.corpus, device, &source
+            )
+            .await
+            .is_err()
+        );
+        tx.rollback().await?;
+        for variant in 0..4 {
+            let mut wrong = request.clone();
+            match variant {
+                0 => {
+                    wrong.dispatch_evidence =
+                        ChannelIssueDispatchEvidence::EffectUnknown
+                }
+                1 => match &mut wrong.origin {
+                    PlaybackIssuanceOrigin::FiniteNext {
+                        expected:
+                            DomainContext::Finite {
+                                viewing_revision, ..
+                            },
+                        ..
+                    }
+                    | PlaybackIssuanceOrigin::PersonalSkip {
+                        expected:
+                            DomainContext::Personal {
+                                viewing_revision, ..
+                            },
+                        ..
+                    } => *viewing_revision += 1,
+                    _ => unreachable!(),
+                },
+                2 => wrong.expected = source.clone(),
+                3 => match &mut wrong.expected {
+                    DomainContext::Finite {
+                        viewing_revision, ..
+                    }
+                    | DomainContext::Personal {
+                        viewing_revision, ..
+                    } => *viewing_revision += 1,
+                    _ => unreachable!(),
+                },
+                _ => unreachable!(),
+            }
+            let mut tx = domain_tx(&f, &repo).await?;
+            assert!(
+                repo.retain_no_dispatch_playback_in_transaction(
+                    &mut tx,
+                    &f.corpus,
+                    &wrong,
+                    negotiation()
+                )
+                .await
+                .is_err()
+            );
+            tx.commit().await?;
+            assert_eq!(domain_snapshot(&f).await?, before);
+        }
+        // A legitimate new delivery sample prevents unused retention; rollback
+        // this independent sample before proving the original positive failure.
+        let mut tx = domain_tx(&f, &repo).await?;
+        match progress(&current, device, false, 150_000) {
+            ProgressIdentity::Finite { request, .. } => {
+                repo.command_with_source_in_transaction(
+                    &mut tx,
+                    f.owner,
+                    request,
+                    Some(1),
+                )
+                .await?;
+            }
+            ProgressIdentity::Personal { request, .. } => {
+                repo.personal_command_in_transaction(
+                    &mut tx,
+                    f.owner,
+                    request,
+                    negotiation(),
+                )
+                .await?;
+            }
+            _ => unreachable!(),
+        }
+        let mut observed = request.clone();
+        observed.expected = repo
+            .current_domain_context_in_transaction(
+                &mut tx, &f.corpus, device, &current,
+            )
+            .await?;
+        assert!(
+            repo.retain_no_dispatch_playback_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &observed,
+                negotiation()
+            )
+            .await
+            .is_err()
+        );
+        tx.rollback().await?;
+        assert_eq!(domain_snapshot(&f).await?, before);
+        let mut tx = domain_tx(&f, &repo).await?;
+        applied(
+            repo.retain_no_dispatch_playback_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &request,
+                negotiation(),
+            )
+            .await?,
+        );
+        assert!(sqlx::query("SELECT 1/0").execute(&mut *tx).await.is_err());
+        tx.rollback().await?;
+        assert_eq!(domain_snapshot(&f).await?, before);
+        let mut tx = domain_tx(&f, &repo).await?;
+        let (retained, prepared) = applied(
+            repo.retain_no_dispatch_playback_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &request,
+                negotiation(),
+            )
+            .await?,
+        );
+        assert!(
+            prepared.is_none()
+                && retained.issued.is_none()
+                && retained.observation_command_id.is_none()
+        );
+        tx.commit().await?;
+        let after = domain_snapshot(&f).await?;
+        unchanged_progress(&before, &after);
+        unchanged_protected(&before, &after, channel_of(&current));
+        unchanged_history(&before, &after, id);
+        assert_eq!(viewing(&before, old_id), viewing(&after, old_id));
+        let hold = retained.continuation.unwrap();
+        let (_, recovered) = resume(&f, hold, device).await?;
+        assert_eq!(current_viewing(&f, &recovered).await?, id);
+        assert_eq!(occurrence_of(&recovered), occurrence_of(&current));
+        if let (
+            DomainContext::Personal { ticket: a, .. },
+            DomainContext::Personal { ticket: b, .. },
+        ) = (&current, &recovered)
+        {
+            assert_eq!(a.viewing_binding, b.viewing_binding);
+        }
+        let recovered_state = domain_snapshot(&f).await?;
+        let mut tx = domain_tx(&f, &repo).await?;
+        assert!(
+            matches!(repo.retain_no_dispatch_playback_in_transaction(&mut tx, &f.corpus, &request, negotiation()).await?, DomainHookResult::Replayed { receipt } if receipt == retained)
+        );
+        tx.commit().await?;
+        assert_eq!(domain_snapshot(&f).await?, recovered_state);
+        assert_eq!(viewing(&before, old_id), viewing(&recovered_state, old_id));
+        // Canonical no-load steps have no new issuance to retain.
+        let mut tx = domain_tx(&f, &repo).await?;
+        let (origin, no_load) = if personal {
+            let DomainContext::Personal {
+                ticket,
+                mode_revision,
+                session_revision,
+                ..
+            } = &recovered
+            else {
+                unreachable!()
+            };
+            let raw = PersonalChannelCommandRequest {
+                command_id: Uuid::now_v7(),
+                device_id: device,
+                expected_mode_revision: *mode_revision,
+                expected_session_revision: Some(*session_revision),
+                expected_definition_revision: None,
+                command: PersonalChannelCommand::SkipTurn {
+                    ticket: ticket.clone(),
+                    observation: None,
+                },
+            };
+            let (receipt, p) = applied(
+                repo.skip_personal_turn_in_transaction(
+                    &mut tx,
+                    &f.corpus,
+                    &recovered,
+                    &raw,
+                    negotiation(),
+                )
+                .await?,
+            );
+            assert!(p.is_none());
+            (
+                PlaybackIssuanceOrigin::PersonalSkip {
+                    expected: recovered.clone(),
+                    request: raw,
+                },
+                receipt,
+            )
+        } else {
+            let raw = finite_next(&recovered, device);
+            let (receipt, p) = applied(
+                repo.next_finite_item_in_transaction(
+                    &mut tx,
+                    &f.corpus,
+                    &recovered,
+                    &raw,
+                    negotiation(),
+                )
+                .await?,
+            );
+            assert!(p.is_none());
+            (
+                PlaybackIssuanceOrigin::FiniteNext {
+                    expected: recovered.clone(),
+                    request: raw,
+                },
+                receipt,
+            )
+        };
+        assert!(no_load.issued.is_none());
+        let missing = unused_issuance_request(origin, recovered, device);
+        assert!(
+            repo.retain_no_dispatch_playback_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &missing,
+                negotiation()
+            )
+            .await
+            .is_err()
+        );
+        tx.rollback().await?;
+        assert_eq!(domain_snapshot(&f).await?, recovered_state);
+        assert_eq!(
+            issued.command_id,
+            match &request.origin {
+                PlaybackIssuanceOrigin::FiniteNext { request, .. } =>
+                    request.command_id,
+                PlaybackIssuanceOrigin::PersonalSkip { request, .. } =>
+                    request.command_id,
+                _ => unreachable!(),
+            }
+        );
+    }
+    Ok(())
+}

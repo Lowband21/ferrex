@@ -16,7 +16,7 @@ use crate::{
 };
 
 impl PostgresCompanionRepository {
-    async fn preflight_transfer_recovery(
+    pub(super) async fn preflight_transfer_recovery(
         &self,
         tx: &mut Tx<'_>,
         corpus: &AuthorizedCorpus,
@@ -107,7 +107,7 @@ impl PostgresCompanionRepository {
                 || stored
                     .operation
                     .transfer_recovery()
-                    .is_none_or(|s| s.intent != intent)
+                    .is_none_or(|s| s.intent != intent || s.command_origin)
             {
                 return Err(CompanionError::Conflict("operation_id_reused"));
             }
@@ -208,6 +208,7 @@ impl PostgresCompanionRepository {
             retained_token_id: queue.retained_token_id(),
             source_channels,
             held_ordinary_viewing,
+            command_origin: false,
         };
         self.preflight_transfer_recovery(
             &mut tx, corpus, &receiver, &selection,
@@ -311,7 +312,18 @@ impl PostgresCompanionRepository {
                 .ok_or(CompanionError::Conflict(
                     "domain_phase_evidence_unavailable",
                 ))?;
-        if !self.connected_transfers_enabled {
+        if !selection.command_origin && !self.connected_transfers_enabled {
+            return Err(CompanionError::Conflict("unsupported_action"));
+        }
+        let supported = match action_target(&operation.request().action)? {
+            StartTarget::OrdinaryMedia { .. } => self.connected_idle_starts,
+            _ => {
+                self.connected_channel_starts
+                    && (!selection.command_origin
+                        || self.connected_channel_next)
+            }
+        };
+        if !supported {
             return Err(CompanionError::Conflict("unsupported_action"));
         }
         self.preflight_transfer_recovery(tx, corpus, receiver, selection)
@@ -326,14 +338,24 @@ impl PostgresCompanionRepository {
             selection.held_ordinary_viewing,
         )
         .await?;
-        Self::claim_transfer_recovery_origin(
-            tx,
-            actor.owner_id,
-            selection.intent.origin_operation_id,
-            selection.origin_operation_id,
-            operation.request().operation_id,
-        )
-        .await?;
+        if selection.command_origin {
+            Self::claim_playback_recovery_origin(
+                tx,
+                actor.owner_id,
+                selection.origin_operation_id,
+                operation.request().operation_id,
+            )
+            .await?;
+        } else {
+            Self::claim_transfer_recovery_origin(
+                tx,
+                actor.owner_id,
+                selection.intent.origin_operation_id,
+                selection.origin_operation_id,
+                operation.request().operation_id,
+            )
+            .await?;
+        }
         self.apply_connected_domain_phase(
             tx,
             corpus,
@@ -406,7 +428,7 @@ impl PostgresCompanionRepository {
             .map_err(admission)
     }
 }
-fn action_target(action: &Action) -> Result<StartTarget> {
+pub(super) fn action_target(action: &Action) -> Result<StartTarget> {
     match action {
         Action::PlaySelected {
             target,

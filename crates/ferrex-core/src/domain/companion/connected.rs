@@ -33,11 +33,13 @@ pub(crate) use selected::OrdinaryStartCancellation;
 mod channel_failure;
 #[cfg(feature = "database")]
 pub(crate) use channel_failure::{
-    ChannelNoDispatchHold, ChannelRecoverySelection,
+    ChannelNoDispatchHold, ChannelRecoverySelection, PlaybackNoDispatchHold,
     QueueReturnResumeSelection, QueuedEntryResumeSelection,
     QueuedPlaybackRecoverySelection, TransferRecoverySelection,
 };
 
+#[path = "connected_channel_next.rs"]
+mod channel_next;
 #[path = "connected_channel_source.rs"]
 mod channel_source;
 
@@ -482,7 +484,15 @@ pub struct ConnectedOperation {
     #[cfg(feature = "database")]
     transfer_recovery: Option<Box<TransferRecoverySelection>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    playback_no_dispatch: Option<Box<PlaybackNoDispatchHold>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    playback_recovery_successor: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     channel_source_replacement: Option<AuthorizeChannelSourceReplacement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_next: Option<Box<AuthorizeChannelNext>>,
 }
 impl ConnectedOperation {
     pub fn accept(
@@ -559,7 +569,12 @@ impl ConnectedOperation {
             queued_recovery_successor: None,
             #[cfg(feature = "database")]
             transfer_recovery: None,
+            #[cfg(feature = "database")]
+            playback_no_dispatch: None,
+            #[cfg(feature = "database")]
+            playback_recovery_successor: None,
             channel_source_replacement: None,
+            channel_next: None,
         })
     }
     pub(crate) fn request(&self) -> &SubmitCommand {
@@ -589,7 +604,12 @@ impl ConnectedOperation {
         ) {
             return Err(ConnectedError::NotPending);
         }
-        let domain_started = self.replacement.is_some()
+        #[cfg(feature = "database")]
+        let resumed_history = self.transfer_recovery.is_some();
+        #[cfg(not(feature = "database"))]
+        let resumed_history = false;
+        let domain_started = resumed_history
+            || self.replacement.is_some()
             || self.channel_source_replacement.is_some()
             || self.channel_start_outcome
                 == Some(ChannelStartOutcome::Prepared);
@@ -1058,7 +1078,9 @@ impl ConnectedOperation {
                     placement: Placement::Now,
                     ..
                 }
-                | Action::NextEpisode,
+                | Action::NextEpisode
+                | Action::NextItem
+                | Action::NextTurn,
                 ObservedEffect::Started {
                     context,
                     first_position,

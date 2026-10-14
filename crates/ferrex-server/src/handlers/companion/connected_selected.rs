@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/v1/companion/connected/playback-recoveries", post(submit_playback_recovery))
+        .route("/api/v1/companion/connected/commands/{id}/authorize-channel-next", post(authorize_channel_next))
         .route("/api/v1/companion/connected/queue-playback-resumes", post(submit_queue_return_resume))
         .route("/api/v1/companion/connected/queued-playback-recoveries", post(submit_queued_playback_recovery))
         .route("/api/v1/companion/connected/queue-return-resumes", post(submit_queue_return_resume))
@@ -17,6 +19,41 @@ pub(super) fn routes() -> Router<AppState> {
     ).route(
         "/api/v1/companion/connected/commands/{id}/channel-start",
         get(channel_start_facts),
+    )
+}
+
+async fn submit_playback_recovery(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Json(request): Json<SubmitPlaybackRecovery>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .submit_connected_playback_recovery(actor(u, c), &corpus, request)
+            .await,
+        false,
+    )
+}
+
+async fn authorize_channel_next(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(id): Path<Uuid>,
+    Json(request): Json<AuthorizeChannelNext>,
+) -> Result<ChannelStartReply> {
+    response(
+        repo(&s)
+            .authorize_connected_channel_next(actor(u, c), &corpus, id, request)
+            .await,
+        true,
     )
 }
 

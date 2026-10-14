@@ -128,10 +128,12 @@ impl PostgresCompanionRepository {
         Self::command_visible(actor, &stored)?;
         if !matches!(
             stored.operation.request().action,
-            Action::PlaySelected {
-                placement: Placement::Now,
-                ..
-            }
+            Action::NextItem
+                | Action::NextTurn
+                | Action::PlaySelected {
+                    placement: Placement::Now,
+                    ..
+                }
         ) {
             return Err(CompanionError::Conflict("unsupported_action"));
         }

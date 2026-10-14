@@ -301,6 +301,8 @@ impl ConnectedOperation {
         if !matches!(
             self.request.action,
             Action::NextEpisode
+                | Action::NextItem
+                | Action::NextTurn
                 | Action::PlaySelected {
                     placement: Placement::Now,
                     ..
