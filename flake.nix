@@ -243,6 +243,9 @@
           pkgs.vulkan-loader
         ]
         ++ nixpkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+          # Native gamepad discovery: libudev runtime and development/pkg-config.
+          pkgs.systemdMinimal
+          pkgs.systemdMinimal.dev
           # winit loads Wayland/X11 libs via dlopen; ensure they're in the shell
           # environment so `cargo run` binaries can find them on NixOS.
           pkgs.wayland

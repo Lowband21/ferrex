@@ -9,6 +9,41 @@ pub fn update(
     state: &mut State,
     message: DomainMessage,
 ) -> Task<DomainMessage> {
+    let Some(message) =
+        ferrex_player_ui::endpoint::admit(message, state.endpoint.generation)
+    else {
+        return Task::none();
+    };
+    if let DomainMessage::Endpoint(message) = message {
+        return update_endpoint(state, message);
+    }
+    if let DomainMessage::WindowFocusObserved { window, focused } = message {
+        return ferrex_player_ui::domains::ui::windows::observe_window_focus(
+            state, window, focused,
+        );
+    }
+    if state.endpoint.draining() {
+        let generation = state.endpoint.generation;
+        let Some(task) =
+            ferrex_player_ui::companion_receiver_root::endpoint_drain_message(
+                state, message,
+            )
+        else {
+            return Task::none();
+        };
+        let progress = update_endpoint(
+            state,
+            ferrex_player_ui::endpoint::Message::DrainProgress { generation },
+        );
+        return Task::batch([
+            ferrex_player_ui::endpoint::fence(task, generation),
+            progress,
+        ]);
+    }
+    if state.endpoint.retiring {
+        return Task::none();
+    }
+    let endpoint_generation = state.endpoint.generation;
     #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
     if crate::evaluation_transport::requested() {
         state.domains.ui.state.exploration.diagnostics.enabled = true;
@@ -32,26 +67,29 @@ pub fn update(
         return Task::none();
     }
     if let DomainMessage::DesignPreview(message) = message {
-        return crate::design_preview::update(state, message);
+        return ferrex_player_ui::endpoint::fence(
+            crate::design_preview::update(state, message),
+            endpoint_generation,
+        );
     }
     if let Some(task) =
         crate::collection_continuation_preview::before_navigation(
             state, &message,
         )
     {
-        return task;
+        return ferrex_player_ui::endpoint::fence(task, endpoint_generation);
     }
     let continuation_return =
         crate::collection_continuation_preview::return_ticket(state, &message);
     if let Some(task) = crate::pair_preview::before_navigation(state, &message)
     {
-        return task;
+        return ferrex_player_ui::endpoint::fence(task, endpoint_generation);
     }
     let pair_return = crate::pair_preview::return_ticket(state, &message);
     if let Some(task) =
         crate::curation_preview::observe_navigation(state, &message)
     {
-        return task;
+        return ferrex_player_ui::endpoint::fence(task, endpoint_generation);
     }
     let atmosphere_return = matches!(
         message,
@@ -75,9 +113,43 @@ pub fn update(
         crate::atmosphere_preview::after_navigation(state, atmosphere_return);
     let task =
         Task::batch([task, pair_task, continuation_task, atmosphere_task]);
-    if let Some(generation) = generation {
+    let task = if let Some(generation) = generation {
         crate::design_preview::fence(task, generation)
     } else {
         task
-    }
+    };
+    ferrex_player_ui::endpoint::fence(task, endpoint_generation)
 }
+
+fn update_endpoint(
+    state: &mut State,
+    message: ferrex_player_ui::endpoint::Message,
+) -> Task<DomainMessage> {
+    let original_generation = state.endpoint.generation;
+    let input_generation = state.focus.input_generation();
+    let focused_window = state.windows.focused;
+    let task = crate::app::bootstrap::endpoint::update_staged(
+        state,
+        message,
+        ferrex_player_ui::companion_receiver_root::begin_endpoint_drain,
+        ferrex_player_ui::companion_receiver_root::endpoint_drain_status,
+        ferrex_player_ui::endpoint::close_local_presentations,
+        crate::app::bootstrap::endpoint::preserve_local_shell,
+    );
+    if state.endpoint.generation != original_generation {
+        // Native focus remains a fact of the retained window. Keep only an ID
+        // still registered by the new factory, never a closed search/overlay.
+        state.windows.focused =
+            focused_window.filter(|id| state.windows.get_kind(*id).is_some());
+        state.focus.rebind_input_lifetime(input_generation);
+    }
+    ferrex_player_ui::common::input_focus::synchronize(state);
+    ferrex_player_ui::domains::ui::shell_ui::tenfoot::synchronize_controller(
+        state,
+    );
+    task
+}
+
+#[cfg(test)]
+#[path = "update/endpoint_tests.rs"]
+mod endpoint_tests;

@@ -17,12 +17,15 @@ use crate::{
             SpatialFocusBuilder, SpatialFocusId, SpatialFocusState,
             SpatialFocusable,
         },
-        messages::DomainMessage,
+        messages::{DomainMessage, DomainUpdateResult},
         ui_utils::lucide_font,
     },
     domains::{
         player::{messages::PlayerMessage, state::PlayerDomainState},
-        ui::{shell_ui::UiShellMessage, theme::MediaServerTheme},
+        ui::{
+            shell_ui::{UiShellMessage, tenfoot::Message as ShellInput},
+            theme::MediaServerTheme,
+        },
     },
     infra::constants::player::seeking::{
         SEEK_BACKWARD_COURSE, SEEK_FORWARD_COURSE,
@@ -30,7 +33,7 @@ use crate::{
     state::State,
 };
 use ferrex_player_playback::{
-    contract::{BackendKind, PlaybackSnapshot, PlaybackState},
+    contract::{BackendKind, PlaybackSnapshot, PlaybackState, TrackId},
     view::{playback_status_overlay, playback_surface_status},
 };
 use iced::{
@@ -56,12 +59,117 @@ const EXIT_ID: &str = "10ft.player.exit";
 struct OverlayRuntime {
     focused: Option<SpatialFocusId>,
     controls_hidden: bool,
+    menu: Option<PlayerMenu>,
+    menu_focus: Option<TrackChoice>,
+    menu_index: usize,
 }
 
 static OVERLAY_RUNTIME: Mutex<OverlayRuntime> = Mutex::new(OverlayRuntime {
     focused: None,
     controls_hidden: false,
+    menu: None,
+    menu_focus: None,
+    menu_index: 0,
 });
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PlayerMenu {
+    Subtitles,
+    Audio,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum TrackChoice {
+    Subtitle(Option<TrackId>),
+    Audio(TrackId),
+    Close(PlayerMenu),
+}
+impl TrackChoice {
+    fn message(&self) -> PlayerMessage {
+        match self {
+            Self::Subtitle(id) => {
+                PlayerMessage::SubtitleTrackSelected(id.clone())
+            }
+            Self::Audio(id) => PlayerMessage::AudioTrackSelected(id.clone()),
+            Self::Close(PlayerMenu::Subtitles) => {
+                PlayerMessage::ToggleSubtitleMenu
+            }
+            Self::Close(PlayerMenu::Audio) => PlayerMessage::ToggleSettings,
+        }
+    }
+}
+
+fn active_menu(player: &PlayerDomainState) -> Option<PlayerMenu> {
+    if player.show_subtitle_menu {
+        Some(PlayerMenu::Subtitles)
+    } else if player.show_settings {
+        Some(PlayerMenu::Audio)
+    } else {
+        None
+    }
+}
+
+fn track_choices(
+    player: &PlayerDomainState,
+    menu: PlayerMenu,
+) -> Vec<TrackChoice> {
+    let mut choices = match menu {
+        PlayerMenu::Subtitles => std::iter::once(TrackChoice::Subtitle(None))
+            .chain(
+                player
+                    .available_subtitle_tracks
+                    .iter()
+                    .map(|t| TrackChoice::Subtitle(Some(t.id.clone()))),
+            )
+            .collect::<Vec<_>>(),
+        PlayerMenu::Audio => player
+            .available_audio_tracks
+            .iter()
+            .map(|t| TrackChoice::Audio(t.id.clone()))
+            .collect(),
+    };
+    choices.push(TrackChoice::Close(menu));
+    choices
+}
+
+fn menu_focus(
+    menu: PlayerMenu,
+    choices: &[TrackChoice],
+    selected: Option<&TrackChoice>,
+) -> usize {
+    let mut runtime = overlay_runtime();
+    let same = runtime.menu == Some(menu);
+    let index = if same {
+        runtime
+            .menu_focus
+            .as_ref()
+            .and_then(|focus| choices.iter().position(|choice| choice == focus))
+            .unwrap_or(runtime.menu_index.min(choices.len().saturating_sub(1)))
+    } else {
+        runtime.focused = Some(SpatialFocusId::from(match menu {
+            PlayerMenu::Subtitles => SUBTITLE_ID,
+            PlayerMenu::Audio => AUDIO_ID,
+        }));
+        selected
+            .and_then(|focus| choices.iter().position(|choice| choice == focus))
+            .unwrap_or(0)
+    };
+    runtime.menu = Some(menu);
+    runtime.menu_index = index;
+    runtime.menu_focus = choices.get(index).cloned();
+    index
+}
+
+fn dismiss_menu_focus(menu: PlayerMenu) {
+    let mut runtime = overlay_runtime();
+    runtime.menu = None;
+    runtime.menu_focus = None;
+    runtime.focused = Some(SpatialFocusId::from(match menu {
+        PlayerMenu::Subtitles => SUBTITLE_ID,
+        PlayerMenu::Audio => AUDIO_ID,
+    }));
+    runtime.controls_hidden = false;
+}
 
 fn player_viewport_size(state: &State) -> iced::Size {
     state
@@ -316,13 +424,16 @@ impl PlayerOverlayLayout {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct TenFootPlayerInputSnapshot {
     has_internal_video: bool,
     external_active: bool,
     overlay_visible: bool,
     viewport_width_bits: u32,
     viewport_height_bits: u32,
+    menu: Option<PlayerMenu>,
+    choices: Vec<TrackChoice>,
+    selected: Option<TrackChoice>,
 }
 
 impl TenFootPlayerInputSnapshot {
@@ -332,6 +443,7 @@ impl TenFootPlayerInputSnapshot {
         let has_internal_video = player.has_internal_session();
         let overlay_visible = overlay_controls_visible(player);
         let viewport = player_viewport_size(state);
+        let menu = active_menu(player);
 
         Self {
             has_internal_video,
@@ -339,10 +451,24 @@ impl TenFootPlayerInputSnapshot {
             overlay_visible,
             viewport_width_bits: viewport.width.to_bits(),
             viewport_height_bits: viewport.height.to_bits(),
+            menu,
+            choices: menu
+                .map_or_else(Vec::new, |menu| track_choices(player, menu)),
+            selected: menu.and_then(|menu| match menu {
+                PlayerMenu::Subtitles => Some(TrackChoice::Subtitle(
+                    player
+                        .current_subtitle_track
+                        .clone()
+                        .filter(|_| player.subtitles_enabled),
+                )),
+                PlayerMenu::Audio => {
+                    player.current_audio_track.clone().map(TrackChoice::Audio)
+                }
+            }),
         }
     }
 
-    fn focusables(self) -> Vec<SpatialFocusable> {
+    fn focusables(&self) -> Vec<SpatialFocusable> {
         focusables_for_viewport(
             f32::from_bits(self.viewport_width_bits),
             f32::from_bits(self.viewport_height_bits),
@@ -365,10 +491,51 @@ impl TenFootPlayerInputSnapshot {
         }
 
         let action = spatial_action_for_player_key(key, modifiers)?;
-        Some(self.handle_action(action))
+        Some(DomainMessage::Ui(
+            UiShellMessage::TenFoot(ShellInput::Input(action)).into(),
+        ))
     }
 
     fn handle_action(&self, action: SpatialAction) -> DomainMessage {
+        if self.has_internal_video
+            && let Some(menu) = self.menu
+        {
+            show_overlay_controls();
+            let index = menu_focus(menu, &self.choices, self.selected.as_ref());
+            return match action {
+                SpatialAction::Move(direction) => {
+                    let next = match direction {
+                        SpatialDirection::Up => index.saturating_sub(1),
+                        SpatialDirection::Down => (index + 1)
+                            .min(self.choices.len().saturating_sub(1)),
+                        _ => index,
+                    };
+                    let mut runtime = overlay_runtime();
+                    runtime.menu_index = next;
+                    runtime.menu_focus = self.choices.get(next).cloned();
+                    player_message(PlayerMessage::ShowControls)
+                }
+                SpatialAction::Activate => self.choices.get(index).map_or(
+                    DomainMessage::NoOp,
+                    |choice| {
+                        if matches!(
+                            choice,
+                            TrackChoice::Close(_) | TrackChoice::Subtitle(_)
+                        ) {
+                            dismiss_menu_focus(menu);
+                        }
+                        player_message(choice.message())
+                    },
+                ),
+                SpatialAction::Back | SpatialAction::Menu => {
+                    dismiss_menu_focus(menu);
+                    player_message(TrackChoice::Close(menu).message())
+                }
+                SpatialAction::Search => {
+                    DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into())
+                }
+            };
+        }
         if !self.has_internal_video {
             return match action {
                 SpatialAction::Back if !self.external_active => {
@@ -413,10 +580,29 @@ impl TenFootPlayerInputSnapshot {
             SpatialAction::Menu => {
                 show_overlay_controls();
                 focus_id(SUBTITLE_ID, &focusables);
-                player_message(PlayerMessage::ShowControls)
+                player_message(PlayerMessage::ToggleSubtitleMenu)
             }
         }
     }
+}
+
+/// The shell's admitted controller input and the native keyboard use the same
+/// current player projection. Window/repeat admission remains with the shell.
+pub fn input(state: &State, action: SpatialAction) -> DomainUpdateResult {
+    let snapshot = TenFootPlayerInputSnapshot::from_state(state);
+    let message = snapshot.handle_action(action);
+    // Refresh the existing controls owner when a track menu action closes it.
+    // A user can dwell in the modal past the ordinary HUD idle timeout; the
+    // restored opener must still be visible. This adds no playback command.
+    let reveal = if snapshot.has_internal_video && snapshot.menu.is_some() {
+        iced::Task::done(player_message(PlayerMessage::ShowControls))
+    } else {
+        iced::Task::none()
+    };
+    DomainUpdateResult::task(iced::Task::batch([
+        reveal,
+        iced::Task::done(message),
+    ]))
 }
 
 fn player_message(message: PlayerMessage) -> DomainMessage {
@@ -508,6 +694,9 @@ pub fn view_player(
         }
         if overlay_controls_visible(player) {
             layers.push(overlay(state));
+        }
+        if let Some(menu) = active_menu(player) {
+            layers.push(track_menu(state, menu));
         }
 
         if let Some(notification) = &player.track_notification {
@@ -653,13 +842,13 @@ fn overlay(
         command_button(
             SUBTITLE_ID,
             subtitle_label,
-            PlayerMessage::CycleSubtitleSimple,
+            PlayerMessage::ToggleSubtitleMenu,
             &focused_id,
         ),
         command_button(
             AUDIO_ID,
             "Audio",
-            PlayerMessage::CycleAudioTrack,
+            PlayerMessage::ToggleSettings,
             &focused_id,
         ),
         command_button(
@@ -733,6 +922,116 @@ fn overlay(
     ])
     .width(Length::Fill)
     .height(Length::Fill)
+    .into()
+}
+
+fn track_menu(state: &State, menu: PlayerMenu) -> Element<'_, PlayerMessage> {
+    let player = &state.domains.player.state;
+    let snapshot = TenFootPlayerInputSnapshot::from_state(state);
+    let index = menu_focus(menu, &snapshot.choices, snapshot.selected.as_ref());
+    let viewport = player_viewport_size(state);
+    let scale = state.domains.ui.state.size_provider.scale;
+    let count = ((viewport.height - 180.0 * scale).max(68.0 * scale)
+        / (68.0 * scale))
+        .floor()
+        .max(1.0) as usize;
+    let start = super::home::bounded_window_start(
+        0,
+        Some(index),
+        snapshot.choices.len(),
+        count,
+    );
+    let end = (start + count).min(snapshot.choices.len());
+    let width = (viewport.width * 0.48)
+        .clamp(320.0 * scale, 900.0 * scale)
+        .min((viewport.width - 48.0 * scale).max(1.0));
+    let mut body = column![
+        text(match menu {
+            PlayerMenu::Subtitles => "Subtitles",
+            PlayerMenu::Audio => "Audio tracks",
+        })
+        .size(30.0 * scale),
+        text(format!(
+            "{}–{} of {}",
+            start + 1,
+            end,
+            snapshot.choices.len()
+        ))
+        .size(18.0 * scale),
+    ]
+    .spacing(8.0 * scale);
+    if menu == PlayerMenu::Audio && player.available_audio_tracks.is_empty() {
+        body = body
+            .push(text("No audio tracks are available.").size(22.0 * scale));
+    }
+    for (position, choice) in
+        snapshot.choices.iter().enumerate().take(end).skip(start)
+    {
+        let title = match choice {
+            TrackChoice::Subtitle(None) => "Off".to_owned(),
+            TrackChoice::Subtitle(Some(id)) => player.available_subtitle_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_subtitle_track),
+            TrackChoice::Audio(id) => player.available_audio_tracks.iter().find(|track| track.id == *id).map_or_else(|| id.to_string(), ferrex_player_playback::track_selection::format_audio_track),
+            TrackChoice::Close(_) => "Back".to_owned(),
+        };
+        let focused = position == index;
+        let selected = snapshot.selected.as_ref() == Some(choice);
+        body = body.push(
+            button(
+                container(
+                    text(title)
+                        .size(24.0 * scale)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .height(32.0 * scale)
+                .clip(true),
+            )
+            .on_press(choice.message())
+            .padding([10.0 * scale, 16.0 * scale])
+            .width(Length::Fill)
+            .height(60.0 * scale)
+            .style(move |_, _| button::Style {
+                text_color: Color::WHITE,
+                background: Some(
+                    if selected {
+                        Color::from_rgb8(38, 48, 58)
+                    } else {
+                        Color::from_rgb8(16, 24, 31)
+                    }
+                    .into(),
+                ),
+                border: Border {
+                    color: if focused {
+                        MediaServerTheme::ACCENT
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if focused { 3.0 * scale } else { 0.0 },
+                    radius: (4.0 * scale).into(),
+                },
+                ..Default::default()
+            }),
+        );
+    }
+    let menu = container(body)
+        .padding(24.0 * scale)
+        .width(width)
+        .style(|_| container::Style {
+            background: Some(Color::from_rgb8(12, 20, 27).into()),
+            ..Default::default()
+        });
+    // The modal consumes backdrop presses; its children keep the canonical
+    // selection messages. Pointer input cannot activate transport underneath.
+    mouse_area(
+        container(menu)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Color::from_rgba(0.0, 0.0, 0.0, 0.65).into()),
+                ..Default::default()
+            }),
+    )
+    .on_press(PlayerMessage::ShowControls)
     .into()
 }
 
@@ -899,41 +1198,41 @@ fn external_player_view(
     );
     centered_status_view(
         "Playing externally",
-        format!("{position} / {duration} • MPV is handling playback"),
+        format!("{position} / {duration}"),
     )
 }
 
 fn loading_player_view() -> Element<'static, PlayerMessage, Theme> {
-    centered_status_view("Loading video…", "Preparing couch playback")
+    centered_status_view("Loading video…", "")
 }
 
 fn no_video_view() -> Element<'static, PlayerMessage, Theme> {
-    centered_status_view(
-        "No video loaded",
-        "Choose something to play from 10-foot home",
-    )
+    centered_status_view("No video loaded", "")
 }
 
 fn centered_status_view(
     title: impl Into<String>,
     subtitle: impl Into<String>,
 ) -> Element<'static, PlayerMessage, Theme> {
-    container(
-        column![
-            text(title.into()).size(44).color(Color::WHITE),
-            text(subtitle.into())
-                .size(26)
-                .color(MediaServerTheme::TEXT_SECONDARY),
-        ]
-        .spacing(16)
-        .align_x(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .center_x(Length::Fill)
-    .center_y(Length::Fill)
-    .style(player_container_style)
-    .into()
+    let subtitle = subtitle.into();
+    let mut content = column![text(title.into()).size(44).color(Color::WHITE)]
+        .align_x(Alignment::Center);
+    if !subtitle.is_empty() {
+        content = content
+            .push(
+                text(subtitle)
+                    .size(26)
+                    .color(MediaServerTheme::TEXT_SECONDARY),
+            )
+            .spacing(16);
+    }
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(player_container_style)
+        .into()
 }
 
 fn overlay_controls_visible(player: &PlayerDomainState) -> bool {
@@ -942,6 +1241,12 @@ fn overlay_controls_visible(player: &PlayerDomainState) -> bool {
     }
 
     let mut runtime = overlay_runtime();
+    if active_menu(player).is_some() {
+        runtime.controls_hidden = false;
+        return true;
+    }
+    runtime.menu = None;
+    runtime.menu_focus = None;
     if !player.controls {
         runtime.controls_hidden = false;
         return false;
@@ -1172,8 +1477,8 @@ fn player_message_for_focus(focused_id: &str) -> PlayerMessage {
         FORWARD_ID => PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE),
         PREVIOUS_ID => PlayerMessage::PreviousEpisode,
         NEXT_ID => PlayerMessage::NextEpisode,
-        SUBTITLE_ID => PlayerMessage::CycleSubtitleSimple,
-        AUDIO_ID => PlayerMessage::CycleAudioTrack,
+        SUBTITLE_ID => PlayerMessage::ToggleSubtitleMenu,
+        AUDIO_ID => PlayerMessage::ToggleSettings,
         FULLSCREEN_ID => PlayerMessage::ToggleFullscreen,
         EXIT_ID => PlayerMessage::NavigateBack,
         _ => PlayerMessage::ShowControls,
@@ -1532,11 +1837,116 @@ mod tests {
         ));
         assert!(matches!(
             player_message_for_focus(AUDIO_ID),
-            PlayerMessage::CycleAudioTrack
+            PlayerMessage::ToggleSettings
         ));
         assert!(matches!(
             player_message_for_focus(EXIT_ID),
             PlayerMessage::NavigateBack
+        ));
+    }
+
+    fn completion_snapshot(
+        menu: Option<PlayerMenu>,
+        choices: Vec<TrackChoice>,
+    ) -> TenFootPlayerInputSnapshot {
+        TenFootPlayerInputSnapshot {
+            has_internal_video: true,
+            external_active: false,
+            overlay_visible: true,
+            viewport_width_bits: 1920.0_f32.to_bits(),
+            viewport_height_bits: 1080.0_f32.to_bits(),
+            menu,
+            choices,
+            selected: None,
+        }
+    }
+
+    #[test]
+    fn completion_player_track_menu_blocks_transport_and_keeps_typed_selection()
+    {
+        *overlay_runtime() = OverlayRuntime::default();
+        let id = TrackId::new("subtitle-17");
+        let snapshot = completion_snapshot(
+            Some(PlayerMenu::Subtitles),
+            vec![
+                TrackChoice::Subtitle(None),
+                TrackChoice::Subtitle(Some(id.clone())),
+                TrackChoice::Close(PlayerMenu::Subtitles),
+            ],
+        );
+        assert!(matches!(
+            snapshot.handle_action(SpatialAction::Move(SpatialDirection::Down)),
+            DomainMessage::Player(PlayerMessage::ShowControls)
+        ));
+        assert!(
+            matches!(snapshot.handle_action(SpatialAction::Activate), DomainMessage::Player(PlayerMessage::SubtitleTrackSelected(Some(selected))) if selected == id)
+        );
+        assert_eq!(
+            overlay_runtime().focused,
+            Some(SpatialFocusId::from(SUBTITLE_ID))
+        );
+        assert!(matches!(
+            snapshot.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::ToggleSubtitleMenu)
+        ));
+    }
+
+    #[test]
+    fn completion_player_removed_track_uses_neighbor_and_menu_back_keeps_playback()
+     {
+        *overlay_runtime() = OverlayRuntime::default();
+        let a = TrackChoice::Audio(TrackId::new("audio-a"));
+        let b = TrackChoice::Audio(TrackId::new("audio-b"));
+        let c = TrackChoice::Audio(TrackId::new("audio-c"));
+        let initial = completion_snapshot(
+            Some(PlayerMenu::Audio),
+            vec![
+                a.clone(),
+                b,
+                c.clone(),
+                TrackChoice::Close(PlayerMenu::Audio),
+            ],
+        );
+        initial.handle_action(SpatialAction::Move(SpatialDirection::Down));
+        let refreshed = completion_snapshot(
+            Some(PlayerMenu::Audio),
+            vec![a, c, TrackChoice::Close(PlayerMenu::Audio)],
+        );
+        assert!(
+            matches!(refreshed.handle_action(SpatialAction::Activate), DomainMessage::Player(PlayerMessage::AudioTrackSelected(id)) if id.as_str() == "audio-c")
+        );
+        assert!(matches!(
+            refreshed.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::ToggleSettings)
+        ));
+        assert_eq!(
+            overlay_runtime().focused,
+            Some(SpatialFocusId::from(AUDIO_ID))
+        );
+    }
+
+    #[test]
+    fn completion_player_hidden_controls_reveal_before_activation_and_back_exits_after_hide()
+     {
+        *overlay_runtime() = OverlayRuntime::default();
+        let visible = completion_snapshot(None, Vec::new());
+        assert!(matches!(
+            visible.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::ShowControls)
+        ));
+        assert!(overlay_runtime().controls_hidden);
+        let hidden = TenFootPlayerInputSnapshot {
+            overlay_visible: false,
+            ..visible
+        };
+        assert!(matches!(
+            hidden.handle_action(SpatialAction::Activate),
+            DomainMessage::Player(PlayerMessage::ShowControls)
+        ));
+        assert!(!overlay_runtime().controls_hidden);
+        assert!(matches!(
+            hidden.handle_action(SpatialAction::Back),
+            DomainMessage::Player(PlayerMessage::NavigateBack)
         ));
     }
 }

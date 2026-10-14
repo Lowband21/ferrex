@@ -319,6 +319,82 @@ impl AuthStorage {
         Self { cache_path }
     }
 
+    /// Scope credentials, auto-login policy and signing keys to one endpoint.
+    /// The existing user/device mapping namespace is reused; old files survive.
+    pub fn for_endpoint(&self, endpoint: &str) -> Self {
+        Self::with_cache_path(
+            self.server_dir_for(endpoint).join(AUTH_CACHE_FILE),
+        )
+    }
+
+    pub fn selected_endpoint_path(&self) -> PathBuf {
+        self.cache_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("selected_endpoint.json")
+    }
+
+    /// A small local startup preference, unrelated to credentials or recovery.
+    pub fn load_selected_endpoint(&self) -> Result<Option<String>> {
+        let path = self.selected_endpoint_path();
+        let file = match std::fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        file.take(8193).read_to_end(&mut bytes)?;
+        if bytes.len() > 8192 {
+            anyhow::bail!("Saved server address is invalid");
+        }
+        let (version, endpoint): (u32, String) =
+            serde_json::from_slice(&bytes)?;
+        if version != 1 {
+            anyhow::bail!("Saved server address version is unsupported");
+        }
+        Ok(Some(ferrex_player_api::ApiClient::normalize_endpoint(
+            &endpoint,
+        )?))
+    }
+
+    /// Synchronous publication serializes selections in the single root update.
+    /// No queued earlier selection can overwrite a later selected endpoint.
+    pub fn save_selected_endpoint(&self, endpoint: &str) -> Result<()> {
+        use std::io::Write;
+        let endpoint =
+            ferrex_player_api::ApiClient::normalize_endpoint(endpoint)?;
+        let path = self.selected_endpoint_path();
+        let parent = path
+            .parent()
+            .context("Missing endpoint preference directory")?;
+        std::fs::create_dir_all(parent)?;
+        let tmp = parent.join(format!(".endpoint-{}.tmp", Uuid::new_v4()));
+        let result = (|| {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            file.write_all(&serde_json::to_vec(&(1u32, endpoint))?)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)?;
+            #[cfg(unix)]
+            std::fs::File::open(parent)?.sync_all()?;
+            Ok::<_, anyhow::Error>(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(tmp);
+        }
+        result
+    }
+
     fn users_cache_path(&self) -> PathBuf {
         self.cache_path
             .parent()
@@ -341,7 +417,11 @@ impl AuthStorage {
     }
 
     fn server_hash(base_url: &str) -> String {
-        let normalized = base_url.trim().trim_end_matches('/').to_lowercase();
+        let normalized =
+            ferrex_player_api::ApiClient::normalize_endpoint(base_url)
+                .unwrap_or_else(|_| {
+                    base_url.trim().trim_end_matches('/').to_owned()
+                });
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(normalized.as_bytes());
@@ -355,11 +435,21 @@ impl AuthStorage {
     }
 
     fn server_dir_for(&self, base_url: &str) -> PathBuf {
-        self.cache_path
+        let parent = self
+            .cache_path
             .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("servers")
-            .join(Self::server_hash(base_url))
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let hash = Self::server_hash(base_url);
+        if parent.file_name().is_some_and(|name| name == hash.as_str())
+            && parent
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "servers")
+        {
+            parent.to_owned()
+        } else {
+            parent.join("servers").join(hash)
+        }
     }
 
     fn users_cache_path_for_server(&self, base_url: &str) -> PathBuf {
@@ -1113,5 +1203,38 @@ mod tests {
             !server_cache.exists(),
             "server-scoped users cache should be deleted"
         );
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn endpoint_storage_keeps_distinct_origin_policy_and_recovery_and_remembers_selection()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let root =
+            AuthStorage::with_cache_path(tmp.path().join(AUTH_CACHE_FILE));
+        let a = root.for_endpoint("https://SERVER.test/Ferrex/api/v1/");
+        let same = root.for_endpoint("https://server.test:443/Ferrex");
+        let b = root.for_endpoint("https://server.test/ferrex");
+        assert_eq!(a.cache_path(), same.cache_path());
+        assert_ne!(a.cache_path(), b.cache_path());
+        let user = Uuid::new_v4();
+        a.set_auto_login(&user, true).await.unwrap();
+        assert!(!b.is_auto_login_enabled(&user).await.unwrap_or(false));
+        let recovery = tmp.path().join("old-operation.json");
+        std::fs::write(&recovery, b"original uuid and body").unwrap();
+        root.save_selected_endpoint("https://server.test/Ferrex")
+            .unwrap();
+        root.save_selected_endpoint("localhost:3000/api/v1")
+            .unwrap();
+        assert_eq!(
+            root.load_selected_endpoint().unwrap().as_deref(),
+            Some("http://localhost:3000")
+        );
+        assert_eq!(std::fs::read(recovery).unwrap(), b"original uuid and body");
+        assert!(a.is_auto_login_enabled(&user).await.unwrap());
     }
 }

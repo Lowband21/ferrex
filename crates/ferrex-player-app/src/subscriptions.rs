@@ -6,6 +6,32 @@ use crate::{common::messages::DomainMessage, state::State};
 
 /// Compose all app/domain subscriptions into a single root subscription.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    subscription_inner(state)
+        .with(state.endpoint.generation)
+        .map(|(generation, message)| DomainMessage::EndpointScoped {
+            generation,
+            message: Box::new(message),
+        })
+}
+fn subscription_inner(state: &State) -> Subscription<DomainMessage> {
+    if state.endpoint.retiring {
+        let drain = if state.endpoint.draining()
+            && state.domains.ui.state.companion_receiver.is_some()
+        {
+            iced::time::every(std::time::Duration::from_millis(250))
+                .map(|_| DomainMessage::CompanionReceiverTick)
+        } else {
+            Subscription::none()
+        };
+        // Keep actual native focus facts while ordinary account/content input
+        // remains fenced. A retained window need not emit another Focused event.
+        return Subscription::batch([
+            ferrex_player_ui::domains::ui::windows::focus_subscription(
+                &state.windows,
+            ),
+            drain,
+        ]);
+    }
     if state.design_preview.is_some() {
         return crate::design_preview::subscription(state);
     }

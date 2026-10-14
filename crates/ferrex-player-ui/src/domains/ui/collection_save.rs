@@ -133,6 +133,7 @@ pub(crate) struct OriginContext {
     tenfoot_detail: TenFootDetailState,
     tenfoot_home: TenFootHomeState,
     scroll: Option<(Id, f32)>,
+    library: super::shell_ui::return_point::LibraryPresentationReturn,
     // Restoration data never serves as membership/write authority.
     search: Option<crate::domains::search::SearchState>,
 }
@@ -451,6 +452,25 @@ fn none() -> DomainUpdateResult {
     DomainUpdateResult::task(Task::none())
 }
 
+/// Native arrows and normalized controller input share the same admitted
+/// modal actions. The existing reducer owns focus targets and operation gates.
+pub(crate) fn spatial_message(
+    action: crate::common::focus::SpatialAction,
+) -> Option<CollectionSaveMessage> {
+    use crate::common::focus::{SpatialAction as A, SpatialDirection as D};
+    match action {
+        A::Move(D::Up | D::Left) => {
+            Some(CollectionSaveMessage::MoveFocus { backward: true })
+        }
+        A::Move(D::Down | D::Right) => {
+            Some(CollectionSaveMessage::MoveFocus { backward: false })
+        }
+        A::Activate => Some(CollectionSaveMessage::ActivateFocused),
+        A::Back => Some(CollectionSaveMessage::Dismiss),
+        _ => None,
+    }
+}
+
 fn account(state: &State) -> Option<Account> {
     if !state.is_authenticated || !state.domains.auth.state.is_authenticated {
         return None;
@@ -522,12 +542,38 @@ fn metadata(
     state: &State,
     media: MediaID,
 ) -> Result<(String, LibraryId), String> {
+    if state.interface_mode.is_tenfoot()
+        && let ViewState::CollectionDetail { collection_id } =
+            state.domains.ui.state.view
+        && crate::domains::ui::collections::collections_tab(state)
+            .and_then(|tab| tab.workspaces.get(&collection_id))
+            .and_then(|workspace| workspace.library_input())
+            .is_some_and(|input| {
+                input.rows.iter().any(|member| {
+                    member.media_id == media
+                        && member.availability.status
+                            == CollectionMemberAvailabilityStatus::Available
+                })
+            })
+        && let Some(card) =
+            crate::domains::ui::views::library_surface::card_summaries::lookup(
+                state,
+                media,
+                crate::domains::ui::collections::member_media::expected_library(
+                    state,
+                    collection_id,
+                ),
+            )
+        && let (Some(summary), Some(library)) = (card.summary, card.library_id)
+    {
+        return Ok((summary.title, library));
+    }
     let accessor = &state.domains.ui.state.repo_accessor;
     match media {
         MediaID::Movie(_) => accessor.get_movie_yoke(&media).map(|m| (m.get().title.to_string(), LibraryId(m.get().library_id.as_uuid()))),
         MediaID::Series(_) => accessor.get_series_yoke(&media).map(|m| (m.get().title.to_string(), LibraryId(m.get().library_id.as_uuid()))),
         _ => return Err("Choose a movie or series to save.".into()),
-    }.map_err(|_| "This title is no longer available in the library. Return to browsing and choose it again.".into())
+    }.map_err(|_| "Title details are not ready. Return to browsing and retry loading this title.".into())
 }
 async fn load_destinations(
     api: Arc<dyn ApiService>,
@@ -1422,7 +1468,11 @@ pub(crate) fn capture_origin(
 ) -> Option<OriginContext> {
     let account = account(state)?;
     let ui = &state.domains.ui.state;
-    let scroll = match &ui.view {
+    let library =
+        super::shell_ui::return_point::LibraryPresentationReturn::capture(
+            state,
+        );
+    let scroll = library.viewport().or_else(|| match &ui.view {
         ViewState::MovieDetail { .. } | ViewState::SeriesDetail { .. } => {
             if super::views::tenfoot::detail::is_tenfoot_detail_route(state) {
                 Some((
@@ -1457,7 +1507,7 @@ pub(crate) fn capture_origin(
             }
         }
         _ => None,
-    };
+    });
     Some(OriginContext {
         account,
         history: ui.navigation_history.clone(),
@@ -1475,6 +1525,7 @@ pub(crate) fn capture_origin(
         tenfoot_detail: ui.tenfoot_detail.clone(),
         tenfoot_home: ui.tenfoot_home.clone(),
         scroll,
+        library,
         search: state
             .domains
             .search
@@ -1505,7 +1556,9 @@ pub(crate) fn restore_origin(
     ui.tenfoot_home = origin.tenfoot_home.clone();
     ui.tenfoot_home.viewport_height = home_height;
     let mut scroll = origin.scroll.clone();
-    if matches!(origin.view, ViewState::Library) {
+    if matches!(origin.view, ViewState::Library)
+        && origin.library.viewport().is_none()
+    {
         match state.tab_manager.get_tab_mut(origin.active_tab) {
             Some(TabState::Library(library)) => {
                 if let Some((_, y)) = &scroll {
@@ -1535,6 +1588,7 @@ pub(crate) fn restore_origin(
         }
     }
     clear_pointer_state(state, origin.poster.as_ref());
+    let library_restore = origin.library.restore(state);
     let browse_scroll = scroll
         .map(|(id, y)| scroll_to(id, AbsoluteOffset { x: 0.0, y }))
         .unwrap_or_else(Task::none);
@@ -1548,6 +1602,7 @@ pub(crate) fn restore_origin(
         Task::batch([
             super::search_surface::resume_current(state),
             browse_scroll,
+            library_restore,
             scroll_to(
                 crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
                 AbsoluteOffset {
@@ -1558,7 +1613,7 @@ pub(crate) fn restore_origin(
             focus,
         ])
     } else {
-        browse_scroll
+        Task::batch([browse_scroll, library_restore])
     }
 }
 
@@ -1579,7 +1634,6 @@ fn open_from_search(state: &mut State, media: MediaID) -> DomainUpdateResult {
         || !search.presentation.is_open()
         || search.is_searching
         || search.query.is_empty()
-        || state.interface_mode.is_tenfoot()
     {
         return none();
     }
@@ -1598,6 +1652,22 @@ fn open_from_search(state: &mut State, media: MediaID) -> DomainUpdateResult {
     if state.domains.ui.state.collection_save.visible {
         result.task =
             super::search_surface::suspend_for_child(state).chain(result.task);
+    }
+    result
+}
+
+/// Capture precedes the deliberate selected-reference read. Reopening an
+/// unresolved Save keeps its existing session and original caller.
+pub(crate) fn open_prepared(
+    state: &mut State,
+    media: MediaID,
+    poster: PosterInstanceKey,
+    origin: Option<OriginContext>,
+) -> DomainUpdateResult {
+    let session = state.domains.ui.state.collection_save.session;
+    let result = open(state, media, Some(poster));
+    if state.domains.ui.state.collection_save.session != session {
+        state.domains.ui.state.collection_save.origin = origin;
     }
     result
 }
@@ -1925,6 +1995,462 @@ mod tests {
         };
         (state, api, summary, media)
     }
+
+    async fn tenfoot_search_fixture(
+        presentation: crate::domains::search::types::SearchPresentation,
+    ) -> (State, Arc<TestApiService>, MediaID) {
+        use crate::domains::search::types::{SearchMode, SearchResponse};
+        use ferrex_core::domain::content_access::ContentAccessSnapshot;
+        use ferrex_core::player_prelude::{Media, MovieBatchId};
+        let (mut state, api, _, _) = fixture().await;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.domains.ui.state.collection_save = CollectionSaveState::default();
+        let libraries = api.fetch_libraries().await.unwrap();
+        let library = libraries[0].id;
+        *state.media_repo.write() = Some(
+            crate::infra::repository::media_repo::MediaRepo::new(
+                rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
+            )
+            .unwrap(),
+        );
+        let now = Utc::now();
+        state.content_access = Some(ContentAccessSnapshot {
+            account_id: account(&state).unwrap().user,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![library],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+        api.set_content_access_snapshot(state.content_access.clone());
+        let movie = ferrex_player_api::testing::media_fixtures::movie_reference(
+            library,
+            MovieBatchId(1),
+            5,
+        );
+        let media = MediaID::Movie(movie.id);
+        let session = Uuid::new_v4();
+        state.domains.ui.state.search_sessions.active = session;
+        state.domains.ui.state.scope = Scope::Home;
+        state.tab_manager.get_or_create_tab(TabId::Home);
+        state.tab_manager.set_active_tab(TabId::Home);
+        state.domains.ui.state.view = if presentation
+            == crate::domains::search::types::SearchPresentation::Page
+        {
+            ViewState::Search(super::super::search_sessions::Route::Results(
+                session,
+            ))
+        } else {
+            ViewState::Library
+        };
+        state.domains.ui.state.navigation_history = vec![ViewState::Channels];
+        if presentation
+            == crate::domains::search::types::SearchPresentation::DetachedWindow
+        {
+            let window = iced::window::Id::unique();
+            state.search_window_id = Some(window);
+            state
+                .windows
+                .set(super::super::windows::WindowKind::Search, window);
+        }
+        let search = &mut state.domains.search.state;
+        search.generation = 73;
+        search.query = "  Movie 005  ".into();
+        search.presentation = presentation;
+        search.mode = SearchMode::FullScreen;
+        search.results = vec![SearchResponse {
+            media_ref: Some(Media::Movie(Box::new(movie))),
+            title: "Display label".into(),
+            subtitle: None,
+            year: None,
+            poster_url: None,
+            match_label: "Exact".into(),
+            group_id: "selected-result".into(),
+            is_episode_match: false,
+            discovery_facts: vec![],
+            discovery_interpretation: None,
+            discovery_selection_rationale: None,
+            match_field: ferrex_core::query::types::SearchField::Title,
+            library_id: Some(library),
+        }];
+        search.selected_index = Some(0);
+        search.window_scroll_offset = 317.0;
+        search
+            .card_scroll_offsets
+            .insert("selected-result".into(), 87.0);
+        (state, api, media)
+    }
+
+    #[tokio::test]
+    async fn tenfoot_search_save_opens_shared_chooser_and_dismiss_restores_exact_caller()
+     {
+        use crate::domains::search::types::SearchPresentation;
+        use futures::StreamExt;
+        for presentation in [
+            SearchPresentation::Page,
+            SearchPresentation::Overlay,
+            SearchPresentation::DetachedWindow,
+        ] {
+            let (mut state, api, media) =
+                tenfoot_search_fixture(presentation).await;
+            let view = state.domains.ui.state.view.clone();
+            let history = state.domains.ui.state.navigation_history.clone();
+            let active = state.domains.ui.state.search_sessions.active;
+            let tab = state.tab_manager.active_tab_id();
+            let grant = state.content_access.clone();
+            assert!(state.domains.ui.state.repo_accessor.get(&media).is_err());
+            let result = super::super::update::update_ui(
+                &mut state,
+                CollectionSaveMessage::OpenFromSearch(media).into(),
+            );
+            assert!(state.domains.ui.state.collection_save.visible);
+            assert_eq!(
+                state.domains.ui.state.collection_save.media_id,
+                Some(media)
+            );
+            assert_eq!(
+                state.domains.ui.state.collection_save.title,
+                "Movie 005"
+            );
+            assert_eq!(
+                state.domains.search.state.presentation,
+                SearchPresentation::Hidden
+            );
+            assert!(state.domains.ui.state.repo_accessor.get(&media).is_ok());
+            if let Some(mut actions) =
+                iced_runtime::task::into_stream(result.task)
+            {
+                while let Some(action) = actions.next().await {
+                    if let iced_runtime::Action::Output(message) = action {
+                        let DomainMessage::Ui(UiMessage::CollectionSave(
+                            message,
+                        )) = message
+                        else {
+                            panic!(
+                                "Opening Search Save must only read shared destinations"
+                            );
+                        };
+                        drop(super::super::update::update_ui(
+                            &mut state,
+                            message.into(),
+                        ));
+                    }
+                }
+            }
+            assert_eq!(
+                state.domains.ui.state.collection_save.phase,
+                CollectionSavePhase::Choosing
+            );
+            assert!(state.domains.ui.state.collection_save.focus.is_some());
+            drop(super::super::update::update_ui(
+                &mut state,
+                CollectionSaveMessage::Dismiss.into(),
+            ));
+            assert!(!state.domains.ui.state.collection_save.visible);
+            assert!(same_route(&state.domains.ui.state.view, &view));
+            assert_eq!(
+                state.domains.ui.state.navigation_history.len(),
+                history.len()
+            );
+            assert!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .navigation_history
+                    .iter()
+                    .zip(&history)
+                    .all(|(a, b)| same_route(a, b))
+            );
+            assert_eq!(state.domains.ui.state.scope, Scope::Home);
+            assert_eq!(state.tab_manager.active_tab_id(), tab);
+            assert_eq!(state.domains.ui.state.search_sessions.active, active);
+            assert_eq!(state.domains.search.state.presentation, presentation);
+            assert_eq!(state.domains.search.state.generation, 73);
+            assert_eq!(state.domains.search.state.query, "  Movie 005  ");
+            assert_eq!(state.domains.search.state.selected_index, Some(0));
+            assert!(state.domains.search.state.save_focused);
+            assert!(state.domains.search.state.escape_pending);
+            assert_eq!(state.domains.search.state.window_scroll_offset, 317.0);
+            assert_eq!(
+                state.domains.search.state.card_scroll_offsets["selected-result"],
+                87.0
+            );
+            assert_eq!(state.content_access, grant);
+            assert_eq!(
+                state.interface_mode,
+                crate::state::InterfaceMode::TenFoot
+            );
+            assert_eq!(api.collection_add_attempts(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn tenfoot_search_save_refuses_stale_missing_or_unverified_result() {
+        use crate::domains::search::types::SearchPresentation;
+        for case in [
+            "missing",
+            "removed",
+            "searching",
+            "wrong-library",
+            "denied",
+            "expired",
+            "wrong-account",
+            "closed",
+        ] {
+            let (mut state, api, media) =
+                tenfoot_search_fixture(SearchPresentation::Overlay).await;
+            match case {
+                "missing" => {
+                    state.domains.search.state.results[0].media_ref = None
+                }
+                "removed" => state.domains.search.state.results.clear(),
+                "searching" => state.domains.search.state.is_searching = true,
+                "wrong-library" => {
+                    state.domains.search.state.results[0].library_id =
+                        Some(LibraryId(Uuid::new_v4()))
+                }
+                "denied" => state
+                    .content_access
+                    .as_mut()
+                    .unwrap()
+                    .permitted_library_ids
+                    .clear(),
+                "expired" => {
+                    state.content_access.as_mut().unwrap().expires_at =
+                        Utc::now() - chrono::Duration::seconds(1)
+                }
+                "wrong-account" => {
+                    state
+                        .domains
+                        .auth
+                        .state
+                        .user_permissions
+                        .as_mut()
+                        .unwrap()
+                        .user_id = Uuid::new_v4()
+                }
+                "closed" => {
+                    state.domains.search.state.presentation =
+                        SearchPresentation::Hidden
+                }
+                _ => unreachable!(),
+            }
+            let session = state.domains.ui.state.search_sessions.active;
+            let presentation = state.domains.search.state.presentation;
+            drop(super::super::update::update_ui(
+                &mut state,
+                CollectionSaveMessage::OpenFromSearch(media).into(),
+            ));
+            let save = &state.domains.ui.state.collection_save;
+            assert!(!save.visible, "{case}");
+            assert!(save.origin.is_none() && save.pending.is_none(), "{case}");
+            assert!(
+                state.domains.ui.state.repo_accessor.get(&media).is_err(),
+                "{case}"
+            );
+            assert_eq!(
+                state.domains.ui.state.search_sessions.active, session,
+                "{case}"
+            );
+            assert_eq!(
+                state.domains.search.state.presentation, presentation,
+                "{case}"
+            );
+            assert_eq!(
+                state.interface_mode,
+                crate::state::InterfaceMode::TenFoot
+            );
+            assert_eq!(api.collection_add_attempts(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn completion_save_native_repeat_burst_keeps_one_move_and_refuses_repeated_activation()
+     {
+        use iced::keyboard::{
+            self, Key,
+            key::{Code, Named, Physical},
+        };
+        let (mut state, api, first, _) = fixture().await;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.domains.ui.state.collection_save.focus =
+            Some(CollectionSaveFocus::Destination(first.identity.id));
+        let mut ui = iced_test::Simulator::new(
+            crate::domains::ui::views::collection_save::view_collection_save(
+                &state,
+            )
+            .unwrap(),
+        );
+        let event = |named, repeat| {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(named),
+                modified_key: Key::Named(named),
+                physical_key: Physical::Code(Code::ArrowDown),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::default(),
+                text: None,
+                repeat,
+            })
+        };
+        ui.simulate(
+            std::iter::once(event(Named::ArrowDown, false))
+                .chain((0..8).map(|_| event(Named::ArrowDown, true)))
+                .chain(std::iter::once(event(Named::Enter, true))),
+        );
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        assert_eq!(
+            messages.len(),
+            1,
+            "one held direction cannot traverse a burst of destinations"
+        );
+        assert!(matches!(
+            messages[0],
+            UiMessage::CollectionSave(CollectionSaveMessage::MoveFocus { .. })
+        ));
+        for message in messages {
+            drop(super::super::update::update_ui(&mut state, message));
+        }
+        assert_eq!(
+            api.collection_add_attempts(),
+            0,
+            "held activation cannot save"
+        );
+    }
+
+    #[tokio::test]
+    async fn tenfoot_save_modal_native_arrows_and_controller_share_admitted_actions()
+     {
+        use crate::common::focus::{SpatialAction, SpatialDirection};
+        use crate::domains::ui::shell_ui::{UiShellMessage, tenfoot};
+        use iced::keyboard::{
+            self, Key,
+            key::{Code, Named, Physical},
+        };
+        fn key(state: &mut State, named: Named, repeat: bool) -> usize {
+            let mut ui = iced_test::Simulator::new(
+                crate::domains::ui::views::collection_save::view_collection_save(state).unwrap(),
+            );
+            if repeat {
+                ui.simulate([iced::Event::Keyboard(
+                    keyboard::Event::KeyPressed {
+                        key: Key::Named(named),
+                        modified_key: Key::Named(named),
+                        physical_key: Physical::Code(Code::Enter),
+                        location: keyboard::Location::Standard,
+                        modifiers: keyboard::Modifiers::default(),
+                        text: None,
+                        repeat: true,
+                    },
+                )]);
+            } else {
+                ui.tap_key(named);
+            }
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            let count = messages.len();
+            for message in messages {
+                assert!(matches!(message, UiMessage::CollectionSave(_)));
+                drop(super::super::update::update_ui(state, message));
+            }
+            count
+        }
+        let (mut state, api, first, _) = fixture().await;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        let mut second = first.clone();
+        second.identity.id = CollectionId(Uuid::new_v4());
+        second.title = "Second destination".into();
+        let second_id = second.identity.id;
+        state
+            .domains
+            .ui
+            .state
+            .collection_save
+            .destinations
+            .push(second);
+        state.domains.ui.state.collection_save.focus =
+            Some(CollectionSaveFocus::Destination(first.identity.id));
+        assert_eq!(key(&mut state, Named::ArrowDown, false), 1);
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Destination(second_id))
+        );
+        assert_eq!(key(&mut state, Named::ArrowRight, false), 1);
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Submit)
+        );
+        assert_eq!(key(&mut state, Named::ArrowLeft, false), 1);
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Destination(second_id))
+        );
+        assert_eq!(key(&mut state, Named::Enter, false), 1);
+        assert_eq!(
+            state.domains.ui.state.collection_save.selected,
+            Some(second_id)
+        );
+        assert_eq!(
+            state.domains.ui.state.collection_save.phase,
+            CollectionSavePhase::Choosing
+        );
+        assert_eq!(key(&mut state, Named::Enter, true), 0);
+        assert_eq!(api.collection_add_attempts(), 0);
+
+        // A normalized controller event must stay inside the same modal owner
+        // even when header focus is retained behind it.
+        let main = iced::window::Id::unique();
+        state
+            .windows
+            .set(super::super::windows::WindowKind::Main, main);
+        state.domains.ui.state.tenfoot_shell.header_focus =
+            Some(tenfoot::HeaderTarget::Channels);
+        drop(super::super::shell_ui::update_shell_ui(
+            &mut state,
+            UiShellMessage::TenFoot(tenfoot::Message::WindowInput {
+                window: main,
+                action: SpatialAction::Move(SpatialDirection::Up),
+                repeat: false,
+            }),
+        ));
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Destination(first.identity.id))
+        );
+        assert_eq!(
+            state.domains.ui.state.tenfoot_shell.header_focus,
+            Some(tenfoot::HeaderTarget::Channels)
+        );
+
+        // The existing busy gate admits only Dismiss; stale Submit cannot be
+        // activated by native arrows or repeated OK.
+        state.domains.ui.state.collection_save.phase =
+            CollectionSavePhase::Saving;
+        state.domains.ui.state.collection_save.focus =
+            Some(CollectionSaveFocus::Submit);
+        assert_eq!(key(&mut state, Named::ArrowDown, false), 1);
+        assert_eq!(
+            state.domains.ui.state.collection_save.focus,
+            Some(CollectionSaveFocus::Dismiss)
+        );
+        assert_eq!(key(&mut state, Named::Enter, true), 0);
+        assert!(state.domains.ui.state.collection_save.visible);
+        assert_eq!(api.collection_add_attempts(), 0);
+        drop(super::super::shell_ui::update_shell_ui(
+            &mut state,
+            UiShellMessage::TenFoot(tenfoot::Message::WindowInput {
+                window: main,
+                action: SpatialAction::Back,
+                repeat: false,
+            }),
+        ));
+        assert!(!state.domains.ui.state.collection_save.visible);
+        assert_eq!(
+            state.domains.ui.state.collection_save.phase,
+            CollectionSavePhase::Saving
+        );
+    }
+
     #[tokio::test]
     async fn queued_collection_results_do_not_restore_revoked_or_other_account_metadata()
      {

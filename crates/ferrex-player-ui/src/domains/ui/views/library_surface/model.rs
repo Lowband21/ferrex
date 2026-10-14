@@ -13,6 +13,7 @@ pub enum ViewMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SurfaceId {
     BrowseAll,
+    Collections,
     Library(LibraryId),
     Collection(CollectionId),
     Channels,
@@ -64,6 +65,7 @@ impl SurfaceState {
 #[serde(default)]
 pub struct ViewPreferences {
     pub browse: ViewMode,
+    pub libraries: HashMap<LibraryId, ViewMode>,
     pub collections: ViewMode,
     pub channels: ViewMode,
 }
@@ -71,6 +73,7 @@ impl Default for ViewPreferences {
     fn default() -> Self {
         Self {
             browse: ViewMode::Posters,
+            libraries: HashMap::new(),
             collections: ViewMode::Wide,
             channels: ViewMode::Wide,
         }
@@ -79,15 +82,25 @@ impl Default for ViewPreferences {
 impl ViewPreferences {
     pub fn mode(&self, id: SurfaceId) -> ViewMode {
         match id {
-            SurfaceId::BrowseAll | SurfaceId::Library(_) => self.browse,
-            SurfaceId::Collection(_) => self.collections,
+            SurfaceId::BrowseAll => self.browse,
+            SurfaceId::Library(id) => {
+                self.libraries.get(&id).copied().unwrap_or(self.browse)
+            }
+            SurfaceId::Collections | SurfaceId::Collection(_) => {
+                self.collections
+            }
             SurfaceId::Channels => self.channels,
         }
     }
     pub fn set(&mut self, id: SurfaceId, mode: ViewMode) {
         match id {
-            SurfaceId::BrowseAll | SurfaceId::Library(_) => self.browse = mode,
-            SurfaceId::Collection(_) => self.collections = mode,
+            SurfaceId::BrowseAll => self.browse = mode,
+            SurfaceId::Library(id) => {
+                self.libraries.insert(id, mode);
+            }
+            SurfaceId::Collections | SurfaceId::Collection(_) => {
+                self.collections = mode
+            }
             SurfaceId::Channels => self.channels = mode,
         }
     }

@@ -1,7 +1,10 @@
 #[cfg(test)]
 mod destination_tests;
 pub(crate) mod destinations;
+pub mod remote_scope;
 pub(crate) mod return_point;
+pub mod search_keyboard;
+pub mod tenfoot;
 pub mod update;
 
 use crate::domains::ui::{messages::UiMessage, tabs::TabId};
@@ -68,6 +71,10 @@ impl Scope {
 
 #[derive(Clone)]
 pub enum UiShellMessage {
+    TenFoot(tenfoot::Message),
+    OpenAccount,
+    OpenDesktopEditor(tenfoot::EditorTarget),
+    ReturnFromDesktopEditor,
     // Unified destination selection
     SelectDestination(Destination),
     SelectScope(Scope),
@@ -79,6 +86,8 @@ pub enum UiShellMessage {
     ViewSeason(SeriesID, SeasonID),
     ViewEpisode(EpisodeID),
     ViewCollection(CollectionId),
+    RetryBrowseQuery(LibraryId),
+    RetryCollectionDefinition(CollectionId),
 
     // Header navigation
     NavigateHome,
@@ -127,6 +136,10 @@ impl From<UiShellMessage> for UiMessage {
 impl UiShellMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::TenFoot(_) => "UI::TenFoot",
+            Self::OpenAccount => "UI::OpenAccount",
+            Self::OpenDesktopEditor(_) => "UI::OpenDesktopEditor",
+            Self::ReturnFromDesktopEditor => "UI::ReturnFromDesktopEditor",
             // Unified destination selection
             Self::SelectDestination(_) => "UI::SelectDestination",
             Self::SelectScope(_) => "UI::SelectScope",
@@ -138,6 +151,10 @@ impl UiShellMessage {
             Self::ViewSeason(_, _) => "UI::ViewSeason",
             Self::ViewEpisode(_) => "UI::ViewEpisode",
             Self::ViewCollection(_) => "UI::ViewCollection",
+            Self::RetryBrowseQuery(_) => "UI::RetryBrowseQuery",
+            Self::RetryCollectionDefinition(_) => {
+                "UI::RetryCollectionDefinition"
+            }
 
             // Header navigation
             Self::NavigateHome => "UI::NavigateHome",
@@ -177,6 +194,14 @@ impl UiShellMessage {
 impl std::fmt::Debug for UiShellMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::TenFoot(message) => write!(f, "UI::TenFoot({message:?})"),
+            Self::OpenAccount => write!(f, "UI::OpenAccount"),
+            Self::OpenDesktopEditor(target) => {
+                write!(f, "UI::OpenDesktopEditor({target:?})")
+            }
+            Self::ReturnFromDesktopEditor => {
+                write!(f, "UI::ReturnFromDesktopEditor")
+            }
             UiShellMessage::SelectDestination(destination) => {
                 write!(f, "UI::SelectDestination({destination:?})")
             }
@@ -200,6 +225,12 @@ impl std::fmt::Debug for UiShellMessage {
             }
             UiShellMessage::ViewCollection(id) => {
                 write!(f, "UI::ViewCollection({})", id)
+            }
+            UiShellMessage::RetryBrowseQuery(_) => {
+                write!(f, "UI::RetryBrowseQuery")
+            }
+            UiShellMessage::RetryCollectionDefinition(_) => {
+                write!(f, "UI::RetryCollectionDefinition")
             }
             UiShellMessage::NavigateHome => write!(f, "UI::NavigateHome"),
             UiShellMessage::NavigateBack => write!(f, "UI::NavigateBack"),

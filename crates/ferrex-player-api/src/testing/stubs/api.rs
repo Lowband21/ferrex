@@ -39,6 +39,9 @@ use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 #[path = "channels.rs"]
 mod channels;
 pub use channels::ChannelFixtureEffect;
+#[path = "home_rows.rs"]
+mod home_rows;
+pub use home_rows::{HomeRowFixture, HomeRowsFixture};
 #[path = "channel_acceptance.rs"]
 mod channel_acceptance;
 pub use channel_acceptance::{
@@ -58,6 +61,8 @@ struct InnerApiState {
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     channel_fixture: Option<channels::ChannelFixture>,
     channel_acceptance: Option<channel_acceptance::ChannelAcceptanceFixture>,
+    home_rows_fixture: Option<HomeRowsFixture>,
+    media_reference_fixture: Option<Vec<Media>>,
     libraries: Vec<Library>,
     library_media: HashMap<Uuid, Vec<Media>>,
     media_query_fixture: Vec<(String, MediaID)>,
@@ -149,6 +154,8 @@ impl TestApiService {
                 content_access: None,
                 channel_fixture: None,
                 channel_acceptance: None,
+                home_rows_fixture: None,
+                media_reference_fixture: None,
                 libraries: vec![library],
                 library_media: HashMap::new(),
                 media_query_fixture: vec![],
@@ -220,6 +227,16 @@ impl TestApiService {
         >,
     ) {
         self.inner.write().unwrap().content_access = snapshot;
+    }
+
+    /// Opt in to bounded, predeclared Home reads for an isolated native preset.
+    pub fn set_home_rows_fixture(&self, fixture: HomeRowsFixture) {
+        self.inner.write().unwrap().home_rows_fixture = Some(fixture);
+    }
+
+    /// Explicit selected-reference responses for isolated native journeys.
+    pub fn set_media_reference_fixture(&self, media: Vec<Media>) {
+        self.inner.write().unwrap().media_reference_fixture = Some(media);
     }
 
     pub fn set_discovery_response(
@@ -2774,6 +2791,160 @@ impl ApiService for TestApiService {
     ) -> RepositoryResult<TmdbImportCollectionResponse> {
         request.refresh_existing = true;
         self.import_tmdb_collection(request).await
+    }
+
+    fn hydrate_media_references(
+        &self,
+        request: crate::media_references::ReferenceHydrationRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_references::ReferenceHydrationResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        use crate::media_references::{
+            HydratedReference, ReferenceHydrationResponse, same_authority,
+        };
+        use ferrex_core::player_prelude::MediaOps;
+        let result = (|| {
+            request.validate()?;
+            let state = self.inner.read().unwrap();
+            let unavailable = || {
+                RepositoryError::QueryFailed(
+                    "Native reference fixture is unavailable".into(),
+                )
+            };
+            let media = state
+                .media_reference_fixture
+                .as_ref()
+                .ok_or_else(unavailable)?;
+            let authority = state
+                .content_access
+                .as_ref()
+                .filter(|grant| {
+                    grant.is_current_at(Utc::now())
+                        && same_authority(grant, &request.authority)
+                })
+                .ok_or_else(unavailable)?;
+            let items = request
+                .media_ids
+                .iter()
+                .map(|id| {
+                    let found = media.iter().find_map(|media| {
+                        let library = match media {
+                            Media::Movie(m) => m.library_id,
+                            Media::Series(m) => m.library_id,
+                            Media::Season(m) => m.library_id,
+                            Media::Episode(m) => m.library_id,
+                        };
+                        (media.media_id() == *id
+                            && authority
+                                .permitted_library_ids
+                                .contains(&library))
+                        .then(|| (library, media.clone()))
+                    });
+                    HydratedReference {
+                        media_id: *id,
+                        library_id: found.as_ref().map(|(library, _)| *library),
+                        media: found.map(|(_, media)| media),
+                    }
+                })
+                .collect();
+            let response = ReferenceHydrationResponse {
+                request_id: request.request_id,
+                authority: authority.clone(),
+                items,
+                session_fence: None,
+            };
+            request.validate_response(&response)?;
+            Ok(response)
+        })();
+        Box::pin(std::future::ready(result))
+    }
+
+    fn card_capabilities(
+        &self,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_cards::CardCapabilities,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let available = self.inner.read().unwrap().home_rows_fixture.is_some();
+        Box::pin(std::future::ready(if available {
+            Ok(crate::media_cards::CardCapabilities {
+                supported: true,
+                library_scoped_indices: false,
+                home_row_windows: true,
+                session_fence: None,
+            })
+        } else {
+            Err(RepositoryError::QueryFailed(
+                "Card capabilities are unavailable".into(),
+            ))
+        }))
+    }
+
+    fn resolve_media_cards(
+        &self,
+        request: crate::media_cards::CardSummaryRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::media_cards::CardSummaryResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let result = self
+            .inner
+            .read()
+            .unwrap()
+            .home_rows_fixture
+            .as_ref()
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed(
+                    "Card summaries are unavailable".into(),
+                )
+            })
+            .and_then(|fixture| fixture.cards(request));
+        Box::pin(std::future::ready(result))
+    }
+
+    fn read_home_rows(
+        &self,
+        request: crate::home_rows::HomeRowsRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::home_rows::HomeRowsResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let result = self
+            .inner
+            .read()
+            .unwrap()
+            .home_rows_fixture
+            .as_ref()
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed("Home rows are unavailable".into())
+            })
+            .and_then(|fixture| fixture.read(request));
+        Box::pin(std::future::ready(result))
     }
 
     fn all_library_indices(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)

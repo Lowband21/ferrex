@@ -96,6 +96,19 @@ impl ContentTaskAuthority {
 /// The main domain message router
 #[derive(Clone)]
 pub enum DomainMessage {
+    Endpoint(crate::endpoint::Message),
+    EndpointScoped {
+        generation: uuid::Uuid,
+        message: Box<DomainMessage>,
+    },
+    CompanionReceiver(crate::domains::companion_receiver::shell::Message),
+    CompanionReceiverTick,
+    /// Actual native window focus; contains no widget, account or content action.
+    WindowFocusObserved {
+        window: iced::window::Id,
+        focused: bool,
+    },
+
     /// Explicit development preview controls, handled by the application shell.
     DesignPreview(crate::infra::design_preview::DesignPreviewMessage),
     /// Authentication domain
@@ -227,6 +240,8 @@ impl DomainMessage {
         matches!(
             self,
             Self::LibraryStartup(_)
+                | Self::CompanionReceiver(_)
+                | Self::CompanionReceiverTick
                 | Self::Ui(UiMessage::Library(
                     LibraryUiMessage::ViewPreferencesLoaded(..)
                         | LibraryUiMessage::ViewPreferencesSaved(..)
@@ -240,6 +255,11 @@ impl DomainMessage {
 
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Endpoint(_) => "Endpoint",
+            Self::EndpointScoped { message, .. } => message.name(),
+            Self::CompanionReceiver(_) => "CompanionReceiver",
+            Self::CompanionReceiverTick => "CompanionReceiverTick",
+            Self::WindowFocusObserved { .. } => "WindowFocusObserved",
             Self::DesignPreview(_) => "DomainMessage::DesignPreview",
             Self::Auth(msg) => msg.name(),
             Self::Library(msg) => msg.name(),
@@ -266,6 +286,19 @@ impl DomainMessage {
 impl std::fmt::Debug for DomainMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Endpoint(_) => f.write_str("Endpoint"),
+            Self::EndpointScoped { generation, .. } => {
+                f.debug_tuple("EndpointScoped").field(generation).finish()
+            }
+            Self::CompanionReceiver(message) => {
+                f.debug_tuple("CompanionReceiver").field(message).finish()
+            }
+            Self::CompanionReceiverTick => f.write_str("CompanionReceiverTick"),
+            Self::WindowFocusObserved { window, focused } => f
+                .debug_struct("WindowFocusObserved")
+                .field("window", window)
+                .field("focused", focused)
+                .finish(),
             Self::DesignPreview(msg) => {
                 f.debug_tuple("DesignPreview").field(msg).finish()
             }

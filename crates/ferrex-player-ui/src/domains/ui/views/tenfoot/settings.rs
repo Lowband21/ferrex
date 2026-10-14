@@ -1,0 +1,537 @@
+//! Remote viewing preferences over the existing settings and playback owners.
+use crate::{
+    common::{
+        focus::{
+            FocusRect, SemanticFocusKey, SemanticFocusState, SpatialAction,
+            SpatialDirection, SpatialFocusable,
+        },
+        messages::{ContentTaskAuthority, DomainMessage, DomainUpdateResult},
+    },
+    domains::{
+        auth::{permissions::StatePermissionExt, types::AuthenticationFlow},
+        player::messages::PlayerMessage,
+        settings::{
+            messages::SettingsMessage, sections::playback::PlaybackMessage,
+            state::SettingsSection,
+        },
+        ui::{
+            shell_ui::{
+                UiShellMessage,
+                tenfoot::{EditorTarget, Message},
+            },
+            theme,
+            types::ViewState,
+        },
+    },
+    state::State,
+};
+use ferrex_core::player_prelude::UserScale;
+use iced::{
+    Element, Length, Task,
+    widget::{Id, button, column, container, scrollable, text},
+};
+
+#[derive(Debug)]
+pub struct StateData {
+    pub focus: SemanticFocusState,
+    pub scrollable_id: Id,
+    pub scroll_y: f32,
+    pub viewport_height: f32,
+}
+impl Default for StateData {
+    fn default() -> Self {
+        Self {
+            focus: Default::default(),
+            scrollable_id: Id::unique(),
+            scroll_y: 0.0,
+            viewport_height: 0.0,
+        }
+    }
+}
+
+struct Action {
+    key: &'static str,
+    label: String,
+    message: DomainMessage,
+}
+fn shell(message: UiShellMessage) -> DomainMessage {
+    DomainMessage::Ui(message.into())
+}
+fn edit(target: EditorTarget) -> DomainMessage {
+    shell(UiShellMessage::OpenDesktopEditor(target))
+}
+fn preference(message: PlaybackMessage) -> DomainMessage {
+    DomainMessage::Settings(SettingsMessage::Playback(message))
+}
+
+fn actions(state: &State) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let mut push = |key, label, message| {
+        actions.push(Action {
+            key,
+            label,
+            message,
+        })
+    };
+    if let Some(super::Route::Management(target)) = super::route(state) {
+        if crate::domains::ui::shell_ui::tenfoot::editor_available(
+            state, target,
+        ) {
+            push("manage", "Open in Desktop mode".into(), edit(target));
+        }
+        push(
+            "account",
+            "Account and viewing settings".into(),
+            shell(UiShellMessage::OpenAccount),
+        );
+        push("back", "Back".into(), shell(UiShellMessage::NavigateBack));
+        return actions;
+    }
+    let scale = state.domains.settings.preferences.user_scale.scale_factor();
+    let playback = &state.domains.settings.playback;
+    push(
+        "scale-smaller",
+        format!("Smaller interface · {:.0}%", scale * 100.0),
+        DomainMessage::Settings(SettingsMessage::SetUserScale(
+            UserScale::Custom((scale - 0.1).clamp(0.5, 2.0)),
+        )),
+    );
+    push(
+        "scale-larger",
+        format!("Larger interface · {:.0}%", scale * 100.0),
+        DomainMessage::Settings(SettingsMessage::SetUserScale(
+            UserScale::Custom((scale + 0.1).clamp(0.5, 2.0)),
+        )),
+    );
+    push(
+        "subtitles",
+        format!(
+            "Subtitles by default · {}",
+            if playback.subtitles_enabled {
+                "On"
+            } else {
+                "Off"
+            }
+        ),
+        preference(PlaybackMessage::SetSubtitlesEnabled(
+            !playback.subtitles_enabled,
+        )),
+    );
+    push(
+        "subtitles-smaller",
+        format!(
+            "Smaller subtitles · {:.0}%",
+            playback.subtitle_font_scale * 100.0
+        ),
+        preference(PlaybackMessage::SetSubtitleFontScale(
+            (playback.subtitle_font_scale - 0.1).clamp(0.5, 2.0),
+        )),
+    );
+    push(
+        "subtitles-larger",
+        format!(
+            "Larger subtitles · {:.0}%",
+            playback.subtitle_font_scale * 100.0
+        ),
+        preference(PlaybackMessage::SetSubtitleFontScale(
+            (playback.subtitle_font_scale + 0.1).clamp(0.5, 2.0),
+        )),
+    );
+    push(
+        "autoplay",
+        format!(
+            "Play next episode · {}",
+            if playback.auto_play_next { "On" } else { "Off" }
+        ),
+        preference(PlaybackMessage::SetAutoPlayNext(!playback.auto_play_next)),
+    );
+    if state.domains.player.state.video_opt.is_some() {
+        push(
+            "volume-down",
+            format!(
+                "Quieter · volume {:.0}%",
+                state.domains.player.state.volume * 100.0
+            ),
+            DomainMessage::Player(PlayerMessage::SetVolume(
+                (state.domains.player.state.volume - 0.05).clamp(0.0, 1.0),
+            )),
+        );
+        push(
+            "volume-up",
+            format!(
+                "Louder · volume {:.0}%",
+                state.domains.player.state.volume * 100.0
+            ),
+            DomainMessage::Player(PlayerMessage::SetVolume(
+                (state.domains.player.state.volume + 0.05).clamp(0.0, 1.0),
+            )),
+        );
+    }
+    push(
+        "fullscreen",
+        if state.is_fullscreen {
+            "Leave fullscreen"
+        } else {
+            "Fullscreen"
+        }
+        .into(),
+        shell(UiShellMessage::ToggleFullscreen),
+    );
+    push(
+        "playback",
+        "Playback preferences in Desktop mode".into(),
+        edit(EditorTarget::Settings(SettingsSection::Playback)),
+    );
+    push(
+        "display",
+        "Display preferences in Desktop mode".into(),
+        edit(EditorTarget::Settings(SettingsSection::Display)),
+    );
+    push(
+        "security",
+        "Account and security in Desktop mode".into(),
+        edit(EditorTarget::Settings(SettingsSection::Security)),
+    );
+    let permissions = state.permission_checker();
+    if permissions.can_view_library_settings() {
+        push(
+            "libraries",
+            "Manage libraries in Desktop mode".into(),
+            edit(EditorTarget::Libraries),
+        );
+    }
+    if permissions.can_view_users() {
+        push(
+            "users",
+            "Manage users in Desktop mode".into(),
+            edit(EditorTarget::Users),
+        );
+    }
+    if permissions.can_view_admin_dashboard() {
+        push(
+            "administration",
+            "Administration in Desktop mode".into(),
+            edit(EditorTarget::Administration),
+        );
+    }
+    push(
+        "server",
+        "Change server".into(),
+        shell(UiShellMessage::TenFoot(Message::Access(
+            crate::domains::ui::views::tenfoot::access::Message::OpenServer,
+        ))),
+    );
+    push(
+        "desktop",
+        "Desktop mode".into(),
+        shell(UiShellMessage::ToggleInterfaceMode),
+    );
+    push(
+        "sign-out",
+        "Switch account / sign out".into(),
+        shell(UiShellMessage::TenFoot(Message::ConfirmSignOut)),
+    );
+    push("back", "Back".into(), shell(UiShellMessage::NavigateBack));
+    actions
+}
+
+fn key(action: &Action) -> SemanticFocusKey {
+    SemanticFocusKey::new("settings", action.key, "activate")
+}
+fn scene(state: &State) -> String {
+    format!("account-settings:{:?}", state.domains.ui.state.view)
+}
+fn register(state: &mut State, actions: &[Action]) {
+    let scene = scene(state);
+    let scale = state.domains.ui.state.size_provider.scale;
+    let targets = actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            SpatialFocusable::new(
+                key(action),
+                FocusRect::new(
+                    0.0,
+                    index as f32 * 76.0 * scale,
+                    800.0 * scale,
+                    64.0 * scale,
+                ),
+            )
+        })
+        .collect();
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .settings
+        .focus
+        .register(scene, targets);
+}
+
+pub fn activate(
+    state: &mut State,
+    expected_scene: &str,
+    target: &SemanticFocusKey,
+    authority: Option<&ContentTaskAuthority>,
+) -> DomainUpdateResult {
+    if expected_scene != scene(state)
+        || authority.is_none_or(|a| !a.is_current(state))
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let actions = actions(state);
+    let Some(action) = actions.iter().find(|action| key(action) == *target)
+    else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    let message = action.message.clone();
+    register(state, &actions);
+    state.domains.ui.state.tenfoot_shell.header_focus = None;
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .settings
+        .focus
+        .focus(target.clone());
+    DomainUpdateResult::task(Task::done(message))
+}
+
+pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
+    let actions = actions(state);
+    register(state, &actions);
+    if state.domains.ui.state.tenfoot_shell.confirm_sign_out {
+        return crate::domains::ui::shell_ui::tenfoot::sign_out_input(
+            state, action,
+        );
+    }
+    match action {
+        SpatialAction::Move(direction) => {
+            let retained = &mut state.domains.ui.state.tenfoot_shell.settings;
+            let before = retained.focus.focused().cloned();
+            retained.focus.move_focus(direction);
+            if direction == SpatialDirection::Up
+                && retained.focus.focused() == before.as_ref()
+            {
+                return crate::domains::ui::shell_ui::tenfoot::update(
+                    state,
+                    Message::FocusHeader,
+                );
+            }
+            let Some(key) = retained.focus.focused().cloned() else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let id = retained.scrollable_id.clone();
+            DomainUpdateResult::task(
+                crate::common::input_focus::measure_reveal(
+                    state,
+                    crate::common::input_focus::reveal_id(&key),
+                    id,
+                )
+                .map(move |measurement| {
+                    shell(UiShellMessage::TenFoot(Message::SettingsRevealed {
+                        key: key.clone(),
+                        measurement,
+                    }))
+                }),
+            )
+        }
+        SpatialAction::Activate => {
+            let focused = state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .focused()
+                .cloned();
+            let authority = ContentTaskAuthority::capture(state);
+            let scene = scene(state);
+            focused
+                .map(|target| {
+                    activate(state, &scene, &target, authority.as_ref())
+                })
+                .unwrap_or_else(|| DomainUpdateResult::task(Task::none()))
+        }
+        SpatialAction::Back => DomainUpdateResult::task(Task::done(shell(
+            UiShellMessage::NavigateBack,
+        ))),
+        _ => DomainUpdateResult::task(Task::none()),
+    }
+}
+
+pub fn view(state: &State) -> Element<'_, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let scale = sizes.scale;
+    let retained = &state.domains.ui.state.tenfoot_shell.settings;
+    let actions = actions(state);
+    let focused = retained
+        .focus
+        .focused()
+        .cloned()
+        .or_else(|| actions.first().map(key));
+    let title = match state.domains.ui.state.view {
+        ViewState::LibraryManagement => "Libraries",
+        ViewState::AdminDashboard => "Administration",
+        ViewState::AdminUsers => "Users",
+        _ => "Account and viewing settings",
+    };
+    let mut content =
+        column![text(title).size(sizes.scale_font(38.0))].spacing(12.0 * scale);
+    if let AuthenticationFlow::Authenticated { user, .. } =
+        &state.domains.auth.state.auth_flow
+    {
+        content = content.push(
+            text(format!("{} · {}", user.display_name, state.server_url))
+                .size(sizes.scale_font(22.0)),
+        );
+    }
+    for action in actions {
+        let action_key = key(&action);
+        let has_focus = focused == Some(action_key.clone());
+        let control = container(
+            button(text(action.label).size(sizes.scale_font(24.0)))
+                .width(Length::Fill)
+                .height(Length::Shrink)
+                .padding([12.0 * scale, 20.0 * scale])
+                .on_press(shell(UiShellMessage::TenFoot(
+                    Message::SettingsAction {
+                        scene: scene(state),
+                        key: action_key.clone(),
+                        authority: ContentTaskAuthority::capture(state),
+                    },
+                )))
+                .style(move |theme: &iced::Theme, status| {
+                    let mut style =
+                        iced::widget::button::secondary(theme, status);
+                    style.border = iced::Border {
+                        color: if has_focus {
+                            theme::MediaServerTheme::TEXT_PRIMARY
+                        } else {
+                            iced::Color::TRANSPARENT
+                        },
+                        width: if has_focus { 2.0 * scale } else { 0.0 },
+                        radius: (8.0 * scale).into(),
+                    };
+                    style
+                }),
+        )
+        .width(Length::Fill);
+        // Widget operations can run on the cached view before its new highlight.
+        // Identity stays present; the result reducer checks current selection.
+        let control =
+            control.id(crate::common::input_focus::reveal_id(&action_key));
+        content = content.push(control);
+    }
+    let content = scrollable(
+        container(content)
+            .max_width(1100.0 * scale)
+            .padding([24.0 * scale, 48.0 * scale]),
+    )
+    .id(retained.scrollable_id.clone())
+    .on_scroll(|viewport| {
+        shell(UiShellMessage::TenFoot(Message::SettingsScrolled(viewport)))
+    })
+    .width(Length::Fill)
+    .height(Length::Fill);
+    content.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+    use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
+    use futures::StreamExt;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn completion_settings_pointer_opener_is_restored_and_stale_actions_are_refused()
+     {
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user,
+                mode: AuthenticationMode::Online,
+            };
+        state.domains.ui.state.view = ViewState::UserSettings;
+        drop(input(
+            &mut state,
+            SpatialAction::Move(SpatialDirection::Down),
+        ));
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .focused()
+                .unwrap()
+                .entity,
+            "scale-larger"
+        );
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(1920.0, 1440.0),
+            view(&state),
+        );
+        ui.click("Switch account / sign out").unwrap();
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        assert_eq!(messages.len(), 1);
+        let DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(
+            UiShellMessage::TenFoot(action),
+        )) = messages[0].clone()
+        else {
+            panic!("Expected bound settings action");
+        };
+        let stale = action.clone();
+        let result =
+            crate::domains::ui::shell_ui::tenfoot::update(&mut state, action);
+        if let Some(mut stream) = iced_runtime::task::into_stream(result.task) {
+            while let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Shell(message),
+            ))) = stream.next().await
+            {
+                drop(crate::domains::ui::shell_ui::update_shell_ui(
+                    &mut state, message,
+                ));
+            }
+        }
+        assert!(state.domains.ui.state.tenfoot_shell.confirm_sign_out);
+        drop(crate::domains::ui::shell_ui::tenfoot::update(
+            &mut state,
+            Message::CancelSignOut,
+        ));
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .focused()
+                .unwrap()
+                .entity,
+            "sign-out"
+        );
+        state.domains.ui.state.view = ViewState::AdminDashboard;
+        drop(crate::domains::ui::shell_ui::tenfoot::update(
+            &mut state, stale,
+        ));
+        assert!(!state.domains.ui.state.tenfoot_shell.confirm_sign_out);
+    }
+}

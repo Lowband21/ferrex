@@ -1,9 +1,72 @@
 //! Actual-manager regressions: loopback HTTP and disposable storage only.
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Notify;
+
+#[tokio::test]
+async fn endpoint_retirement_fences_refresh_without_deleting_credentials_or_logging_out()
+ {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let fresh = manager(&tmp, &server.url);
+    let stored = seed(&fresh, &server).await;
+    fresh.apply_stored_auth(stored).await.unwrap();
+    let original = tokio::fs::read(fresh.auth_storage.cache_path())
+        .await
+        .unwrap();
+    server.pause_refresh.store(true, Ordering::SeqCst);
+    let refreshing = {
+        let fresh = fresh.clone();
+        tokio::spawn(async move { fresh.refresh_access_token().await })
+    };
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        server.refresh_started.notified(),
+    )
+    .await
+    .unwrap();
+    let barrier = fresh.retire_endpoint();
+    assert!(fresh.api_client.is_retired());
+    assert!(fresh.api_client.get_token().await.is_none());
+    barrier.await;
+    assert!(fresh.logout().await.is_err());
+    assert!(fresh.reset_local_auth_state().await.is_err());
+    server.refresh_release.notify_one();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), refreshing)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert!(!fresh.auth_state.is_authenticated());
+    assert_eq!(
+        tokio::fs::read(fresh.auth_storage.cache_path())
+            .await
+            .unwrap(),
+        original
+    );
+    assert!(
+        !server
+            .requests
+            .lock()
+            .await
+            .iter()
+            .any(|r| r.path == v1::auth::LOGOUT)
+    );
+    let before = server.requests.lock().await.len();
+    assert!(
+        fresh
+            .api_client
+            .get::<serde_json::Value>(v1::users::CURRENT)
+            .await
+            .is_err()
+    );
+    assert_eq!(server.requests.lock().await.len(), before);
+}
 
 #[derive(Debug)]
 struct Request {
@@ -706,4 +769,68 @@ async fn api_callback_refreshes_real_manager_and_its_isolated_storage() {
     assert_eq!(requests[1].body["refresh_token"], "refresh-1");
     assert_eq!(requests[2].path, v1::users::CURRENT);
     assert_eq!(requests[2].authorization, vec!["Bearer access-2"]);
+}
+
+#[tokio::test]
+async fn endpoint_legacy_migration_requires_matching_origin_and_preserves_original_bytes()
+ {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let legacy_manager = manager(&tmp, &server.url);
+    let stored = seed(&legacy_manager, &server).await;
+    legacy_manager
+        .auth_storage
+        .save_device_key(&[7; 32])
+        .await
+        .unwrap();
+    let original = tokio::fs::read(legacy_manager.auth_storage.cache_path())
+        .await
+        .unwrap();
+    for matches in [false, true] {
+        let endpoint = if matches {
+            server.url.clone()
+        } else {
+            "http://127.0.0.1:9".into()
+        };
+        let storage =
+            Arc::new(legacy_manager.auth_storage.for_endpoint(&endpoint));
+        let mut scoped = AuthManager::with_context(
+            ApiClient::new(endpoint),
+            storage.clone(),
+            tmp.path().join("device.json"),
+        );
+        scoped.legacy_storage = Some(legacy_manager.auth_storage.clone());
+        let loaded = scoped.load_stored_auth().await.unwrap();
+        if matches {
+            assert_eq!(
+                loaded.unwrap().token.access_token,
+                stored.token.access_token
+            );
+            assert!(storage.cache_path().exists());
+            assert_eq!(
+                storage.load_device_key().await.unwrap().unwrap(),
+                vec![7; 32]
+            );
+            assert!(
+                storage
+                    .is_auto_login_enabled(&stored.user.id)
+                    .await
+                    .unwrap()
+            );
+        } else {
+            assert!(loaded.is_none());
+            assert!(!storage.cache_path().exists());
+            assert!(storage.load_device_key().await.unwrap().is_none());
+        }
+        assert_eq!(
+            tokio::fs::read(legacy_manager.auth_storage.cache_path())
+                .await
+                .unwrap(),
+            original
+        );
+    }
+    assert!(
+        server.requests.lock().await.is_empty(),
+        "migration does not transmit a credential"
+    );
 }

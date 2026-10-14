@@ -72,3 +72,37 @@ pub async fn save(
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::ui::views::library_surface::{SurfaceId, ViewMode};
+    use ferrex_model::LibraryId;
+
+    #[test]
+    fn legacy_preferences_load_and_per_library_choices_round_trip_independently()
+     {
+        let mut file: File = serde_json::from_str(
+            r#"{"version":1,"preferences":{"browse":"Wide","collections":"Posters","channels":"Wide"}}"#,
+        ).unwrap();
+        let first = SurfaceId::Library(LibraryId(uuid::Uuid::from_u128(41)));
+        let second = SurfaceId::Library(LibraryId(uuid::Uuid::from_u128(42)));
+        assert_eq!(file.preferences.mode(first), ViewMode::Wide);
+        file.preferences.set(first, ViewMode::Posters);
+        file.preferences.set(second, ViewMode::Wide);
+        let loaded: File =
+            serde_json::from_slice(&serde_json::to_vec(&file).unwrap())
+                .unwrap();
+        assert_eq!(loaded.version, 1);
+        assert_eq!(loaded.preferences.mode(first), ViewMode::Posters);
+        assert_eq!(loaded.preferences.mode(second), ViewMode::Wide);
+        assert_eq!(
+            loaded.preferences.mode(SurfaceId::BrowseAll),
+            ViewMode::Wide
+        );
+        assert_eq!(
+            loaded.preferences.mode(SurfaceId::Collections),
+            ViewMode::Posters
+        );
+    }
+}

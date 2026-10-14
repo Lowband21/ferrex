@@ -133,6 +133,8 @@ pub(crate) struct Controller {
     watch_read: Option<(Uuid, u64)>,
     watch_revision: u64,
     identified_media: HashSet<ferrex_model::MediaID>,
+    // Immutable delivery issuance, separate from advancing watch-row revisions.
+    connected_issued: Option<OrdinaryViewingBinding>,
     legacy: legacy::Registry,
     pub error: Option<PersonalChannelError>,
 }
@@ -598,6 +600,8 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
                     state.ordinary_playback.error = None;
                     retain_identified_item(state, binding.media_id);
                     if begin.deliver && begin.fence.is_current(state) {
+                        state.ordinary_playback.connected_issued =
+                            Some(binding.clone());
                         let start = begin.start;
                         state.domains.player.state.backend_request =
                             start.backend;
@@ -856,3 +860,68 @@ pub(crate) fn retain_identified_item(
 
 #[cfg(test)]
 mod tests;
+
+/// Project only the acknowledged delivery and original reporter request.
+/// Snapshot/native and watch counters retain their independent owners.
+pub(crate) fn connected_inputs(
+    state: &State,
+) -> (
+    Option<ferrex_core::api::types::companion::connected::PlaybackContext>,
+    Option<
+        ferrex_core::api::types::companion::connected::IdentifiedObservation,
+    >,
+) {
+    use ferrex_core::api::types::companion::connected::{
+        IdentifiedObservation, PlaybackContext,
+    };
+    let Some(scope) = state.ordinary_playback.scope.as_ref() else {
+        return (None, None);
+    };
+    let Some(issued) = state.ordinary_playback.connected_issued.as_ref() else {
+        return (None, None);
+    };
+    let player = &state.domains.player.state;
+    let Some(IdentifiedPlaybackBinding::Ordinary(current)) =
+        player.identified_playback.as_ref()
+    else {
+        return (None, None);
+    };
+    if !scope.is_current(state)
+        || player.pending_identified_playback.is_some()
+        || player.channel_suspended
+        || current.revision < issued.revision
+    {
+        return (None, None);
+    }
+    let mut identity = current.clone();
+    identity.revision = issued.revision;
+    if identity != *issued {
+        return (None, None);
+    }
+    let progress = state
+        .ordinary_playback
+        .writes
+        .get(&issued.delivery_id)
+        .and_then(|write| {
+            let sample = player.playback_snapshot()?;
+            let request = &write.request;
+            let mut request_identity = request.binding.clone();
+            request_identity.revision = issued.revision;
+            (request.binding.revision >= issued.revision
+                && request_identity == *issued
+                && request.terminal == OrdinaryViewingTerminal::Heartbeat
+                && request.local_engine_generation == sample.generation.get()
+                && sample
+                    .last_position_sequence
+                    .is_some_and(|seq| seq.get() == request.event_sequence))
+            .then(|| IdentifiedObservation::Ordinary {
+                request: request.clone(),
+            })
+        });
+    (
+        Some(PlaybackContext::Ordinary {
+            binding: issued.clone(),
+        }),
+        progress,
+    )
+}

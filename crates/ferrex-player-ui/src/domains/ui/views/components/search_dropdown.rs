@@ -55,6 +55,22 @@ pub(crate) fn desktop_scope<'a>(
     state: &'a State,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
+    scope_with_navigation(state, content, true)
+}
+
+/// Retain measured result/card scroll, native text selection and IME while the
+/// outer ten-foot wrapper and named action widgets own navigation/activation.
+pub(crate) fn scroll_only_scope<'a>(
+    state: &'a State,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    scope_with_navigation(state, content, false)
+}
+fn scope_with_navigation<'a>(
+    state: &'a State,
+    content: Element<'a, Message>,
+    navigation: bool,
+) -> Element<'a, Message> {
     let search = &state.domains.search.state;
     super::search_input_scope::scope(
         content,
@@ -78,6 +94,7 @@ pub(crate) fn desktop_scope<'a>(
             })
             .collect(),
         search.media_tab,
+        navigation,
     )
 }
 

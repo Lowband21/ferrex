@@ -1,5 +1,5 @@
 //! Shared bounded presentation cache. Full references remain action-owned.
-use super::{SurfaceId, SurfaceState};
+use super::SurfaceId;
 use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
     domains::library::startup::SessionScope,
@@ -252,7 +252,10 @@ pub fn error(state: &State) -> Option<&str> {
 pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     if cache(state).home_protection.as_ref().is_some_and(|p| {
         !p.authority.is_current(state)
-            || p.visit != crate::domains::ui::home_rows::runtime::controller(state).rows.visit()
+            || p.visit
+                != crate::domains::ui::home_rows::runtime::controller(state)
+                    .rows
+                    .visit()
             || !crate::domains::ui::home_rows::runtime::active(state)
     }) {
         release_home(state);
@@ -570,18 +573,29 @@ fn owner(
         ViewState::Library => match state.domains.ui.state.scope {
             Scope::BrowseAll => {
                 let a = all_libraries::applied(state)?;
-                let fallback = SurfaceState::default();
-                let surface = super::retained(state)
+                let mut surface = super::retained(state)
                     .surfaces
                     .get(&SurfaceId::BrowseAll)
-                    .unwrap_or(&fallback);
-                let geometry = super::super::library::geometry(
-                    state,
-                    super::ViewMode::Wide,
-                    state.window_size.width,
-                );
+                    .cloned()
+                    .unwrap_or_default();
+                let geometry = if state.interface_mode.is_tenfoot() {
+                    surface.viewport_height = crate::domains::ui::views::tenfoot::browse::viewport_height(state);
+                    crate::domains::ui::views::tenfoot::browse::geometry(
+                        state,
+                        super::retained(state)
+                            .preferences
+                            .mode(SurfaceId::BrowseAll),
+                        state.window_size.width,
+                    )
+                } else {
+                    super::super::library::geometry(
+                        state,
+                        super::ViewMode::Wide,
+                        state.window_size.width,
+                    )
+                };
                 let visible =
-                    a.index.visible(geometry, surface, MEDIA_CARDS_LIMIT);
+                    a.index.visible(geometry, &surface, MEDIA_CARDS_LIMIT);
                 let expected = ids
                     .iter()
                     .map(|id| {
@@ -638,19 +652,33 @@ fn owner(
                 .get(&collection_id)?;
             let input = w.library_input()?;
             let surface_id = SurfaceId::Collection(collection_id);
-            let fallback = SurfaceState::default();
             let retained = super::retained(state);
-            let surface =
-                retained.surfaces.get(&surface_id).unwrap_or(&fallback);
+            let mut surface = retained
+                .surfaces
+                .get(&surface_id)
+                .cloned()
+                .unwrap_or_default();
+            if state.interface_mode.is_tenfoot() {
+                surface.viewport_height = crate::domains::ui::views::tenfoot::collections::viewport_height(state, surface_id);
+            }
             let layout = &state.domains.ui.state.scaled_layout;
-            let geometry = super::SurfaceGeometry::new(
-                retained.preferences.mode(surface_id),
-                state.window_size.width - 32.0,
-                layout.scale,
-                layout.container_width,
-                layout.poster_total_height + 2.0 * layout.v_animation_padding,
-            );
-            let window = geometry.visible(input.rows.len(), surface);
+            let geometry = if state.interface_mode.is_tenfoot() {
+                crate::domains::ui::views::tenfoot::collections::geometry(
+                    state,
+                    retained.preferences.mode(surface_id),
+                    state.window_size.width,
+                )
+            } else {
+                super::SurfaceGeometry::new(
+                    retained.preferences.mode(surface_id),
+                    state.window_size.width - 32.0,
+                    layout.scale,
+                    layout.container_width,
+                    layout.poster_total_height
+                        + 2.0 * layout.v_animation_padding,
+                )
+            };
+            let window = geometry.visible(input.rows.len(), &surface);
             let occurrences = input
                 .rows
                 .window(window)
@@ -771,29 +799,39 @@ pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
 }
 /// Bound visible/overscan summaries for both server-owned Browse scopes.
 pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
-    if !matches!(state.domains.ui.state.view, ViewState::Library)
-        || super::retained(state).preferences.browse != super::ViewMode::Wide
-    {
+    if !matches!(state.domains.ui.state.view, ViewState::Library) {
         return Task::none();
     }
     let Some(id) = super::current_surface(state) else {
         return Task::none();
     };
-    let fallback = SurfaceState::default();
-    let surface = super::retained(state)
+    let mode = super::retained(state).preferences.mode(id);
+    if !state.interface_mode.is_tenfoot() && mode != super::ViewMode::Wide {
+        return Task::none();
+    }
+    let mut surface = super::retained(state)
         .surfaces
         .get(&id)
-        .unwrap_or(&fallback);
-    let geometry = super::super::library::geometry(
-        state,
-        super::ViewMode::Wide,
-        state.window_size.width,
-    );
+        .cloned()
+        .unwrap_or_default();
+    if state.interface_mode.is_tenfoot() {
+        surface.viewport_height =
+            crate::domains::ui::views::tenfoot::browse::viewport_height(state);
+    }
+    let geometry = if state.interface_mode.is_tenfoot() {
+        crate::domains::ui::views::tenfoot::browse::geometry(
+            state,
+            mode,
+            state.window_size.width,
+        )
+    } else {
+        super::super::library::geometry(state, mode, state.window_size.width)
+    };
     let ids = match state.domains.ui.state.scope {
         Scope::BrowseAll => all_libraries::applied(state)
             .map(|a| {
                 a.index
-                    .visible(geometry, surface, MEDIA_CARDS_LIMIT)
+                    .visible(geometry, &surface, MEDIA_CARDS_LIMIT)
                     .into_iter()
                     .map(|m| m.media_id)
                     .collect()
@@ -802,7 +840,7 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
         Scope::Library(library) => {
             if let Some(keys) = scoped_indices::keys(state, library) {
                 geometry
-                    .visible(keys.len(), surface)
+                    .visible(keys.len(), &surface)
                     .take(MEDIA_CARDS_LIMIT)
                     .map(|i| keys[i].media_id)
                     .collect()
@@ -810,7 +848,7 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
                 state.tab_manager.get_tab(TabId::Library(library))
             {
                 geometry
-                    .visible(tab.cached_index_ids.len(), surface)
+                    .visible(tab.cached_index_ids.len(), &surface)
                     .take(MEDIA_CARDS_LIMIT)
                     .map(|i| match tab.library_type {
                         ferrex_core::player_prelude::LibraryType::Movies => {

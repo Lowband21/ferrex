@@ -28,6 +28,31 @@ use crate::infra::{
 use crate::{common::messages::DomainMessage as Message, state::State};
 use lucide_icons::Icon;
 
+fn native_result_control<'a>(
+    control: impl Into<Element<'a, Message>>,
+    event: Option<Message>,
+    id: String,
+    scale: f32,
+) -> Element<'a, Message> {
+    if let Some(event) = event {
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            control, event, scale, id,
+        )
+    } else {
+        control.into()
+    }
+}
+fn result_focus_key(result: &SearchResponse) -> String {
+    let entity = match result.media_ref.as_ref() {
+        Some(Media::Movie(value)) => format!("movie:{}", value.id),
+        Some(Media::Series(value)) => format!("series:{}", value.id),
+        Some(Media::Season(value)) => format!("season:{}", value.id),
+        Some(Media::Episode(value)) => format!("episode:{}", value.id),
+        None => "unavailable".into(),
+    };
+    format!("{}:{entity}", result.group_id)
+}
+
 const INK: Color = Color::from_rgb8(10, 17, 23);
 const PLANE: Color = Color::from_rgb8(38, 40, 51);
 const TEAL: Color = Color::from_rgb8(19, 44, 50);
@@ -743,23 +768,29 @@ fn episode_card<'a>(
                 .color(surfaces.secondary(MUTED)),
         );
     }
-    let details =
-        container(tooltip(
+    let details_event = result
+        .media_ref
+        .clone()
+        .map(|media| Message::Search(SearchMessage::SelectResult(media)));
+    let details = container(tooltip(
+        native_result_control(
             button(crate::common::ui_utils::icon_text_with_size(
                 Icon::ChevronRight,
                 18.0 * scale,
             ))
             .padding([12.0 * scale, 7.0 * scale])
-            .on_press_maybe(result.media_ref.clone().map(|media| {
-                Message::Search(SearchMessage::SelectResult(media))
-            }))
+            .on_press_maybe(details_event.clone())
             .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
-            text("Episode details").size(13.0 * scale),
-            tooltip::Position::Left,
-        ))
-        .id(iced::widget::Id::from(format!(
-            "search-episode-details:{index}"
-        )));
+            details_event,
+            format!("search-episode-details:{}", result_focus_key(result)),
+            scale,
+        ),
+        text("Episode details").size(13.0 * scale),
+        tooltip::Position::Left,
+    ))
+    .id(iced::widget::Id::from(format!(
+        "search-episode-details:{index}"
+    )));
     // The still is another sharp production artwork draw. It has no derived
     // image or private cache, and missing/revoked stills keep the same geometry.
     let line = row![
@@ -820,7 +851,7 @@ fn card_scroll<'a>(
     .width(Length::Fill)
 }
 
-fn result_card<'a>(
+pub(crate) fn result_card<'a>(
     state: &'a State,
     result: &'a SearchResponse,
     index: usize,
@@ -923,7 +954,12 @@ fn result_card<'a>(
                 .color(surfaces.primary(WHITE)),
         );
     }
-    let mut actions = row![
+    let details_event = result
+        .media_ref
+        .clone()
+        .map(|media| Message::Search(SearchMessage::SelectResult(media)));
+    let identity = result_focus_key(result);
+    let mut actions = row![native_result_control(
         button(
             text(if hydrated {
                 "Details"
@@ -933,11 +969,12 @@ fn result_card<'a>(
             .size(14.0 * scale)
         )
         .padding([7.0 * scale, 12.0 * scale])
-        .on_press_maybe(result.media_ref.clone().map(|media| {
-            Message::Search(SearchMessage::SelectResult(media))
-        }))
-        .style(workspace_button_style(surfaces, ButtonStyle::Secondary))
-    ]
+        .on_press_maybe(details_event.clone())
+        .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
+        details_event,
+        format!("search-details:{identity}"),
+        scale
+    )]
     .spacing(8.0 * scale);
     if let Some(media) = result
         .media_ref
@@ -945,13 +982,13 @@ fn result_card<'a>(
         .and_then(search_media_id)
         .filter(|_| state.is_authenticated)
     {
+        let event =
+            Message::Ui(CollectionSaveMessage::OpenFromSearch(media).into());
         actions = actions.push(
-            container(
+            container(native_result_control(
                 button(text("Save").size(14.0 * scale))
                     .padding([7.0 * scale, 12.0 * scale])
-                    .on_press(Message::Ui(
-                        CollectionSaveMessage::OpenFromSearch(media).into(),
-                    ))
+                    .on_press(event.clone())
                     .style(workspace_button_style(
                         surfaces,
                         if selected && state.domains.search.state.save_focused {
@@ -960,7 +997,10 @@ fn result_card<'a>(
                             ButtonStyle::Secondary
                         },
                     )),
-            )
+                Some(event),
+                format!("search-save-action:{identity}"),
+                scale,
+            ))
             .id(iced::widget::Id::from(format!(
                 "search-save:{}",
                 media.as_uuid()
@@ -968,8 +1008,11 @@ fn result_card<'a>(
         );
     }
     if can_explain {
+        let event = Message::Search(SearchMessage::ToggleExplanation(
+            result.group_id.clone(),
+        ));
         actions = actions.push(
-            container(
+            container(native_result_control(
                 button(
                     text(if expanded {
                         "Hide evidence"
@@ -979,14 +1022,15 @@ fn result_card<'a>(
                     .size(14.0 * scale),
                 )
                 .padding([7.0 * scale, 12.0 * scale])
-                .on_press(Message::Search(SearchMessage::ToggleExplanation(
-                    result.group_id.clone(),
-                )))
+                .on_press(event.clone())
                 .style(workspace_button_style(
                     surfaces,
                     ButtonStyle::Secondary,
                 )),
-            )
+                Some(event),
+                format!("search-why-action:{identity}"),
+                scale,
+            ))
             .id(iced::widget::Id::from(format!(
                 "search-why:{}",
                 result.group_id
@@ -1689,4 +1733,102 @@ fn reflected_artwork<'a>(
 
 fn backdrop_size() -> ImageSize {
     ImageSize::Backdrop(ferrex_model::BackdropSize::W1280)
+}
+
+#[cfg(test)]
+mod tenfoot_input_tests {
+    use super::*;
+    use crate::domains::ui::shell_ui::remote_scope;
+    use ferrex_core::player_prelude::{MediaID, MovieID};
+    use iced::{
+        Event,
+        keyboard::{
+            self, Key,
+            key::{Code, Named, Physical},
+        },
+    };
+
+    #[tokio::test]
+    async fn focused_save_and_keep_each_receive_one_enter_without_selecting_old_result()
+     {
+        let media = MediaID::Movie(MovieID(uuid::Uuid::from_u128(891)));
+        for keep in [false, true] {
+            let mut state = State::new("http://127.0.0.1:9".into());
+            state.interface_mode = crate::state::InterfaceMode::TenFoot;
+            state.domains.search.state.escape_pending = true;
+            state.domains.search.state.selected_index = Some(0);
+            let save = Message::Ui(
+                CollectionSaveMessage::OpenFromSearch(media).into(),
+            );
+            let keep_event = Message::Ui(UiMessage::Exploration(
+                crate::domains::ui::exploration::Message::Keep(media),
+            ));
+            let content = iced::widget::column![
+                native_result_control(
+                    button("Save").on_press(save.clone()),
+                    Some(save),
+                    "focused-test-save".into(),
+                    1.0
+                ),
+                native_result_control(
+                    button("Keep").on_press(keep_event.clone()),
+                    Some(keep_event),
+                    "focused-test-keep".into(),
+                    1.0
+                ),
+            ]
+            .into();
+            let scoped = super::super::search_dropdown::scroll_only_scope(
+                &state, content,
+            );
+            let scoped = remote_scope::scope(
+                &state,
+                scoped,
+                "focused-enter-test".into(),
+                Some(iced::widget::Id::from(if keep {
+                    "focused-test-keep"
+                } else {
+                    "focused-test-save"
+                })),
+                true,
+            );
+            let mut ui = iced_test::Simulator::new(scoped);
+            assert_eq!(ui.tap_key(Named::Enter), iced::event::Status::Captured);
+            ui.simulate([Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Enter),
+                modified_key: Key::Named(Named::Enter),
+                physical_key: Physical::Code(Code::Enter),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::default(),
+                text: None,
+                repeat: true,
+            })]);
+            let actions = ui
+                .into_messages()
+                .filter(|message| {
+                    matches!(
+                        message,
+                        Message::Ui(
+                            UiMessage::CollectionSave(_)
+                                | UiMessage::Exploration(_)
+                        ) | Message::Search(SearchMessage::SelectCurrent)
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                actions.len(),
+                1,
+                "Enter and repeat must not dispatch a stale selected result or a duplicate action"
+            );
+            if keep {
+                assert!(
+                    matches!(&actions[0],Message::Ui(UiMessage::Exploration(crate::domains::ui::exploration::Message::Keep(id))) if *id==media)
+                );
+            } else {
+                assert!(
+                    matches!(&actions[0],Message::Ui(UiMessage::CollectionSave(CollectionSaveMessage::OpenFromSearch(id))) if *id==media)
+                );
+            }
+        }
+    }
 }

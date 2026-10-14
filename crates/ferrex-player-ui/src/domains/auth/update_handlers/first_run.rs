@@ -18,6 +18,22 @@ use log::{error, info};
 
 /// Handle check setup status
 pub fn handle_check_setup_status(state: &mut State) -> Task<auth::AuthMessage> {
+    if state.is_authenticated || state.domains.auth.state.is_authenticated {
+        return Task::none();
+    }
+    state.domains.auth.state.setup_status_failed = false;
+    match &mut state.domains.auth.state.auth_flow {
+        AuthenticationFlow::FirstRunSetup { loading, .. }
+        | AuthenticationFlow::PreAuthLogin { loading, .. } => *loading = true,
+        AuthenticationFlow::SelectingUser { .. }
+        | AuthenticationFlow::CheckingDevice { .. }
+        | AuthenticationFlow::EnteringCredentials { .. }
+        | AuthenticationFlow::SettingUpPin { .. } => {}
+        _ => {
+            state.domains.auth.state.auth_flow =
+                AuthenticationFlow::CheckingSetup
+        }
+    }
     info!(
         "[Auth] handle_check_setup_status called - checking if first-run setup is needed"
     );
@@ -42,21 +58,37 @@ pub fn handle_check_setup_status(state: &mut State) -> Task<auth::AuthMessage> {
             }
             Err(e) => {
                 error!("Failed to check setup status: {}", e);
-                // Conservative default: if setup status cannot be determined, prefer
-                // showing the setup flow rather than presenting stale user lists or
-                // an empty login. The subsequent setup attempt will validate against
-                // the server and guide the user appropriately.
-                auth::AuthMessage::SetupStatusChecked(SetupStatus {
-                    needs_setup: true,
-                    has_admin: false,
-                    requires_setup_token: false,
-                    user_count: 0,
-                    library_count: 0,
-                    ..Default::default()
-                })
+                auth::AuthMessage::SetupStatusFailed(e)
             }
         },
     )
+}
+
+/// A failed read grants no setup/account diagnosis and clears no proven draft.
+pub fn handle_setup_status_failed(
+    state: &mut State,
+    _error: String,
+) -> Task<auth::AuthMessage> {
+    if state.is_authenticated || state.domains.auth.state.is_authenticated {
+        return Task::none();
+    }
+    state.domains.auth.state.setup_status_failed = true;
+    match &mut state.domains.auth.state.auth_flow {
+        AuthenticationFlow::FirstRunSetup { loading, .. }
+        | AuthenticationFlow::PreAuthLogin { loading, .. } => *loading = false,
+        AuthenticationFlow::SelectingUser { .. }
+        | AuthenticationFlow::CheckingDevice { .. }
+        | AuthenticationFlow::EnteringCredentials { .. }
+        | AuthenticationFlow::SettingUpPin { .. } => {}
+        _ => {
+            state.is_authenticated = false;
+            state.domains.auth.state.is_authenticated = false;
+            state.domains.auth.state.user_permissions = None;
+            state.domains.auth.state.auth_flow =
+                AuthenticationFlow::SetupStatusUnavailable;
+        }
+    }
+    Task::none()
 }
 
 /// Handle setup status checked response
@@ -64,6 +96,10 @@ pub fn handle_setup_status_checked(
     state: &mut State,
     status: SetupStatus,
 ) -> Task<auth::AuthMessage> {
+    if state.is_authenticated || state.domains.auth.state.is_authenticated {
+        return Task::none();
+    }
+    state.domains.auth.state.setup_status_failed = false;
     info!(
         "[Auth] handle_setup_status_checked called with needs_setup = {}, requires_setup_token = {}",
         status.needs_setup, status.requires_setup_token
@@ -72,6 +108,35 @@ pub fn handle_setup_status_checked(
     state.domains.auth.state.pin_policy = status.pin_policy.clone();
     state.domains.auth.state.device_trust_policy =
         status.device_trust_policy.clone();
+
+    // Matching successful reads refresh policy without discarding the current
+    // endpoint's already established setup/login state or edited draft.
+    match &mut state.domains.auth.state.auth_flow {
+        AuthenticationFlow::FirstRunSetup {
+            setup_token_required,
+            loading,
+            ..
+        } if status.needs_setup => {
+            *setup_token_required = status.requires_setup_token;
+            *loading = false;
+            return Task::none();
+        }
+        AuthenticationFlow::PreAuthLogin { loading, .. }
+            if !status.needs_setup =>
+        {
+            *loading = false;
+            return Task::none();
+        }
+        AuthenticationFlow::SelectingUser { .. }
+        | AuthenticationFlow::CheckingDevice { .. }
+        | AuthenticationFlow::EnteringCredentials { .. }
+        | AuthenticationFlow::SettingUpPin { .. }
+            if !status.needs_setup =>
+        {
+            return Task::none();
+        }
+        _ => {}
+    }
 
     if status.needs_setup {
         info!("First-run setup needed, showing setup wizard");

@@ -4,6 +4,120 @@ use ferrex_player_api::testing::TestApiService;
 use ferrex_player_search::update::SearchUpdateContext;
 use futures::StreamExt;
 use std::sync::Arc;
+
+#[tokio::test]
+async fn completion_history_closes_hidden_keyboard_and_native_back_restores_search_context()
+ {
+    use crate::domains::search::types::SearchPresentation;
+    use crate::domains::ui::{
+        messages::UiMessage, shell_ui::remote_scope, views::tenfoot,
+    };
+    let mut s = state().await;
+    s.interface_mode = crate::state::InterfaceMode::TenFoot;
+    drop(fresh(&mut s, None));
+    s.domains.search.state.query = "Unsent current intention".into();
+    s.domains.search.state.window_scroll_offset = 317.0;
+    s.domains
+        .search
+        .state
+        .card_scroll_offsets
+        .insert("current".into(), 91.0);
+    let active = s.domains.ui.state.search_sessions.active;
+    let generation = s.domains.search.state.generation;
+    let caller = format!("{:?}", s.domains.ui.state.view);
+    assert!(s.domains.search.state.tenfoot_keyboard.is_open());
+    drop(update(&mut s, Message::History));
+    assert!(!s.domains.search.state.tenfoot_keyboard.is_open());
+    assert!(matches!(
+        s.domains.ui.state.view,
+        ViewState::Search(Route::History)
+    ));
+    let mut ui = iced_test::Simulator::new(remote_scope::search(
+        &s,
+        tenfoot::search::view(&s),
+    ));
+    ui.tap_key(iced::keyboard::key::Named::ArrowRight);
+    ui.tap_key(iced::keyboard::key::Named::ArrowLeft);
+    let messages = ui.into_messages().collect::<Vec<_>>();
+    assert!(
+        !messages
+            .iter()
+            .any(|message| matches!(message, DomainMessage::Search(_))),
+        "History movement must not reach an invisible query keyboard"
+    );
+    for message in messages {
+        if let DomainMessage::Ui(message) = message {
+            drop(crate::domains::ui::update::update_ui(&mut s, message));
+        }
+    }
+    drop(update(&mut s, Message::AskClear));
+    let mut ui = iced_test::Simulator::new(remote_scope::search(
+        &s,
+        tenfoot::search::view(&s),
+    ));
+    ui.tap_key(iced::keyboard::key::Named::Enter);
+    for message in ui.into_messages().collect::<Vec<_>>() {
+        if let DomainMessage::Ui(message) = message {
+            drop(crate::domains::ui::update::update_ui(&mut s, message));
+        }
+    }
+    assert!(!s.domains.ui.state.search_sessions.confirm_clear);
+    assert!(!s.domains.search.state.tenfoot_keyboard.is_open());
+    let mut ui = iced_test::Simulator::new(remote_scope::search(
+        &s,
+        tenfoot::search::view(&s),
+    ));
+    ui.tap_key(iced::keyboard::key::Named::Enter);
+    let messages = ui.into_messages().collect::<Vec<_>>();
+    assert!(messages.iter().any(|message| matches!(
+        message,
+        DomainMessage::Ui(UiMessage::SearchSession(_))
+    )));
+    for message in messages {
+        if let DomainMessage::Ui(message) = message {
+            drop(crate::domains::ui::update::update_ui(&mut s, message));
+        }
+    }
+    assert_eq!(format!("{:?}", s.domains.ui.state.view), caller);
+    assert_eq!(
+        s.domains.search.state.presentation,
+        SearchPresentation::Overlay
+    );
+    assert!(s.domains.search.state.tenfoot_keyboard.is_open());
+    assert_eq!(s.domains.search.state.query, "Unsent current intention");
+    assert_eq!(s.domains.search.state.generation, generation);
+    assert_eq!(s.domains.ui.state.search_sessions.active, active);
+    assert_eq!(s.domains.search.state.window_scroll_offset, 317.0);
+    assert_eq!(s.domains.search.state.card_scroll_offsets["current"], 91.0);
+}
+
+#[tokio::test]
+async fn completion_history_new_search_has_a_live_entry_and_never_reopens_hidden_keys()
+ {
+    let mut s = state().await;
+    s.interface_mode = crate::state::InterfaceMode::TenFoot;
+    drop(fresh(&mut s, None));
+    let old = s.domains.ui.state.search_sessions.active;
+    drop(update(&mut s, Message::History));
+    drop(update(&mut s, Message::Fresh));
+    let current = s.domains.ui.state.search_sessions.active;
+    assert_ne!(old, current);
+    assert!(
+        matches!(s.domains.ui.state.view, ViewState::Search(Route::Entry(id)) if id == current)
+    );
+    assert!(s.domains.search.state.tenfoot_keyboard.is_open());
+    drop(back(&mut s));
+    assert!(matches!(
+        s.domains.ui.state.view,
+        ViewState::Search(Route::History)
+    ));
+    assert!(!s.domains.search.state.tenfoot_keyboard.is_open());
+    drop(crate::domains::search::update::update(
+        &mut s,
+        crate::domains::search::SearchMessage::ShowTenFootKeyboard,
+    ));
+    assert!(!s.domains.search.state.tenfoot_keyboard.is_open());
+}
 fn record(id: Uuid) -> Checkpoint {
     Checkpoint {
         version: 1,

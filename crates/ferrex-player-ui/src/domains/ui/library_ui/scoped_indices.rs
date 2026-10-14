@@ -75,6 +75,7 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
         .preferences
         .mode(library_surface::SurfaceId::Library(id))
         == ViewMode::Posters
+        && !state.interface_mode.is_tenfoot()
         && !library_surface::catalogue_bootstrap::poster_ready(state)
     {
         return Task::none();

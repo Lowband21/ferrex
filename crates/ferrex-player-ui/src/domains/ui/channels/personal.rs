@@ -10,6 +10,10 @@ mod follow;
 #[path = "personal_runtime.rs"]
 pub mod runtime;
 pub use follow::follow_control;
+pub use visual::{
+    Context as PresentationContext, duration, order_label, progress_label,
+    turn_label,
+};
 #[path = "source_picker.rs"]
 mod source_picker;
 #[path = "sources.rs"]
@@ -255,6 +259,14 @@ pub struct PersonalState {
     settings_snapshot: Option<Draft>,
 }
 
+/// Same-app editor presentation only. Runtime, drafts, settings snapshots and
+/// operation identities remain owned by the current PersonalState.
+#[derive(Debug, Clone)]
+pub struct EditorPresentationReturn {
+    pub caller: GuardedReturn,
+    parents: Vec<GuardedReturn>,
+}
+
 impl PersonalState {
     pub fn focus_scene(&self) -> FocusScene {
         self.presentation
@@ -278,6 +290,62 @@ impl PersonalState {
         self.presentation = saved.token.presentation.clone();
         self.scene = Uuid::new_v4();
         self.reads.leave_scene();
+        true
+    }
+    pub fn editor_presentation_return(
+        &self,
+    ) -> Option<EditorPresentationReturn> {
+        Some(EditorPresentationReturn {
+            caller: self.presentation_return()?,
+            parents: self.parents.clone(),
+        })
+    }
+    pub fn restore_editor_presentation(
+        &mut self,
+        saved: &EditorPresentationReturn,
+    ) -> bool {
+        if !self.restore_presentation(&saved.caller) {
+            return false;
+        }
+        self.parents.clone_from(&saved.parents);
+        true
+    }
+    /// The finite child leaves obsolete personal editor history behind, while
+    /// retaining current draft/settings/pending/runtime intention in place.
+    pub fn return_finite_directory(
+        &mut self,
+        expected: &Authority,
+        selected: Option<Uuid>,
+    ) -> bool {
+        if self.authority.as_ref() != Some(expected) {
+            return false;
+        }
+        let Some(mut caller) = self.presentation_return() else {
+            return false;
+        };
+        caller.token.presentation.route = Route::Directory;
+        caller.token.presentation.selected_source = None;
+        caller.token.presentation.selected_item = None;
+        caller.token.presentation.focus = Some(
+            selected
+                .filter(|id| {
+                    self.channels
+                        .iter()
+                        .any(|row| row.id == *id && !row.archived)
+                })
+                .or_else(|| {
+                    self.channels
+                        .iter()
+                        .find(|row| !row.archived)
+                        .map(|row| row.id)
+                })
+                .map(FocusKey::Channel)
+                .unwrap_or(FocusKey::NewChannel),
+        );
+        if !self.restore_presentation(&caller) {
+            return false;
+        }
+        self.parents.clear();
         true
     }
     pub fn save_enabled(&self) -> bool {
@@ -1469,6 +1537,71 @@ mod tests {
         }
     }
     #[test]
+    fn editor_parent_prefix_rejects_changed_authority_without_restoring_any_state()
+     {
+        let mut state = ready();
+        let channel = Uuid::new_v4();
+        state.boards.insert(channel, board(channel, 1));
+        update(&mut state, Message::Open(channel));
+        let saved = state.editor_presentation_return().unwrap();
+        let limits = state.limits.clone();
+        let mut authority = state.authority.clone().unwrap();
+        authority.epoch = Uuid::new_v4();
+        update(&mut state, Message::Bind(authority.clone()));
+        state.limits = limits;
+        update(&mut state, Message::New);
+        update(
+            &mut state,
+            Message::NameChanged("Current account draft".into()),
+        );
+        update(&mut state, Message::AddSource);
+        state.settings_snapshot = state.draft.clone();
+        state.boards.insert(channel, board(channel, 9));
+        let intent = Uuid::new_v4();
+        state.playback_pending =
+            Some((intent, PlaybackIntent::Resume(channel)));
+        let command = Uuid::new_v4();
+        let mut attempt = WriteAttempt::new(
+            authority.clone(),
+            command,
+            WritePayload::Follow {
+                series_id: SeriesID(Uuid::new_v4()),
+                expected_channel_revision: None,
+            },
+        );
+        attempt.failed(PersonalChannelError::protocol(
+            PersonalDelivery::Uncertain,
+        ));
+        state.writes.insert(command, attempt);
+        let parents = state.parents.iter().map(|p| p.scene).collect::<Vec<_>>();
+        let presentation = state.presentation.clone();
+        let scene = state.scene;
+        let draft = state.draft.as_ref().unwrap();
+        let current_draft = (draft.id, draft.generation, draft.title.clone());
+        assert!(!state.restore_editor_presentation(&saved));
+        assert_eq!(state.authority, Some(authority));
+        assert_eq!(state.scene, scene);
+        assert_eq!(state.presentation.route, presentation.route);
+        assert_eq!(state.presentation.focus, presentation.focus);
+        assert_eq!(
+            state.parents.iter().map(|p| p.scene).collect::<Vec<_>>(),
+            parents
+        );
+        let draft = state.draft.as_ref().unwrap();
+        assert_eq!(
+            (draft.id, draft.generation, draft.title.clone()),
+            current_draft
+        );
+        let snapshot = state.settings_snapshot.as_ref().unwrap();
+        assert_eq!(
+            (snapshot.id, snapshot.generation, snapshot.title.clone()),
+            current_draft
+        );
+        assert_eq!(state.boards[&channel].definition_revision, 9);
+        assert_eq!(state.playback_pending.as_ref().map(|p| p.0), Some(intent));
+        assert_eq!(state.writes[&command].phase, WritePhase::Uncertain);
+    }
+    #[test]
     fn uncertain_playback_retries_original_intent_after_rejected_retry() {
         let mut state = ready();
         let channel = Uuid::new_v4();
@@ -1905,7 +2038,7 @@ pub fn focus_id(key: &FocusKey) -> iced::widget::Id {
     };
     iced::widget::Id::from(id)
 }
-pub(super) fn action_id(message: &Message) -> iced::widget::Id {
+pub fn action_id(message: &Message) -> iced::widget::Id {
     match message {
         Message::New => focus_id(&FocusKey::NewChannel),
         Message::Open(id) => focus_id(&FocusKey::Channel(*id)),

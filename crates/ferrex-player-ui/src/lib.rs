@@ -10,8 +10,11 @@
 
 /// Common UI messages, helpers, and presentation primitives.
 pub mod common;
+pub mod companion_receiver_root;
 /// UI-facing domain modules and compatibility surfaces.
 pub mod domains;
+/// Single app endpoint lifetime and original receiver composition.
+pub mod endpoint;
 /// UI infrastructure such as shader widgets, testing helpers, and services.
 pub mod infra;
 /// Central UI state facade used by views and reducers.

@@ -15,7 +15,7 @@ pub(crate) fn ensure_presentation(
     collection: CollectionId,
 ) -> iced::Task<crate::common::messages::DomainMessage> {
     use crate::domains::ui::views::library_surface::{
-        self, SurfaceGeometry, SurfaceId, SurfaceState, card_summaries,
+        self, SurfaceGeometry, SurfaceId, card_summaries,
     };
     if !matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == collection)
     {
@@ -35,18 +35,31 @@ pub(crate) fn ensure_presentation(
         return iced::Task::none();
     };
     let id = SurfaceId::Collection(collection);
-    let fallback = SurfaceState::default();
     let retained = library_surface::retained(state);
-    let surface = retained.surfaces.get(&id).unwrap_or(&fallback);
+    let mut surface = retained.surfaces.get(&id).cloned().unwrap_or_default();
+    if state.interface_mode.is_tenfoot() {
+        surface.viewport_height =
+            crate::domains::ui::views::tenfoot::collections::viewport_height(
+                state, id,
+            );
+    }
     let layout = &state.domains.ui.state.scaled_layout;
-    let geometry = SurfaceGeometry::new(
-        retained.preferences.mode(id),
-        state.window_size.width - 32.0,
-        layout.scale,
-        layout.container_width,
-        layout.poster_total_height + 2.0 * layout.v_animation_padding,
-    );
-    let ids = input.rows.window(geometry.visible(input.rows.len(), surface))
+    let geometry = if state.interface_mode.is_tenfoot() {
+        crate::domains::ui::views::tenfoot::collections::geometry(
+            state,
+            retained.preferences.mode(id),
+            state.window_size.width,
+        )
+    } else {
+        SurfaceGeometry::new(
+            retained.preferences.mode(id),
+            state.window_size.width - 32.0,
+            layout.scale,
+            layout.container_width,
+            layout.poster_total_height + 2.0 * layout.v_animation_padding,
+        )
+    };
+    let ids = input.rows.window(geometry.visible(input.rows.len(), &surface))
         .filter(|member| member.availability.status == ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Available)
         .map(|member| member.media_id)
         .take(ferrex_core::api::types::media_cards::MEDIA_CARDS_LIMIT).collect();

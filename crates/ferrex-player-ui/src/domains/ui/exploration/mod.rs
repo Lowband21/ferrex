@@ -1335,7 +1335,7 @@ fn invalid_continuation(
                 .is_none_or(|proposal| !proposal.can_continue_evaluation()))
     .then(|| RejectionWitness {
         status: None,
-        reason: "These results have no saved evaluation to continue. Choose Discover for a fresh run.".into(),
+        reason: "No saved evaluation for these results.".into(),
     })
 }
 
@@ -3189,12 +3189,14 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if !e.current.as_ref().is_some_and(|operation| {
                 e.pipeline_available(&operation.rule.pipeline)
             }) {
-                state.domains.ui.state.exploration.error = Some("The model used for these results is unavailable. Choose Discover for a fresh run.".into());
+                state.domains.ui.state.exploration.error = Some(
+                    "The model used for these results is unavailable.".into(),
+                );
                 return Task::none();
             }
             if continuing && !e.can_continue() {
-                state.domains.ui.state.exploration.error = Some(
-                    "These results have no saved evaluation to continue. Choose Discover for a fresh run.".into());
+                state.domains.ui.state.exploration.error =
+                    Some("No saved evaluation for these results.".into());
                 return Task::none();
             }
             let journal = e.journal.as_ref().unwrap();

@@ -159,7 +159,7 @@ fn update_inner(
     ))]
     profiling::scope!("search_update");
 
-    if !state.interface_mode.is_tenfoot() {
+    {
         use crate::domains::ui::exploration::{self, Message as Exploration};
         match &message {
             SearchMessage::Discover => {
@@ -171,7 +171,13 @@ fn update_inner(
                 return exploration::update(state, Exploration::Cancel);
             }
             SearchMessage::HandleEscape
-                if exploration::view::is_showing(state) =>
+                if exploration::view::is_showing(state)
+                    && !state
+                        .domains
+                        .search
+                        .state
+                        .tenfoot_keyboard
+                        .is_open() =>
             {
                 let e = &state.domains.ui.state.exploration;
                 if e.preview.is_some() {
@@ -394,13 +400,22 @@ fn update_inner(
             {
                 return DomainUpdateResult::task(Task::none());
             }
+            if crate::domains::ui::shell_ui::search_keyboard::token(state).is_some_and(|token| token.field != crate::domains::ui::shell_ui::search_keyboard::Field::Query) {
+                return DomainUpdateResult::task(Task::none());
+            }
 
             state.domains.search.state.tenfoot_keyboard.focus_key(key);
             activate_tenfoot_keyboard_key(state, key)
         }
 
         SearchMessage::ShowTenFootKeyboard => {
-            if tenfoot_keyboard_available(state) {
+            if tenfoot_keyboard_available(state)
+                && crate::domains::ui::shell_ui::search_keyboard::value(
+                    state,
+                    crate::domains::ui::shell_ui::search_keyboard::Field::Query,
+                )
+                .is_some()
+            {
                 state.domains.search.state.tenfoot_keyboard.open();
                 state.domains.search.state.selected_index = None;
             }
@@ -506,10 +521,20 @@ fn update_data_domain(
 
 fn tenfoot_keyboard_available(state: &State) -> bool {
     state.interface_mode.is_tenfoot()
-        && state.domains.search.state.presentation.is_overlay()
+        && state.domains.search.state.presentation.is_open()
+        && !matches!(
+            state.domains.ui.state.view,
+            crate::domains::ui::types::ViewState::Search(
+                crate::domains::ui::search_sessions::Route::History
+            )
+        )
+        && !state.domains.ui.state.search_sessions.confirm_clear
+        && !state.domains.ui.state.collection_save.visible
+        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
 }
 
 fn close_tenfoot_keyboard_for_results(state: &mut State) {
+    crate::domains::ui::shell_ui::search_keyboard::invalidate(state);
     let search_state = &mut state.domains.search.state;
     search_state.tenfoot_keyboard.close();
     search_state.escape_pending = false;
@@ -524,6 +549,14 @@ fn activate_tenfoot_keyboard_key(
     state: &mut State,
     key: TenFootKeyboardKey,
 ) -> DomainUpdateResult {
+    if crate::domains::ui::shell_ui::search_keyboard::token(state).is_some_and(
+        |token| {
+            token.field
+                != crate::domains::ui::shell_ui::search_keyboard::Field::Query
+        },
+    ) {
+        return DomainUpdateResult::task(Task::none());
+    }
     match crate::domains::search::keyboard::TenFootKeyboardState::action_for_key(
         key,
     ) {

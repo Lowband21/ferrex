@@ -30,6 +30,13 @@ impl AuthManagerAdapter {
 
 #[async_trait]
 impl AuthService for AuthManagerAdapter {
+    fn retire_endpoint(
+        &self,
+    ) -> RepositoryResult<
+        std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    > {
+        Ok(self.manager.retire_endpoint())
+    }
     fn session_changes(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<crate::state_types::AuthState>>
@@ -52,17 +59,7 @@ impl AuthService for AuthManagerAdapter {
     }
 
     async fn load_from_keychain(&self) -> RepositoryResult<Option<StoredAuth>> {
-        let fingerprint =
-            self.manager.device_auth_cache_fingerprint().await.map_err(
-                |e| {
-                    RepositoryError::QueryFailed(format!(
-                        "Device identity load failed: {}",
-                        e
-                    ))
-                },
-            )?;
-
-        match self.manager.auth_storage().load_auth(&fingerprint).await {
+        match self.manager.load_stored_auth().await {
             Ok(result) => Ok(result),
             Err(e) => {
                 let msg = e.to_string();
@@ -358,6 +355,11 @@ impl AuthService for AuthManagerAdapter {
         permissions: UserPermissions,
         server_url: String,
     ) -> RepositoryResult<()> {
+        if self.manager.endpoint_is_retired() {
+            return Err(RepositoryError::QueryFailed(
+                "Server changed during authentication".into(),
+            ));
+        }
         self.manager.auth_state().authenticate(
             user,
             token,

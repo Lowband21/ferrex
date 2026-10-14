@@ -1,10 +1,13 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
 pub mod authoring;
 pub(crate) mod ordinary_transition;
-pub(crate) mod playback_bridge;
-pub(crate) mod personal_root;
 pub(crate) mod personal_playback;
+pub(crate) mod personal_root;
+pub(crate) mod playback_bridge;
 mod presentation;
+pub(crate) use presentation::{
+    finite_tenfoot_preferred_focus, finite_tenfoot_view,
+};
 mod text_probe;
 pub mod upcoming;
 use super::{
@@ -47,9 +50,14 @@ pub struct ChannelsState {
     pub personal: authoring::personal::PersonalState,
     pub(crate) personal_io: Option<authoring::personal::Io>,
     pub(crate) personal_runtime: Option<authoring::personal::runtime::Runtime>,
-    pub(crate) personal_content: Option<crate::common::messages::ContentTaskAuthority>,
+    pub(crate) personal_content:
+        Option<crate::common::messages::ContentTaskAuthority>,
     pub(crate) personal_scope: Option<personal_root::Scope>,
-    pub(crate) personal_parent: Option<(authoring::personal::model::Authority, Uuid, super::shell_ui::return_point::NavigationReturnPoint)>,
+    pub(crate) personal_parent: Option<(
+        authoring::personal::model::Authority,
+        Uuid,
+        super::shell_ui::return_point::NavigationReturnPoint,
+    )>,
     /// A tagged finite definition continues through its existing authoring path.
     pub(crate) personal_finite: bool,
     pub(crate) personal_playback: personal_playback::Controller,
@@ -296,10 +304,16 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
                 let mode = personal.mode().await.map_err(|e| e.to_string())?;
                 ChannelModeResponse {
                     mode: mode.mode,
-                    sessions: mode.sessions.into_iter().filter_map(|session| match session {
-                        ChannelSessionDocument::Finite(session) => Some(session),
-                        ChannelSessionDocument::Personal(_) => None,
-                    }).collect(),
+                    sessions: mode
+                        .sessions
+                        .into_iter()
+                        .filter_map(|session| match session {
+                            ChannelSessionDocument::Finite(session) => {
+                                Some(session)
+                            }
+                            ChannelSessionDocument::Personal(_) => None,
+                        })
+                        .collect(),
                 }
             } else {
                 api.channel_mode().await.map_err(|e| e.to_string())?
@@ -315,16 +329,27 @@ fn send_command(
     state: &mut State,
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
-    if matches!(&command, ChannelCommand::Start { .. } | ChannelCommand::Resume { .. } | ChannelCommand::Switch { .. })
-        && let Some(task) = super::playback_ui::ordinary::before_finite(state, command.clone())
+    if matches!(
+        &command,
+        ChannelCommand::Start { .. }
+            | ChannelCommand::Resume { .. }
+            | ChannelCommand::Switch { .. }
+    ) && let Some(task) =
+        super::playback_ui::ordinary::before_finite(state, command.clone())
     {
         return task;
     }
-    if matches!(&command, ChannelCommand::Start { .. } | ChannelCommand::Resume { .. } | ChannelCommand::Switch { .. })
-        && playback_bridge::personal::retained_ticket(state).is_some()
+    if matches!(
+        &command,
+        ChannelCommand::Start { .. }
+            | ChannelCommand::Resume { .. }
+            | ChannelCommand::Switch { .. }
+    ) && playback_bridge::personal::retained_ticket(state).is_some()
     {
         let command = match command {
-            ChannelCommand::Switch { channel_id, .. } => ChannelCommand::Start { channel_id },
+            ChannelCommand::Switch { channel_id, .. } => {
+                ChannelCommand::Start { channel_id }
+            }
             command => command,
         };
         return personal_playback::start_finite(state, command);
@@ -520,12 +545,9 @@ fn verify_save_task(
 /// Activate data for a route already committed by the shell, preserving the
 /// existing account/epoch checks and busy-authoring refresh guard.
 pub(crate) fn activate(state: &mut State) -> DomainUpdateResult {
-    if !state.interface_mode.is_tenfoot() {
-        state.domains.ui.state.channels.personal_parent = None;
-        state.domains.ui.state.channels.personal_finite = false;
-        return DomainUpdateResult::task(personal_root::synchronize(state));
-    }
-    update(state, ChannelsMessage::Refresh)
+    state.domains.ui.state.channels.personal_parent = None;
+    state.domains.ui.state.channels.personal_finite = false;
+    DomainUpdateResult::task(personal_root::synchronize(state))
 }
 
 pub fn update(
@@ -569,9 +591,27 @@ pub fn update(
         return DomainUpdateResult::task(personal_root::update(state, message));
     }
     if let ChannelsMessage::PersonalPlayback(message) = message {
-        return DomainUpdateResult::task(personal_playback::update(state, message));
+        return DomainUpdateResult::task(personal_playback::update(
+            state, message,
+        ));
     }
     if matches!(message, ChannelsMessage::PersonalDirectory) {
+        if state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_content
+            .as_ref()
+            .is_some_and(|authority| authority.is_current(state))
+        {
+            let channels = &mut state.domains.ui.state.channels;
+            if let Some(expected) = channels.personal.authority.clone() {
+                channels
+                    .personal
+                    .return_finite_directory(&expected, channels.selected);
+            }
+        }
         state.domains.ui.state.channels.personal_finite = false;
         return DomainUpdateResult::task(personal_root::synchronize(state));
     }
@@ -600,7 +640,12 @@ pub fn update(
         ChannelsMessage::Switch => {
             if let Some(id) = state.domains.ui.state.channels.selected {
                 if playback_bridge::personal::retained_ticket(state).is_some() {
-                    return DomainUpdateResult::task(personal_playback::start_finite(state, ChannelCommand::Start { channel_id: id }));
+                    return DomainUpdateResult::task(
+                        personal_playback::start_finite(
+                            state,
+                            ChannelCommand::Start { channel_id: id },
+                        ),
+                    );
                 }
                 return DomainUpdateResult::task(playback_bridge::switch(
                     state, id,
@@ -1292,7 +1337,9 @@ pub fn update(
                     if response.mode.revision < s.mode.mode.revision {
                         response.directive = None;
                         if s.commands.acknowledge(id, &response) {
-                            personal_playback::finite_received(s, id, &response);
+                            personal_playback::finite_received(
+                                s, id, &response,
+                            );
                             s.terminal_binding = None;
                             complete_upcoming_apply(s, id);
                         }
@@ -1305,7 +1352,9 @@ pub fn update(
                                 )
                             });
                         if s.commands.acknowledge(id, &response) {
-                            personal_playback::finite_received(s, id, &response);
+                            personal_playback::finite_received(
+                                s, id, &response,
+                            );
                             completed_terminal = s
                                 .terminal_binding
                                 .take()
@@ -1426,7 +1475,13 @@ pub fn update(
     let cancelled_transition = personal_playback::before_finite_retire(state);
     let retired = playback_bridge::retire_completed(state, completed_terminal);
     let transition = personal_playback::finite_acknowledged(state);
-    work = Task::batch([work, retired.task, playback_bridge::after_ack(state), cancelled_transition, transition]);
+    work = Task::batch([
+        work,
+        retired.task,
+        playback_bridge::after_ack(state),
+        cancelled_transition,
+        transition,
+    ]);
     if state.domains.ui.state.channels.commands.pending.is_none() {
         while let Some(command) =
             state.domains.ui.state.channels.queued_commands.pop_front()
@@ -1500,6 +1555,48 @@ fn complete_upcoming_apply(s: &mut ChannelsState, command_id: Uuid) {
     }
 }
 
+/// Presentation facade for the current controller's original-command recovery.
+pub(crate) fn playback_recovery_available(state: &State) -> bool {
+    let controller = &state.domains.ui.state.channels.personal_playback;
+    controller.error.is_some() && controller.retry_available()
+}
+pub(crate) fn playback_recovery_id() -> iced::widget::Id {
+    iced::widget::Id::from("tenfoot-channel-original-retry")
+}
+pub(crate) fn playback_recovery(
+    state: &State,
+) -> Option<Element<'_, UiMessage>> {
+    playback_recovery_available(state).then(|| {
+        let scale = state.domains.ui.state.size_provider.scale;
+        let retry: UiMessage = ChannelsMessage::PersonalPlayback(
+            personal_playback::Message::Retry,
+        ).into();
+        row![
+            text("The playback action is not confirmed.").size(24.0 * scale),
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                button(text("Retry original action").size(24.0 * scale))
+                    .padding(16.0 * scale).on_press(retry.clone()),
+                retry, scale, playback_recovery_id(),
+            ),
+        ]
+        .spacing(12.0 * scale)
+        .into()
+    })
+}
+
+pub(crate) fn with_playback_recovery<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    if let Some(recovery) = playback_recovery(state) {
+        column![recovery.map(DomainMessage::from), content]
+            .spacing(12.0 * state.domains.ui.state.size_provider.scale)
+            .into()
+    } else {
+        content
+    }
+}
+
 pub fn view(state: &State) -> Element<'_, UiMessage> {
     if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) {
         return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
@@ -1515,18 +1612,33 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         let playback = &state.domains.ui.state.channels.personal_playback;
         if playback.error.is_some() && playback.retry_available() {
             return column![
-                row![text("The playback action is not confirmed."), button("Retry original action").on_press(ChannelsMessage::PersonalPlayback(personal_playback::Message::Retry).into())].spacing(12),
+                row![
+                    text("The playback action is not confirmed."),
+                    button("Retry original action").on_press(
+                        ChannelsMessage::PersonalPlayback(
+                            personal_playback::Message::Retry
+                        )
+                        .into()
+                    )
+                ]
+                .spacing(12),
                 view,
-            ].height(Length::Fill).into();
+            ]
+            .height(Length::Fill)
+            .into();
         }
         return view;
     }
     if let Some(view) = presentation::view(state) {
-        if !state.interface_mode.is_tenfoot() && state.domains.ui.state.channels.personal_finite {
+        if !state.interface_mode.is_tenfoot()
+            && state.domains.ui.state.channels.personal_finite
+        {
             return column![
-                button("All channels").on_press(ChannelsMessage::PersonalDirectory.into()),
+                button("All channels")
+                    .on_press(ChannelsMessage::PersonalDirectory.into()),
                 view,
-            ].into();
+            ]
+            .into();
         }
         return view;
     }
@@ -1590,7 +1702,8 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     .align_y(iced::Alignment::Center)
     .spacing(20);
     if !state.interface_mode.is_tenfoot() && s.personal_finite {
-        heading = heading.push(action("All channels", ChannelsMessage::PersonalDirectory));
+        heading = heading
+            .push(action("All channels", ChannelsMessage::PersonalDirectory));
     }
     let mut body = column![].spacing(14).width(Length::Fill);
     let mut sidebar = column![text("Choose a channel").size(18)].spacing(10);
@@ -2348,6 +2461,144 @@ fn command_matches_active(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_original_retry_is_reachable_and_ok_never_replaces_it_with_play_or_skip()
+     {
+        use crate::domains::ui::{
+            shell_ui::remote_scope,
+            widgets::keyboard_action::keyboard_action_with_id,
+        };
+        use iced::keyboard::{
+            self, Key,
+            key::{Code, Named, Physical},
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.domains.ui.state.view = ViewState::Channels;
+        state.domains.ui.state.tenfoot_shell.header_focus = None;
+        assert!(playback_recovery(&state).is_none());
+        state.domains.ui.state.channels.personal_playback.error =
+            Some(ferrex_player_api::channels::PersonalChannelError::protocol(
+                ferrex_player_api::channels::PersonalDelivery::Uncertain,
+            ));
+        assert!(
+            playback_recovery(&state).is_none(),
+            "An error without a retained command must not offer Retry"
+        );
+        let finite = Uuid::new_v4();
+        let personal = Uuid::new_v4();
+        let authority = authoring::personal::model::Authority {
+            epoch: state.domains.ui.state.channels.epoch,
+            account_id: Uuid::new_v4(),
+            server: state.server_url.clone(),
+            api_identity: std::sync::Arc::as_ptr(&state.api_service)
+                as *const () as usize,
+        };
+        state.domains.ui.state.channels.personal.authority =
+            Some(authority.clone());
+        state.domains.ui.state.channels.device_id = Uuid::new_v4();
+        state.domains.ui.state.channels.mode.mode.active_channel_id =
+            Some(finite);
+        state.domains.player.state.playback_context =
+            ferrex_player_playback::channel_mode::PlaybackContext::Channel(
+                ferrex_player_playback::channel_mode::ChannelPlaybackTicket {
+                    directive_id: Uuid::new_v4(),
+                    channel_id: finite,
+                    session_id: Uuid::new_v4(),
+                    occurrence_id: Uuid::new_v4(),
+                    server_generation: 1,
+                    lease_epoch: None,
+                    media_id: MediaID::default(),
+                    resume_position_ms: 0,
+                },
+            );
+        // Prepare the existing finite-to-personal transition. Dropping the
+        // returned task prevents any API dispatch; the same command is retained.
+        drop(personal_playback::control(
+            &mut state,
+            authority,
+            Uuid::new_v4(),
+            authoring::personal::PlaybackIntent::Play(personal),
+        ));
+        assert!(playback_recovery_available(&state));
+        let retained = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .as_ref()
+            .expect("Original finite Exit must be retained")
+            .command_id;
+        let play: DomainMessage =
+            UiMessage::from(ChannelsMessage::Start).into();
+        let skip: DomainMessage = UiMessage::from(ChannelsMessage::Next).into();
+        let content = iced::widget::column![
+            keyboard_action_with_id(
+                button("Play").on_press(play.clone()),
+                play,
+                1.0,
+                "retry-test-play"
+            ),
+            keyboard_action_with_id(
+                button("Skip").on_press(skip.clone()),
+                skip,
+                1.0,
+                "retry-test-skip"
+            ),
+        ]
+        .spacing(20)
+        .into();
+        let content = with_playback_recovery(&state, content);
+        let mut ui =
+            iced_test::Simulator::new(remote_scope::channels(&state, content));
+        ui.tap_key(Named::ArrowDown);
+        ui.tap_key(Named::ArrowUp);
+        assert_eq!(ui.tap_key(Named::Enter), iced::event::Status::Captured);
+        ui.simulate([iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Enter),
+            modified_key: Key::Named(Named::Enter),
+            physical_key: Physical::Code(Code::Enter),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat: true,
+        })]);
+        let commands = ui
+            .into_messages()
+            .filter(|message| {
+                matches!(message, DomainMessage::Ui(UiMessage::Channels(_)))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            commands.len(),
+            1,
+            "OK and a repeat must issue exactly one original Retry"
+        );
+        assert!(matches!(
+            commands[0],
+            DomainMessage::Ui(UiMessage::Channels(
+                ChannelsMessage::PersonalPlayback(
+                    personal_playback::Message::Retry
+                )
+            ))
+        ));
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .commands
+                .pending
+                .as_ref()
+                .unwrap()
+                .command_id,
+            retained
+        );
+    }
 
     fn upcoming_session(channel_id: Uuid) -> ChannelSession {
         ChannelSession {

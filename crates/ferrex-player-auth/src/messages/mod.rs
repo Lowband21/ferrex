@@ -38,6 +38,7 @@ pub enum AuthMessage {
     AuthStatusConfirmedWithPin,
     CheckSetupStatus,
     SetupStatusChecked(ApiSetupStatus),
+    SetupStatusFailed(String),
     AutoLoginCheckComplete,
     AutoLoginFailed(String),
     AutoLoginSuccessful(User),
@@ -123,6 +124,7 @@ impl std::fmt::Debug for AuthMessage {
                 write!(f, "AuthStatusConfirmedWithPin")
             }
             Self::CheckSetupStatus => write!(f, "CheckSetupStatus"),
+            Self::SetupStatusFailed(_) => write!(f, "SetupStatusFailed(...)"),
             Self::SetupStatusChecked(status) => {
                 write!(
                     f,
@@ -297,6 +299,7 @@ impl AuthMessage {
             }
             Self::CheckSetupStatus => "Auth::CheckSetupStatus",
             Self::SetupStatusChecked(_) => "Auth::SetupStatusChecked",
+            Self::SetupStatusFailed(_) => "Auth::SetupStatusFailed",
             Self::AutoLoginFailed(_) => "Auth::AutoLoginFailed",
             Self::AutoLoginCheckComplete => "Auth::AutoLoginCheckComplete",
             Self::AutoLoginSuccessful(_) => "Auth::AutoLoginSuccessful",

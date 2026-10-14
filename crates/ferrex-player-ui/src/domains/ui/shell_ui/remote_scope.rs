@@ -1,0 +1,1566 @@
+//! Measured native focus and reveal for Search/Channels presentation leaves.
+//! Domain actions stay on their existing KeyboardAction widgets.
+use crate::{
+    common::{
+        focus::{
+            FocusRect, SpatialDirection, SpatialFocusState, SpatialFocusable,
+        },
+        messages::DomainMessage,
+    },
+    domains::{
+        search::{SearchMessage, keyboard::TenFootKeyboardDirection},
+        ui::shell_ui::{
+            UiShellMessage,
+            tenfoot::{Message, RemotePoint},
+        },
+    },
+    state::State,
+};
+use iced::{
+    Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
+    advanced::{
+        Clipboard, Layout, Shell, Widget, input_method, layout, overlay,
+        renderer,
+        widget::{Id, Operation, Tree, operation, tree},
+    },
+    keyboard::{self, Key, key::Named},
+    mouse,
+};
+
+pub fn scope<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+    scene: String,
+    preferred: Option<Id>,
+    search: bool,
+) -> Element<'a, DomainMessage> {
+    let content = if search {
+        content.map(move |message| {
+            super::search_keyboard::bind_native_message(state, message)
+        })
+    } else {
+        content
+    };
+    Element::new(RemoteScope {
+        content,
+        saved: state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .remote
+            .get(&scene)
+            .cloned(),
+        scene,
+        preferred,
+        header: state.domains.ui.state.tenfoot_shell.header_focus.is_some()
+            && (!search
+                || (super::search_keyboard::child(state).is_none()
+                    && !state.domains.search.state.tenfoot_keyboard.is_open()))
+            && (!search
+                || matches!(
+                    state.domains.ui.state.view,
+                    crate::domains::ui::types::ViewState::Search(_)
+                )),
+        allow_header: !search
+            || (super::search_keyboard::child(state).is_none()
+                && !state.domains.search.state.tenfoot_keyboard.is_open()
+                && matches!(
+                    state.domains.ui.state.view,
+                    crate::domains::ui::types::ViewState::Search(_)
+                )),
+        keyboard: search
+            && state.domains.search.state.tenfoot_keyboard.is_open()
+            && !state.domains.ui.state.search_sessions.confirm_clear
+            && !matches!(
+                state.domains.ui.state.view,
+                crate::domains::ui::types::ViewState::Search(
+                    crate::domains::ui::search_sessions::Route::History
+                )
+            ),
+        keyboard_token: search
+            .then(|| super::search_keyboard::token(state))
+            .flatten(),
+        keyboard_model: search
+            .then(|| state.domains.search.state.tenfoot_keyboard.clone()),
+        keyboard_openers: if search {
+            super::search_keyboard::Field::ALL
+                .into_iter()
+                .filter_map(|field| {
+                    super::search_keyboard::capture(state, field)
+                        .map(|token| (field.id(), token))
+                })
+                .collect()
+        } else {
+            Default::default()
+        },
+        active_owner: if search {
+            super::search_keyboard::child(state).map(|field| {
+                Id::from(
+                    if field == super::search_keyboard::Field::FailedPrompt {
+                        "exploration-failed-editor"
+                    } else {
+                        "exploration-inspector"
+                    },
+                )
+            })
+        } else {
+            None
+        },
+        search,
+        epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
+        session: search
+            .then_some(state.domains.ui.state.search_sessions.active),
+        modal: search && state.domains.ui.state.search_sessions.confirm_clear,
+        back: if search && state.domains.ui.state.search_sessions.confirm_clear
+        {
+            DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::SearchSession(
+                    crate::domains::ui::search_sessions::Message::CancelClear,
+                ),
+            )
+        } else if search
+            && state
+                .domains
+                .ui
+                .state
+                .exploration
+                .journal
+                .as_ref()
+                .is_some_and(|journal| journal.save.is_some())
+        {
+            crate::domains::ui::exploration::message(
+                crate::domains::ui::exploration::Message::CloseSave,
+            )
+        } else if search
+            && state
+                .domains
+                .ui
+                .state
+                .exploration
+                .journal
+                .as_ref()
+                .is_some_and(|journal| journal.draft.is_some())
+        {
+            crate::domains::ui::exploration::message(
+                crate::domains::ui::exploration::Message::CloseRefine,
+            )
+        } else if search
+            && super::search_keyboard::child(state)
+                == Some(super::search_keyboard::Field::FailedPrompt)
+        {
+            crate::domains::ui::exploration::message(
+                crate::domains::ui::exploration::Message::CancelFailedEdit,
+            )
+        } else {
+            DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::SearchSession(
+                    crate::domains::ui::search_sessions::Message::Back,
+                ),
+            )
+        },
+        authority: crate::common::messages::ContentTaskAuthority::capture(
+            state,
+        ),
+    })
+}
+struct RemoteScope<'a> {
+    content: Element<'a, DomainMessage>,
+    scene: String,
+    epoch: uuid::Uuid,
+    saved: Option<RemotePoint>,
+    preferred: Option<Id>,
+    header: bool,
+    allow_header: bool,
+    keyboard: bool,
+    keyboard_token: Option<super::search_keyboard::Token>,
+    keyboard_model:
+        Option<crate::domains::search::keyboard::TenFootKeyboardState>,
+    keyboard_openers:
+        std::collections::HashMap<Id, super::search_keyboard::Token>,
+    active_owner: Option<Id>,
+    search: bool,
+    session: Option<uuid::Uuid>,
+    modal: bool,
+    back: DomainMessage,
+    authority: Option<crate::common::messages::ContentTaskAuthority>,
+}
+#[derive(Default)]
+struct Local {
+    scene: String,
+    focus: SpatialFocusState<Id>,
+    composing: bool,
+    restore: bool,
+    last_move: Option<std::time::Instant>,
+    last_point: Option<RemotePoint>,
+    keyboard_model:
+        Option<crate::domains::search::keyboard::TenFootKeyboardState>,
+}
+#[derive(Clone)]
+struct Region {
+    id: Option<Id>,
+    bounds: Rectangle,
+    content: Rectangle,
+    translation: Vector,
+}
+#[derive(Clone)]
+struct HitArea {
+    bounds: Rectangle,
+    regions: Vec<Region>,
+}
+fn clipped_bounds(
+    bounds: Rectangle,
+    regions: &[Region],
+    viewport: Rectangle,
+) -> Option<Rectangle> {
+    let shifted = |bounds: Rectangle, translation: Vector| Rectangle {
+        x: bounds.x - translation.x,
+        y: bounds.y - translation.y,
+        ..bounds
+    };
+    let mut clip = viewport;
+    let mut translation = Vector::ZERO;
+    for region in regions {
+        clip = clip.intersection(&shifted(region.bounds, translation))?;
+        translation += region.translation;
+    }
+    clip.intersection(&shifted(bounds, translation))
+}
+impl HitArea {
+    fn contains(&self, position: iced::Point, viewport: Rectangle) -> bool {
+        clipped_bounds(self.bounds, &self.regions, viewport)
+            .is_some_and(|bounds| bounds.contains(position))
+    }
+}
+struct Node {
+    id: Id,
+    bounds: Rectangle,
+    focused: bool,
+    regions: Vec<Region>,
+    owners: Vec<Id>,
+}
+impl Node {
+    fn contains(&self, position: iced::Point, viewport: Rectangle) -> bool {
+        clipped_bounds(self.bounds, &self.regions, viewport)
+            .is_some_and(|bounds| bounds.contains(position))
+    }
+}
+#[derive(Default)]
+struct Measure {
+    nodes: Vec<Node>,
+    regions: Vec<Region>,
+    pending: Option<Region>,
+    ancestors: Vec<Region>,
+    inputs: std::collections::HashSet<Id>,
+    pending_owner: Option<Id>,
+    owners: Vec<Id>,
+    containers: std::collections::HashMap<Id, HitArea>,
+    actions: std::collections::HashMap<Id, DomainMessage>,
+}
+impl Operation for Measure {
+    fn custom(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        use crate::domains::ui::widgets::keyboard_action::NativeAction;
+        let message = state.downcast_ref::<NativeAction<DomainMessage>>().map(|a| a.message.clone())
+            .or_else(|| state.downcast_ref::<NativeAction<crate::domains::ui::messages::UiMessage>>().map(|a| DomainMessage::Ui(a.message.clone())));
+        if let (Some(id), Some(message)) = (id, message) {
+            self.actions.insert(id.clone(), message);
+        }
+    }
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        self.pending_owner = id.cloned();
+        if let Some(id) = id {
+            self.containers.insert(
+                id.clone(),
+                HitArea {
+                    bounds,
+                    regions: self.ancestors.clone(),
+                },
+            );
+        }
+    }
+    fn text_input(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        _: &mut dyn operation::TextInput,
+    ) {
+        if let Some(id) = id {
+            self.inputs.insert(id.clone());
+        }
+    }
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let owner = self.pending_owner.take();
+        if let Some(owner) = &owner {
+            self.owners.push(owner.clone());
+        }
+        let nested = self.pending.take();
+        if let Some(region) = &nested {
+            self.ancestors.push(region.clone());
+        }
+        operate(self);
+        if nested.is_some() {
+            self.ancestors.pop();
+        }
+        if owner.is_some() {
+            self.owners.pop();
+        }
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn operation::Focusable,
+    ) {
+        if let Some(id) = id {
+            self.nodes.push(Node {
+                id: id.clone(),
+                bounds,
+                focused: state.is_focused(),
+                regions: self.ancestors.clone(),
+                owners: self.owners.clone(),
+            });
+        }
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _: &mut dyn operation::Scrollable,
+    ) {
+        let region = Region {
+            id: id.cloned(),
+            bounds,
+            content,
+            translation,
+        };
+        self.regions.push(region.clone());
+        self.pending = Some(region);
+    }
+}
+struct SetFocus {
+    id: Id,
+}
+#[derive(Debug, Clone)]
+pub struct NativeOutcome {
+    pub messages: Vec<DomainMessage>,
+}
+struct NativeRequest {
+    action: Option<crate::common::focus::SpatialAction>,
+}
+struct NativeOperation {
+    id: Id,
+    action: crate::common::focus::SpatialAction,
+    result: Option<NativeOutcome>,
+}
+pub fn current_scene(state: &State) -> Option<String> {
+    if crate::domains::ui::collections::authoring::browse_save_visible(state) {
+        return crate::domains::ui::collections::collections_tab(state)
+            .and_then(|t| t.browse_save.as_ref())
+            .map(|d| format!("browse-save:{}", d.generation));
+    }
+    if state.domains.search.state.presentation.is_open() {
+        return Some(search_parameters(state).0);
+    }
+    if !matches!(
+        state.domains.ui.state.view,
+        crate::domains::ui::types::ViewState::Channels
+    ) {
+        return None;
+    }
+    let channels = &state.domains.ui.state.channels;
+    Some(if channels.personal_finite {
+        format!("finite-channel:{:?}:{}", channels.selected, channels.epoch)
+    } else {
+        format!("channels:{:?}", channels.personal.presentation.route)
+    })
+}
+pub fn input(
+    state: &State,
+    action: crate::common::focus::SpatialAction,
+) -> Option<crate::common::messages::DomainUpdateResult> {
+    if !matches!(
+        action,
+        crate::common::focus::SpatialAction::Move(_)
+            | crate::common::focus::SpatialAction::Activate
+    ) {
+        return None;
+    }
+    let scene = current_scene(state)?;
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)?;
+    let generation = state.focus.input_generation();
+    let authority =
+        crate::common::messages::ContentTaskAuthority::capture(state)?;
+    let epoch = state.domains.ui.state.tenfoot_shell.controller_epoch.0;
+    let id = Id::from(format!("native-input:{scene}:{epoch}"));
+    Some(crate::common::messages::DomainUpdateResult::task(
+        iced::advanced::widget::operate(operation::scope(
+            crate::common::input_focus::scope_id(window, generation),
+            NativeOperation {
+                id,
+                action,
+                result: None,
+            },
+        ))
+        .map(move |outcome| {
+            DomainMessage::Ui(
+                UiShellMessage::TenFoot(Message::NativeInputApplied {
+                    window,
+                    generation,
+                    epoch,
+                    scene: scene.clone(),
+                    authority: authority.clone(),
+                    outcome,
+                })
+                .into(),
+            )
+        }),
+    ))
+}
+#[derive(Default)]
+struct FocusedAction {
+    message: Option<DomainMessage>,
+}
+impl Operation<NativeOutcome> for FocusedAction {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn Operation<NativeOutcome>),
+    ) {
+        operate(self);
+    }
+    fn custom(
+        &mut self,
+        _: Option<&Id>,
+        _: Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        use crate::domains::ui::{
+            messages::UiMessage, widgets::keyboard_action::NativeAction,
+        };
+        if let Some(action) =
+            state.downcast_ref::<NativeAction<DomainMessage>>()
+            && action.focused
+        {
+            self.message = Some(action.message.clone());
+        }
+        if let Some(action) = state.downcast_ref::<NativeAction<UiMessage>>()
+            && action.focused
+        {
+            self.message = Some(DomainMessage::Ui(action.message.clone()));
+        }
+    }
+    fn finish(&self) -> operation::Outcome<NativeOutcome> {
+        self.message
+            .clone()
+            .map_or(operation::Outcome::None, |message| {
+                operation::Outcome::Some(NativeOutcome {
+                    messages: vec![message],
+                })
+            })
+    }
+}
+
+/// Browse naming already owns its text and enabled native buttons. Controller
+/// traversal uses that exact modal graph; activation reads its current button.
+pub fn browse_save_input(
+    state: &mut State,
+    action: crate::common::focus::SpatialAction,
+) -> Option<crate::common::messages::DomainUpdateResult> {
+    use crate::common::{
+        focus::{SpatialAction, SpatialDirection},
+        messages::DomainUpdateResult,
+    };
+    use crate::domains::ui::{
+        collections::{self, CollectionsMessage},
+        windows::WindowKind,
+    };
+    if !collections::authoring::browse_save_visible(state) {
+        return None;
+    }
+    if action == SpatialAction::Back {
+        return Some(collections::authoring::update_browse(
+            state,
+            CollectionsMessage::CancelBrowseSave,
+        ));
+    }
+    let Some(window) = state.windows.get(WindowKind::Main) else {
+        return Some(DomainUpdateResult::task(iced::Task::none()));
+    };
+    let generation = state.focus.input_generation();
+    let content_id = Id::from("collection-browse-modal-content");
+    let scope = crate::common::input_focus::scope_id(window, generation);
+    let task = match action {
+        SpatialAction::Move(direction) => {
+            let traversal: Box<dyn Operation> = if matches!(
+                direction,
+                SpatialDirection::Up | SpatialDirection::Left
+            ) {
+                Box::new(operation::focusable::focus_previous())
+            } else {
+                Box::new(operation::focusable::focus_next())
+            };
+            iced::advanced::widget::operate(operation::scope(
+                scope,
+                operation::scope(content_id, traversal),
+            ))
+            .map(|()| DomainMessage::NoOp)
+        }
+        SpatialAction::Activate => {
+            let Some(authority) =
+                crate::common::messages::ContentTaskAuthority::capture(state)
+                    .filter(|a| a.is_current(state))
+            else {
+                return Some(DomainUpdateResult::task(iced::Task::none()));
+            };
+            let scene =
+                current_scene(state).expect("visible naming modal has a scene");
+            let epoch = state.domains.ui.state.tenfoot_shell.controller_epoch.0;
+            iced::advanced::widget::operate(operation::scope(
+                scope,
+                operation::scope(content_id, FocusedAction::default()),
+            ))
+            .map(move |outcome| {
+                DomainMessage::Ui(
+                    UiShellMessage::TenFoot(Message::NativeInputApplied {
+                        window,
+                        generation,
+                        epoch,
+                        scene: scene.clone(),
+                        authority: authority.clone(),
+                        outcome,
+                    })
+                    .into(),
+                )
+            })
+        }
+        _ => iced::Task::none(),
+    };
+    Some(DomainUpdateResult::task(task))
+}
+
+impl Operation<NativeOutcome> for NativeOperation {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn Operation<NativeOutcome>),
+    ) {
+        operate(self);
+    }
+    fn custom(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        state: &mut dyn std::any::Any,
+    ) {
+        if id != Some(&self.id) {
+            return;
+        }
+        if let Some(request) = state.downcast_mut::<NativeRequest>() {
+            request.action = Some(self.action);
+        }
+        if let Some(outcome) = state.downcast_ref::<NativeOutcome>() {
+            self.result = Some(outcome.clone());
+        }
+    }
+    fn finish(&self) -> operation::Outcome<NativeOutcome> {
+        self.result
+            .clone()
+            .map_or(operation::Outcome::None, operation::Outcome::Some)
+    }
+}
+impl Operation for SetFocus {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        state: &mut dyn operation::Focusable,
+    ) {
+        if id == Some(&self.id) {
+            if !state.is_focused() {
+                state.focus();
+            }
+        } else if state.is_focused() {
+            state.unfocus();
+        }
+    }
+}
+impl RemoteScope<'_> {
+    fn publish_point(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        shell: &mut Shell<'_, DomainMessage>,
+    ) {
+        let measure = self.measure(tree, layout, renderer);
+        let focused = measure
+            .nodes
+            .iter()
+            .find(|node| node.focused)
+            .map(|node| node.id.clone());
+        if let Some(id) = focused.as_ref() {
+            tree.state.downcast_mut::<Local>().focus.focus(id.clone());
+        }
+        let point = RemotePoint {
+            focus: focused,
+            offsets: measure
+                .regions
+                .iter()
+                .filter_map(|region| {
+                    Some((
+                        region.id.clone()?,
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: region.translation.x,
+                            y: region.translation.y,
+                        },
+                    ))
+                })
+                .collect(),
+        };
+        let local = tree.state.downcast_mut::<Local>();
+        if local.last_point.as_ref() != Some(&point) {
+            local.last_point = Some(point.clone());
+            shell.publish(DomainMessage::Ui(
+                UiShellMessage::TenFoot(Message::RememberRemote {
+                    scene: self.scene.clone(),
+                    point,
+                    authority: self.authority.clone(),
+                })
+                .into(),
+            ));
+        }
+    }
+    fn move_keyboard(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        direction: TenFootKeyboardDirection,
+    ) {
+        let Some(model) =
+            tree.state.downcast_mut::<Local>().keyboard_model.as_mut()
+        else {
+            return;
+        };
+        model.move_focus(direction);
+        let focus = model.focus();
+        let id = crate::domains::ui::views::tenfoot::search::keyboard::key_id(
+            focus.row,
+            focus.column,
+        );
+        self.focus(tree, layout, renderer, id.clone());
+        tree.state.downcast_mut::<Local>().focus.focus(id.clone());
+        let measured = self.measure(tree, layout, renderer);
+        if let Some(node) = measured.nodes.iter().find(|node| node.id == id) {
+            self.reveal(tree, layout, renderer, node);
+        }
+    }
+    fn native_action(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        action: crate::common::focus::SpatialAction,
+    ) -> NativeOutcome {
+        use crate::common::focus::{SpatialAction, SpatialDirection};
+        let mut messages = vec![];
+        if tree.state.downcast_ref::<Local>().composing {
+            return NativeOutcome { messages };
+        }
+        match action {
+            SpatialAction::Move(direction) if self.keyboard => {
+                let direction = match direction {
+                    SpatialDirection::Up => TenFootKeyboardDirection::Up,
+                    SpatialDirection::Down => TenFootKeyboardDirection::Down,
+                    SpatialDirection::Left => TenFootKeyboardDirection::Left,
+                    SpatialDirection::Right => TenFootKeyboardDirection::Right,
+                };
+                self.move_keyboard(tree, layout, renderer, direction);
+                messages.push(
+                    self.keyboard_token
+                        .as_ref()
+                        .map(|token| {
+                            super::search_keyboard::message(
+                                super::search_keyboard::Message::Move(
+                                    token.clone(),
+                                    direction,
+                                ),
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            crate::domains::ui::search_sessions::bind(
+                                self.session
+                                    .expect("search keyboard has a session"),
+                                DomainMessage::Search(
+                                    SearchMessage::TenFootKeyboardMove(
+                                        direction,
+                                    ),
+                                ),
+                            )
+                        }),
+                );
+            }
+            SpatialAction::Move(direction) => {
+                let local = tree.state.downcast_mut::<Local>();
+                let before = local.focus.focused().cloned();
+                local.focus.move_focus(direction);
+                let next = local.focus.focused().cloned();
+                if before == next
+                    && direction == SpatialDirection::Up
+                    && self.allow_header
+                    && !self.modal
+                {
+                    messages.push(DomainMessage::Ui(
+                        UiShellMessage::TenFoot(Message::FocusHeader).into(),
+                    ));
+                } else if let Some(id) = next {
+                    self.focus(tree, layout, renderer, id.clone());
+                    let measured = self.measure(tree, layout, renderer);
+                    if let Some(node) =
+                        measured.nodes.iter().find(|node| node.id == id)
+                    {
+                        self.reveal(tree, layout, renderer, node);
+                    }
+                }
+            }
+            SpatialAction::Activate => {
+                let measured = self.measure(tree, layout, renderer);
+                if let Some(id) =
+                    tree.state.downcast_ref::<Local>().focus.focused()
+                {
+                    if let Some(binding) = self.keyboard_openers.get(id) {
+                        messages.push(super::search_keyboard::message(
+                            super::search_keyboard::Message::Open(
+                                binding.clone(),
+                            ),
+                        ));
+                    } else if let Some(message) = measured.actions.get(id) {
+                        let message = if let Some(token) = &self.keyboard_token
+                            && let DomainMessage::Search(
+                                SearchMessage::TenFootKeyboardPress(key),
+                            ) = message
+                        {
+                            super::search_keyboard::message(
+                                super::search_keyboard::Message::Key(
+                                    token.clone(),
+                                    *key,
+                                ),
+                            )
+                        } else {
+                            message.clone()
+                        };
+                        messages.push(
+                            self.session
+                                .map(|session| {
+                                    crate::domains::ui::search_sessions::bind(
+                                        session,
+                                        message.clone(),
+                                    )
+                                })
+                                .unwrap_or(message),
+                        );
+                    }
+                }
+            }
+            SpatialAction::Back => messages.push(self.back.clone()),
+            _ => {}
+        }
+        let measured = self.measure(tree, layout, renderer);
+        let point = RemotePoint {
+            focus: tree.state.downcast_ref::<Local>().focus.focused().cloned(),
+            offsets: measured
+                .regions
+                .iter()
+                .filter_map(|region| {
+                    Some((
+                        region.id.clone()?,
+                        iced::widget::scrollable::AbsoluteOffset {
+                            x: region.translation.x,
+                            y: region.translation.y,
+                        },
+                    ))
+                })
+                .collect(),
+        };
+        messages.push(DomainMessage::Ui(
+            UiShellMessage::TenFoot(Message::RememberRemote {
+                scene: self.scene.clone(),
+                point,
+                authority: self.authority.clone(),
+            })
+            .into(),
+        ));
+        NativeOutcome { messages }
+    }
+    fn measure(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+    ) -> Measure {
+        let mut measured = Measure::default();
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            &mut measured,
+        );
+        measured.nodes.retain(|node| {
+            if self.keyboard && super::search_keyboard::is_key_id(&node.id) {
+                return true;
+            }
+            if let Some(owner) = &self.active_owner {
+                return node.owners.contains(owner);
+            }
+            !self.keyboard
+                || self
+                    .keyboard_token
+                    .as_ref()
+                    .is_some_and(|token| token.field.id() == node.id)
+        });
+        measured
+    }
+    fn focus(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        id: Id,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            &mut SetFocus { id },
+        );
+    }
+    fn reveal(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        node: &Node,
+    ) {
+        let mut row = node.bounds;
+        for region in node.regions.iter().rev() {
+            let Some(id) = &region.id else {
+                row.y -= region.translation.y;
+                continue;
+            };
+            let maximum =
+                (region.content.height - region.bounds.height).max(0.0);
+            let old = region.translation.y.clamp(0.0, maximum);
+            let top = (row.y - region.content.y).max(0.0);
+            let y = if row.height > region.bounds.height || top < old {
+                top
+            } else if top + row.height > old + region.bounds.height {
+                top + row.height - region.bounds.height
+            } else {
+                old
+            };
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut operation::scrollable::scroll_to::<()>(
+                    id.clone(),
+                    operation::scrollable::AbsoluteOffset {
+                        x: Some(region.translation.x),
+                        y: Some(y.clamp(0.0, maximum)),
+                    },
+                ),
+            );
+            row.y -= y.clamp(0.0, maximum);
+        }
+    }
+}
+impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Local>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Local::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let node = self.content.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            limits,
+        );
+        let local = tree.state.downcast_mut::<Local>();
+        if local.scene != self.scene {
+            *local = Local {
+                scene: self.scene.clone(),
+                restore: true,
+                ..Default::default()
+            };
+        }
+        local.keyboard_model = self.keyboard_model.clone();
+        if local.restore
+            && let Some(saved) = &self.saved
+        {
+            for (id, offset) in &saved.offsets {
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    Layout::new(&node),
+                    renderer,
+                    &mut operation::scrollable::scroll_to::<()>(
+                        id.clone(),
+                        (*offset).into(),
+                    ),
+                );
+            }
+        }
+        let measured = self.measure(tree, Layout::new(&node), renderer);
+        let local = tree.state.downcast_mut::<Local>();
+        let old = local.focus.focused().cloned();
+        local.focus.set_focusables(
+            measured
+                .nodes
+                .iter()
+                .map(|node| {
+                    SpatialFocusable::new(
+                        node.id.clone(),
+                        FocusRect::new(
+                            node.bounds.x,
+                            node.bounds.y,
+                            node.bounds.width,
+                            node.bounds.height,
+                        ),
+                    )
+                })
+                .collect(),
+        );
+        // Opening the keyboard also focuses its canonical editor for caret
+        // operations. Its native key focus still comes from the core model.
+        let chosen = if self.keyboard {
+            self.preferred.clone().or(old)
+        } else if local.restore {
+            self.saved
+                .as_ref()
+                .and_then(|saved| saved.focus.clone())
+                .or_else(|| self.preferred.clone())
+        } else {
+            measured
+                .nodes
+                .iter()
+                .find(|node| node.focused)
+                .map(|node| node.id.clone())
+                .or(old)
+        };
+        if let Some(chosen) = chosen {
+            local.focus.focus(chosen);
+        }
+        local.restore = false;
+        if let Some(id) = local.focus.focused().cloned() {
+            self.focus(tree, Layout::new(&node), renderer, id);
+        }
+        node
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        let id =
+            Id::from(format!("native-input:{}:{}", self.scene, self.epoch));
+        let mut request = NativeRequest { action: None };
+        operation.custom(Some(&id), layout.bounds(), &mut request);
+        if let Some(action) = request.action {
+            let mut outcome =
+                self.native_action(tree, layout, renderer, action);
+            operation.custom(Some(&id), layout.bounds(), &mut outcome);
+        }
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, DomainMessage>,
+        viewport: &Rectangle,
+    ) {
+        if matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        ) && let Some(position) = cursor.position()
+        {
+            let measured = self.measure(tree, layout, renderer);
+            if let Some(id) = measured
+                .nodes
+                .iter()
+                .filter(|node| node.contains(position, *viewport))
+                .min_by(|a, b| {
+                    (a.bounds.width * a.bounds.height)
+                        .total_cmp(&(b.bounds.width * b.bounds.height))
+                })
+                .map(|node| node.id.clone())
+            {
+                self.focus(tree, layout, renderer, id.clone());
+                tree.state.downcast_mut::<Local>().focus.focus(id);
+            }
+        }
+        if (self.active_owner.is_some() || self.keyboard)
+            && matches!(event, Event::Mouse(_))
+            && let Some(position) = cursor.position()
+        {
+            let measured = self.measure(tree, layout, renderer);
+            let in_owner = self
+                .active_owner
+                .as_ref()
+                .and_then(|owner| measured.containers.get(owner))
+                .is_some_and(|bounds| bounds.contains(position, *viewport));
+            if !in_owner
+                && !measured
+                    .nodes
+                    .iter()
+                    .any(|node| node.contains(position, *viewport))
+            {
+                shell.capture_event();
+                return;
+            }
+        }
+        if let Event::InputMethod(input_method::Event::Preedit(text, _)) = event
+        {
+            tree.state.downcast_mut::<Local>().composing = !text.is_empty();
+        }
+        if self.header && matches!(event, Event::Keyboard(_)) {
+            return;
+        }
+        if let Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        }) = event
+            && !modifiers.control()
+            && !modifiers.alt()
+            && !modifiers.logo()
+            && !tree.state.downcast_ref::<Local>().composing
+        {
+            let direction = match key {
+                Key::Named(Named::ArrowUp) => Some(SpatialDirection::Up),
+                Key::Named(Named::ArrowDown) => Some(SpatialDirection::Down),
+                Key::Named(Named::ArrowLeft) => Some(SpatialDirection::Left),
+                Key::Named(Named::ArrowRight) => Some(SpatialDirection::Right),
+                _ => None,
+            };
+            if !self.keyboard
+                && matches!(
+                    direction,
+                    Some(SpatialDirection::Left | SpatialDirection::Right)
+                )
+            {
+                let measure = self.measure(tree, layout, renderer);
+                if measure.nodes.iter().any(|node| {
+                    node.focused && measure.inputs.contains(&node.id)
+                }) {
+                    self.content.as_widget_mut().update(
+                        &mut tree.children[0],
+                        event,
+                        layout,
+                        cursor,
+                        renderer,
+                        clipboard,
+                        shell,
+                        viewport,
+                    );
+                    return;
+                }
+            }
+            if let Some(direction) = direction
+                && !crate::common::controller_input::admit_repeat(
+                    crate::common::focus::SpatialAction::Move(direction),
+                    *repeat,
+                    &mut tree.state.downcast_mut::<Local>().last_move,
+                    std::time::Instant::now(),
+                )
+            {
+                shell.capture_event();
+                return;
+            }
+            if self.keyboard {
+                let message = if let Some(direction) = direction {
+                    Some(DomainMessage::Search(
+                        SearchMessage::TenFootKeyboardMove(match direction {
+                            SpatialDirection::Up => {
+                                TenFootKeyboardDirection::Up
+                            }
+                            SpatialDirection::Down => {
+                                TenFootKeyboardDirection::Down
+                            }
+                            SpatialDirection::Left => {
+                                TenFootKeyboardDirection::Left
+                            }
+                            SpatialDirection::Right => {
+                                TenFootKeyboardDirection::Right
+                            }
+                        }),
+                    ))
+                } else if matches!(key, Key::Named(Named::Enter)) {
+                    Some(if *repeat {
+                        DomainMessage::NoOp
+                    } else {
+                        DomainMessage::Search(
+                            SearchMessage::TenFootKeyboardActivate,
+                        )
+                    })
+                } else if matches!(key, Key::Named(Named::Escape)) {
+                    Some(if *repeat {
+                        DomainMessage::NoOp
+                    } else {
+                        DomainMessage::Search(
+                            SearchMessage::HideTenFootKeyboard,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if let Some(message) = message {
+                    if let DomainMessage::Search(
+                        SearchMessage::TenFootKeyboardMove(direction),
+                    ) = &message
+                    {
+                        self.move_keyboard(tree, layout, renderer, *direction);
+                    }
+                    self.publish_point(tree, layout, renderer, shell);
+                    let bound = self
+                        .keyboard_token
+                        .as_ref()
+                        .map(|token| match message {
+                            DomainMessage::Search(
+                                SearchMessage::TenFootKeyboardMove(direction),
+                            ) => super::search_keyboard::message(
+                                super::search_keyboard::Message::Move(
+                                    token.clone(),
+                                    direction,
+                                ),
+                            ),
+                            DomainMessage::Search(
+                                SearchMessage::TenFootKeyboardActivate,
+                            ) => super::search_keyboard::message(
+                                super::search_keyboard::Message::Activate(
+                                    token.clone(),
+                                ),
+                            ),
+                            DomainMessage::Search(
+                                SearchMessage::HideTenFootKeyboard,
+                            ) => super::search_keyboard::message(
+                                super::search_keyboard::Message::Close(
+                                    token.clone(),
+                                ),
+                            ),
+                            message => message,
+                        })
+                        .unwrap_or(DomainMessage::NoOp);
+                    shell.publish(bound);
+                    shell.capture_event();
+                    return;
+                }
+            }
+            if self.search
+                && !self.keyboard
+                && !*repeat
+                && matches!(key, Key::Named(Named::Enter))
+            {
+                let measure = self.measure(tree, layout, renderer);
+                if let Some(binding) = measure
+                    .nodes
+                    .iter()
+                    .find(|node| {
+                        node.focused && measure.inputs.contains(&node.id)
+                    })
+                    .and_then(|node| {
+                        self.keyboard_openers.get(&node.id).cloned()
+                    })
+                {
+                    self.publish_point(tree, layout, renderer, shell);
+                    shell.publish(super::search_keyboard::message(
+                        super::search_keyboard::Message::Open(binding),
+                    ));
+                    shell.capture_event();
+                    return;
+                }
+            }
+            if let Some(direction) = direction {
+                let local = tree.state.downcast_mut::<Local>();
+                let before = local.focus.focused().cloned();
+                local.focus.move_focus(direction);
+                let next = local.focus.focused().cloned();
+                if before == next
+                    && direction == SpatialDirection::Up
+                    && !self.modal
+                    && self.allow_header
+                {
+                    shell.publish(DomainMessage::Ui(
+                        UiShellMessage::TenFoot(Message::FocusHeader).into(),
+                    ));
+                } else if let Some(id) = next {
+                    self.focus(tree, layout, renderer, id.clone());
+                    let measure = self.measure(tree, layout, renderer);
+                    if let Some(node) =
+                        measure.nodes.iter().find(|node| node.id == id)
+                    {
+                        self.reveal(tree, layout, renderer, node);
+                    }
+                }
+                shell.capture_event();
+            } else if *repeat
+                && matches!(
+                    key,
+                    Key::Named(Named::Enter | Named::Space | Named::Escape)
+                )
+            {
+                shell.capture_event();
+                return;
+            } else if matches!(key, Key::Named(Named::Escape)) && self.search {
+                shell.publish(self.back.clone());
+                shell.capture_event();
+            } else if matches!(key, Key::Named(Named::Escape)) {
+                shell.publish(DomainMessage::Ui(
+                    UiShellMessage::TenFoot(Message::Input(
+                        crate::common::focus::SpatialAction::Back,
+                    ))
+                    .into(),
+                ));
+                shell.capture_event();
+            } else {
+                self.content.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout,
+                    cursor,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+            }
+        } else {
+            self.content.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+        if matches!(
+            event,
+            Event::Keyboard(_) | Event::Mouse(_) | Event::Touch(_)
+        ) {
+            self.publish_point(tree, layout, renderer, shell);
+        }
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        );
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, DomainMessage, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+
+pub fn search<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let (scene, preferred) = search_parameters(state);
+    scope(state, content, scene, preferred, true)
+}
+fn search_parameters(state: &State) -> (String, Option<Id>) {
+    use crate::domains::ui::{
+        search_sessions::{Focus, Route},
+        types::ViewState,
+        windows::focus::SEARCH_WINDOW_INPUT_ID,
+    };
+    let sessions = &state.domains.ui.state.search_sessions;
+    let history = matches!(
+        state.domains.ui.state.view,
+        ViewState::Search(Route::History)
+    );
+    let mut scene = format!(
+        "search:{}:history={history}:confirmation={}",
+        sessions.active, sessions.confirm_clear
+    );
+    let child = if !history && !sessions.confirm_clear {
+        super::search_keyboard::child(state)
+    } else {
+        None
+    };
+    if let Some(child) = child {
+        scene.push_str(&format!(
+            ":child={child:?}:epoch={}:input={}",
+            state.domains.ui.state.exploration.epoch,
+            state.focus.input_generation()
+        ));
+    }
+    if let Some(visit) = super::search_keyboard::visit(state) {
+        scene.push_str(&format!(":keyboard={visit}"));
+    }
+    let preferred = if state.domains.search.state.tenfoot_keyboard.is_open() {
+        let focus = state.domains.search.state.tenfoot_keyboard.focus();
+        Some(
+            crate::domains::ui::views::tenfoot::search::keyboard::key_id(
+                focus.row,
+                focus.column,
+            ),
+        )
+    } else if sessions.confirm_clear {
+        Some(Focus::Cancel.id())
+    } else if history {
+        sessions.focused.as_ref().map(Focus::id)
+    } else if let Some(child) = child {
+        Some(child.id())
+    } else {
+        Some(Id::from(SEARCH_WINDOW_INPUT_ID))
+    };
+    (scene, preferred)
+}
+
+pub fn channels<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    use crate::domains::ui::channels::authoring::personal;
+    let channels = &state.domains.ui.state.channels;
+    if channels.personal_finite {
+        let editor = channels.selected.and_then(|id| {
+            let target = super::tenfoot::EditorTarget::FiniteChannel(id);
+            super::tenfoot::editor_available(state, target).then(|| {
+                DomainMessage::Ui(
+                    UiShellMessage::OpenDesktopEditor(target).into(),
+                )
+            })
+        });
+        let scene = format!(
+            "finite-channel:{:?}:{}",
+            channels.selected, channels.epoch
+        );
+        let preferred = Some(
+            crate::domains::ui::channels::finite_tenfoot_preferred_focus(
+                channels, editor,
+            ),
+        );
+        return scope(state, content, scene, preferred, false);
+    }
+    let current = &state.domains.ui.state.channels.personal;
+    let scene = format!("channels:{:?}", current.presentation.route);
+    let preferred =
+        if crate::domains::ui::channels::playback_recovery_available(state) {
+            Some(crate::domains::ui::channels::playback_recovery_id())
+        } else if let Some(board) = current.current_board() {
+            Some(personal::action_id(&personal::Message::Play(
+                board.channel_id,
+            )))
+        } else {
+            current.presentation.focus.as_ref().map(personal::focus_id)
+        };
+    scope(state, content, scene, preferred, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::{
+        auth::types::{AuthenticationFlow, AuthenticationMode},
+        ui::{
+            messages::UiMessage,
+            widgets::keyboard_action::keyboard_action_with_id,
+        },
+    };
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+    use iced::widget::{button, column, scrollable, text};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn completion_scrolled_native_pointer_remembers_the_visible_clicked_action()
+     {
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api;
+        state.is_authenticated = true;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user,
+                mode: AuthenticationMode::Online,
+            };
+        for unnamed in [false, true] {
+            let mut rows = column![].spacing(16);
+            for index in 0..12 {
+                let message = DomainMessage::Ui(
+                    UiShellMessage::ViewMovieDetails(
+                        ferrex_core::player_prelude::MovieID(
+                            uuid::Uuid::from_u128(index + 1),
+                        ),
+                    )
+                    .into(),
+                );
+                rows = rows.push(keyboard_action_with_id(
+                    button(text(format!("Item {index}")))
+                        .width(320)
+                        .height(100)
+                        .on_press(message.clone()),
+                    message,
+                    1.0,
+                    Id::from(format!("scroll-action:{index}")),
+                ));
+            }
+            let content: Element<'_, DomainMessage> = if unnamed {
+                scrollable(column![
+                    scrollable(rows).width(320).height(360),
+                    iced::widget::Space::new().height(200)
+                ])
+                .id("scrolled-native")
+                .width(320)
+                .height(360)
+                .into()
+            } else {
+                scrollable(rows)
+                    .id("scrolled-native")
+                    .width(320)
+                    .height(360)
+                    .into()
+            };
+            let scene = format!("scrolled-native-scene:{unnamed}");
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                Size::new(320.0, 360.0),
+                scope(
+                    &state,
+                    content,
+                    scene.clone(),
+                    Some(Id::from("scroll-action:0")),
+                    false,
+                ),
+            );
+            ui.point_at(iced::Point::new(160.0, 180.0));
+            ui.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -240.0 },
+            })]);
+            ui.click("Item 3").unwrap();
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            assert!(messages.iter().any(|message| matches!(message, DomainMessage::Ui(UiMessage::Shell(UiShellMessage::ViewMovieDetails(id))) if id.0 == uuid::Uuid::from_u128(4))), "the translated visible production button activates");
+            for message in messages {
+                if let DomainMessage::Ui(UiMessage::Shell(
+                    UiShellMessage::TenFoot(Message::RememberRemote { .. }),
+                )) = &message
+                {
+                    drop(crate::update::update(&mut state, message));
+                }
+            }
+            let point = state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .remote
+                .get(&scene)
+                .unwrap();
+            assert_eq!(
+                point.focus,
+                Some(Id::from("scroll-action:3")),
+                "the pointer focus receipt must belong to that same visible action, not an offscreen raw rectangle"
+            );
+            assert_eq!(
+                point.offsets.len(),
+                1,
+                "geometry includes unnamed ancestors, while restoration retains only the existing named region"
+            );
+            if !unnamed {
+                assert!(point.offsets.values().any(|offset| offset.y > 0.0));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "remote_scope/controller_tests.rs"]
+mod controller_tests;

@@ -89,6 +89,8 @@ impl InterfaceMode {
 /// Application state - refactored to use domain-driven architecture
 #[derive(Debug)]
 pub struct State {
+    pub endpoint: crate::endpoint::Lifetime,
+    pub(crate) companion_api: ApiClient,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
     pub background:
         crate::domains::settings::sections::theme::background::Background,
@@ -141,6 +143,18 @@ pub struct State {
 }
 
 impl State {
+    /// Explicit isolated storage override; ordinary construction uses platform storage.
+    pub fn configure_companion_receiver(&mut self, root: std::path::PathBuf) {
+        if self.domains.ui.state.companion_receiver.is_none() {
+            self.domains.ui.state.companion_receiver = Some(
+                crate::domains::companion_receiver::shell::Coordinator::new(
+                    self.companion_api.clone(),
+                    root,
+                ),
+            );
+        }
+    }
+
     /// Create a new State with the given server URL
     pub fn new(server_url: String) -> Self {
         Self::new_with_interface_mode(server_url, InterfaceMode::Desktop)
@@ -232,6 +246,7 @@ impl State {
         );
 
         let ui_state = UIDomainState {
+            companion_receiver: crate::domains::companion_receiver::shell::Coordinator::from_standard_storage(api_client.clone()),
             library_surfaces: Default::default(),
             home_rows: Default::default(),
             collection_return: None,
@@ -296,6 +311,8 @@ impl State {
             tenfoot_home:
                 crate::domains::ui::views::tenfoot::home::TenFootHomeState::new(
                 ),
+            tenfoot_shell: Default::default(),
+            tenfoot_library: Default::default(),
             tenfoot_detail:
                 crate::domains::ui::views::tenfoot::detail::TenFootDetailState::new(
                 ),
@@ -388,6 +405,8 @@ impl State {
         );
 
         Self {
+            endpoint: Default::default(),
+            companion_api: api_client.clone(),
             background: Default::default(),
             domains,
             focus: FocusManager::default(),

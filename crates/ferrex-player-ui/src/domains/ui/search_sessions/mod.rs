@@ -106,6 +106,17 @@ pub struct Sessions {
     pub generation: u64,
     pending_restore: Option<Uuid>,
     cursor: Option<SearchCheckpoint>,
+    history_return: Option<HistoryReturn>,
+}
+
+#[derive(Debug)]
+struct HistoryReturn {
+    session: Uuid,
+    authority: ContentTaskAuthority,
+    navigation: super::shell_ui::return_point::NavigationReturnPoint,
+    presentation: crate::domains::search::types::SearchPresentation,
+    mode: crate::domains::search::types::SearchMode,
+    keyboard: crate::domains::search::keyboard::TenFootKeyboardState,
 }
 impl Default for Sessions {
     fn default() -> Self {
@@ -124,6 +135,7 @@ impl Default for Sessions {
             generation: 0,
             pending_restore: None,
             cursor: None,
+            history_return: None,
         }
     }
 }
@@ -243,7 +255,7 @@ pub fn initialize(state: &mut State) -> Task<DomainMessage> {
     Task::batch([initialize_local(state), sync_binding::initialize(state)])
 }
 fn initialize_local(state: &mut State) -> Task<DomainMessage> {
-    if state.interface_mode.is_tenfoot() || state.design_preview.is_some() {
+    if state.design_preview.is_some() {
         return Task::none();
     }
     let Some((scope, grant)) = authority(state) else {
@@ -376,7 +388,10 @@ fn activate_memory(state: &mut State, id: Uuid) -> bool {
     true
 }
 fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
-    if state.interface_mode.is_tenfoot() && route.session().is_some() {
+    if state.interface_mode.is_tenfoot()
+        && route.session().is_some()
+        && !matches!(state.domains.ui.state.view, ViewState::Search(_))
+    {
         // A new/resumed overlay session has a new input lifetime even though
         // its underlying caller route and physical window can be unchanged.
         state.focus.clear();
@@ -385,7 +400,9 @@ fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
             matches!(route, Route::Entry(_)),
         );
     }
-    let same = matches!(state.domains.ui.state.view,ViewState::Search(old) if old==route || (old.session().is_some() && old.session()==route.session()));
+    let same = matches!(state.domains.ui.state.view,ViewState::Search(old)
+        if old==route || (old.session().is_some() && old.session()==route.session())
+            || (state.interface_mode.is_tenfoot() && old.session().is_some() && route.session().is_some()));
     if !same {
         state
             .domains
@@ -397,10 +414,20 @@ fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
     state.domains.ui.state.view = ViewState::Search(route);
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Page;
+    if state.interface_mode.is_tenfoot() {
+        state.domains.search.state.mode =
+            crate::domains::search::types::SearchMode::FullScreen;
+        if matches!(route, Route::Entry(_)) {
+            state.domains.search.state.tenfoot_keyboard.open();
+        } else {
+            state.domains.search.state.tenfoot_keyboard.close();
+        }
+    }
     Task::none()
 }
 /// Start a fresh editor without dropping a running operation or its identity.
 pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
+    state.domains.ui.state.search_sessions.history_return = None;
     cancel_restore(state);
     let saved = remember(state);
     let detached = if state.interface_mode.is_tenfoot() {
@@ -550,6 +577,34 @@ fn resume(state: &mut State, id: Uuid) -> DomainUpdateResult {
     ]))
 }
 pub fn back(state: &mut State) -> DomainUpdateResult {
+    if matches!(
+        state.domains.ui.state.view,
+        ViewState::Search(Route::History)
+    ) && let Some(saved) =
+        state.domains.ui.state.search_sessions.history_return.take()
+        && saved.session == state.domains.ui.state.search_sessions.active
+        && saved.authority.is_current(state)
+    {
+        cancel_restore(state);
+        saved
+            .navigation
+            .restore(&mut state.domains.ui.state, &mut state.tab_manager);
+        state.domains.search.state.presentation = saved.presentation;
+        state.domains.search.state.mode = if state.interface_mode.is_tenfoot() {
+            crate::domains::search::types::SearchMode::FullScreen
+        } else {
+            saved.mode
+        };
+        if state.interface_mode.is_tenfoot() {
+            state.domains.search.state.tenfoot_keyboard = saved.keyboard;
+        } else {
+            state.domains.search.state.tenfoot_keyboard.close();
+        }
+        state.domains.ui.state.search_sessions.confirm_clear = false;
+        return DomainUpdateResult::task(
+            super::search_surface::resume_current(state),
+        );
+    }
     if state.interface_mode.is_tenfoot()
         && !matches!(state.domains.ui.state.view, ViewState::Search(_))
     {
@@ -564,8 +619,13 @@ pub fn back(state: &mut State) -> DomainUpdateResult {
         .navigation_history
         .pop()
         .unwrap_or(ViewState::Library);
+    state.domains.search.state.tenfoot_keyboard.close();
     state.domains.search.state.presentation =
-        crate::domains::search::types::SearchPresentation::Hidden;
+        if matches!(state.domains.ui.state.view, ViewState::Search(_)) {
+            crate::domains::search::types::SearchPresentation::Page
+        } else {
+            crate::domains::search::types::SearchPresentation::Hidden
+        };
     DomainUpdateResult::task(saved)
 }
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
@@ -610,6 +670,26 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::Back => back(state),
         Message::History => {
             cancel_restore(state);
+            if !matches!(
+                state.domains.ui.state.view,
+                ViewState::Search(Route::History)
+            ) {
+                state.domains.ui.state.search_sessions.history_return =
+                    state.domains.search.state.presentation.is_open()
+                    .then(|| ContentTaskAuthority::capture(state))
+                    .flatten().filter(|a| a.is_current(state))
+                    .map(|authority| HistoryReturn {
+                        session: state.domains.ui.state.search_sessions.active,
+                        authority,
+                        navigation: super::shell_ui::return_point::NavigationReturnPoint::capture(
+                            &state.domains.ui.state, &state.tab_manager,
+                        ),
+                        presentation: state.domains.search.state.presentation,
+                        mode: state.domains.search.state.mode,
+                        keyboard: state.domains.search.state.tenfoot_keyboard.clone(),
+                    });
+            }
+            state.domains.search.state.tenfoot_keyboard.close();
             let task = remember(state);
             let presented = enter(state, Route::History);
             state.domains.ui.state.search_sessions.focused = Some(Focus::Back);
@@ -655,7 +735,8 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             match result {
                 Ok(store) => {
                     s.rows = history::present(
-                        store.summaries(), s.sync.snapshot.as_deref(),
+                        store.summaries(),
+                        s.sync.snapshot.as_deref(),
                     );
                     s.store = Some(store);
                     s.error = None;
@@ -690,7 +771,8 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                 s.error = Some(e);
             } else if let Some(store) = &s.store {
                 s.rows = history::present(
-                    store.summaries(), s.sync.snapshot.as_deref(),
+                    store.summaries(),
+                    s.sync.snapshot.as_deref(),
                 );
             }
             DomainUpdateResult::task(Task::none())
@@ -702,7 +784,8 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                 s.error = Some(e);
             } else if let Some(store) = &s.store {
                 s.rows = history::present(
-                    store.summaries(), s.sync.snapshot.as_deref(),
+                    store.summaries(),
+                    s.sync.snapshot.as_deref(),
                 );
                 s.page = 0;
             }

@@ -1,5 +1,7 @@
 //! Media-led review and viewing surfaces. The manual/filter editor and the
 //! explicit upcoming-change review keep their existing behavior during migration.
+#[path = "finite_tenfoot.rs"]
+mod finite_tenfoot;
 use super::{
     ChannelDefinition, ChannelEntry, ChannelSession, ChannelSessionStatus,
     ChannelsMessage, MediaID, State, UiMessage, authoring, duration,
@@ -10,6 +12,10 @@ use crate::{
     infra::design_tokens::surfaces::SurfaceTokens,
 };
 use ferrex_model::{ImageSize, SeriesID};
+pub use finite_tenfoot::{
+    FiniteAction, finite_tenfoot_actions, finite_tenfoot_focus_ids,
+    finite_tenfoot_preferred_focus, finite_tenfoot_view,
+};
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Theme,
     widget::{button, column, container, row, scrollable, text},
@@ -619,6 +625,17 @@ fn entry_row<'a>(
     current: bool,
     position: Option<u64>,
 ) -> Element<'a, UiMessage> {
+    entry_row_with_mode(state, p, entry, index, current, position, false)
+}
+fn entry_row_with_mode<'a>(
+    state: &'a State,
+    p: Palette,
+    entry: &'a ChannelEntry,
+    index: usize,
+    current: bool,
+    position: Option<u64>,
+    tenfoot: bool,
+) -> Element<'a, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let accessor = &state.domains.ui.state.repo_accessor;
     let (art_media, identity) = match entry.media_id {
@@ -665,7 +682,10 @@ fn entry_row<'a>(
         .request_size(ImageSize::Poster(
             state.domains.settings.display.library_poster_quality,
         ))
-        .display_size(sizes.scale(76.0), sizes.scale(114.0))
+        .display_size(
+            sizes.scale(if tenfoot { 120.0 } else { 76.0 }),
+            sizes.scale(if tenfoot { 180.0 } else { 114.0 }),
+        )
         .radius(sizes.scale(3.0))
         .item_identity(format!("channel-occurrence:{}", entry.occurrence_id))
         .tight_bounds()
@@ -673,7 +693,7 @@ fn entry_row<'a>(
         .context_menu(false)
         .priority(ferrex_core::player_prelude::Priority::Visible);
     let mut description = column![
-        label(state, &entry.title, 18.0),
+        label(state, &entry.title, if tenfoot { 28.0 } else { 18.0 }),
         label(
             state,
             format!(
@@ -681,7 +701,7 @@ fn entry_row<'a>(
                 identity,
                 if entry.locked { " · Kept" } else { "" }
             ),
-            12.0
+            if tenfoot { 24.0 } else { 12.0 }
         )
         .color(p.muted)
     ]
@@ -693,27 +713,39 @@ fn entry_row<'a>(
             label(
                 state,
                 format!("Saved position {}:{:02}", ms / 60_000, ms / 1000 % 60),
-                12.0,
+                if tenfoot { 24.0 } else { 12.0 },
             )
             .color(p.accent),
         );
     }
     container(
         row![
-            label(state, format!("{:02}", index + 1), 13.0)
-                .color(if current { p.accent } else { p.muted })
-                .width(sizes.scale(24.0)),
+            label(
+                state,
+                format!("{:02}", index + 1),
+                if tenfoot { 24.0 } else { 13.0 }
+            )
+            .color(if current { p.accent } else { p.muted })
+            .width(sizes.scale(if tenfoot { 48.0 } else { 24.0 })),
             poster,
             description,
-            label(state, duration(entry.duration_ms), 13.0)
-                .color(p.muted)
-                .width(sizes.scale(135.0))
-                .align_x(iced::alignment::Horizontal::Right)
+            label(
+                state,
+                duration(entry.duration_ms),
+                if tenfoot { 24.0 } else { 13.0 }
+            )
+            .color(p.muted)
+            .width(sizes.scale(135.0))
+            .align_x(iced::alignment::Horizontal::Right)
         ]
         .spacing(sizes.scale(12.0))
         .align_y(Alignment::Center),
     )
-    .padding([6, 10])
+    .padding(if tenfoot {
+        [sizes.scale(16.0), sizes.scale(18.0)]
+    } else {
+        [6.0, 10.0]
+    })
     .width(Length::Fill)
     .style(move |_| container::Style {
         border: Border {

@@ -1,7 +1,12 @@
 use super::model::*;
 use crate::{
+    common::messages::ContentTaskAuthority,
     domains::ui::{messages::UiMessage, theme},
     state::State,
+};
+use ferrex_core::{
+    api::types::discovery::DiscoveryItem,
+    player_prelude::{MediaID, Priority},
 };
 use iced::{
     Element, Length,
@@ -93,20 +98,20 @@ pub(crate) fn surface_indexed_inset<'a, Message: Clone + 'a>(
     .into()
 }
 
-pub fn mode_control<'a, Message: Clone + 'a>(
+pub fn mode_control<'a, Message: Clone + 'a + 'static>(
     mode: ViewMode,
     on_change: impl Fn(ViewMode) -> Message,
 ) -> Element<'a, Message> {
     mode_control_inner(mode, on_change, None)
 }
-pub fn mode_control_named<'a, Message: Clone + 'a>(
+pub fn mode_control_named<'a, Message: Clone + 'a + 'static>(
     mode: ViewMode,
     on_change: impl Fn(ViewMode) -> Message,
     scale: f32,
 ) -> Element<'a, Message> {
     mode_control_inner(mode, on_change, Some(scale))
 }
-fn mode_control_inner<'a, Message: Clone + 'a>(
+fn mode_control_inner<'a, Message: Clone + 'a + 'static>(
     mode: ViewMode,
     on_change: impl Fn(ViewMode) -> Message,
     named: Option<f32>,
@@ -188,6 +193,83 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     priority: ferrex_core::player_prelude::Priority,
     actions: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
+    let poster_identity = format!("library-wide:{}", card.key.0);
+    wide_card_content(
+        state,
+        WideCardContent {
+            reflection_key: card.key.0,
+            poster_identity,
+            media_id: card.media.map(|media| media.media_id),
+            title: card.title,
+            metadata: card.metadata,
+            synopsis: card.synopsis,
+            backdrop: card.backdrop,
+        },
+        geometry,
+        poster_iid,
+        priority,
+        actions,
+    )
+}
+
+/// Wide artwork for an accepted Home item, without a library/media lookup.
+/// The owner bounds the rendered occurrences and supplies their image priority.
+/// `occurrence_id` is an opaque snapshot/row/ordinal/type presentation identity;
+/// only the typed media ID and supplied IIDs select media and artwork.
+/// Progress, playback and other actions remain with the caller.
+pub(crate) fn wide_discovery_card<'a>(
+    state: &'a State,
+    authority: &ContentTaskAuthority,
+    occurrence_id: &str,
+    item: &DiscoveryItem,
+    geometry: SurfaceGeometry,
+    priority: Priority,
+    actions: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
+    if authority.snapshot.is_none() || !authority.is_current(state) {
+        return Space::new()
+            .width(geometry.card_width)
+            .height(geometry.card_height)
+            .into();
+    }
+    let identity = format!("discovery-wide:{occurrence_id}");
+    wide_card_content(
+        state,
+        WideCardContent {
+            reflection_key: identity.clone(),
+            poster_identity: identity,
+            media_id: Some(item.media_id),
+            title: item.title.clone(),
+            metadata: item.subtitle.clone().unwrap_or_default(),
+            synopsis: item.reason.clone(),
+            backdrop: item.backdrop_iid,
+        },
+        geometry,
+        item.poster_iid,
+        priority,
+        actions,
+    )
+}
+
+/// Render inputs only. These keys never establish catalogue or library identity.
+struct WideCardContent {
+    reflection_key: String,
+    poster_identity: String,
+    media_id: Option<MediaID>,
+    title: String,
+    metadata: String,
+    synopsis: Option<String>,
+    backdrop: Option<uuid::Uuid>,
+}
+
+fn wide_card_content<'a>(
+    state: &'a State,
+    card: WideCardContent,
+    geometry: SurfaceGeometry,
+    poster_iid: Option<uuid::Uuid>,
+    priority: Priority,
+    actions: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
     use crate::infra::shader_widgets::poster::artwork::{
         ReflectedArtwork, ReflectionAxis,
     };
@@ -208,7 +290,7 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     let poster_height = 114.0 * scale;
     let artwork: Element<'a, UiMessage> = card
         .backdrop
-        .filter(|_| card.media.is_some())
+        .filter(|_| card.media_id.is_some())
         .and_then(|iid| {
             let request = ImageRequest::new(
                 iid,
@@ -241,7 +323,7 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
             },
             |handle| {
                 let mut hash = std::collections::hash_map::DefaultHasher::new();
-                card.key.hash(&mut hash);
+                card.reflection_key.hash(&mut hash);
                 iced::widget::shader(ReflectedArtwork {
                     handle,
                     id: hash.finish(),
@@ -284,37 +366,38 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     ]
     .width(geometry.card_width)
     .height(geometry.card_height);
-    let poster: Element<'a, UiMessage> =
-        if let Some(media) = card.media.filter(|_| poster_iid.is_some()) {
-            crate::domains::ui::widgets::image_for(media.media_id.to_uuid())
-                .iid(poster_iid)
-                .skip_request(poster_iid.is_none())
-                .request_size(ImageSize::Poster(
-                    super::wide_images::poster_size(state, poster_iid, scale),
-                ))
-                .display_size(poster_width, poster_height)
-                .radius(4.0)
-                .placeholder(lucide_icons::Icon::Film)
-                .theme_color(plane)
-                .priority(priority)
-                .tight_bounds()
-                .no_animation()
-                .hover_scale_enabled(false)
-                .context_menu(false)
-                .item_identity(format!("library-wide:{}", card.key.0))
-                .into()
-        } else {
-            // Missing local metadata/artwork gets the native film placeholder;
-            // an empty shader face is not an availability verdict.
-            // The caller's metadata and actions carry that presentation policy.
-            container(crate::common::ui_utils::icon_text_with_size(
-                lucide_icons::Icon::Film,
-                24.0 * scale,
-            ))
-            .center_x(poster_width)
-            .center_y(poster_height)
+    let poster: Element<'a, UiMessage> = if let Some(media_id) =
+        card.media_id.filter(|_| poster_iid.is_some())
+    {
+        crate::domains::ui::widgets::image_for(media_id.to_uuid())
+            .iid(poster_iid)
+            .skip_request(poster_iid.is_none())
+            .request_size(ImageSize::Poster(super::wide_images::poster_size(
+                state, poster_iid, scale,
+            )))
+            .display_size(poster_width, poster_height)
+            .radius(4.0)
+            .placeholder(lucide_icons::Icon::Film)
+            .theme_color(plane)
+            .priority(priority)
+            .tight_bounds()
+            .no_animation()
+            .hover_scale_enabled(false)
+            .context_menu(false)
+            .item_identity(card.poster_identity)
             .into()
-        };
+    } else {
+        // Missing local metadata/artwork gets the native film placeholder;
+        // an empty shader face is not an availability verdict.
+        // The caller's metadata and actions carry that presentation policy.
+        container(crate::common::ui_utils::icon_text_with_size(
+            lucide_icons::Icon::Film,
+            24.0 * scale,
+        ))
+        .center_x(poster_width)
+        .center_y(poster_height)
+        .into()
+    };
     let stack = Stack::new()
         .push(content)
         .push_under(artwork)

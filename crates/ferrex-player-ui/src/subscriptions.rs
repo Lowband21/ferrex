@@ -14,6 +14,10 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     profiling::scope!("Application::Subscription::Total");
 
     let subscriptions = vec![
+        crate::domains::ui::windows::focus_subscription(&state.windows),
+        if state.domains.ui.state.companion_receiver.is_some() {
+            iced::time::every(std::time::Duration::from_millis(250)).map(|_| DomainMessage::CompanionReceiverTick)
+        } else { Subscription::none() },
         crate::domains::settings::sections::theme::background::subscription(
             state,
         ),
@@ -29,6 +33,23 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         crate::domains::search::messages::subscriptions::subscription(state),
         // UI domain subscriptions
         crate::domains::ui::messages::subscriptions::subscription(state),
+        crate::domains::ui::shell_ui::tenfoot::controller_binding(state)
+            .map(|binding| {
+                crate::common::gamepad_transport::subscription()
+                    .with(binding)
+                    .map(|(binding, packet)| DomainMessage::Ui(
+                        crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
+                            crate::domains::ui::shell_ui::tenfoot::Message::GamepadInput {
+                                window: binding.window,
+                                generation: binding.generation,
+                                epoch: binding.epoch,
+                                action: packet.action,
+                                repeat: packet.repeat,
+                            },
+                        ).into(),
+                    ))
+            })
+            .unwrap_or_else(Subscription::none),
         // Global focus traversal
         if (state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(

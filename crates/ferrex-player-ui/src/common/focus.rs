@@ -112,6 +112,14 @@ impl FocusManager {
         fields.first().map(|lazy| (**lazy).clone())
     }
 
+    /// A factory replacement reuses windows but never the preceding input scope.
+    /// Preserve the serial generation floor without carrying its focus group.
+    pub fn rebind_input_lifetime(&mut self, previous: u64) {
+        self.active = None;
+        self.input_scene = None;
+        self.input_generation = previous.wrapping_add(1);
+    }
+
     /// Clear any active focus group.
     pub fn clear(&mut self) {
         self.active = None;
@@ -594,6 +602,304 @@ fn directional_score(
 
     // Cross-axis distance is weighted to avoid surprising diagonal jumps.
     Some(primary + secondary * 4.0 + (dx * dx + dy * dy).sqrt() * 0.01)
+}
+
+/// A focus occurrence: the same entity can appear in several rows and actions.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SemanticFocusKey {
+    pub region: String,
+    pub entity: String,
+    pub action: String,
+}
+
+impl SemanticFocusKey {
+    pub fn new(
+        region: impl Into<String>,
+        entity: impl Into<String>,
+        action: impl Into<String>,
+    ) -> Self {
+        Self {
+            region: region.into(),
+            entity: entity.into(),
+            action: action.into(),
+        }
+    }
+}
+
+/// Shared focus registration for ten-foot leaves. Register logical targets,
+/// including offscreen items, in content coordinates; the leaf owns scrolling.
+/// Only presentation is retained here, never commands or domain snapshots.
+#[derive(Debug, Clone, Default)]
+pub struct SemanticFocusState {
+    scene: String,
+    spatial: SpatialFocusState<SemanticFocusKey>,
+    remembered: std::collections::HashMap<String, SemanticFocusReturn>,
+    modals: Vec<(String, SpatialFocusState<SemanticFocusKey>)>,
+}
+
+#[derive(Debug, Clone)]
+struct SemanticFocusReturn {
+    key: SemanticFocusKey,
+    ordinal: usize,
+}
+
+impl SemanticFocusState {
+    pub fn register(
+        &mut self,
+        scene: impl Into<String>,
+        targets: Vec<SpatialFocusable<SemanticFocusKey>>,
+    ) {
+        let scene = scene.into();
+        // A background refresh cannot replace the active modal's focus graph.
+        if !self.modals.is_empty() && scene != self.scene {
+            return;
+        }
+        let old = if scene == self.scene {
+            self.current_return()
+        } else {
+            self.remembered.get(&scene).cloned()
+        };
+        self.remember();
+        self.scene = scene;
+        self.spatial.set_focusables(targets);
+        if let Some(SemanticFocusReturn { key, ordinal }) = old {
+            if !self.spatial.focus(key.clone()) {
+                let siblings = self
+                    .spatial
+                    .focusables
+                    .iter()
+                    .filter(|node| node.enabled && node.id.region == key.region)
+                    .collect::<Vec<_>>();
+                if !siblings.is_empty() {
+                    let index = ordinal.min(siblings.len() - 1);
+                    self.spatial.focused = Some(siblings[index].id.clone());
+                }
+            }
+        }
+        self.remember();
+    }
+
+    pub fn focused(&self) -> Option<&SemanticFocusKey> {
+        self.spatial.focused()
+    }
+
+    pub fn focus(&mut self, key: SemanticFocusKey) -> bool {
+        let focused = self.spatial.focus(key);
+        self.remember();
+        focused
+    }
+
+    pub fn move_focus(
+        &mut self,
+        direction: SpatialDirection,
+    ) -> Option<&SemanticFocusKey> {
+        // Horizontal motion stays in its logical row, even beyond the viewport.
+        if matches!(direction, SpatialDirection::Left | SpatialDirection::Right)
+            && let Some(current) = self.spatial.focusables.iter().find(|node| {
+                node.enabled && Some(&node.id) == self.spatial.focused()
+            })
+        {
+            let next = self
+                .spatial
+                .focusables
+                .iter()
+                .filter(|node| {
+                    node.enabled
+                        && node.id != current.id
+                        && node.id.region == current.id.region
+                })
+                .filter_map(|node| {
+                    directional_score(current.rect, node.rect, direction)
+                        .map(|score| (node.id.clone(), score))
+                })
+                .min_by(|(_, a), (_, b)| a.total_cmp(b));
+            if let Some((key, _)) = next {
+                self.spatial.focused = Some(key);
+            }
+        } else {
+            self.spatial.move_focus(direction);
+        }
+        self.remember();
+        self.focused()
+    }
+
+    pub fn push_modal(
+        &mut self,
+        scene: impl Into<String>,
+        targets: Vec<SpatialFocusable<SemanticFocusKey>>,
+    ) {
+        let scene = scene.into();
+        if scene == self.scene {
+            self.register(scene, targets);
+            return;
+        }
+        self.modals.push((self.scene.clone(), self.spatial.clone()));
+        self.scene = scene.clone();
+        self.spatial = SpatialFocusState::default();
+        self.register(scene, targets);
+    }
+
+    /// Re-register the current logical parent data after closing the modal so
+    /// deleted or denied openers reconcile to a valid sibling.
+    pub fn pop_modal(&mut self) -> bool {
+        let Some((scene, spatial)) = self.modals.pop() else {
+            return false;
+        };
+        self.scene = scene;
+        self.spatial = spatial;
+        self.remember();
+        true
+    }
+
+    pub fn modal_open(&self) -> bool {
+        !self.modals.is_empty()
+    }
+
+    fn remember(&mut self) {
+        if let Some(saved) = self.current_return() {
+            self.remembered.insert(self.scene.clone(), saved);
+        }
+    }
+
+    fn current_return(&self) -> Option<SemanticFocusReturn> {
+        let key = self.spatial.focused.clone()?;
+        let ordinal = self
+            .spatial
+            .focusables
+            .iter()
+            .filter(|node| node.enabled && node.id.region == key.region)
+            .position(|node| node.id == key)?;
+        Some(SemanticFocusReturn { key, ordinal })
+    }
+}
+
+#[cfg(test)]
+mod semantic_focus_tests {
+    use super::*;
+
+    fn node(
+        region: &str,
+        entity: &str,
+        x: f32,
+        y: f32,
+    ) -> SpatialFocusable<SemanticFocusKey> {
+        SpatialFocusable::new(
+            SemanticFocusKey::new(region, entity, "open"),
+            FocusRect::new(x, y, 100.0, 100.0),
+        )
+    }
+
+    #[test]
+    fn logical_row_reaches_offscreen_data_without_crossing_to_another_region() {
+        let mut focus = SemanticFocusState::default();
+        focus.register(
+            "home",
+            vec![
+                node("continue", "a", 0.0, 0.0),
+                node("continue", "b", 150.0, 0.0),
+                node("other", "nearby", 260.0, 1.0),
+                node("continue", "offscreen", 4000.0, 0.0),
+            ],
+        );
+        focus.move_focus(SpatialDirection::Right);
+        focus.move_focus(SpatialDirection::Right);
+        assert_eq!(focus.focused().unwrap().entity, "offscreen");
+        focus.move_focus(SpatialDirection::Right);
+        assert_eq!(focus.focused().unwrap().entity, "offscreen");
+    }
+
+    #[test]
+    fn refresh_preserves_identity_and_removed_opener_uses_its_neighbor() {
+        let mut focus = SemanticFocusState::default();
+        focus.register(
+            "library:movies",
+            vec![
+                node("titles", "a", 0.0, 0.0),
+                node("titles", "b", 150.0, 0.0),
+                node("titles", "c", 300.0, 0.0),
+            ],
+        );
+        focus.focus(SemanticFocusKey::new("titles", "b", "open"));
+        focus.register(
+            "library:movies",
+            vec![
+                node("titles", "b", 0.0, 0.0),
+                node("titles", "a", 150.0, 0.0),
+                node("titles", "c", 300.0, 0.0),
+            ],
+        );
+        assert_eq!(focus.focused().unwrap().entity, "b");
+        focus.register(
+            "library:movies",
+            vec![
+                node("toolbar", "sort", 0.0, -200.0),
+                node("titles", "a", 0.0, 0.0),
+                node("titles", "c", 150.0, 0.0),
+            ],
+        );
+        assert_eq!(focus.focused().unwrap().entity, "a");
+    }
+
+    #[test]
+    fn modal_rejects_background_refresh_and_restores_the_semantic_opener() {
+        let mut focus = SemanticFocusState::default();
+        focus.register(
+            "history",
+            vec![
+                node("sessions", "old", 0.0, 0.0),
+                node("sessions", "selected", 0.0, 150.0),
+            ],
+        );
+        focus.focus(SemanticFocusKey::new("sessions", "selected", "open"));
+        focus.push_modal(
+            "clear-history",
+            vec![
+                node("confirmation", "cancel", 0.0, 0.0),
+                node("confirmation", "clear", 150.0, 0.0),
+            ],
+        );
+        focus.register(
+            "history",
+            vec![node("sessions", "unexpected", 0.0, 0.0)],
+        );
+        focus.move_focus(SpatialDirection::Right);
+        assert_eq!(focus.focused().unwrap().entity, "clear");
+        assert!(focus.pop_modal());
+        assert_eq!(focus.focused().unwrap().entity, "selected");
+        assert!(!focus.modal_open());
+    }
+
+    #[test]
+    fn completion_scene_return_uses_its_own_ordinal_and_admitted_region_neighbor()
+     {
+        let mut focus = SemanticFocusState::default();
+        focus.register(
+            "collection:a",
+            vec![
+                node("toolbar", "edit-a", 0.0, -100.0),
+                node("members", "a0", 0.0, 0.0),
+                node("members", "a1", 100.0, 0.0),
+                node("members", "a2", 200.0, 0.0),
+                node("members", "a3", 300.0, 0.0),
+            ],
+        );
+        focus.focus(SemanticFocusKey::new("members", "a2", "open"));
+        focus.register("collection:b", vec![node("members", "b0", 0.0, 0.0)]);
+        focus.register(
+            "collection:a",
+            vec![
+                node("toolbar", "edit-a", 0.0, -100.0),
+                node("members", "a0", 0.0, 0.0),
+                node("members", "denied", 50.0, 0.0).disabled(),
+                node("members", "a1", 100.0, 0.0),
+                node("members", "a3", 200.0, 0.0),
+            ],
+        );
+        assert_eq!(focus.focused().unwrap().entity, "a3");
+        focus.register("collection:b", vec![node("members", "b0", 0.0, 0.0)]);
+        focus.register("collection:a", vec![node("members", "a0", 0.0, 0.0)]);
+        assert_eq!(focus.focused().unwrap().entity, "a0");
+    }
 }
 
 #[cfg(test)]

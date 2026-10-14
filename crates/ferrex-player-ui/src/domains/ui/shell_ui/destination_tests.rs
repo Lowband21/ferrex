@@ -41,6 +41,359 @@ async fn fixture() -> State {
 }
 
 #[tokio::test]
+async fn completion_mode_from_all_keeps_open_children_then_selects_a_permitted_library_on_back()
+ {
+    use crate::domains::search::types::SearchPresentation;
+    use ferrex_core::domain::content_access::ContentAccessSnapshot;
+    use ferrex_core::player_prelude::UserScale;
+    for view in [
+        ViewState::MovieDetail {
+            movie_id: MovieID(Uuid::new_v4()),
+            backdrop_handle: None,
+        },
+        ViewState::UserSettings,
+        ViewState::AdminDashboard,
+        ViewState::Search(crate::domains::ui::search_sessions::Route::Results(
+            Uuid::new_v4(),
+        )),
+    ] {
+        let mut state = fixture().await;
+        state.interface_mode = crate::state::InterfaceMode::Desktop;
+        let libraries = state.api_service.fetch_libraries().await.unwrap();
+        let library = libraries[0].id;
+        state.domains.library.state.libraries = libraries;
+        state
+            .tab_manager
+            .set_libraries(&state.domains.library.state.libraries);
+        let now = chrono::Utc::now();
+        state.content_access = Some(ContentAccessSnapshot {
+            account_id: crate::common::messages::ContentTaskAuthority::capture(
+                &state,
+            )
+            .unwrap()
+            .account_id,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![library],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+        state.domains.ui.state.scope = Scope::BrowseAll;
+        state.domains.ui.state.current_library_id = None;
+        state.domains.ui.state.view = view.clone();
+        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        state.domains.search.state.query = "Retained unsent intent".into();
+        state.domains.search.state.generation = 49;
+        state.domains.settings.preferences.user_scale = UserScale::Custom(1.7);
+        state.domains.player.state.pending_resume_position = Some(123.0);
+        drop(update_shell_ui(
+            &mut state,
+            UiShellMessage::ToggleInterfaceMode,
+        ));
+        assert_eq!(
+            format!("{:?}", state.domains.ui.state.view),
+            format!("{view:?}")
+        );
+        assert_eq!(state.domains.ui.state.navigation_history.len(), 1);
+        assert_eq!(state.domains.ui.state.scope, Scope::BrowseAll);
+        assert_eq!(state.domains.search.state.query, "Retained unsent intent");
+        assert_eq!(state.domains.search.state.generation, 49);
+        assert_eq!(
+            state.domains.settings.preferences.user_scale,
+            UserScale::Custom(1.7)
+        );
+        assert_eq!(
+            state.domains.player.state.pending_resume_position,
+            Some(123.0)
+        );
+        if matches!(view, ViewState::UserSettings) {
+            state.domains.search.state.presentation =
+                SearchPresentation::Hidden;
+            drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
+            assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+            assert_eq!(state.domains.ui.state.scope, Scope::Library(library));
+            assert_eq!(
+                state.domains.ui.state.current_library_id,
+                Some(library)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn completion_playback_shell_uses_player_owner_before_header_and_keeps_save_modal_first()
+ {
+    use super::tenfoot::{self, HeaderTarget, Message};
+    use crate::common::focus::SpatialAction;
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Player;
+    state.domains.ui.state.tenfoot_shell.header_focus =
+        Some(HeaderTarget::Home);
+    let result =
+        tenfoot::update(&mut state, Message::Input(SpatialAction::Back));
+    let mut output = vec![];
+    if let Some(mut stream) = iced_runtime::task::into_stream(result.task) {
+        while let Some(iced_runtime::Action::Output(message)) =
+            stream.next().await
+        {
+            output.push(message);
+        }
+    }
+    assert!(output.iter().any(|message| matches!(
+        message,
+        DomainMessage::Player(PlayerMessage::NavigateBack)
+    )));
+    state.domains.ui.state.collection_save.visible = true;
+    drop(tenfoot::update(
+        &mut state,
+        Message::Input(SpatialAction::Back),
+    ));
+    assert!(!state.domains.ui.state.collection_save.visible);
+    assert!(matches!(state.domains.ui.state.view, ViewState::Player));
+}
+
+#[tokio::test]
+async fn completion_detail_account_and_desktop_editor_back_restore_native_scroll_without_reverting_scale()
+ {
+    use super::tenfoot::EditorTarget;
+    use crate::domains::settings::state::SettingsSection;
+    use ferrex_core::player_prelude::UserScale;
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let movie = MovieID(Uuid::new_v4());
+    state.domains.ui.state.view = ViewState::MovieDetail {
+        movie_id: movie,
+        backdrop_handle: None,
+    };
+    state.domains.ui.state.tenfoot_detail.scroll_y = 317.0;
+    state.domains.ui.state.tenfoot_detail.viewport_height = 761.0;
+    let id = state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
+    drop(update_shell_ui(&mut state, UiShellMessage::OpenAccount));
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    state.domains.ui.state.tenfoot_shell.settings.scroll_y = 901.0;
+    state.domains.settings.preferences.user_scale = UserScale::Custom(1.5);
+    let result = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::MovieDetail { movie_id, .. } if movie_id == movie)
+    );
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scrollable_id, id);
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 317.0);
+    assert_eq!(
+        state.domains.settings.preferences.user_scale,
+        UserScale::Custom(1.5)
+    );
+    let mut widgets = 0;
+    if let Some(mut stream) = iced_runtime::task::into_stream(result.task) {
+        while let Some(action) = stream.next().await {
+            if matches!(action, iced_runtime::Action::Widget(_)) {
+                widgets += 1;
+            }
+        }
+    }
+    assert!(
+        widgets > 0,
+        "return must restore the actual native scroll widget, not only its presentation number"
+    );
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::Settings(
+            SettingsSection::Playback,
+        )),
+    ));
+    assert!(super::tenfoot::editor_active(&state));
+    state.domains.settings.preferences.user_scale = UserScale::Custom(1.7);
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::ReturnFromDesktopEditor,
+    ));
+    assert_eq!(
+        state.domains.ui.state.tenfoot_detail.scrollable_id, id,
+        "the existing editor owner must retain its original native scroll target"
+    );
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 317.0);
+    assert_eq!(
+        state.domains.settings.preferences.user_scale,
+        UserScale::Custom(1.7)
+    );
+}
+
+#[tokio::test]
+async fn completion_nested_detail_back_restores_each_presentation_and_rejects_changed_authority()
+ {
+    use super::tenfoot;
+    use ferrex_core::player_prelude::{EpisodeID, SeasonID, SeriesID};
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let series = SeriesID(Uuid::new_v4());
+    let season = SeasonID(Uuid::new_v4());
+    let episode = EpisodeID(Uuid::new_v4());
+    let a = ViewState::SeriesDetail {
+        series_id: series,
+        backdrop_handle: None,
+    };
+    let b = ViewState::SeasonDetail {
+        series_id: series,
+        season_id: season,
+        backdrop_handle: None,
+    };
+    state.domains.ui.state.view = a.clone();
+    state.domains.ui.state.tenfoot_detail.scroll_y = 317.0;
+    state.domains.ui.state.tenfoot_detail.viewport_height = 761.0;
+    let a_scene = tenfoot::detail_scene(&a);
+    let saved = tenfoot::capture_detail_navigation(
+        &state,
+        &UiShellMessage::ViewSeason(series, season),
+    );
+    // Admission/hydration belongs to the existing metadata owner. Seed the
+    // admitted child and its actual history to isolate presentation return.
+    state.domains.ui.state.navigation_history.push(a.clone());
+    state.domains.ui.state.view = b.clone();
+    drop(tenfoot::complete_detail_navigation(
+        &mut state, a_scene, saved, false,
+    ));
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 0.0);
+    state.domains.ui.state.tenfoot_detail.scroll_y = 619.0;
+    let saved = tenfoot::capture_detail_navigation(
+        &state,
+        &UiShellMessage::ViewEpisode(episode),
+    );
+    state.domains.ui.state.navigation_history.push(b.clone());
+    state.domains.ui.state.view = ViewState::EpisodeDetail {
+        episode_id: episode,
+        backdrop_handle: None,
+    };
+    drop(tenfoot::complete_detail_navigation(
+        &mut state,
+        tenfoot::detail_scene(&b),
+        saved,
+        false,
+    ));
+    state.domains.search.state.query = "Current unsent intent".into();
+    state.domains.player.state.pending_resume_position = Some(83.0);
+    drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
+    assert_eq!(
+        tenfoot::detail_scene(&state.domains.ui.state.view),
+        tenfoot::detail_scene(&b)
+    );
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 619.0);
+    drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
+    assert_eq!(tenfoot::detail_scene(&state.domains.ui.state.view), a_scene);
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 317.0);
+    assert_eq!(state.domains.ui.state.tenfoot_detail.viewport_height, 761.0);
+    assert_eq!(state.domains.search.state.query, "Current unsent intent");
+    assert_eq!(
+        state.domains.player.state.pending_resume_position,
+        Some(83.0)
+    );
+    let saved = tenfoot::capture_detail_navigation(
+        &state,
+        &UiShellMessage::ViewSeason(series, season),
+    );
+    state.domains.ui.state.navigation_history.push(a);
+    state.domains.ui.state.view = b;
+    drop(tenfoot::complete_detail_navigation(
+        &mut state, a_scene, saved, false,
+    ));
+    state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
+    assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 0.0);
+}
+
+#[tokio::test]
+async fn tenfoot_routes_do_not_collapse_settings_and_management_into_home() {
+    use super::tenfoot::EditorTarget;
+    use crate::domains::ui::views::tenfoot::{self, Route};
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    for (view, expected) in [
+        (ViewState::UserSettings, Route::Settings),
+        (
+            ViewState::LibraryManagement,
+            Route::Management(EditorTarget::Libraries),
+        ),
+        (
+            ViewState::AdminDashboard,
+            Route::Management(EditorTarget::Administration),
+        ),
+        (
+            ViewState::AdminUsers,
+            Route::Management(EditorTarget::Users),
+        ),
+        (ViewState::Channels, Route::Channels),
+    ] {
+        state.domains.ui.state.view = view;
+        assert_eq!(tenfoot::route(&state), Some(expected));
+        assert!(!tenfoot::is_home(&state));
+    }
+}
+
+#[tokio::test]
+async fn desktop_editor_return_keeps_current_search_draft_and_controller_state()
+{
+    use super::tenfoot::{EditorTarget, editor_active};
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.search.state.query = "original draft".into();
+    let scale = state.domains.ui.state.size_provider.scale;
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::Settings(
+            crate::domains::settings::state::SettingsSection::Display,
+        )),
+    );
+    assert!(editor_active(&state));
+    assert_eq!(state.interface_mode, crate::state::InterfaceMode::Desktop);
+    state.domains.search.state.query = "edited during Desktop mode".into();
+    state.domains.ui.state.channels.runtime_notice =
+        Some("current runtime".into());
+    let _ =
+        update_shell_ui(&mut state, UiShellMessage::ReturnFromDesktopEditor);
+    assert_eq!(state.interface_mode, crate::state::InterfaceMode::TenFoot);
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    assert_eq!(
+        state.domains.search.state.query,
+        "edited during Desktop mode"
+    );
+    assert_eq!(
+        state.domains.ui.state.channels.runtime_notice.as_deref(),
+        Some("current runtime")
+    );
+    assert_eq!(state.domains.ui.state.size_provider.scale, scale);
+    assert!(!editor_active(&state));
+}
+
+#[tokio::test]
+async fn editor_return_rejects_previous_account_and_back_hides_keyboard_first()
+{
+    use super::tenfoot::EditorTarget;
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Channels;
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::Settings(
+            crate::domains::settings::state::SettingsSection::Display,
+        )),
+    );
+    state.server_url = "http://replacement-server.invalid".into();
+    let _ =
+        update_shell_ui(&mut state, UiShellMessage::ReturnFromDesktopEditor);
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    assert_eq!(state.domains.ui.state.scope, Scope::Home);
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    state.domains.search.state.tenfoot_keyboard.open();
+    let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    assert!(!state.domains.search.state.tenfoot_keyboard.is_open());
+    assert!(state.domains.search.state.presentation.is_open());
+}
+
+#[tokio::test]
 async fn browse_compatibility_destination_retains_concrete_choice_and_permission_fallback()
  {
     use ferrex_core::player_prelude::Library;
@@ -425,4 +778,756 @@ async fn library_query_drafts_submissions_and_scroll_survive_cross_library_retur
     );
     assert!(requests.iter().all(|(_, spec)| spec.search.is_none()));
     assert_eq!(state.domains.search.state.query, "must not narrow Browse");
+}
+
+#[tokio::test]
+async fn remote_activation_ignores_key_repeat_and_events_from_other_windows() {
+    use super::tenfoot::{HeaderTarget, Message};
+    use crate::domains::ui::windows::WindowKind;
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let main = iced::window::Id::unique();
+    state.windows.set(WindowKind::Main, main);
+    state.domains.ui.state.tenfoot_shell.header_focus =
+        Some(HeaderTarget::Channels);
+    for (window, repeat) in [(iced::window::Id::unique(), false), (main, true)]
+    {
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::TenFoot(Message::WindowInput {
+                window,
+                action: crate::common::focus::SpatialAction::Activate,
+                repeat,
+            }),
+        );
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    }
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::TenFoot(Message::WindowInput {
+            window: main,
+            action: crate::common::focus::SpatialAction::Activate,
+            repeat: false,
+        }),
+    );
+    assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+}
+
+#[tokio::test]
+async fn back_dismisses_search_before_consuming_a_captured_playback_return() {
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    origin::capture(&mut state);
+    assert!(state.domains.ui.state.playback_origin.is_some());
+    state.domains.ui.state.view = ViewState::Player;
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    state.domains.search.state.tenfoot_keyboard.open();
+    let _ = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    assert!(matches!(state.domains.ui.state.view, ViewState::Player));
+    assert!(state.domains.ui.state.playback_origin.is_some());
+    assert!(state.domains.search.state.presentation.is_open());
+    assert!(!state.domains.search.state.tenfoot_keyboard.is_open());
+}
+
+#[tokio::test]
+async fn desktop_return_uses_a_replacement_search_session_instead_of_the_old_route()
+ {
+    use super::tenfoot::EditorTarget;
+    use crate::domains::{
+        search::types::SearchPresentation, ui::search_sessions::Route,
+    };
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.search.state.presentation = SearchPresentation::Overlay;
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::Settings(
+            crate::domains::settings::state::SettingsSection::Display,
+        )),
+    );
+    let current = Uuid::new_v4();
+    state.domains.ui.state.search_sessions.active = current;
+    state.domains.search.state.generation += 1;
+    state.domains.search.state.query = "new current intention".into();
+    state.domains.ui.state.view = ViewState::Search(Route::Entry(current));
+    state.domains.search.state.presentation = SearchPresentation::Page;
+    let _ =
+        update_shell_ui(&mut state, UiShellMessage::ReturnFromDesktopEditor);
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::Search(Route::Entry(id)) if id == current)
+    );
+    assert_eq!(state.domains.ui.state.search_sessions.active, current);
+    assert_eq!(state.domains.search.state.query, "new current intention");
+}
+
+async fn retained_channel_fixture() -> (State, Uuid, Uuid, Uuid) {
+    use crate::domains::ui::{
+        channels::{authoring::personal::model::*, personal_root},
+        windows::WindowKind,
+    };
+    let mut state = fixture().await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Channels;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    let _ = personal_root::synchronize(&mut state);
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let source = Uuid::new_v4();
+    let personal = &mut state.domains.ui.state.channels.personal;
+    personal.limits = Some(Limits {
+        max_sources: 50,
+        max_turn_items: 50,
+        max_forecast_items: 50,
+        processing: vec![Processing::AfterTurn],
+        source_orders: vec![SourceOrder::Ordered],
+        turn_kinds: vec![TurnKind::OneItem],
+        caught_up: vec![CaughtUp::Wait],
+        refresh_seconds: 30,
+        manual_watch: false,
+        undo: false,
+        follow: false,
+    });
+    for id in [a, b] {
+        personal.channels.push(ChannelRow {
+            id,
+            title: id.to_string(),
+            personal: true,
+            archived: false,
+        });
+        personal.boards.insert(
+            id,
+            Board {
+                channel_id: id,
+                definition_revision: 1,
+                session_revision: 1,
+                title: id.to_string(),
+                sources: vec![DraftSource {
+                    id: source,
+                    target: SourceTarget::Series(
+                        ferrex_core::player_prelude::SeriesID(Uuid::new_v4()),
+                    ),
+                    title: "Current series".into(),
+                    progress: Progress::Ordinary,
+                    start: None,
+                    processing: Processing::AfterTurn,
+                    caught_up: CaughtUp::Wait,
+                }],
+                source_order: SourceOrder::Ordered,
+                turn_size: TurnSize::OneItem,
+                status: PlaybackStatus::Ready,
+                has_started: false,
+                current: None,
+                item_index: 0,
+                future: ForecastView::default(),
+            },
+        );
+    }
+    personal.presentation.route = Route::Board(a);
+    (state, a, b, source)
+}
+
+#[tokio::test]
+async fn completion_finite_native_back_reaches_directory_without_rolling_back_a_retained_draft()
+ {
+    use super::tenfoot::{self, EditorTarget, Message};
+    use crate::common::focus::SpatialAction;
+    use crate::domains::ui::{
+        shell_ui::remote_scope, views::tenfoot::channels as view,
+    };
+    let (mut state, a, b, _) = retained_channel_fixture().await;
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::Channel(a)),
+    ));
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal
+        .draft
+        .as_mut()
+        .unwrap()
+        .title = "Retained editor intention".into();
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::ReturnFromDesktopEditor,
+    ));
+    drop(channels::update(
+        &mut state,
+        ChannelsMessage::Personal(
+            channels::authoring::personal::Message::Edit(a),
+        ),
+    ));
+    drop(channels::update(
+        &mut state,
+        ChannelsMessage::Personal(
+            channels::authoring::personal::Message::OpenTurnSettings,
+        ),
+    ));
+    drop(channels::update(
+        &mut state,
+        ChannelsMessage::Personal(
+            channels::authoring::personal::Message::NameChanged(
+                "Current setting intention".into(),
+            ),
+        ),
+    ));
+    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let draft = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal
+        .draft
+        .as_ref()
+        .unwrap()
+        .id;
+    state.domains.ui.state.channels.selected = Some(b);
+    state.domains.ui.state.channels.personal_finite = true;
+    let pending_id = Uuid::new_v4();
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .commands
+        .begin(ferrex_core::api::types::channels::ChannelCommandRequest {
+            command_id: pending_id,
+            expected_mode_revision: 0,
+            expected_session_revision: Some(4),
+            expected_definition_revision: None,
+            device_id: Uuid::new_v4(),
+            command:
+                ferrex_core::api::types::channels::ChannelCommand::Resume {
+                    channel_id: b,
+                },
+        })
+        .unwrap();
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1920.0, 1080.0),
+        remote_scope::channels(&state, view::view(&state)),
+    );
+    ui.tap_key(iced::keyboard::key::Named::Escape);
+    let messages = ui.into_messages().collect::<Vec<_>>();
+    assert!(messages.iter().any(|message| matches!(
+        message,
+        DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Shell(
+            UiShellMessage::TenFoot(Message::Input(SpatialAction::Back))
+        ))
+    )));
+    for message in messages {
+        drop(crate::update::update(&mut state, message));
+    }
+    assert!(!state.domains.ui.state.channels.personal_finite);
+    assert_eq!(
+        state.domains.ui.state.channels.personal.presentation.route,
+        channels::authoring::personal::model::Route::Directory
+    );
+    let current = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal
+        .draft
+        .as_ref()
+        .unwrap();
+    assert_eq!(current.id, draft);
+    assert_eq!(
+        current.title, "Current setting intention",
+        "finite Back must not restore the pre-settings snapshot"
+    );
+    drop(tenfoot::update(
+        &mut state,
+        Message::Input(SpatialAction::Back),
+    ));
+    assert!(!state.domains.ui.state.channels.personal_finite);
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::Library),
+        "the genuine second Back must leave Directory via its external caller, not reopen private editor history"
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .draft
+            .as_ref()
+            .unwrap()
+            .id,
+        draft
+    );
+
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .as_ref()
+            .unwrap()
+            .command_id,
+        pending_id,
+        "both Back steps retain the original unresolved finite command"
+    );
+}
+
+#[tokio::test]
+async fn retained_personal_draft_survives_return_and_blocks_other_channel_entry()
+ {
+    use super::tenfoot::{self, EditorTarget};
+    let (mut state, a, b, source) = retained_channel_fixture().await;
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::Channel(a)),
+    );
+    assert!(tenfoot::editor_active(&state));
+    let draft = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal
+        .draft
+        .as_mut()
+        .unwrap();
+    draft.title = "Changed A, still unsaved".into();
+    draft.changed();
+    let before = (
+        draft.id,
+        draft.generation,
+        draft.title.clone(),
+        draft.sources.len(),
+    );
+    let _ =
+        update_shell_ui(&mut state, UiShellMessage::ReturnFromDesktopEditor);
+    for target in [
+        EditorTarget::Channel(b),
+        EditorTarget::ChannelSettings(b),
+        EditorTarget::ChannelSource {
+            channel_id: b,
+            source_id: source,
+        },
+    ] {
+        assert!(!tenfoot::editor_available(&state, target));
+        assert!(tenfoot::editor_blocked_reason(&state, target).is_some());
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::OpenDesktopEditor(target),
+        );
+        assert_eq!(state.interface_mode, crate::state::InterfaceMode::TenFoot);
+        assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+        assert!(!tenfoot::editor_active(&state));
+        let draft = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                draft.id,
+                draft.generation,
+                draft.title.clone(),
+                draft.sources.len()
+            ),
+            before
+        );
+    }
+    assert!(tenfoot::editor_available(
+        &state,
+        EditorTarget::RetainedChannelDraft
+    ));
+    assert!(tenfoot::editor_available(
+        &state,
+        EditorTarget::Settings(
+            crate::domains::settings::state::SettingsSection::Display
+        )
+    ));
+    for target in [
+        EditorTarget::Channel(a),
+        EditorTarget::ChannelSettings(a),
+        EditorTarget::ChannelSource {
+            channel_id: a,
+            source_id: source,
+        },
+    ] {
+        assert!(tenfoot::editor_available(&state, target));
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::OpenDesktopEditor(target),
+        );
+        assert_eq!(state.interface_mode, crate::state::InterfaceMode::Desktop);
+        let draft = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                draft.id,
+                draft.generation,
+                draft.title.clone(),
+                draft.sources.len()
+            ),
+            before
+        );
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::ReturnFromDesktopEditor,
+        );
+    }
+}
+
+#[tokio::test]
+async fn new_unsaved_personal_draft_blocks_stale_channel_targets_without_losing_caller()
+ {
+    use super::tenfoot::{self, EditorTarget};
+    use crate::domains::ui::channels::authoring::personal::model::Draft;
+    let (mut state, _, b, source) = retained_channel_fixture().await;
+    assert!(tenfoot::editor_available(&state, EditorTarget::Channel(b)));
+    let mut draft = Draft::new();
+    draft.title = "New unsaved intention".into();
+    let before = (draft.id, draft.generation, draft.title.clone());
+    state.domains.ui.state.channels.personal.draft = Some(draft);
+    let depth = state.domains.ui.state.navigation_history.len();
+    for target in [
+        EditorTarget::Channel(b),
+        EditorTarget::ChannelSettings(b),
+        EditorTarget::ChannelSource {
+            channel_id: b,
+            source_id: source,
+        },
+        EditorTarget::NewPersonalChannel,
+    ] {
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::OpenDesktopEditor(target),
+        );
+        assert_eq!(state.interface_mode, crate::state::InterfaceMode::TenFoot);
+        assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+        assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+        assert!(!tenfoot::editor_active(&state));
+        let draft = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!((draft.id, draft.generation, draft.title.clone()), before);
+    }
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::RetainedChannelDraft),
+    );
+    assert_eq!(state.interface_mode, crate::state::InterfaceMode::Desktop);
+    let draft = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal
+        .draft
+        .as_ref()
+        .unwrap();
+    assert_eq!((draft.id, draft.generation, draft.title.clone()), before);
+}
+
+#[tokio::test]
+async fn editor_parent_prefix_survives_repeated_board_editor_cycles_and_real_back()
+ {
+    use super::tenfoot::{self, EditorTarget};
+    use crate::domains::ui::channels::authoring::personal::{self, model::*};
+    let (mut state, a, b, source) = retained_channel_fixture().await;
+    {
+        let p = &mut state.domains.ui.state.channels.personal;
+        p.presentation = Presentation {
+            route: Route::Directory,
+            focus: Some(FocusKey::Channel(b)),
+            board_scroll: 239.5,
+            ..Default::default()
+        };
+        personal::update(p, personal::Message::Open(a));
+    }
+    let pending = Uuid::new_v4();
+    let write = Uuid::new_v4();
+    for cycle in 0..2 {
+        for target in [
+            EditorTarget::Channel(a),
+            EditorTarget::ChannelSettings(a),
+            EditorTarget::ChannelSource {
+                channel_id: a,
+                source_id: source,
+            },
+        ] {
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .presentation
+                .board_scroll = 147.5;
+            let _ = update_shell_ui(
+                &mut state,
+                UiShellMessage::OpenDesktopEditor(target),
+            );
+            assert!(tenfoot::editor_active(&state));
+            assert_eq!(
+                state.interface_mode,
+                crate::state::InterfaceMode::Desktop
+            );
+            let p = &mut state.domains.ui.state.channels.personal;
+            personal::update(
+                p,
+                personal::Message::NameChanged(format!(
+                    "Retained intention {cycle}"
+                )),
+            );
+            p.boards.get_mut(&a).unwrap().session_revision += 1;
+            let revision = p.boards[&a].session_revision;
+            p.playback_pending =
+                Some((pending, personal::PlaybackIntent::Resume(a)));
+            let mut attempt = WriteAttempt::new(
+                p.authority.clone().unwrap(),
+                write,
+                personal::WritePayload::Follow {
+                    series_id: ferrex_core::player_prelude::SeriesID(
+                        Uuid::new_v4(),
+                    ),
+                    expected_channel_revision: None,
+                },
+            );
+            attempt.failed(
+                ferrex_player_api::channels::PersonalChannelError::protocol(
+                    ferrex_player_api::channels::PersonalDelivery::Uncertain,
+                ),
+            );
+            p.writes.insert(write, attempt);
+            let draft = p.draft.as_ref().unwrap();
+            let saved_draft = (
+                draft.id,
+                draft.generation,
+                draft.title.clone(),
+                draft.sources.len(),
+            );
+            let _ = update_shell_ui(
+                &mut state,
+                UiShellMessage::ReturnFromDesktopEditor,
+            );
+            assert_eq!(
+                state.interface_mode,
+                crate::state::InterfaceMode::TenFoot
+            );
+            let p = &mut state.domains.ui.state.channels.personal;
+            assert_eq!(p.presentation.route, Route::Board(a));
+            assert_eq!(p.presentation.board_scroll, 147.5);
+            let draft = p.draft.as_ref().unwrap();
+            assert_eq!(
+                (
+                    draft.id,
+                    draft.generation,
+                    draft.title.clone(),
+                    draft.sources.len()
+                ),
+                saved_draft
+            );
+            assert_eq!(p.boards[&a].session_revision, revision);
+            assert_eq!(p.playback_pending.as_ref().map(|p| p.0), Some(pending));
+            assert_eq!(p.writes[&write].phase, WritePhase::Uncertain);
+            personal::update(p, personal::Message::Back);
+            assert_eq!(
+                p.presentation.route,
+                Route::Directory,
+                "Editor-added frames must not return to the same Board"
+            );
+            assert_eq!(p.presentation.focus, Some(FocusKey::Channel(b)));
+            assert_eq!(p.presentation.board_scroll, 239.5);
+            personal::update(p, personal::Message::Open(a));
+        }
+    }
+}
+
+#[tokio::test]
+async fn editor_parent_prefix_keeps_new_and_retained_nested_draft_and_ancestors()
+ {
+    use super::tenfoot::{self, EditorTarget};
+    use crate::domains::ui::channels::authoring::personal::{self, model::*};
+    let (mut state, a, b, _) = retained_channel_fixture().await;
+    {
+        let p = &mut state.domains.ui.state.channels.personal;
+        p.presentation = Presentation {
+            route: Route::Directory,
+            focus: Some(FocusKey::Channel(b)),
+            board_scroll: 213.0,
+            ..Default::default()
+        };
+        personal::update(p, personal::Message::Open(a));
+    }
+    let mut stable_id = None;
+    for target in [
+        EditorTarget::NewPersonalChannel,
+        EditorTarget::RetainedChannelDraft,
+    ] {
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::OpenDesktopEditor(target),
+        );
+        assert!(tenfoot::editor_active(&state));
+        let p = &mut state.domains.ui.state.channels.personal;
+        let source = p.boards[&a].sources[0].clone();
+        let draft = p.draft.as_mut().unwrap();
+        assert!(draft.editing.is_none());
+        if let Some(id) = stable_id {
+            assert_eq!(draft.id, id);
+        }
+        stable_id = Some(draft.id);
+        if draft.sources.is_empty() {
+            draft.sources.push(source);
+            draft.changed();
+        }
+        personal::update(p, personal::Message::AddSource);
+        personal::update(p, personal::Message::OpenTurnSettings);
+        personal::update(
+            p,
+            personal::Message::NameChanged(
+                "Changed inside nested editor".into(),
+            ),
+        );
+        let draft = p.draft.as_ref().unwrap();
+        let saved = (
+            draft.id,
+            draft.generation,
+            draft.title.clone(),
+            draft.sources[0].id,
+        );
+        assert!(matches!(p.presentation.route, Route::TurnSettings(_)));
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::ReturnFromDesktopEditor,
+        );
+        let p = &mut state.domains.ui.state.channels.personal;
+        assert_eq!(p.presentation.route, Route::Board(a));
+        let draft = p.draft.as_ref().unwrap();
+        assert_eq!(
+            (
+                draft.id,
+                draft.generation,
+                draft.title.clone(),
+                draft.sources[0].id
+            ),
+            saved
+        );
+        personal::update(p, personal::Message::Back);
+        assert_eq!(p.presentation.route, Route::Directory);
+        assert_eq!(p.presentation.focus, Some(FocusKey::Channel(b)));
+        assert_eq!(p.presentation.board_scroll, 213.0);
+        let draft = p.draft.as_ref().unwrap();
+        assert_eq!(
+            (
+                draft.id,
+                draft.generation,
+                draft.title.clone(),
+                draft.sources[0].id
+            ),
+            saved,
+            "Return and later Back must not roll back the current settings snapshot"
+        );
+        personal::update(p, personal::Message::Open(a));
+    }
+}
+
+#[tokio::test]
+async fn editor_parent_prefix_after_committed_save_does_not_pop_directory_twice()
+ {
+    use super::tenfoot::{self, EditorTarget};
+    use crate::domains::ui::channels::authoring::personal::{self, model::*};
+    let (mut state, a, b, _) = retained_channel_fixture().await;
+    {
+        let p = &mut state.domains.ui.state.channels.personal;
+        p.presentation = Presentation {
+            route: Route::Directory,
+            focus: Some(FocusKey::Channel(b)),
+            board_scroll: 198.0,
+            ..Default::default()
+        };
+        let board = p.boards.get_mut(&a).unwrap();
+        board.session_revision = 8;
+        board.has_started = true;
+        board.status = PlaybackStatus::Playing;
+        personal::update(p, personal::Message::Open(a));
+    }
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::OpenDesktopEditor(EditorTarget::Channel(a)),
+    );
+    assert!(tenfoot::editor_active(&state));
+    let p = &mut state.domains.ui.state.channels.personal;
+    let draft = p.draft.clone().unwrap();
+    p.preview = Some(Preview {
+        id: Uuid::new_v4(),
+        expires_at: i64::MAX,
+        content_hash: "accepted".into(),
+        draft_id: draft.id,
+        generation: draft.generation,
+        initialization: Default::default(),
+        forecast: ForecastView::default(),
+    });
+    let save = personal::update(p, personal::Message::Save);
+    let [
+        personal::Effect::Write {
+            authority,
+            command_id,
+            ..
+        },
+    ] = save.as_slice()
+    else {
+        panic!("Expected admitted Save");
+    };
+    let command = *command_id;
+    let mut board = p.boards[&a].clone();
+    board.definition_revision = 2;
+    personal::update(
+        p,
+        personal::Message::WriteCompleted {
+            authority: authority.clone(),
+            command_id: command,
+            result: Ok(personal::WriteResponse::Saved { board }),
+        },
+    );
+    assert!(p.draft.is_none());
+    assert_eq!(p.presentation.route, Route::Board(a));
+    let _ =
+        update_shell_ui(&mut state, UiShellMessage::ReturnFromDesktopEditor);
+    let p = &mut state.domains.ui.state.channels.personal;
+    assert!(p.draft.is_none());
+    assert_eq!(p.boards[&a].definition_revision, 2);
+    assert_eq!(p.boards[&a].session_revision, 8);
+    assert_eq!(p.boards[&a].status, PlaybackStatus::Playing);
+    assert!(p.boards[&a].has_started);
+    assert_eq!(p.writes[&command].phase, WritePhase::Committed);
+    personal::update(p, personal::Message::Back);
+    assert_eq!(p.presentation.route, Route::Directory);
+    assert_eq!(p.presentation.focus, Some(FocusKey::Channel(b)));
+    assert_eq!(p.presentation.board_scroll, 198.0);
 }

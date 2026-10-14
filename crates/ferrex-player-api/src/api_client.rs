@@ -24,7 +24,7 @@ use rkyv::util::AlignedVec;
 use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{
     Arc,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
@@ -107,6 +107,7 @@ pub struct ApiClient {
     refresh_gate: Arc<Mutex<()>>,
     session_generation: Arc<AtomicU64>,
     companion_epoch: Arc<AtomicU64>,
+    retired: Arc<AtomicBool>,
 }
 
 /// Process-local login capture. No credentials or caller-supplied identity.
@@ -204,6 +205,7 @@ impl ApiClient {
             refresh_gate: Arc::new(Mutex::new(())),
             session_generation: Arc::new(AtomicU64::new(0)),
             companion_epoch: Arc::new(AtomicU64::new(0)),
+            retired: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -224,7 +226,11 @@ impl ApiClient {
             let token = client.token_store.read().await;
             crate::companion::CompanionSession::capture(
                 client.base_url.clone(),
-                token.as_ref(),
+                if client.is_retired() {
+                    None
+                } else {
+                    token.as_ref()
+                },
                 client.companion_epoch.clone(),
                 epoch,
             )
@@ -235,6 +241,53 @@ impl ApiClient {
     /// Login/logout/refresh publication also invokes this fence automatically.
     pub fn invalidate_companion_sessions(&self) {
         self.companion_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Permanently revoke this endpoint instance and all retained transports.
+    /// Construct the replacement only through the ordinary application factory.
+    pub fn retire_endpoint(&self) {
+        self.retired.store(true, Ordering::SeqCst);
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_companion_sessions();
+    }
+
+    pub fn is_retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
+    }
+
+    /// Validate a user-selected origin without accepting credentials in its URL.
+    pub fn normalize_endpoint(input: &str) -> Result<String> {
+        let input = input.trim();
+        if input.is_empty() {
+            anyhow::bail!("Enter a server address");
+        }
+        let input = if input.contains("://") {
+            input.to_owned()
+        } else {
+            format!("http://{input}")
+        };
+        let url = reqwest::Url::parse(&input)
+            .map_err(|_| anyhow::anyhow!("Enter a valid server address"))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            anyhow::bail!(
+                "Use an HTTP or HTTPS server address without credentials, query or fragment"
+            );
+        }
+        let mut value = url.to_string().trim_end_matches('/').to_owned();
+        for suffix in ["/api/v1", "/api/v2"] {
+            if value.ends_with(suffix) {
+                value.truncate(value.len() - suffix.len());
+                value = value.trim_end_matches('/').to_owned();
+                break;
+            }
+        }
+        Ok(value)
     }
 
     // Capture outside an async body: polling later must never recapture login.
@@ -264,7 +317,8 @@ impl ApiClient {
         lineage: &NativeLineage,
         delivery: crate::history::Delivery,
     ) -> std::result::Result<(), crate::history::HistoryError> {
-        if !Arc::ptr_eq(&self.session_generation, &lineage.owner)
+        if self.is_retired()
+            || !Arc::ptr_eq(&self.session_generation, &lineage.owner)
             || self.session_generation.load(Ordering::SeqCst)
                 != lineage.generation
         {
@@ -691,19 +745,24 @@ impl ApiClient {
         let mut store = self.token_store.write().await;
         self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.invalidate_companion_sessions();
-        *store = token;
+        *store = if self.is_retired() { None } else { token };
     }
 
     /// Publish a rotation after the session owner has fenced it against logout.
     pub async fn set_refreshed_token(&self, token: AuthToken) {
         let mut store = self.token_store.write().await;
         self.invalidate_companion_sessions();
-        *store = Some(token);
+        *store = if self.is_retired() { None } else { Some(token) };
     }
 
     /// Get the current authentication token
     pub async fn get_token(&self) -> Option<AuthToken> {
-        self.token_store.read().await.clone()
+        let token = self.token_store.read().await;
+        if self.is_retired() {
+            None
+        } else {
+            token.clone()
+        }
     }
 
     /// Set the token refresh callback. Registration completes before returning.
@@ -735,7 +794,7 @@ impl ApiClient {
         &self,
         builder: RequestBuilder,
     ) -> RequestBuilder {
-        if let Some(token) = self.token_store.read().await.as_ref() {
+        if let Some(token) = self.get_token().await.as_ref() {
             let mut headers = reqwest::header::HeaderMap::new();
             match format!("Bearer {}", token.access_token).parse() {
                 Ok(value) => {
@@ -761,6 +820,9 @@ impl ApiClient {
         &self,
         builder: RequestBuilder,
     ) -> Result<reqwest::Response> {
+        self.ensure_session_generation(
+            self.session_generation.load(Ordering::SeqCst),
+        )?;
         let request = builder.build()?;
         let failed_header = request
             .headers()
@@ -841,7 +903,9 @@ impl ApiClient {
     }
 
     fn ensure_session_generation(&self, generation: u64) -> Result<()> {
-        if generation != self.session_generation.load(Ordering::SeqCst) {
+        if self.is_retired()
+            || generation != self.session_generation.load(Ordering::SeqCst)
+        {
             anyhow::bail!("Account changed during response decoding");
         }
         Ok(())
@@ -1626,8 +1690,7 @@ impl ApiClient {
 
     /// Get auth header for the current session
     pub async fn get_auth_header(&self) -> Option<String> {
-        self.token_store
-            .read()
+        self.get_token()
             .await
             .as_ref()
             .map(|token| format!("Bearer {}", token.access_token))
@@ -2591,5 +2654,85 @@ mod tests {
         assert_eq!(error.delivery, PersonalDelivery::Uncertain);
         assert_eq!(rotations.load(Ordering::SeqCst), 0);
         server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_normalization_preserves_path_identity_and_refuses_embedded_credentials()
+     {
+        assert_eq!(
+            ApiClient::normalize_endpoint(
+                " HTTPS://Example.COM:443/Ferrex/api/v2/ "
+            )
+            .unwrap(),
+            "https://example.com/Ferrex"
+        );
+        assert_ne!(
+            ApiClient::normalize_endpoint("http://server/Ferrex").unwrap(),
+            ApiClient::normalize_endpoint("http://server/ferrex").unwrap()
+        );
+        for raw in [
+            "",
+            "file:///tmp",
+            "https://user:secret@server",
+            "http://server/?token=x",
+            "http://server/#login",
+        ] {
+            assert!(ApiClient::normalize_endpoint(raw).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn endpoint_retirement_revokes_old_and_new_captures_and_denies_token_republication()
+     {
+        let client = ApiClient::new("http://127.0.0.1:9".into());
+        let token = AuthToken {
+            access_token: "old".into(),
+            refresh_token: "old-refresh".into(),
+            expires_in: 900,
+            session_id: None,
+            device_session_id: None,
+            user_id: None,
+            scope: Default::default(),
+        };
+        client.set_token(Some(token.clone())).await;
+        let before = client.capture_personal_lineage().unwrap();
+        let companion = client.companion_session();
+        client.retire_endpoint();
+        assert!(
+            client
+                .check_native_lineage(
+                    &before,
+                    crate::history::Delivery::NotDispatched
+                )
+                .is_err()
+        );
+        assert!(companion.await.is_err());
+        let after = client.capture_native_lineage().unwrap();
+        assert!(
+            client
+                .check_native_lineage(
+                    &after,
+                    crate::history::Delivery::NotDispatched
+                )
+                .is_err()
+        );
+        client.set_token(Some(token.clone())).await;
+        client.set_refreshed_token(token).await;
+        assert!(client.get_token().await.is_none());
+        assert!(client.get_auth_header().await.is_none());
+        assert!(
+            client
+                .get::<serde_json::Value>("/api/v1/users/me")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Account changed")
+        );
+        assert!(!ApiClient::new(client.base_url().into()).is_retired());
     }
 }

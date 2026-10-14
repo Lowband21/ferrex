@@ -239,3 +239,153 @@ async fn ordinary_root_replacement_account_revokes_pending_begin_and_old_unkeyed
     assert!(state.ordinary_playback.identified_media.is_empty());
     assert!(state.domains.player.state.identified_playback.is_none());
 }
+
+#[tokio::test]
+async fn ordinary_connected_projection_keeps_issued_delivery_and_original_reporter_fences()
+ {
+    use ferrex_core::api::types::companion::connected::{
+        IdentifiedObservation, PlaybackContext,
+    };
+    use ferrex_player_playback::contract::{
+        EventSequence, PlaybackCapabilities, PlaybackSnapshot, PlaybackTarget,
+        SessionGeneration,
+    };
+
+    let (mut state, begin, issued) = Box::pin(fixture()).await;
+    assert_eq!(connected_inputs(&state), (None, None));
+    let command = begin.request.command_id;
+    state.ordinary_playback.begin = Some(begin);
+    // The actual acknowledged Begin installs the normal player delivery. Its
+    // returned source-resolution task is deliberately not polled.
+    let _ = update(&mut state, Message::Began(command, Ok(issued.clone())));
+    let context = Some(PlaybackContext::Ordinary {
+        binding: issued.clone(),
+    });
+    assert_eq!(connected_inputs(&state), (context.clone(), None));
+    assert_eq!(
+        state.ordinary_playback.connected_issued.as_ref(),
+        Some(&issued)
+    );
+
+    let generation = SessionGeneration::INITIAL;
+    let event = EventSequence::new(7);
+    let mut snapshot = PlaybackSnapshot::new(
+        generation,
+        PlaybackTarget::MPV_NATIVE_WINDOW,
+        PlaybackCapabilities::default(),
+    );
+    snapshot.position = std::time::Duration::from_millis(42_000);
+    snapshot.duration = Some(std::time::Duration::from_secs(100));
+    snapshot.last_position_sequence = Some(event);
+    state.domains.player.state.external_mpv_snapshot = Some(snapshot);
+    let queue = state
+        .domains
+        .player
+        .state
+        .ordinary_observations
+        .get_mut(&issued.delivery_id)
+        .unwrap();
+    assert!(queue.capture(OrdinaryEngineObservation {
+        local_engine_generation: generation.get(),
+        event_sequence: event.get(),
+        position_ms: 42_000,
+        duration_ms: Some(100_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+    }));
+    let request = queue.dispatch().unwrap();
+    let original_bytes = serde_json::to_vec(&request).unwrap();
+    // The reporter owns this immutable request; the root only prepares its
+    // existing HTTP task, which is also not polled.
+    let _ = update(&mut state, Message::Observe(request.clone()));
+    assert_eq!(
+        connected_inputs(&state),
+        (
+            context.clone(),
+            Some(IdentifiedObservation::Ordinary {
+                request: request.clone(),
+            })
+        )
+    );
+
+    // Advancing watch rows or the current delivery receipt does not rewrite
+    // the original issuance fence or the outstanding reporter's bytes.
+    state.ordinary_playback.watch_revision = 999;
+    if let Some(IdentifiedPlaybackBinding::Ordinary(current)) =
+        state.domains.player.state.identified_playback.as_mut()
+    {
+        current.revision += 1;
+    } else {
+        panic!("acknowledged ordinary delivery missing");
+    }
+    assert_eq!(connected_inputs(&state).0, context);
+    assert_eq!(
+        connected_inputs(&state).1,
+        Some(IdentifiedObservation::Ordinary {
+            request: request.clone()
+        })
+    );
+
+    let sample = state
+        .domains
+        .player
+        .state
+        .external_mpv_snapshot
+        .as_mut()
+        .unwrap();
+    sample.generation = generation.next().unwrap();
+    assert_eq!(connected_inputs(&state), (context.clone(), None));
+    let sample = state
+        .domains
+        .player
+        .state
+        .external_mpv_snapshot
+        .as_mut()
+        .unwrap();
+    sample.generation = generation;
+    sample.last_position_sequence = event.next();
+    assert_eq!(connected_inputs(&state), (context.clone(), None));
+    state
+        .domains
+        .player
+        .state
+        .external_mpv_snapshot
+        .as_mut()
+        .unwrap()
+        .last_position_sequence = Some(event);
+
+    let current = state.domains.player.state.identified_playback.clone();
+    state.domains.player.state.pending_identified_playback = current.clone();
+    assert_eq!(connected_inputs(&state), (None, None));
+    state.domains.player.state.pending_identified_playback = None;
+    state.domains.player.state.channel_suspended = true;
+    assert_eq!(connected_inputs(&state), (None, None));
+    state.domains.player.state.channel_suspended = false;
+    if let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
+        state.domains.player.state.identified_playback.as_mut()
+    {
+        binding.delivery_id = Uuid::new_v4();
+    }
+    assert_eq!(connected_inputs(&state), (None, None));
+    state.domains.player.state.identified_playback = current;
+
+    let api = state.api_service.clone();
+    state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    assert_eq!(connected_inputs(&state), (None, None));
+    state.api_service = api;
+    state.domains.auth.state.is_authenticated = false;
+    assert_eq!(connected_inputs(&state), (None, None));
+    state.domains.auth.state.is_authenticated = true;
+    assert_eq!(connected_inputs(&state).0, context);
+    assert_eq!(
+        serde_json::to_vec(
+            &state.ordinary_playback.writes[&issued.delivery_id].request
+        )
+        .unwrap(),
+        original_bytes
+    );
+    assert_eq!(
+        state.domains.player.state.ordinary_observations[&issued.delivery_id]
+            .pending(),
+        Some(&request)
+    );
+}

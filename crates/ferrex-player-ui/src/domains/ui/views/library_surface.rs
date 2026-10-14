@@ -31,6 +31,11 @@ pub fn current_surface(state: &State) -> Option<SurfaceId> {
             Some(SurfaceId::Collection(collection_id))
         }
         ViewState::Channels => Some(SurfaceId::Channels),
+        ViewState::Library
+            if state.domains.ui.state.scope == Scope::Collections =>
+        {
+            Some(SurfaceId::Collections)
+        }
         _ => match state.domains.ui.state.scope {
             Scope::BrowseAll => Some(SurfaceId::BrowseAll),
             Scope::Library(id) => Some(SurfaceId::Library(id)),
@@ -73,7 +78,8 @@ pub fn restore_scroll(
     let Some(id) = current_surface(state) else {
         return iced::Task::none();
     };
-    if matches!(id, SurfaceId::Library(_))
+    if !state.interface_mode.is_tenfoot()
+        && matches!(id, SurfaceId::Library(_))
         && retained(state).preferences.mode(id) == ViewMode::Posters
     {
         return iced::Task::none();
@@ -121,14 +127,25 @@ pub(crate) fn change_browse_mode(
     else {
         return iced::Task::none();
     };
-    let old =
-        super::library::geometry(state, old_mode, state.window_size.width);
-    let new = super::library::geometry(state, mode, state.window_size.width);
+    let tenfoot = state.interface_mode.is_tenfoot();
+    let geometry = |mode| {
+        if tenfoot {
+            super::tenfoot::browse::geometry(
+                state,
+                mode,
+                state.window_size.width,
+            )
+        } else {
+            super::library::geometry(state, mode, state.window_size.width)
+        }
+    };
+    let old = geometry(old_mode);
+    let new = geometry(mode);
     let previous_y = retained(state)
         .surfaces
         .get(&id)
         .map_or(0.0, |surface| surface.scroll_y);
-    let first = if old_mode == ViewMode::Posters {
+    let first = if !tenfoot && old_mode == ViewMode::Posters {
         (tab.grid_state.scroll_position / tab.grid_state.row_height).floor()
             as usize
             * tab.grid_state.columns
@@ -156,7 +173,7 @@ pub(crate) fn change_browse_mode(
     });
     let offset = if anchor.is_none() {
         0.0
-    } else if mode == ViewMode::Posters {
+    } else if !tenfoot && mode == ViewMode::Posters {
         (first / tab.grid_state.columns.max(1)) as f32
             * tab.grid_state.row_height
     } else {
@@ -168,7 +185,8 @@ pub(crate) fn change_browse_mode(
     surface.anchor = anchor;
     surface.scroll_y = offset;
     let mut scroll_id = surface.scroll_id.clone();
-    if mode == ViewMode::Posters
+    if !tenfoot
+        && mode == ViewMode::Posters
         && let Some(TabState::Library(tab)) =
             state.tab_manager.get_tab_mut(TabId::Library(library))
     {

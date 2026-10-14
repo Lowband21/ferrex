@@ -2,7 +2,7 @@ pub mod controller;
 pub mod focus;
 pub mod subscriptions;
 
-use iced::{Size, window};
+use iced::{Size, Subscription, window};
 use std::collections::HashMap;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -69,6 +69,23 @@ impl WindowManager {
 
     pub fn get_kind(&self, id: window::Id) -> Option<WindowKind> {
         self.by_id.get(&id).copied()
+    }
+
+    /// Retain only the native event for a currently registered window.
+    fn observe_focus(&mut self, id: window::Id, focused: bool) -> bool {
+        if self.get_kind(id).is_none() {
+            return false;
+        }
+        let next = if focused {
+            Some(id)
+        } else if self.focused == Some(id) {
+            None
+        } else {
+            return false;
+        };
+        let changed = self.focused != next;
+        self.focused = next;
+        changed
     }
 
     pub fn remove_by_id(&mut self, id: window::Id) -> Option<WindowKind> {
@@ -160,6 +177,46 @@ impl WindowManager {
     pub fn is_player_overlay_window(&self, id: window::Id) -> bool {
         matches!(self.get_kind(id), Some(WindowKind::PlayerOverlay))
     }
+}
+
+/// Subscribe to actual focus events for the current registered native windows.
+/// The app's endpoint fence also scopes these facts during a staged drain.
+pub fn focus_subscription(
+    windows: &WindowManager,
+) -> Subscription<crate::common::messages::DomainMessage> {
+    use crate::common::messages::DomainMessage;
+    window::events()
+        .with((
+            windows.get(WindowKind::Main),
+            windows.get(WindowKind::Search),
+            windows.get(WindowKind::PlayerOverlay),
+        ))
+        .map(|((main, search, overlay), (id, event))| {
+            if ![main, search, overlay].contains(&Some(id)) {
+                return DomainMessage::NoOp;
+            }
+            let focused = match event {
+                window::Event::Focused => true,
+                window::Event::Unfocused => false,
+                _ => return DomainMessage::NoOp,
+            };
+            DomainMessage::WindowFocusObserved {
+                window: id,
+                focused,
+            }
+        })
+}
+
+/// Record a native window fact without entering auth, catalog or player reducers.
+pub fn observe_window_focus(
+    state: &mut crate::state::State,
+    window: window::Id,
+    focused: bool,
+) -> iced::Task<crate::common::messages::DomainMessage> {
+    if state.windows.observe_focus(window, focused) {
+        crate::domains::ui::shell_ui::tenfoot::synchronize_controller(state);
+    }
+    iced::Task::none()
 }
 
 #[cfg(test)]

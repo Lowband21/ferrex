@@ -5,6 +5,28 @@
 //! This module deliberately avoids depending on a gamepad runtime crate.
 
 use crate::common::focus::{SpatialAction, SpatialDirection};
+use std::time::Instant;
+
+/// One repeat policy for native widgets and normalized window/controller input.
+/// Admission never dispatches an action or changes domain operation identity.
+pub(crate) fn admit_repeat(
+    action: SpatialAction,
+    repeat: bool,
+    last_move: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !matches!(action, SpatialAction::Move(_)) {
+        return !repeat;
+    }
+    if repeat
+        && last_move
+            .is_some_and(|last| now.duration_since(last).as_millis() < 60)
+    {
+        return false;
+    }
+    *last_move = Some(now);
+    true
+}
 
 /// Digital controller buttons that participate in 10-foot navigation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +83,48 @@ impl ControllerInputMapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_repeat_admission_bounds_direction_bursts_without_repeating_commands()
+     {
+        let start = Instant::now();
+        let mut last = None;
+        let direction = SpatialAction::Move(SpatialDirection::Right);
+        assert!(admit_repeat(direction, false, &mut last, start));
+        for elapsed in [1, 10, 59] {
+            assert!(!admit_repeat(
+                direction,
+                true,
+                &mut last,
+                start + std::time::Duration::from_millis(elapsed)
+            ));
+        }
+        assert!(admit_repeat(
+            direction,
+            true,
+            &mut last,
+            start + std::time::Duration::from_millis(60)
+        ));
+        for action in [
+            SpatialAction::Activate,
+            SpatialAction::Back,
+            SpatialAction::Menu,
+            SpatialAction::Search,
+        ] {
+            assert!(!admit_repeat(
+                action,
+                true,
+                &mut last,
+                start + std::time::Duration::from_millis(100)
+            ));
+            assert!(admit_repeat(
+                action,
+                false,
+                &mut last,
+                start + std::time::Duration::from_millis(100)
+            ));
+        }
+    }
 
     #[test]
     fn maps_dpad_to_spatial_movement() {

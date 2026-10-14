@@ -113,6 +113,11 @@ pub fn update_auth(
             auth_task_with_current_focus(setup_task, state)
         }
 
+        auth::AuthMessage::SetupStatusFailed(error) => {
+            let task = handle_setup_status_failed(state, error);
+            auth_task_with_current_focus(task, state)
+        }
+
         auth::AuthMessage::AutoLoginCheckComplete => {
             wrap_task!(handle_auto_login_check_complete(state))
         }

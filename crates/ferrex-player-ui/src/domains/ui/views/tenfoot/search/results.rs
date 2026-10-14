@@ -1,0 +1,246 @@
+//! Native search cards and retained result positions, with couch composition.
+use super::controls;
+use crate::{
+    common::messages::DomainMessage,
+    domains::{
+        search::{SearchMessage, types::SearchMediaTab},
+        ui::{
+            exploration,
+            views::{components::search_workspace, tenfoot::discovery},
+        },
+    },
+    infra::design_tokens::SurfaceTokens,
+    state::State,
+};
+use iced::{
+    Element, Length, Size,
+    widget::{column, container, responsive, row, scrollable},
+};
+
+pub(super) fn view(state: &State) -> Element<'_, DomainMessage> {
+    responsive(move |bounds| content(state, bounds)).into()
+}
+
+fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
+    let search = &state.domains.search.state;
+    let sizes = &state.domains.ui.state.size_provider;
+    // Scale the shared card's reading roles, never the stored user preference.
+    let scale = sizes.scale * 1.5;
+    let surfaces = SurfaceTokens::from_sizes(sizes);
+    let spacing = sizes.scale(20.0);
+    let discovering = search.discovery.is_some() || search.is_discovering;
+    let mut tabs = row![].spacing(sizes.scale(12.0));
+    for tab in [SearchMediaTab::Movies, SearchMediaTab::Series] {
+        let count = search
+            .results
+            .iter()
+            .filter(|r| !r.is_episode_match && search.visible_in_tab(r, tab))
+            .count();
+        tabs = tabs.push(controls::action(
+            state,
+            iced::widget::Id::from(format!("search-tab:{}", tab.label())),
+            format!("{} · {count}", tab.label()),
+            Some(DomainMessage::Search(SearchMessage::SetMediaTab(tab))),
+            search.media_tab == tab,
+        ));
+    }
+    let mut body = column![].spacing(spacing);
+    if let Some(guidance) = discovery::guidance(state, scale) {
+        body = body.push(guidance);
+    }
+    if let Some(error) = &search.error {
+        body = body.push(controls::label(state, error, 24.0, true));
+    }
+    if search.is_searching {
+        body = body.push(controls::label(state, "Searching…", 24.0, true));
+    }
+    if let Some(eligibility) = search
+        .discovery
+        .as_ref()
+        .and_then(|proposal| proposal.eligibility.as_ref())
+        .filter(|eligibility| matches!(eligibility.version, 1 | 2))
+    {
+        let labels = ferrex_player_search::types::describe_discovery_filters(
+            &eligibility.filters,
+        );
+        if !labels.is_empty() {
+            body = body.push(
+                container(controls::label(
+                    state,
+                    labels.join(" · "),
+                    22.0,
+                    true,
+                ))
+                .id("search-effective-requirements"),
+            );
+        }
+    }
+    if let Some(notice) = search.discovery_explanation_notice() {
+        body = body.push(
+            row![
+                controls::label(state, notice, 22.0, true),
+                controls::action(
+                    state,
+                    "search-rerun-discovery",
+                    "Run Discover again",
+                    discovery::start_action(state),
+                    false
+                ),
+            ]
+            .spacing(spacing)
+            .wrap(),
+        );
+    }
+    let mut groups = Vec::new();
+    let mut index = 0;
+    while index < search.results.len() {
+        let mut end = index + 1;
+        while !discovering
+            && end < search.results.len()
+            && search.results[end].is_episode_match
+            && search.results[end].group_id == search.results[index].group_id
+        {
+            end += 1;
+        }
+        if search.visible_in_tab(&search.results[index], search.media_tab) {
+            groups.push((index, end));
+        }
+        index = end;
+    }
+    let columns = ((bounds.width + spacing) / (sizes.scale(820.0) + spacing))
+        .floor()
+        .max(1.0) as usize;
+    let width = ((bounds.width - spacing * (columns - 1) as f32)
+        / columns as f32)
+        .max(1.0);
+    for chunk in groups.chunks(columns) {
+        let mut cards = row![].spacing(spacing);
+        for &(index, end) in chunk {
+            let card = search_workspace::result_card(
+                state,
+                &search.results[index],
+                index,
+                end,
+                None,
+                discovering,
+                false,
+                width,
+                bounds.height,
+                scale,
+                surfaces,
+            );
+            cards =
+                cards.push(container(card).width(width).id(
+                    iced::widget::Id::from(format!("search-result:{index}")),
+                ));
+        }
+        body = body.push(cards);
+    }
+    let e = &state.domains.ui.state.exploration;
+    if groups.is_empty()
+        && !search.is_searching
+        && !search.is_discovering
+        && search.error.is_none()
+        && !e.loading
+        && !e.blocked
+        && e.error.is_none()
+        && e.capabilities_error.is_none()
+        && e.pending().is_none()
+        && e.quarantined.is_none()
+        && e.failed_operation.is_none()
+        && e.journal
+            .as_ref()
+            .is_none_or(|journal| journal.failed_attempt.is_none())
+    {
+        body = body.push(controls::label(
+            state,
+            if search.next_cursor.is_some() {
+                "No loaded matches for this type"
+            } else {
+                "No matching titles"
+            },
+            26.0,
+            true,
+        ));
+    }
+    if let Some(heading) = exploration::view::considered(state, scale) {
+        body = body.push(heading);
+        for (id, result) in
+            e.displayed_considered_results().iter().filter(|(id, _)| {
+                !e.displayed_considered_excludes(*id)
+                    && SearchMediaTab::for_id(*id) == search.media_tab
+            })
+        {
+            body = body.push(
+                container(search_workspace::result_card(
+                    state,
+                    result,
+                    0,
+                    1,
+                    Some(*id),
+                    true,
+                    false,
+                    bounds.width,
+                    bounds.height,
+                    scale,
+                    surfaces,
+                ))
+                .id(iced::widget::Id::from(format!(
+                    "considered-candidate:{id}"
+                ))),
+            );
+        }
+        if let Some(navigation) =
+            exploration::view::considered_navigation(state, scale)
+        {
+            body = body.push(navigation);
+        }
+    }
+    if search.next_cursor.is_some() {
+        body = body.push(controls::action(
+            state,
+            "tenfoot-search-more",
+            if search.is_searching {
+                "Loading…"
+            } else {
+                "Load more titles"
+            },
+            (!search.is_searching)
+                .then_some(DomainMessage::Search(SearchMessage::LoadMore)),
+            false,
+        ));
+    }
+    if let Some(proposal) = &search.discovery {
+        for notice in &proposal.notices {
+            body = body.push(controls::label(state, notice, 22.0, true));
+        }
+    }
+    if let Some(inspector) = discovery::inspector(state, scale) {
+        body = body.push(
+            container(inspector)
+                .height((bounds.height * 0.7).max(sizes.scale(240.0))),
+        );
+    }
+    let results = scrollable(
+        container(body).padding(iced::Padding::ZERO.right(sizes.scale(12.0))),
+    )
+    .id(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID)
+    .on_scroll(|v| {
+        DomainMessage::Search(SearchMessage::ResultsScrolled(
+            v.absolute_offset().y,
+        ))
+    })
+    .height(Length::Fill);
+    let mut content = column![tabs, results]
+        .spacing(sizes.scale(16.0))
+        .height(Length::Fill);
+    if let Some(shelf) = discovery::shelf(state, scale) {
+        content = content.push(shelf);
+    }
+    // Retain actual result/card offsets and IME without legacy action-key
+    // interception; the shared remote wrapper and native controls own input.
+    crate::domains::ui::views::components::search_dropdown::scroll_only_scope(
+        state,
+        content.into(),
+    )
+}

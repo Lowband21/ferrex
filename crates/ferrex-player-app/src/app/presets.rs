@@ -1,7 +1,8 @@
-mod catalog_indices;
 pub(crate) mod atmosphere;
+mod catalog_indices;
 pub(crate) mod channels;
 pub(crate) mod collection_continuation;
+mod home_rows;
 pub(crate) mod pair;
 
 use crate::{
@@ -38,10 +39,7 @@ use crate::{
                         TenFootDetailAction, TenFootDetailFocusId,
                         TenFootDetailItemId, TenFootDetailPanelId,
                     },
-                    home::{
-                        TenFootCardId, TenFootFocusId, TenFootMediaKind,
-                        TenFootRailId,
-                    },
+                    home::{TenFootCardId, TenFootFocusId, TenFootRailId},
                 },
                 virtual_carousel::types::{CarouselConfig, CarouselKey},
             },
@@ -704,7 +702,8 @@ fn user_selection_state(config: &AppConfig) -> State {
 
 fn desktop_library_home_state(config: &AppConfig) -> State {
     let mut state = authenticated_base_state(config, false);
-    seed_library_state(&mut state);
+    let seed = seed_library_state(&mut state);
+    home_rows::install(&mut state, &seed);
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
     state.domains.ui.state.current_library_id = None;
@@ -1260,15 +1259,12 @@ fn settings_devices_state(config: &AppConfig) -> State {
 
 fn tenfoot_home_state(config: &AppConfig) -> State {
     let mut state = authenticated_base_state(config, true);
-    seed_library_state(&mut state);
+    let seed = seed_library_state(&mut state);
+    home_rows::install(&mut state, &seed);
 
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
     state.tab_manager.set_active_tab(TabId::Home);
-    state.domains.ui.state.tenfoot_home.focus_id =
-        Some(TenFootFocusId::HeroPrimary);
-    state.domains.ui.state.tenfoot_home.preview_media =
-        Some(TenFootMediaKind::Movie(seed_movie_id(0)));
     state.loading = false;
 
     state
@@ -2081,7 +2077,9 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
         "http://127.0.0.1:9",
     ));
     api.set_content_access_snapshot(state.content_access.clone());
-    api.set_all_library_indices_fixture(catalog_indices::response(state.content_access.as_ref().unwrap()));
+    api.set_all_library_indices_fixture(catalog_indices::response(
+        state.content_access.as_ref().unwrap(),
+    ));
     state.api_service = api;
     state.loading = false;
 
@@ -2180,15 +2178,21 @@ fn seed_library_state_from(
 }
 
 fn ensure_tenfoot_home_focus(state: &mut State) {
+    use crate::domains::ui::{
+        home_rows::demand::RowKey, views::library_surface::MediaKey,
+    };
+
     state.domains.ui.state.tenfoot_home.focus_id =
         Some(TenFootFocusId::RailCard {
-            rail: TenFootRailId::RecentMovies,
-            card: TenFootCardId::Media(TenFootMediaKind::Movie(seed_movie_id(
-                0,
-            ))),
+            rail: TenFootRailId(RowKey {
+                carousel: CarouselKey::Custom("RecentlyAddedMovies"),
+                query: "home-v1".into(),
+            }),
+            card: TenFootCardId::Media(MediaKey {
+                library_id: seed_library_id(0),
+                media_id: MediaID::Movie(seed_movie_id(0)),
+            }),
         });
-    state.domains.ui.state.tenfoot_home.preview_media =
-        Some(TenFootMediaKind::Movie(seed_movie_id(0)));
 
     if let Some(TabState::Home(home)) =
         state.tab_manager.get_tab_mut(TabId::Home)

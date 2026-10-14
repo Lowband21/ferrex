@@ -25,10 +25,7 @@ use crate::{
             tabs::{TabId, TabState},
             types::ViewState,
             views::{
-                tenfoot::{
-                    detail::{TenFootDetailMessage, is_tenfoot_detail_route},
-                    home::{TenFootHomeMessage, is_tenfoot_home_route},
-                },
+                tenfoot::detail::is_tenfoot_detail_route,
                 virtual_carousel::{
                     messages::VirtualCarouselMessage as VCM, types::CarouselKey,
                 },
@@ -72,10 +69,14 @@ pub fn subscription_with_keyboard(
                 state,
             ));
     let mut subscriptions = vec![];
-    subscriptions.push(crate::domains::ui::channels::personal_root::subscription(state));
+    subscriptions.push(
+        crate::domains::ui::channels::personal_root::subscription(state),
+    );
     let mut needs_frame_tick = false;
     let search_open = state.domains.search.state.presentation.is_open();
-    let tenfoot_home_active = is_tenfoot_home_route(state);
+    let tenfoot_home_active =
+        crate::domains::ui::views::tenfoot::is_home(state);
+    let tenfoot_shell_active = state.interface_mode.is_tenfoot();
     let tenfoot_detail_active = is_tenfoot_detail_route(state);
     let tenfoot_playback_surface_active = state.interface_mode.is_tenfoot()
         && matches!(
@@ -97,22 +98,43 @@ pub fn subscription_with_keyboard(
             && state.domains.search.state.presentation.is_overlay();
         let tenfoot_keyboard_open = tenfoot_search_overlay
             && state.domains.search.state.tenfoot_keyboard.is_open();
+        let expected_window = state
+            .windows
+            .get(crate::common::input_focus::search_window(state));
+        let header =
+            state.domains.ui.state.tenfoot_shell.header_focus.is_some()
+                && matches!(state.domains.ui.state.view, ViewState::Search(_))
+                && crate::domains::ui::shell_ui::search_keyboard::child(state)
+                    .is_none()
+                && !state.domains.search.state.tenfoot_keyboard.is_open();
         subscriptions.push(
-            event::listen()
-                .with((tenfoot_search_overlay, tenfoot_keyboard_open))
-                .map(
-                    |(
-                        (tenfoot_search_overlay, tenfoot_keyboard_open),
-                        event,
-                    )| {
-                        search_surface_key_handler(
-                            event,
-                            tenfoot_search_overlay,
-                            tenfoot_keyboard_open,
-                        )
-                        .unwrap_or(DomainMessage::NoOp)
-                    },
-                ),
+            event::listen_with(|event, status, window| {
+                Some((event, status, window))
+            })
+            .with((
+                expected_window,
+                tenfoot_search_overlay,
+                tenfoot_keyboard_open,
+                header,
+            ))
+            .map(
+                |(
+                    (expected, overlay, keyboard, header),
+                    (event, status, window),
+                )| {
+                    if Some(window) != expected
+                        || status == EventStatus::Captured
+                    {
+                        DomainMessage::NoOp
+                    } else if header {
+                        tenfoot_shell_key_handler(event, status, window)
+                            .unwrap_or(DomainMessage::NoOp)
+                    } else {
+                        search_surface_key_handler(event, overlay, keyboard)
+                            .unwrap_or(DomainMessage::NoOp)
+                    }
+                },
+            ),
         );
     }
 
@@ -129,7 +151,8 @@ pub fn subscription_with_keyboard(
         ));
     }
 
-    let in_grid_context = !search_open
+    let in_grid_context = !tenfoot_shell_active
+        && !search_open
         && !tenfoot_home_active
         && !tenfoot_detail_active
         && matches!(state.domains.ui.state.view, ViewState::Library)
@@ -140,18 +163,17 @@ pub fn subscription_with_keyboard(
         subscriptions.push(event::listen_with(main_window_grid_key_handler));
     }
 
-    if keyboard_enabled && !search_open && tenfoot_home_active {
-        subscriptions.push(event::listen_with(tenfoot_home_key_handler));
-    }
-
-    if keyboard_enabled && !search_open && tenfoot_detail_active {
-        subscriptions.push(event::listen_with(tenfoot_detail_key_handler));
+    if keyboard_enabled
+        && !search_open
+        && tenfoot_shell_active
+        && !tenfoot_playback_surface_active
+    {
+        subscriptions.push(event::listen_with(tenfoot_shell_key_handler));
     }
 
     if keyboard_enabled
         && !search_open
-        && !tenfoot_home_active
-        && !tenfoot_detail_active
+        && !tenfoot_shell_active
         && !tenfoot_playback_surface_active
     {
         if keyboard_enabled {
@@ -240,8 +262,7 @@ pub fn subscription_with_keyboard(
 
     // All tab focus navigation (Up/Down to move between carousels)
     let in_all_curated = !search_open
-        && !tenfoot_home_active
-        && !tenfoot_detail_active
+        && !tenfoot_shell_active
         && !tenfoot_playback_surface_active
         && matches!(state.domains.ui.state.scope, Scope::Home)
         && matches!(state.tab_manager.active_tab_id(), TabId::Home);
@@ -423,6 +444,9 @@ fn tenfoot_controller_button_for_key(
     allow_menu: bool,
 ) -> Option<ControllerButton> {
     match key {
+        Key::Named(Named::ContextMenu) if allow_menu => {
+            Some(ControllerButton::Start)
+        }
         Key::Named(Named::ArrowUp) => Some(ControllerButton::DPadUp),
         Key::Named(Named::ArrowDown) => Some(ControllerButton::DPadDown),
         Key::Named(Named::ArrowLeft) => Some(ControllerButton::DPadLeft),
@@ -452,75 +476,37 @@ fn tenfoot_controller_button_for_key(
     }
 }
 
-fn tenfoot_home_key_handler(
+fn tenfoot_shell_key_handler(
     event: RuntimeEvent,
     status: EventStatus,
-    _window: iced::window::Id,
+    window: iced::window::Id,
 ) -> Option<DomainMessage> {
     if !matches!(status, EventStatus::Ignored) {
         return None;
     }
-
     let RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
         key,
         modifiers,
+        repeat,
         ..
     }) = event
     else {
         return None;
     };
-
     if modifiers.control() || modifiers.alt() || modifiers.logo() {
         return None;
     }
-
     let action = tenfoot_spatial_action_for_key(key, true, true)?;
-
-    let msg = match action {
-        SpatialAction::Move(direction) => TenFootHomeMessage::Move(direction),
-        SpatialAction::Activate => TenFootHomeMessage::ActivateFocused,
-        SpatialAction::Back => TenFootHomeMessage::Back,
-        SpatialAction::Search => TenFootHomeMessage::Search,
-        SpatialAction::Menu => TenFootHomeMessage::OpenFocusedMenu,
-    };
-
-    Some(DomainMessage::Ui(msg.into()))
-}
-
-fn tenfoot_detail_key_handler(
-    event: RuntimeEvent,
-    status: EventStatus,
-    _window: iced::window::Id,
-) -> Option<DomainMessage> {
-    if !matches!(status, EventStatus::Ignored) {
-        return None;
-    }
-
-    let RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
-        key,
-        modifiers,
-        ..
-    }) = event
-    else {
-        return None;
-    };
-
-    if modifiers.control() || modifiers.alt() || modifiers.logo() {
-        return None;
-    }
-
-    let action = tenfoot_spatial_action_for_key(key, false, false)?;
-
-    let msg = match action {
-        SpatialAction::Move(direction) => TenFootDetailMessage::Move(direction),
-        SpatialAction::Activate => TenFootDetailMessage::ActivateFocused,
-        SpatialAction::Back => TenFootDetailMessage::Back,
-        SpatialAction::Search | SpatialAction::Menu => {
-            TenFootDetailMessage::Back
-        }
-    };
-
-    Some(DomainMessage::Ui(msg.into()))
+    Some(DomainMessage::Ui(
+        UiShellMessage::TenFoot(
+            crate::domains::ui::shell_ui::tenfoot::Message::WindowInput {
+                window,
+                action,
+                repeat,
+            },
+        )
+        .into(),
+    ))
 }
 
 pub(crate) fn search_surface_key_handler(

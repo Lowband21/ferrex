@@ -1,0 +1,1512 @@
+//! Couch shell presentation and explicit same-app Desktop editor journeys.
+use super::{Destination, UiShellMessage, return_point::NavigationReturnPoint};
+use crate::{
+    common::{
+        focus::SpatialAction,
+        messages::{ContentTaskAuthority, DomainMessage, DomainUpdateResult},
+    },
+    domains::{
+        auth::permissions::StatePermissionExt,
+        settings::state::SettingsSection,
+        ui::{
+            channels::{self, ChannelsMessage, authoring::personal},
+            collections,
+            messages::UiMessage,
+            settings_ui::{self, SettingsUiMessage},
+            types::ViewState,
+            views::{
+                library_surface,
+                tenfoot::{self, Route},
+            },
+        },
+    },
+    state::{InterfaceMode, State},
+};
+use ferrex_core::{
+    api::types::collections::CollectionId,
+    player_prelude::{EpisodeID, MovieID, SeasonID, SeriesID},
+};
+use iced::{
+    Task,
+    widget::{Id, operation::scroll_to, scrollable::AbsoluteOffset},
+};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorTarget {
+    Collection(CollectionId),
+    Channel(Uuid),
+    NewPersonalChannel,
+    ChannelSettings(Uuid),
+    ChannelSource { channel_id: Uuid, source_id: Uuid },
+    RetainedChannelDraft,
+    FiniteChannel(Uuid),
+    Settings(SettingsSection),
+    Libraries,
+    Administration,
+    Users,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderTarget {
+    Home,
+    Browse,
+    Collections,
+    Channels,
+    Search,
+    Account,
+}
+
+impl HeaderTarget {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Browse => "Browse",
+            Self::Collections => "Collections",
+            Self::Channels => "Channels",
+            Self::Search => "Search",
+            Self::Account => "Account",
+        }
+    }
+    pub fn message(self) -> UiShellMessage {
+        match self {
+            Self::Home => UiShellMessage::SelectDestination(Destination::Home),
+            Self::Browse => {
+                UiShellMessage::SelectDestination(Destination::BrowseAll)
+            }
+            Self::Collections => {
+                UiShellMessage::SelectDestination(Destination::Collections)
+            }
+            Self::Channels => {
+                UiShellMessage::SelectDestination(Destination::Channels)
+            }
+            Self::Search => UiShellMessage::OpenSearchOverlay,
+            Self::Account => UiShellMessage::OpenAccount,
+        }
+    }
+}
+
+pub const HEADER_TARGETS: [HeaderTarget; 6] = [
+    HeaderTarget::Home,
+    HeaderTarget::Browse,
+    HeaderTarget::Collections,
+    HeaderTarget::Channels,
+    HeaderTarget::Search,
+    HeaderTarget::Account,
+];
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Input(SpatialAction),
+    WidgetInput {
+        action: SpatialAction,
+        repeat: bool,
+    },
+    WindowInput {
+        window: iced::window::Id,
+        action: SpatialAction,
+        repeat: bool,
+    },
+    GamepadInput {
+        window: iced::window::Id,
+        generation: u64,
+        epoch: Uuid,
+        action: SpatialAction,
+        repeat: bool,
+    },
+    NativeInputApplied {
+        window: iced::window::Id,
+        generation: u64,
+        epoch: Uuid,
+        scene: String,
+        authority: ContentTaskAuthority,
+        outcome: super::remote_scope::NativeOutcome,
+    },
+    FocusHeader,
+    FocusContent,
+    ActivateHeader(HeaderTarget),
+    Access(tenfoot::access::Message),
+    SearchKeyboard(super::search_keyboard::Message),
+    SettingsScrolled(iced::widget::scrollable::Viewport),
+    SettingsRevealed {
+        key: crate::common::focus::SemanticFocusKey,
+        measurement: crate::common::input_focus::RevealMeasurement,
+    },
+    SettingsAction {
+        scene: String,
+        key: crate::common::focus::SemanticFocusKey,
+        authority: Option<ContentTaskAuthority>,
+    },
+    ConfirmSignOut,
+    CancelSignOut,
+    SignOut,
+    DismissNotice,
+    RememberRemote {
+        scene: String,
+        point: RemotePoint,
+        authority: Option<ContentTaskAuthority>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemotePoint {
+    pub focus: Option<Id>,
+    pub offsets:
+        std::collections::HashMap<Id, iced::widget::scrollable::AbsoluteOffset>,
+}
+
+#[derive(Debug, Default)]
+pub struct ShellState {
+    pub controller_epoch: ControllerEpoch,
+    controller_signature: Option<String>,
+    pub header_focus: Option<HeaderTarget>,
+    pub remembered_header: Option<HeaderTarget>,
+    editor: Option<EditorReturn>,
+    pub notice: Option<String>,
+    pub access: tenfoot::access::StateData,
+    pub settings: tenfoot::settings::StateData,
+    pub confirm_sign_out: bool,
+    pub search_keyboard: super::search_keyboard::StateData,
+    last_move: Option<std::time::Instant>,
+    pub remote: std::collections::HashMap<String, RemotePoint>,
+    remote_order: std::collections::VecDeque<String>,
+    remote_authority: Option<(Uuid, String, usize)>,
+    detail_returns: Vec<DetailReturn>,
+}
+#[derive(Debug)]
+pub struct ControllerEpoch(pub Uuid);
+impl Default for ControllerEpoch {
+    fn default() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ControllerBinding {
+    pub window: iced::window::Id,
+    pub generation: u64,
+    pub epoch: Uuid,
+}
+
+/// No device is opened here; the producer is described only for the active
+/// native window. Secondary editors never acquire a controller subscription.
+pub fn controller_binding(state: &State) -> Option<ControllerBinding> {
+    if !state.interface_mode.is_tenfoot() {
+        return None;
+    }
+    let window = state.windows.focused?;
+    let main = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main);
+    let overlay = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::PlayerOverlay);
+    if main != Some(window)
+        && !(overlay == Some(window)
+            && matches!(tenfoot::route(state), Some(Route::Playback))
+            && !state.domains.search.state.presentation.is_open())
+    {
+        return None;
+    }
+    if state.is_authenticated
+        && !ContentTaskAuthority::capture(state)
+            .is_some_and(|a| a.is_current(state))
+    {
+        return None;
+    }
+    Some(ControllerBinding {
+        window,
+        generation: state.focus.input_generation(),
+        epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
+    })
+}
+
+/// Rotate once per structural transition, including A -> B -> A. Draft edits,
+/// highlight movement and loading feedback do not restart the held-input gate.
+pub fn synchronize_controller(state: &mut State) {
+    let binding = controller_binding(state);
+    let authority = ContentTaskAuthority::capture(state).map(|a| {
+        (
+            a.account_id,
+            a.server_url,
+            a.api_identity,
+            a.snapshot.map(|s| {
+                (
+                    s.server_id,
+                    s.policy_revision,
+                    s.corpus_revision,
+                    s.permitted_library_ids,
+                )
+            }),
+        )
+    });
+    let signature = format!(
+        "{:?}:{:?}:{:?}:{:?}:{}:{}:{:?}",
+        binding.map(|b| (b.window, b.generation)),
+        tenfoot::route(state),
+        super::remote_scope::current_scene(state),
+        authority,
+        state.domains.ui.state.collection_save.visible,
+        state.domains.ui.state.tenfoot_shell.confirm_sign_out,
+        state.domains.ui.state.poster_menu_open,
+    );
+    let shell = &mut state.domains.ui.state.tenfoot_shell;
+    if shell.controller_signature.as_ref() != Some(&signature) {
+        shell.controller_signature = Some(signature);
+        shell.controller_epoch = Default::default();
+        shell.last_move = None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailScene {
+    Movie(MovieID),
+    Series(SeriesID),
+    Season(SeriesID, SeasonID),
+    Episode(EpisodeID),
+}
+
+pub(crate) fn detail_scene(view: &ViewState) -> Option<DetailScene> {
+    match view {
+        ViewState::MovieDetail { movie_id, .. } => {
+            Some(DetailScene::Movie(*movie_id))
+        }
+        ViewState::SeriesDetail { series_id, .. } => {
+            Some(DetailScene::Series(*series_id))
+        }
+        ViewState::SeasonDetail {
+            series_id,
+            season_id,
+            ..
+        } => Some(DetailScene::Season(*series_id, *season_id)),
+        ViewState::EpisodeDetail { episode_id, .. } => {
+            Some(DetailScene::Episode(*episode_id))
+        }
+        _ => None,
+    }
+}
+
+/// A nested Detail caller contains only presentation and rejection guards.
+#[derive(Debug)]
+pub(crate) struct DetailReturn {
+    scene: DetailScene,
+    depth: usize,
+    authority: ContentTaskAuthority,
+    presentation: tenfoot::detail::TenFootDetailState,
+}
+
+pub(crate) fn capture_detail_navigation(
+    state: &State,
+    message: &UiShellMessage,
+) -> Option<DetailReturn> {
+    if !state.interface_mode.is_tenfoot()
+        || !matches!(
+            message,
+            UiShellMessage::ViewMovieDetails(_)
+                | UiShellMessage::ViewTvShow(_)
+                | UiShellMessage::ViewSeason(_, _)
+                | UiShellMessage::ViewEpisode(_)
+                | UiShellMessage::ViewCollection(_)
+                | UiShellMessage::OpenAccount
+        )
+    {
+        return None;
+    }
+    Some(DetailReturn {
+        scene: detail_scene(&state.domains.ui.state.view)?,
+        depth: state.domains.ui.state.navigation_history.len(),
+        authority: ContentTaskAuthority::capture(state)
+            .filter(|a| a.is_current(state))?,
+        presentation: state.domains.ui.state.tenfoot_detail.clone(),
+    })
+}
+
+pub(crate) fn complete_detail_navigation(
+    state: &mut State,
+    previous: Option<DetailScene>,
+    caller: Option<DetailReturn>,
+    back: bool,
+) -> Task<DomainMessage> {
+    if !state.interface_mode.is_tenfoot() {
+        return Task::none();
+    }
+    let current = detail_scene(&state.domains.ui.state.view);
+    if current == previous {
+        return Task::none();
+    }
+    let depth = state.domains.ui.state.navigation_history.len();
+    if back {
+        let saved = state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .detail_returns
+            .iter()
+            .rposition(|saved| {
+                saved.depth == depth && Some(saved.scene) == current
+            })
+            .map(|index| {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .detail_returns
+                    .remove(index)
+            });
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .detail_returns
+            .retain(|saved| saved.depth < depth);
+        if let Some(saved) =
+            saved.filter(|saved| saved.authority.is_current(state))
+        {
+            let id = saved.presentation.scrollable_id.clone();
+            let y = saved.presentation.scroll_y;
+            state.domains.ui.state.tenfoot_detail = saved.presentation;
+            return scroll_to(id, AbsoluteOffset { x: 0.0, y });
+        }
+    } else if let Some(caller) = caller
+        && depth > caller.depth
+    {
+        let frames = &mut state.domains.ui.state.tenfoot_shell.detail_returns;
+        frames.retain(|saved| saved.depth < caller.depth);
+        if frames.len() >= 64 {
+            frames.remove(0);
+        }
+        frames.push(caller);
+    }
+    if current.is_some() {
+        state.domains.ui.state.tenfoot_detail = Default::default();
+        return scroll_to(
+            state.domains.ui.state.tenfoot_detail.scrollable_id.clone(),
+            AbsoluteOffset { x: 0.0, y: 0.0 },
+        );
+    } else if depth == 0 {
+        state.domains.ui.state.tenfoot_shell.detail_returns.clear();
+    }
+    Task::none()
+}
+
+#[derive(Debug)]
+struct EditorReturn {
+    target: EditorTarget,
+    authority: ContentTaskAuthority,
+    navigation: NavigationReturnPoint,
+    viewport: Option<(Id, f32)>,
+    header_focus: Option<HeaderTarget>,
+    library: super::return_point::LibraryPresentationReturn,
+    personal: Option<personal::EditorPresentationReturn>,
+    search: Option<(u64, crate::domains::search::types::SearchPresentation)>,
+}
+
+pub fn editor_active(state: &State) -> bool {
+    state.domains.ui.state.tenfoot_shell.editor.is_some()
+}
+
+pub fn editor_target(state: &State) -> Option<EditorTarget> {
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .editor
+        .as_ref()
+        .map(|saved| saved.target)
+}
+
+fn same_session(authority: &ContentTaskAuthority, state: &State) -> bool {
+    ContentTaskAuthority::capture(state).is_some_and(|current| {
+        authority.account_id == current.account_id
+            && authority.server_url == current.server_url
+            && authority.api_identity == current.api_identity
+            && match (&authority.snapshot, &current.snapshot) {
+                (Some(old), Some(current)) => {
+                    old.server_id == current.server_id
+                        && current.is_current_at(chrono::Utc::now())
+                }
+                (None, None) => true,
+                _ => false,
+            }
+    })
+}
+
+pub fn editor_available(state: &State, target: EditorTarget) -> bool {
+    if editor_blocked_reason(state, target).is_some() {
+        return false;
+    }
+    if ContentTaskAuthority::capture(state)
+        .filter(|a| a.is_current(state))
+        .is_none()
+    {
+        return false;
+    }
+    let personal = &state.domains.ui.state.channels.personal;
+    let personal_channel = |id| {
+        personal.limits.is_some()
+            && personal
+                .channels
+                .iter()
+                .any(|row| row.id == id && row.personal && !row.archived)
+    };
+    match target {
+        EditorTarget::Collection(id) => collections::collections_tab(state)
+            .and_then(|tab| tab.summary(id))
+            .is_some_and(|summary| {
+                collections::can_edit_collection(state, summary)
+            }),
+        EditorTarget::Channel(id) => {
+            personal_channel(id) || finite_available(state, id)
+        }
+        EditorTarget::ChannelSettings(id) => personal_channel(id),
+        EditorTarget::ChannelSource {
+            channel_id,
+            source_id,
+        } => {
+            personal_channel(channel_id)
+                && personal.boards.get(&channel_id).is_some_and(|board| {
+                    board.sources.iter().any(|source| source.id == source_id)
+                })
+        }
+        EditorTarget::NewPersonalChannel => {
+            personal.limits.is_some() && personal.draft.is_none()
+        }
+        EditorTarget::RetainedChannelDraft => {
+            personal.limits.is_some() && personal.draft.is_some()
+        }
+        EditorTarget::FiniteChannel(id) => finite_available(state, id),
+        EditorTarget::Settings(section) => match section {
+            SettingsSection::Libraries => {
+                state.permission_checker().can_view_library_settings()
+            }
+            SettingsSection::Users => {
+                state.permission_checker().can_view_users()
+            }
+            SettingsSection::Server => {
+                state.permission_checker().can_access_server_settings()
+            }
+            _ => true,
+        },
+        EditorTarget::Libraries => {
+            state.permission_checker().can_view_library_settings()
+        }
+        EditorTarget::Administration => {
+            state.permission_checker().can_view_admin_dashboard()
+        }
+        EditorTarget::Users => state.permission_checker().can_view_users(),
+    }
+}
+
+/// Canonical drafts survive mode return. Only an explicit owner Save/Cancel
+/// settles one; presentation must not replace it by entering another channel.
+pub fn editor_blocked_reason(
+    state: &State,
+    target: EditorTarget,
+) -> Option<&'static str> {
+    let draft = state.domains.ui.state.channels.personal.draft.as_ref()?;
+    let channel = match target {
+        EditorTarget::Channel(id) if !finite_available(state, id) => Some(id),
+        EditorTarget::ChannelSettings(id) => Some(id),
+        EditorTarget::ChannelSource { channel_id, .. } => Some(channel_id),
+        EditorTarget::NewPersonalChannel => {
+            return Some("A channel draft is open in Desktop mode.");
+        }
+        _ => None,
+    };
+    channel
+        .filter(|id| draft.editing.map(|(editing, _)| editing) != Some(*id))
+        .map(|_| "A channel draft is open in Desktop mode.")
+}
+
+fn finite_available(state: &State, id: Uuid) -> bool {
+    state.domains.ui.state.channels.available
+        && state
+            .domains
+            .ui
+            .state
+            .channels
+            .definitions
+            .iter()
+            .any(|channel| channel.id == id)
+}
+
+fn viewport(state: &State) -> Option<(Id, f32)> {
+    let ui = &state.domains.ui.state;
+    match tenfoot::route(state) {
+        Some(Route::Home) => Some((
+            ui.tenfoot_home.scrollable_id.clone(),
+            ui.tenfoot_home.scroll_y,
+        )),
+        Some(Route::Detail) => Some((
+            ui.tenfoot_detail.scrollable_id.clone(),
+            ui.tenfoot_detail.scroll_y,
+        )),
+        Some(Route::Settings | Route::Management(_)) => Some((
+            ui.tenfoot_shell.settings.scrollable_id.clone(),
+            ui.tenfoot_shell.settings.scroll_y,
+        )),
+        _ => library_surface::current_surface(state)
+            .and_then(|id| library_surface::retained(state).surfaces.get(&id))
+            .map(|surface| (surface.scroll_id.clone(), surface.scroll_y)),
+    }
+}
+
+pub fn enter_editor(
+    state: &mut State,
+    target: EditorTarget,
+) -> DomainUpdateResult {
+    if !state.interface_mode.is_tenfoot() || editor_active(state) {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if !editor_available(state, target) {
+        state.domains.ui.state.tenfoot_shell.notice = Some(
+            editor_blocked_reason(state, target)
+                .unwrap_or("Editor unavailable.")
+                .into(),
+        );
+        return DomainUpdateResult::task(Task::none());
+    }
+    let authority = ContentTaskAuthority::capture(state).unwrap();
+    let search = state.domains.search.state.presentation.is_open().then(|| {
+        (
+            state.domains.search.state.generation,
+            state.domains.search.state.presentation,
+        )
+    });
+    state.domains.ui.state.tenfoot_shell.editor = Some(EditorReturn {
+        target,
+        authority,
+        navigation: NavigationReturnPoint::capture(
+            &state.domains.ui.state,
+            &state.tab_manager,
+        ),
+        viewport: viewport(state),
+        library: super::return_point::LibraryPresentationReturn::capture(state),
+        header_focus: state.domains.ui.state.tenfoot_shell.header_focus,
+        personal: matches!(state.domains.ui.state.view, ViewState::Channels)
+            .then(|| {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal
+                    .editor_presentation_return()
+            })
+            .flatten(),
+        search,
+    });
+    let suspend = if search.is_some() {
+        crate::domains::ui::search_surface::suspend_for_child(state)
+    } else {
+        Task::none()
+    };
+    state.interface_mode = InterfaceMode::Desktop;
+    state.domains.ui.state.tenfoot_shell.notice = None;
+    let mut result = match target {
+        EditorTarget::Collection(id) => {
+            state.domains.ui.state.scope = super::Scope::Collections;
+            state.domains.ui.state.current_library_id = None;
+            state
+                .tab_manager
+                .set_active_tab(crate::domains::ui::tabs::TabId::Collections);
+            state.domains.ui.state.view =
+                ViewState::CollectionDetail { collection_id: id };
+            collections::update_collections_ui(state, collections::CollectionsMessage::Workspace {
+                collection_id: id, command: collections::commands::CollectionWorkspaceCommand::BeginEdit,
+            })
+        }
+        EditorTarget::Channel(id) if finite_available(state, id) => {
+            enter_finite(state, id)
+        }
+        EditorTarget::FiniteChannel(id) => enter_finite(state, id),
+        EditorTarget::Channel(id) => {
+            state.domains.ui.state.view = ViewState::Channels;
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::Edit(id)),
+            )
+        }
+        EditorTarget::ChannelSettings(id) => {
+            state.domains.ui.state.view = ViewState::Channels;
+            let mut result = channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::Edit(id)),
+            );
+            let settings = channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::OpenTurnSettings),
+            );
+            result.task = Task::batch([result.task, settings.task]);
+            result
+        }
+        EditorTarget::ChannelSource {
+            channel_id,
+            source_id,
+        } => {
+            state.domains.ui.state.view = ViewState::Channels;
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::EditSource {
+                    channel_id,
+                    source_id,
+                }),
+            )
+        }
+        EditorTarget::NewPersonalChannel => {
+            state.domains.ui.state.view = ViewState::Channels;
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::New),
+            )
+        }
+        EditorTarget::RetainedChannelDraft => {
+            state.domains.ui.state.view = ViewState::Channels;
+            let personal = &mut state.domains.ui.state.channels.personal;
+            if let (Some(draft), Some(mut presentation)) =
+                (personal.draft.as_ref(), personal.presentation_return())
+            {
+                if !matches!(
+                    presentation.token.presentation.route,
+                    personal::model::Route::Sources(_)
+                        | personal::model::Route::Picker(_)
+                        | personal::model::Route::SourceSettings(_, _)
+                        | personal::model::Route::TurnSettings(_)
+                ) {
+                    presentation.token.presentation.route =
+                        personal::model::Route::Sources(draft.id);
+                    presentation.token.presentation.focus =
+                        Some(personal::model::FocusKey::Name(draft.id));
+                    personal.restore_presentation(&presentation);
+                }
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        EditorTarget::Settings(section) => {
+            state.domains.ui.state.view = ViewState::UserSettings;
+            settings_ui::update_settings_ui(
+                state,
+                SettingsUiMessage::NavigateToSection(section),
+            )
+        }
+        EditorTarget::Libraries => settings_ui::update_settings_ui(
+            state,
+            SettingsUiMessage::ShowLibraryManagement,
+        ),
+        EditorTarget::Administration => settings_ui::update_settings_ui(
+            state,
+            SettingsUiMessage::ShowAdminDashboard,
+        ),
+        EditorTarget::Users => settings_ui::update_settings_ui(
+            state,
+            SettingsUiMessage::ShowUserManagement,
+        ),
+    };
+    result.task = Task::batch([suspend, result.task]);
+    result
+}
+
+fn enter_finite(state: &mut State, id: Uuid) -> DomainUpdateResult {
+    state.domains.ui.state.view = ViewState::Channels;
+    // The existing draft/pending command stays with its controller.
+    if state.domains.ui.state.channels.selected != Some(id) {
+        let _ = channels::update(state, ChannelsMessage::Select(id));
+    }
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .draft
+        .as_ref()
+        .is_some_and(|draft| {
+            draft.editing.is_some_and(|(editing, _)| editing == id)
+        })
+    {
+        DomainUpdateResult::task(Task::none())
+    } else {
+        channels::update(state, ChannelsMessage::Edit)
+    }
+}
+
+pub fn return_from_editor(state: &mut State) -> DomainUpdateResult {
+    let Some(saved) = state.domains.ui.state.tenfoot_shell.editor.take() else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    state.interface_mode = InterfaceMode::TenFoot;
+    if !same_session(&saved.authority, state) {
+        // New authority must never receive the previous account's caller.
+        state.domains.ui.state.tenfoot_shell.header_focus = None;
+        state.domains.ui.state.tenfoot_shell.notice =
+            Some("Account or server changed.".into());
+        return super::destinations::select(state, Destination::Home);
+    }
+    let replaced_search = saved
+        .search
+        .filter(|(generation, _)| {
+            *generation != state.domains.search.state.generation
+        })
+        .map(|_| match state.domains.ui.state.view.clone() {
+            ViewState::Search(route) => ViewState::Search(route),
+            _ => ViewState::Search(
+                crate::domains::ui::search_sessions::Route::Entry(
+                    state.domains.ui.state.search_sessions.active,
+                ),
+            ),
+        });
+    saved
+        .navigation
+        .clone()
+        .restore(&mut state.domains.ui.state, &mut state.tab_manager);
+    if let Some(current) = replaced_search {
+        state.domains.ui.state.view = current;
+        state.domains.search.state.presentation =
+            crate::domains::search::types::SearchPresentation::Page;
+    }
+    state.domains.ui.state.tenfoot_shell.header_focus = saved.header_focus;
+    let mut tasks = Vec::new();
+    if let Some(personal) = saved.personal.as_ref() {
+        let current = &mut state.domains.ui.state.channels.personal;
+        let mut presentation = personal.clone();
+        if let personal::model::Route::Board(id) =
+            presentation.caller.token.presentation.route
+            && !current
+                .channels
+                .iter()
+                .any(|row| row.id == id && !row.archived)
+        {
+            presentation.caller.token.presentation.route =
+                personal::model::Route::Directory;
+            presentation.caller.token.presentation.selected_source = None;
+            presentation.caller.token.presentation.selected_item = None;
+            presentation.caller.token.presentation.focus = Some(
+                current
+                    .channels
+                    .iter()
+                    .find(|row| !row.archived)
+                    .map(|row| personal::model::FocusKey::Channel(row.id))
+                    .unwrap_or(personal::model::FocusKey::NewChannel),
+            );
+            state.domains.ui.state.tenfoot_shell.notice =
+                Some("Channel unavailable.".into());
+        }
+        current.restore_editor_presentation(&presentation);
+    }
+    if let Some((generation, presentation)) = saved.search
+        && generation == state.domains.search.state.generation
+    {
+        state.domains.search.state.presentation = presentation;
+        tasks.push(crate::domains::ui::search_surface::resume_current(state));
+    }
+    if !saved.navigation_is_available(state) {
+        let destination = match state.domains.ui.state.view {
+            ViewState::CollectionDetail { .. } => Destination::Collections,
+            ViewState::Channels => Destination::Channels,
+            _ => match state.domains.ui.state.scope {
+                super::Scope::Collections => Destination::Collections,
+                super::Scope::Home => Destination::Home,
+                _ => super::destinations::browse_destination(state)
+                    .unwrap_or(Destination::Home),
+            },
+        };
+        state.domains.ui.state.tenfoot_shell.notice =
+            Some("Your previous selection is no longer available.".into());
+        return super::destinations::select(state, destination);
+    }
+    if let Some((id, y)) = saved.viewport {
+        tasks.push(scroll_to(id, AbsoluteOffset { x: 0.0, y }));
+    }
+    tasks.push(saved.library.restore(state));
+    tasks.push(library_surface::restore_scroll(state));
+    DomainUpdateResult::task(Task::batch(tasks))
+}
+
+impl EditorReturn {
+    fn navigation_is_available(&self, state: &State) -> bool {
+        if matches!(state.domains.ui.state.view, ViewState::Search(_)) {
+            return true;
+        }
+        if state.domains.ui.state.scope.lib_id().is_some_and(|id| {
+            !super::destinations::browse_libraries(state)
+                .any(|library| library.id == id)
+        }) {
+            return false;
+        }
+        // Known metadata can establish a denied library. Absent local metadata
+        // remains the current controller's loading/error state, not proof that
+        // the server removed or denied the title.
+        let media = match state.domains.ui.state.view {
+            ViewState::MovieDetail { movie_id, .. } => {
+                state.domains.ui.state.repo_accessor.get(&movie_id).ok()
+            }
+            ViewState::SeriesDetail { series_id, .. } => {
+                state.domains.ui.state.repo_accessor.get(&series_id).ok()
+            }
+            ViewState::SeasonDetail { season_id, .. } => {
+                state.domains.ui.state.repo_accessor.get(&season_id).ok()
+            }
+            ViewState::EpisodeDetail { episode_id, .. } => {
+                state.domains.ui.state.repo_accessor.get(&episode_id).ok()
+            }
+            _ => None,
+        };
+        if let Some(media) = media {
+            use ferrex_core::player_prelude::Media;
+            let library = match media {
+                Media::Movie(value) => value.library_id,
+                Media::Series(value) => value.library_id,
+                Media::Season(value) => value.library_id,
+                Media::Episode(value) => value.library_id,
+            };
+            if ContentTaskAuthority::capture(state)
+                .and_then(|a| a.snapshot)
+                .is_some_and(|grant| {
+                    !grant.permitted_library_ids.contains(&library)
+                })
+            {
+                return false;
+            }
+        }
+        match state.domains.ui.state.view {
+            ViewState::Library => {
+                state.domains.ui.state.scope.lib_id().is_none_or(|id| {
+                    super::destinations::browse_libraries(state)
+                        .any(|library| library.id == id)
+                })
+            }
+            // A missing summary can be loading, a partial page or a failed
+            // read. It cannot establish that this known caller was removed.
+            ViewState::CollectionDetail { .. } => true,
+            ViewState::LibraryManagement => {
+                state.permission_checker().can_view_library_settings()
+            }
+            ViewState::AdminDashboard => {
+                state.permission_checker().can_view_admin_dashboard()
+            }
+            ViewState::AdminUsers => {
+                state.permission_checker().can_view_users()
+            }
+            _ => true,
+        }
+    }
+}
+
+pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
+    use crate::common::focus::SpatialDirection;
+    if let Message::RememberRemote {
+        scene,
+        point,
+        authority,
+    } = &message
+    {
+        if authority
+            .as_ref()
+            .is_some_and(|authority| authority.is_current(state))
+        {
+            let shell = &mut state.domains.ui.state.tenfoot_shell;
+            if !shell.remote.contains_key(scene) {
+                shell.remote_order.push_back(scene.clone());
+                if shell.remote_order.len() > 128
+                    && let Some(old) = shell.remote_order.pop_front()
+                {
+                    shell.remote.remove(&old);
+                }
+            }
+            shell.remote.insert(scene.clone(), point.clone());
+        }
+        return DomainUpdateResult::task(Task::none());
+    }
+    if !state.interface_mode.is_tenfoot() {
+        return DomainUpdateResult::task(Task::none());
+    }
+    match message {
+        Message::GamepadInput {
+            window,
+            generation,
+            epoch,
+            action,
+            repeat,
+        } => {
+            if controller_binding(state)
+                != Some(ControllerBinding {
+                    window,
+                    generation,
+                    epoch,
+                })
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let main = state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                == Some(window);
+            let overlay =
+                matches!(tenfoot::route(state), Some(Route::Playback))
+                    && !state.domains.search.state.presentation.is_open()
+                    && state.windows.get(
+                        crate::domains::ui::windows::WindowKind::PlayerOverlay,
+                    ) == Some(window);
+            if !main && !overlay {
+                return DomainUpdateResult::task(Task::none());
+            }
+            return update(state, Message::WidgetInput { action, repeat });
+        }
+        Message::NativeInputApplied {
+            window,
+            generation,
+            epoch,
+            scene,
+            authority,
+            outcome,
+        } => {
+            if state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                != Some(window)
+                || state.windows.focused != Some(window)
+                || generation != state.focus.input_generation()
+                || epoch
+                    != state.domains.ui.state.tenfoot_shell.controller_epoch.0
+                || super::remote_scope::current_scene(state).as_ref()
+                    != Some(&scene)
+                || !authority.is_current(state)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            return DomainUpdateResult::task(Task::batch(
+                outcome.messages.into_iter().map(Task::done),
+            ));
+        }
+        Message::RememberRemote { .. } => {
+            unreachable!("presentation receipt handled before mode transition")
+        }
+        Message::WindowInput {
+            window,
+            action,
+            repeat,
+        } => {
+            if state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                != Some(window)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            return update(state, Message::WidgetInput { action, repeat });
+        }
+        Message::WidgetInput { action, repeat } => {
+            if !crate::common::controller_input::admit_repeat(
+                action,
+                repeat,
+                &mut state.domains.ui.state.tenfoot_shell.last_move,
+                std::time::Instant::now(),
+            ) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            return update(state, Message::Input(action));
+        }
+        Message::Access(message) => {
+            return tenfoot::access::update(state, message);
+        }
+        Message::SettingsScrolled(viewport) => {
+            let retained = &mut state.domains.ui.state.tenfoot_shell.settings;
+            retained.scroll_y = viewport.absolute_offset().y;
+            retained.viewport_height = viewport.bounds().height;
+        }
+        Message::SettingsRevealed { key, measurement } => {
+            if measurement.is_current(state)
+                && state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .settings
+                    .focus
+                    .focused()
+                    == Some(&key)
+            {
+                let retained =
+                    &mut state.domains.ui.state.tenfoot_shell.settings;
+                retained.scroll_y = measurement.y;
+                retained.viewport_height = measurement.viewport_height;
+                let id = retained.scrollable_id.clone();
+                return DomainUpdateResult::task(measurement.apply(state, id));
+            }
+        }
+        Message::SettingsAction {
+            scene,
+            key,
+            authority,
+        } => {
+            return tenfoot::settings::activate(
+                state,
+                &scene,
+                &key,
+                authority.as_ref(),
+            );
+        }
+        Message::ConfirmSignOut => {
+            use crate::common::focus::{
+                FocusRect, SemanticFocusKey, SpatialFocusable,
+            };
+            state.domains.ui.state.tenfoot_shell.confirm_sign_out = true;
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .push_modal(
+                    "sign-out",
+                    vec![
+                        SpatialFocusable::new(
+                            SemanticFocusKey::new(
+                                "confirmation",
+                                "cancel",
+                                "activate",
+                            ),
+                            FocusRect::new(0.0, 0.0, 200.0, 80.0),
+                        ),
+                        SpatialFocusable::new(
+                            SemanticFocusKey::new(
+                                "confirmation",
+                                "sign-out",
+                                "activate",
+                            ),
+                            FocusRect::new(240.0, 0.0, 200.0, 80.0),
+                        ),
+                    ],
+                );
+        }
+        Message::CancelSignOut => {
+            state.domains.ui.state.tenfoot_shell.confirm_sign_out = false;
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .pop_modal();
+        }
+        Message::SignOut => {
+            if !state.domains.ui.state.tenfoot_shell.confirm_sign_out {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.domains.ui.state.tenfoot_shell.confirm_sign_out = false;
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .pop_modal();
+            return DomainUpdateResult::task(Task::done(DomainMessage::Auth(
+                crate::domains::auth::messages::AuthMessage::Logout,
+            )));
+        }
+        Message::SearchKeyboard(message) => {
+            return super::search_keyboard::update(state, message);
+        }
+        Message::DismissNotice => {
+            state.domains.ui.state.tenfoot_shell.notice = None
+        }
+        Message::FocusHeader => {
+            state.domains.ui.state.tenfoot_shell.header_focus = Some(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .remembered_header
+                    .unwrap_or(HeaderTarget::Home),
+            );
+        }
+        Message::FocusContent => {
+            state.domains.ui.state.tenfoot_shell.header_focus = None;
+            return DomainUpdateResult::task(tenfoot::prepare_library(state));
+        }
+        Message::ActivateHeader(target) => {
+            state.domains.ui.state.tenfoot_shell.remembered_header =
+                Some(target);
+            state.domains.ui.state.tenfoot_shell.header_focus = None;
+            return super::update_shell_ui(state, target.message());
+        }
+        Message::Input(action) => {
+            if !state.is_authenticated || tenfoot::access::server_editing(state)
+            {
+                return tenfoot::access::update(
+                    state,
+                    tenfoot::access::Message::Input(action),
+                );
+            }
+            if let Some(result) =
+                super::remote_scope::browse_save_input(state, action)
+            {
+                return result;
+            }
+            if state.domains.ui.state.collection_save.visible {
+                return super::super::collection_save::spatial_message(action)
+                    .map(|message| {
+                        super::super::collection_save::update(state, message)
+                    })
+                    .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            }
+            if state.domains.ui.state.tenfoot_shell.confirm_sign_out {
+                return sign_out_input(state, action);
+            }
+            if state.domains.search.state.tenfoot_keyboard.is_open()
+                && let Some(result) = super::remote_scope::input(state, action)
+            {
+                return result;
+            }
+            if let Some(result) = super::search_keyboard::input(state, action) {
+                return result;
+            }
+            if state.domains.search.state.presentation.is_open()
+                && action == SpatialAction::Back
+            {
+                return super::update_shell_ui(
+                    state,
+                    UiShellMessage::NavigateBack,
+                );
+            }
+            if matches!(tenfoot::route(state), Some(Route::Playback)) {
+                return tenfoot::player_overlay::input(state, action);
+            }
+            if let Some(target) =
+                state.domains.ui.state.tenfoot_shell.header_focus
+            {
+                match action {
+                    SpatialAction::Move(
+                        SpatialDirection::Left | SpatialDirection::Right,
+                    ) => {
+                        let index = HEADER_TARGETS
+                            .iter()
+                            .position(|item| *item == target)
+                            .unwrap_or(0);
+                        let index = if action
+                            == SpatialAction::Move(SpatialDirection::Left)
+                        {
+                            index.saturating_sub(1)
+                        } else {
+                            (index + 1).min(HEADER_TARGETS.len() - 1)
+                        };
+                        state.domains.ui.state.tenfoot_shell.header_focus =
+                            Some(HEADER_TARGETS[index]);
+                    }
+                    SpatialAction::Activate => {
+                        return update(state, Message::ActivateHeader(target));
+                    }
+                    SpatialAction::Back
+                    | SpatialAction::Move(SpatialDirection::Down) => {
+                        return update(state, Message::FocusContent);
+                    }
+                    SpatialAction::Search => {
+                        return super::update_shell_ui(
+                            state,
+                            UiShellMessage::OpenSearchOverlay,
+                        );
+                    }
+                    _ => {}
+                }
+            } else {
+                return content_input(state, action);
+            }
+        }
+    }
+    DomainUpdateResult::task(Task::none())
+}
+
+/// Existing leaf reducers remain usable while new leaves are composed.
+pub fn content_input(
+    state: &mut State,
+    action: SpatialAction,
+) -> DomainUpdateResult {
+    use crate::common::focus::SpatialDirection;
+    use tenfoot::{
+        detail::{TenFootDetailMessage as D, update_tenfoot_detail},
+        home::{TenFootHomeMessage as H, update_tenfoot_home},
+    };
+    if action == SpatialAction::Search {
+        return super::update_shell_ui(
+            state,
+            UiShellMessage::OpenSearchOverlay,
+        );
+    }
+    if let Some(result) = super::remote_scope::input(state, action) {
+        return result;
+    }
+    match tenfoot::route(state) {
+        Some(Route::Home) => {
+            let boundary = matches!(action,SpatialAction::Move(direction) if tenfoot::home::at_header_boundary(state,direction));
+            let result = update_tenfoot_home(
+                state,
+                match action {
+                    SpatialAction::Move(direction) => H::Move(direction),
+                    SpatialAction::Activate => H::ActivateFocused,
+                    SpatialAction::Back => H::Back,
+                    SpatialAction::Menu => H::OpenFocusedMenu,
+                    SpatialAction::Search => H::Search,
+                },
+            );
+            if boundary && state.domains.ui.state.poster_menu_open.is_none() {
+                let _ = update(state, Message::FocusHeader);
+            }
+            result
+        }
+        Some(Route::Detail) => {
+            if matches!(action, SpatialAction::Move(direction) if tenfoot::detail::at_header_boundary(state, direction))
+            {
+                return update(state, Message::FocusHeader);
+            }
+            update_tenfoot_detail(
+                state,
+                match action {
+                    SpatialAction::Move(direction) => D::Move(direction),
+                    SpatialAction::Activate => D::ActivateFocused,
+                    SpatialAction::Back => D::Back,
+                    _ => return DomainUpdateResult::task(Task::none()),
+                },
+            )
+        }
+        Some(Route::Playback) => tenfoot::player_overlay::input(state, action),
+        Some(Route::Settings | Route::Management(_)) => {
+            tenfoot::settings::input(state, action)
+        }
+        Some(Route::Browse(_)) => tenfoot::browse::input(state, action),
+        Some(Route::Collections | Route::Collection(_)) => {
+            tenfoot::collections::input(state, action)
+        }
+        Some(Route::Channels)
+            if action == SpatialAction::Back
+                && !state.domains.ui.state.channels.personal_finite =>
+        {
+            if state.domains.ui.state.channels.personal.presentation.route
+                == personal::model::Route::Directory
+            {
+                return super::update_shell_ui(
+                    state,
+                    UiShellMessage::NavigateBack,
+                );
+            }
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::Back),
+            )
+        }
+        Some(Route::Channels) if action == SpatialAction::Back => {
+            channels::update(state, ChannelsMessage::PersonalDirectory)
+        }
+        _ => match action {
+            SpatialAction::Back => {
+                super::update_shell_ui(state, UiShellMessage::NavigateBack)
+            }
+            SpatialAction::Move(SpatialDirection::Up) => {
+                update(state, Message::FocusHeader)
+            }
+            _ => DomainUpdateResult::task(Task::none()),
+        },
+    }
+}
+
+impl From<Message> for UiMessage {
+    fn from(message: Message) -> Self {
+        UiShellMessage::TenFoot(message).into()
+    }
+}
+
+pub fn sign_out_input(
+    state: &mut State,
+    action: SpatialAction,
+) -> DomainUpdateResult {
+    match action {
+        SpatialAction::Back => update(state, Message::CancelSignOut),
+        SpatialAction::Move(direction) => {
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .move_focus(direction);
+            DomainUpdateResult::task(Task::none())
+        }
+        SpatialAction::Activate => {
+            let cancel = state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .settings
+                .focus
+                .focused()
+                .is_none_or(|key| key.entity == "cancel");
+            update(
+                state,
+                if cancel {
+                    Message::CancelSignOut
+                } else {
+                    Message::SignOut
+                },
+            )
+        }
+        _ => DomainUpdateResult::task(Task::none()),
+    }
+}
+
+pub fn sign_out_view<'a>(
+    state: &'a State,
+    background: iced::Element<'a, DomainMessage>,
+) -> iced::Element<'a, DomainMessage> {
+    use iced::{
+        Length,
+        widget::{button, column, container, row, text},
+    };
+    let sizes = &state.domains.ui.state.size_provider;
+    let cancel = state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .settings
+        .focus
+        .focused()
+        .is_none_or(|key| key.entity == "cancel");
+    let action = |title: &'static str, message, focused| {
+        button(text(title).size(sizes.scale_font(26.0)))
+            .padding(20.0 * sizes.scale)
+            .on_press(DomainMessage::Ui(
+                UiShellMessage::TenFoot(message).into(),
+            ))
+            .style(move |theme: &iced::Theme, status| {
+                let mut style = iced::widget::button::secondary(theme, status);
+                if focused {
+                    style.border.color = iced::Color::WHITE;
+                    style.border.width = 2.0;
+                }
+                style
+            })
+    };
+    let panel = container(
+        column![
+            text("Sign out and switch account?").size(sizes.scale_font(34.0)),
+            row![
+                action("Cancel", Message::CancelSignOut, cancel),
+                action("Sign out", Message::SignOut, !cancel)
+            ]
+            .spacing(20.0 * sizes.scale),
+        ]
+        .spacing(24.0 * sizes.scale),
+    )
+    .padding(32.0 * sizes.scale)
+    .style(crate::domains::ui::theme::Container::Header.style());
+    let overlay = container(panel)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|_: &iced::Theme| iced::widget::container::Style {
+            background: Some(
+                iced::Color::from_rgba(0.0, 0.0, 0.0, 0.72).into(),
+            ),
+            ..Default::default()
+        });
+    crate::domains::ui::widgets::modal_scope(
+        background,
+        overlay,
+        |key, modifiers, repeat, composing| {
+            if composing
+                || modifiers.control()
+                || modifiers.alt()
+                || modifiers.logo()
+            {
+                return None;
+            }
+            use crate::common::focus::SpatialDirection;
+            use iced::keyboard::{Key, key::Named};
+            let action = match key {
+                Key::Named(Named::ArrowLeft) => {
+                    SpatialAction::Move(SpatialDirection::Left)
+                }
+                Key::Named(Named::ArrowRight) => {
+                    SpatialAction::Move(SpatialDirection::Right)
+                }
+                Key::Named(Named::Enter) if !repeat => SpatialAction::Activate,
+                Key::Named(Named::Escape | Named::Backspace) if !repeat => {
+                    SpatialAction::Back
+                }
+                _ => return Some(DomainMessage::NoOp),
+            };
+            Some(DomainMessage::Ui(
+                UiShellMessage::TenFoot(Message::WidgetInput {
+                    action,
+                    repeat,
+                })
+                .into(),
+            ))
+        },
+    )
+}
+
+pub fn synchronize(state: &mut State) {
+    let current = ContentTaskAuthority::capture(state).map(|authority| {
+        (
+            authority.account_id,
+            authority.server_url,
+            authority.api_identity,
+        )
+    });
+    let shell = &mut state.domains.ui.state.tenfoot_shell;
+    if shell.remote_authority != current {
+        shell.remote.clear();
+        shell.remote_order.clear();
+        shell.remote_authority = current;
+    }
+    if !state.is_authenticated {
+        state.domains.ui.state.tenfoot_shell.editor = None;
+        state.domains.ui.state.tenfoot_shell.header_focus = None;
+        state.domains.ui.state.tenfoot_shell.confirm_sign_out = false;
+        if state.interface_mode.is_tenfoot() {
+            tenfoot::access::synchronize(state);
+        }
+    }
+}
+
+/// One lifecycle binder serves both presentation modes. Hidden/modal Series
+/// callers cannot retain an actionable Follow context behind their child.
+pub fn synchronize_follow(state: &mut State) -> Task<DomainMessage> {
+    let context = if !state.domains.search.state.presentation.is_open()
+        && !state.domains.ui.state.collection_save.visible
+        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
+        && !editor_active(state)
+        && let ViewState::SeriesDetail { series_id, .. } =
+            state.domains.ui.state.view
+        && let Some(grant) = ContentTaskAuthority::capture(state)
+            .filter(|a| a.is_current(state))
+            .and_then(|a| a.snapshot)
+        && let Ok(ferrex_core::player_prelude::Media::Series(series)) =
+            state.domains.ui.state.repo_accessor.get(&series_id)
+        && grant.permitted_library_ids.contains(&series.library_id)
+    {
+        Some(personal::model::FollowContext {
+            series_id,
+            canonical_series_key: None,
+        })
+    } else {
+        None
+    };
+    if state.domains.ui.state.channels.personal.follow_context == context {
+        return Task::none();
+    }
+    channels::update(
+        state,
+        ChannelsMessage::Personal(personal::Message::FollowContext(context)),
+    )
+    .task
+}

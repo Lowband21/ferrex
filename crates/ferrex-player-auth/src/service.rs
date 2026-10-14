@@ -19,6 +19,20 @@ use uuid::Uuid;
 /// Authentication service trait for managing user authentication
 #[async_trait]
 pub trait AuthService: Send + Sync {
+    /// Revoke synchronously, then wait for the old login publication lock.
+    /// Endpoint selection must preserve credentials/recovery and never log out
+    /// the old server remotely. Unsupported adapters refuse replacement.
+    fn retire_endpoint(
+        &self,
+    ) -> RepositoryResult<
+        std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "This authentication adapter cannot change servers".into(),
+            ),
+        )
+    }
     /// Observe local session invalidation without polling the server.
     fn session_changes(
         &self,

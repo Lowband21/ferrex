@@ -1,0 +1,1345 @@
+//! Sign-in presentation. Credentials and validation stay in the auth owner.
+use crate::{
+    common::{
+        editable_input::{self, EditOutcome, QueryEdit},
+        focus::{
+            FocusRect, SemanticFocusKey, SemanticFocusState, SpatialAction,
+            SpatialDirection, SpatialFocusable, ids,
+        },
+        input_focus,
+        messages::{DomainMessage, DomainUpdateResult},
+    },
+    domains::{
+        auth::{
+            messages::AuthMessage,
+            types::{AuthenticationFlow, CredentialType},
+            update::update_auth,
+        },
+        ui::{
+            shell_ui::{UiShellMessage, tenfoot},
+            theme,
+            widgets::modal_scope,
+            windows::WindowKind,
+        },
+    },
+    state::State,
+};
+use iced::{
+    Element, Length, Task,
+    widget::{
+        Id, Space, button, column, container, row, scrollable, text, text_input,
+    },
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Server,
+    Username,
+    Credential,
+    Pin,
+    ConfirmPin,
+}
+impl Field {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Server => "Server address",
+            Self::Username => "Username",
+            Self::Credential => "Password or PIN",
+            Self::Pin => "PIN",
+            Self::ConfirmPin => "Confirm PIN",
+        }
+    }
+    fn key(self) -> SemanticFocusKey {
+        SemanticFocusKey::new("fields", self.name(), "keyboard")
+    }
+    fn id(self, flow: &AuthenticationFlow) -> Id {
+        match self {
+            Self::Server => Id::from("tenfoot-server-address"),
+            Self::Username => ids::auth_pre_auth_username(),
+            Self::Credential => {
+                if matches!(
+                    flow,
+                    AuthenticationFlow::EnteringCredentials {
+                        input_type: CredentialType::Pin { .. },
+                        ..
+                    }
+                ) {
+                    ids::auth_pin_entry()
+                } else if matches!(
+                    flow,
+                    AuthenticationFlow::PreAuthLogin { .. }
+                ) {
+                    ids::auth_pre_auth_password()
+                } else {
+                    ids::auth_password_entry()
+                }
+            }
+            Self::Pin => ids::auth_pin_setup_pin(),
+            Self::ConfirmPin => ids::auth_pin_setup_confirm_pin(),
+        }
+    }
+    fn message(self, value: String) -> Option<AuthMessage> {
+        Some(match self {
+            Self::Server => return None,
+            Self::Username => AuthMessage::PreAuthUpdateUsername(value),
+            Self::Credential => AuthMessage::UpdateCredential(value),
+            Self::Pin => AuthMessage::UpdatePin(value),
+            Self::ConfirmPin => AuthMessage::UpdateConfirmPin(value),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct StateData {
+    server: Option<ServerDraft>,
+    pub focus: SemanticFocusState,
+    pub keyboard: Option<Field>,
+    keyboard_visit: uuid::Uuid,
+    pub uppercase: bool,
+    pub symbols: bool,
+    scene: String,
+    pub scrollable_id: Id,
+    pub scroll_y: f32,
+    pub viewport_height: f32,
+}
+impl Default for StateData {
+    fn default() -> Self {
+        Self {
+            server: None,
+            focus: Default::default(),
+            keyboard: None,
+            keyboard_visit: uuid::Uuid::nil(),
+            uppercase: false,
+            symbols: false,
+            scene: String::new(),
+            scrollable_id: Id::unique(),
+            scroll_y: 0.0,
+            viewport_height: 0.0,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ServerDraft {
+    value: String,
+    visit: uuid::Uuid,
+}
+pub fn server_editing(state: &State) -> bool {
+    state.domains.ui.state.tenfoot_shell.access.server.is_some()
+}
+pub(crate) fn server_visit(state: &State) -> Option<uuid::Uuid> {
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .access
+        .server
+        .as_ref()
+        .map(|s| s.visit)
+}
+fn edit_field(
+    state: &mut State,
+    field: Field,
+    value: String,
+) -> DomainUpdateResult {
+    if field == Field::Server {
+        if let Some(draft) =
+            state.domains.ui.state.tenfoot_shell.access.server.as_mut()
+        {
+            draft.value = value;
+        }
+        DomainUpdateResult::task(Task::none())
+    } else {
+        update_auth(state, field.message(value).expect("auth field"))
+    }
+}
+pub(crate) fn keyboard_visit(state: &State) -> Option<uuid::Uuid> {
+    let access = &state.domains.ui.state.tenfoot_shell.access;
+    access.keyboard.map(|_| access.keyboard_visit)
+}
+
+#[derive(Clone)]
+pub enum Message {
+    OpenServer,
+    CloseServer,
+    ServerTyped {
+        visit: uuid::Uuid,
+        value: String,
+    },
+    Input(SpatialAction),
+    Revealed {
+        key: SemanticFocusKey,
+        measurement: input_focus::RevealMeasurement,
+    },
+    OpenKeyboard(Field),
+    CloseKeyboard,
+    Key(String),
+    BoundKey {
+        field: Field,
+        visit: uuid::Uuid,
+        key: String,
+    },
+    ActivateAction {
+        scene: String,
+        generation: u64,
+        key: SemanticFocusKey,
+    },
+    Typed {
+        field: Field,
+        value: String,
+    },
+    FocusField(Field),
+    Scrolled(iced::widget::scrollable::Viewport),
+    Edited {
+        generation: u64,
+        field: Field,
+        edit: EditOutcome,
+    },
+}
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OpenServer => "Access::OpenServer",
+            Self::CloseServer => "Access::CloseServer",
+            Self::ServerTyped { .. } => "Access::ServerTyped",
+            Self::Input(_) => "Access::Input",
+            Self::Revealed { .. } => "Access::Revealed",
+            Self::OpenKeyboard(_) => "Access::OpenKeyboard",
+            Self::CloseKeyboard => "Access::CloseKeyboard",
+            Self::Key(_) => "Access::Key",
+            Self::BoundKey { .. } => "Access::BoundKey",
+            Self::ActivateAction { .. } => "Access::ActivateAction",
+            Self::Typed { .. } => "Access::Typed",
+            Self::FocusField(_) => "Access::FocusField",
+            Self::Scrolled(_) => "Access::Scrolled",
+            Self::Edited { .. } => "Access::Edited",
+        })
+    }
+}
+fn message(message: Message) -> DomainMessage {
+    DomainMessage::Ui(
+        UiShellMessage::TenFoot(tenfoot::Message::Access(message)).into(),
+    )
+}
+fn shell(message: UiShellMessage) -> DomainMessage {
+    DomainMessage::Ui(message.into())
+}
+
+fn field_value(state: &State, field: Field) -> Option<&str> {
+    if field == Field::Server {
+        return state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .server
+            .as_ref()
+            .map(|d| d.value.as_str());
+    }
+    match (&state.domains.auth.state.auth_flow, field) {
+        (
+            AuthenticationFlow::PreAuthLogin { username, .. },
+            Field::Username,
+        ) => Some(username),
+        (
+            AuthenticationFlow::PreAuthLogin { password, .. },
+            Field::Credential,
+        ) => Some(password.as_str()),
+        (
+            AuthenticationFlow::EnteringCredentials { input, .. },
+            Field::Credential,
+        ) => Some(input.as_str()),
+        (AuthenticationFlow::SettingUpPin { pin, .. }, Field::Pin) => {
+            Some(pin.as_str())
+        }
+        (
+            AuthenticationFlow::SettingUpPin { confirm_pin, .. },
+            Field::ConfirmPin,
+        ) => Some(confirm_pin.as_str()),
+        _ => None,
+    }
+}
+fn fields(state: &State) -> Vec<Field> {
+    if server_editing(state) {
+        return vec![Field::Server];
+    }
+    match state.domains.auth.state.auth_flow {
+        AuthenticationFlow::PreAuthLogin { .. } => {
+            vec![Field::Username, Field::Credential]
+        }
+        AuthenticationFlow::EnteringCredentials { .. } => {
+            vec![Field::Credential]
+        }
+        AuthenticationFlow::SettingUpPin { .. } => {
+            vec![Field::Pin, Field::ConfirmPin]
+        }
+        _ => vec![],
+    }
+}
+struct Action {
+    key: String,
+    label: String,
+    message: DomainMessage,
+}
+fn actions(state: &State) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let mut push = |key: String, label: String, message| {
+        actions.push(Action {
+            key,
+            label,
+            message,
+        })
+    };
+    if let Some(draft) =
+        state.domains.ui.state.tenfoot_shell.access.server.as_ref()
+    {
+        push(
+            "connect-server".into(),
+            "Connect".into(),
+            DomainMessage::Endpoint(crate::endpoint::Message::Select(
+                draft.value.clone(),
+            )),
+        );
+        push(
+            "cancel-server".into(),
+            "Cancel".into(),
+            message(Message::CloseServer),
+        );
+        return actions;
+    }
+    if state.domains.auth.state.setup_status_failed {
+        push(
+            "retry-server-status".into(),
+            "Retry".into(),
+            DomainMessage::Auth(AuthMessage::CheckSetupStatus),
+        );
+    }
+    match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::SelectingUser { users, .. } => {
+            for user in users {
+                push(
+                    user.id.to_string(),
+                    user.display_name.clone(),
+                    DomainMessage::Auth(AuthMessage::SelectUser(user.id)),
+                );
+            }
+        }
+        AuthenticationFlow::PreAuthLogin {
+            loading,
+            remember_device,
+            ..
+        } => {
+            if !loading {
+                push(
+                    "remember".into(),
+                    format!(
+                        "Remember this device · {}",
+                        if *remember_device { "On" } else { "Off" }
+                    ),
+                    DomainMessage::Auth(
+                        AuthMessage::PreAuthToggleRememberDevice,
+                    ),
+                );
+                push(
+                    "sign-in".into(),
+                    "Sign in".into(),
+                    DomainMessage::Auth(AuthMessage::PreAuthSubmit),
+                );
+            }
+        }
+        AuthenticationFlow::EnteringCredentials {
+            loading,
+            input_type,
+            remember_device,
+            ..
+        } => {
+            if !loading {
+                push(
+                    "remember".into(),
+                    format!(
+                        "Remember this device · {}",
+                        if *remember_device { "On" } else { "Off" }
+                    ),
+                    DomainMessage::Auth(AuthMessage::ToggleRememberDevice),
+                );
+                push(
+                    "sign-in".into(),
+                    "Sign in".into(),
+                    DomainMessage::Auth(AuthMessage::SubmitCredential),
+                );
+                if matches!(input_type, CredentialType::Pin { .. }) {
+                    push(
+                        "password".into(),
+                        "Use password".into(),
+                        DomainMessage::Auth(AuthMessage::UsePasswordLogin),
+                    );
+                }
+                push(
+                    "back".into(),
+                    "Choose another account".into(),
+                    DomainMessage::Auth(AuthMessage::BackToUserSelection),
+                );
+            }
+        }
+        AuthenticationFlow::SettingUpPin { .. } => {
+            push(
+                "save-pin".into(),
+                "Save PIN".into(),
+                DomainMessage::Auth(AuthMessage::SubmitPin),
+            );
+            push(
+                "skip-pin".into(),
+                "Skip for now".into(),
+                DomainMessage::Auth(AuthMessage::Back),
+            );
+        }
+        _ => {}
+    }
+    push(
+        "server".into(),
+        "Change server".into(),
+        message(Message::OpenServer),
+    );
+    push(
+        "desktop".into(),
+        "Desktop mode".into(),
+        shell(UiShellMessage::ToggleInterfaceMode),
+    );
+    actions
+}
+fn action_key(action: &Action) -> SemanticFocusKey {
+    SemanticFocusKey::new("access-actions", &action.key, "activate")
+}
+fn scene(state: &State) -> String {
+    if let Some(visit) = server_visit(state) {
+        return format!("server-selection:{visit}");
+    }
+    match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::EnteringCredentials {
+            user, input_type, ..
+        } => format!("credentials:{}:{input_type:?}", user.id),
+        AuthenticationFlow::SettingUpPin { user, .. } => {
+            format!("setup-pin:{}", user.id)
+        }
+        flow => format!("access:{:?}", std::mem::discriminant(flow)),
+    }
+}
+pub fn synchronize(state: &mut State) {
+    let scene = scene(state);
+    let fields = fields(state);
+    let actions = actions(state);
+    let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+    if retained.scene != scene {
+        *retained = StateData {
+            server: retained.server.take(),
+            scene: scene.clone(),
+            ..Default::default()
+        };
+    }
+    if retained
+        .keyboard
+        .is_some_and(|field| !fields.contains(&field))
+    {
+        retained.keyboard = None;
+        retained.focus.pop_modal();
+    }
+    let mut targets = fields
+        .iter()
+        .enumerate()
+        .map(|(index, field)| {
+            SpatialFocusable::new(
+                field.key(),
+                FocusRect::new(0.0, index as f32 * 96.0, 700.0, 76.0),
+            )
+        })
+        .collect::<Vec<_>>();
+    targets.extend(actions.iter().enumerate().map(|(index, action)| {
+        SpatialFocusable::new(
+            action_key(action),
+            FocusRect::new(
+                0.0,
+                (index + fields.len()) as f32 * 96.0,
+                700.0,
+                76.0,
+            ),
+        )
+    }));
+    retained.focus.register(scene, targets);
+}
+
+fn keyboard_rows(state: &State) -> Vec<Vec<String>> {
+    let retained = &state.domains.ui.state.tenfoot_shell.access;
+    let symbols = retained.symbols;
+    let rows = if symbols {
+        vec!["!@#$%^&*()", "-_=+[]{};:", "'\"\\|,./?<>"]
+    } else {
+        vec!["1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm"]
+    };
+    let mut rows = rows
+        .into_iter()
+        .map(|row| {
+            row.chars()
+                .map(|c| {
+                    if retained.uppercase {
+                        c.to_ascii_uppercase().to_string()
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect()
+        })
+        .collect::<Vec<Vec<String>>>();
+    rows.push(
+        ["aA", "Symbols", "Space", "⌫", "Done"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+    rows
+}
+fn register_keyboard(state: &mut State, push: bool) {
+    let rows = keyboard_rows(state);
+    let targets = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(y, row)| {
+            row.iter().enumerate().map(move |(x, label)| {
+                SpatialFocusable::new(
+                    SemanticFocusKey::new(
+                        format!("keyboard-row:{y}"),
+                        label,
+                        "key",
+                    ),
+                    FocusRect::new(
+                        x as f32 * 80.0,
+                        y as f32 * 80.0,
+                        70.0,
+                        70.0,
+                    ),
+                )
+            })
+        })
+        .collect();
+    let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+    if push {
+        retained.focus.push_modal("access-keyboard", targets);
+    } else {
+        retained.focus.register("access-keyboard", targets);
+    }
+}
+
+fn reveal_focus(state: &mut State) -> Task<DomainMessage> {
+    let retained = &state.domains.ui.state.tenfoot_shell.access;
+    let Some(key) = retained.focus.focused().cloned() else {
+        return Task::none();
+    };
+    let id = retained.scrollable_id.clone();
+    input_focus::measure_reveal(state, input_focus::reveal_id(&key), id).map(
+        move |measurement| {
+            message(Message::Revealed {
+                key: key.clone(),
+                measurement,
+            })
+        },
+    )
+}
+
+pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
+    if !state.interface_mode.is_tenfoot()
+        || (state.is_authenticated
+            && !server_editing(state)
+            && !matches!(input, Message::OpenServer))
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    synchronize(state);
+    match input {
+        Message::OpenServer => {
+            if !server_editing(state) {
+                let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+                retained.server = Some(ServerDraft {
+                    value: state.server_url.clone(),
+                    visit: uuid::Uuid::new_v4(),
+                });
+                retained.keyboard = None;
+                retained.focus = Default::default();
+            }
+            synchronize(state);
+            input_focus::synchronize(state);
+            DomainUpdateResult::task(input_focus::main(
+                Field::Server.id(&state.domains.auth.state.auth_flow),
+            ))
+        }
+        Message::CloseServer => {
+            let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+            retained.server = None;
+            retained.keyboard = None;
+            retained.keyboard_visit = uuid::Uuid::new_v4();
+            retained.focus = Default::default();
+            synchronize(state);
+            if let Some(opener) = actions(state)
+                .iter()
+                .find(|action| action.key == "server")
+                .map(action_key)
+            {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .focus
+                    .focus(opener);
+            }
+            input_focus::synchronize(state);
+            DomainUpdateResult::task(if state.is_authenticated {
+                Task::none()
+            } else {
+                reveal_focus(state)
+            })
+        }
+        Message::ServerTyped { visit, value } => {
+            if server_visit(state) == Some(visit) {
+                edit_field(state, Field::Server, value)
+            } else {
+                DomainUpdateResult::task(Task::none())
+            }
+        }
+
+        Message::Scrolled(viewport) => {
+            let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+            retained.scroll_y = viewport.absolute_offset().y;
+            retained.viewport_height = viewport.bounds().height;
+            DomainUpdateResult::task(Task::none())
+        }
+        Message::FocusField(field) => {
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .focus
+                .focus(field.key());
+            DomainUpdateResult::task(Task::none())
+        }
+        Message::Typed { field, value } => {
+            if field_value(state, field).is_none() {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .focus
+                .focus(field.key());
+            edit_field(state, field, value)
+        }
+        Message::Revealed { key, measurement } => {
+            if !measurement.is_current(state)
+                || state.domains.ui.state.tenfoot_shell.access.focus.focused()
+                    != Some(&key)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+            retained.scroll_y = measurement.y;
+            retained.viewport_height = measurement.viewport_height;
+            let id = retained.scrollable_id.clone();
+            DomainUpdateResult::task(measurement.apply(state, id))
+        }
+        Message::OpenKeyboard(field) => {
+            if field_value(state, field).is_none() {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+            let push = retained.keyboard != Some(field);
+            if push {
+                if retained.keyboard.is_some() {
+                    retained.focus.pop_modal();
+                }
+                retained.focus.focus(field.key());
+                retained.keyboard_visit = uuid::Uuid::new_v4();
+            }
+            retained.keyboard = Some(field);
+            register_keyboard(state, push);
+            input_focus::synchronize(state);
+            DomainUpdateResult::task(Task::batch([
+                input_focus::main(
+                    field.id(&state.domains.auth.state.auth_flow),
+                ),
+                reveal_focus(state),
+            ]))
+        }
+        Message::CloseKeyboard => {
+            state.domains.ui.state.tenfoot_shell.access.keyboard = None;
+            state.domains.ui.state.tenfoot_shell.access.keyboard_visit =
+                uuid::Uuid::new_v4();
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .focus
+                .pop_modal();
+            DomainUpdateResult::task(Task::none())
+        }
+        Message::BoundKey { field, visit, key } => {
+            let retained = &state.domains.ui.state.tenfoot_shell.access;
+            if retained.keyboard != Some(field)
+                || retained.keyboard_visit != visit
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            update(state, Message::Key(key))
+        }
+        Message::ActivateAction {
+            scene: expected,
+            generation,
+            key,
+        } => {
+            if expected != scene(state)
+                || generation != state.focus.input_generation()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let Some(action) = actions(state)
+                .into_iter()
+                .find(|action| action_key(action) == key)
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let _ = update(state, Message::CloseKeyboard);
+            state.domains.ui.state.tenfoot_shell.access.focus.focus(key);
+            DomainUpdateResult::task(Task::done(action.message))
+        }
+        Message::Key(key) => {
+            let Some(field) =
+                state.domains.ui.state.tenfoot_shell.access.keyboard
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let Some(row) = keyboard_rows(state)
+                .iter()
+                .position(|row| row.contains(&key))
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            state.domains.ui.state.tenfoot_shell.access.focus.focus(
+                SemanticFocusKey::new(
+                    format!("keyboard-row:{row}"),
+                    &key,
+                    "key",
+                ),
+            );
+            if key == "Done" {
+                return update(state, Message::CloseKeyboard);
+            }
+            if key == "aA" || key == "Symbols" {
+                let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+                if key == "aA" {
+                    retained.uppercase = !retained.uppercase;
+                } else {
+                    retained.symbols = !retained.symbols;
+                }
+                register_keyboard(state, false);
+                return DomainUpdateResult::task(Task::none());
+            }
+            let edit = if key == "⌫" {
+                QueryEdit::Backspace
+            } else if key == "Space" {
+                QueryEdit::Insert(" ".into())
+            } else {
+                QueryEdit::Insert(key)
+            };
+            let generation = state.focus.input_generation();
+            let Some(window) = state.windows.get(WindowKind::Main) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            DomainUpdateResult::task(
+                iced::advanced::widget::operate(
+                    iced::advanced::widget::operation::scope(
+                        input_focus::scope_id(window, generation),
+                        Box::new(editable_input::edit(
+                            field.id(&state.domains.auth.state.auth_flow),
+                            edit,
+                        )),
+                    ),
+                )
+                .map(move |edit| {
+                    message(Message::Edited {
+                        generation,
+                        field,
+                        edit,
+                    })
+                }),
+            )
+        }
+        Message::Edited {
+            generation,
+            field,
+            edit,
+        } => {
+            if generation != state.focus.input_generation()
+                || field_value(state, field) != Some(edit.previous.as_str())
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            edit_field(state, field, edit.value)
+        }
+        Message::Input(action) => match action {
+            SpatialAction::Move(direction) => {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .focus
+                    .move_focus(direction);
+                let key = state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .focus
+                    .focused()
+                    .cloned();
+                // Release native text focus when moving to a command. This is a
+                // navigation effect, never a response to a credential edit.
+                let task = if state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .keyboard
+                    .is_none()
+                    && key
+                        .as_ref()
+                        .is_some_and(|key| key.region == "access-actions")
+                {
+                    Task::batch(fields(state).into_iter().map(|field| {
+                        Task::done(DomainMessage::Focus(
+                            crate::common::focus::FocusMessage::Request {
+                                window: WindowKind::Main,
+                                action: input_focus::Action::Release {
+                                    target: field.id(&state
+                                        .domains
+                                        .auth
+                                        .state
+                                        .auth_flow),
+                                },
+                            },
+                        ))
+                    }))
+                } else {
+                    Task::none()
+                };
+                DomainUpdateResult::task(Task::batch([
+                    task,
+                    reveal_focus(state),
+                ]))
+            }
+            SpatialAction::Activate => {
+                let Some(key) = state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .focus
+                    .focused()
+                    .cloned()
+                else {
+                    return DomainUpdateResult::task(Task::none());
+                };
+                if state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .keyboard
+                    .is_some()
+                {
+                    return update(state, Message::Key(key.entity));
+                }
+                if let Some(field) =
+                    fields(state).into_iter().find(|field| field.key() == key)
+                {
+                    return update(state, Message::OpenKeyboard(field));
+                }
+                DomainUpdateResult::task(
+                    actions(state)
+                        .into_iter()
+                        .find(|action| action_key(action) == key)
+                        .map(|action| Task::done(action.message))
+                        .unwrap_or_else(Task::none),
+                )
+            }
+            SpatialAction::Back => {
+                if state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .keyboard
+                    .is_some()
+                {
+                    update(state, Message::CloseKeyboard)
+                } else if server_editing(state) {
+                    update(state, Message::CloseServer)
+                } else {
+                    update_auth(state, AuthMessage::Back)
+                }
+            }
+            SpatialAction::Menu => {
+                if let Some(field) = fields(state).first() {
+                    update(state, Message::OpenKeyboard(*field))
+                } else {
+                    DomainUpdateResult::task(Task::none())
+                }
+            }
+            _ => DomainUpdateResult::task(Task::none()),
+        },
+    }
+}
+
+pub fn view(state: &State) -> Element<'_, DomainMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let scale = sizes.scale;
+    let retained = &state.domains.ui.state.tenfoot_shell.access;
+    let fields = fields(state);
+    let focused = retained.focus.focused().cloned();
+    let title = if server_editing(state) {
+        "Server".to_owned()
+    } else {
+        match &state.domains.auth.state.auth_flow {
+            AuthenticationFlow::SetupStatusUnavailable => {
+                "Could not check server".to_owned()
+            }
+            AuthenticationFlow::CheckingSetup => "Checking server…".to_owned(),
+            AuthenticationFlow::CheckingAutoLogin => "Signing in…".to_owned(),
+            AuthenticationFlow::LoadingUsers => "Loading accounts…".to_owned(),
+            AuthenticationFlow::CheckingDevice { .. } => {
+                "Checking device…".to_owned()
+            }
+            AuthenticationFlow::FirstRunSetup { .. } => {
+                "Set up Ferrex".to_owned()
+            }
+            AuthenticationFlow::SelectingUser { .. } => {
+                "Who's watching?".to_owned()
+            }
+            AuthenticationFlow::EnteringCredentials { user, .. } => {
+                format!("Sign in as {}", user.display_name)
+            }
+            AuthenticationFlow::SettingUpPin { .. } => {
+                "Set up a PIN".to_owned()
+            }
+            _ => "Sign in".to_owned(),
+        }
+    };
+    let mut form =
+        column![text(title).size(sizes.scale_font(38.0))].spacing(16.0 * scale);
+    if !server_editing(state) {
+        form = form
+            .push(text(state.server_url.as_str()).size(sizes.scale_font(22.0)));
+        if state.domains.auth.state.setup_status_failed
+            && !matches!(
+                state.domains.auth.state.auth_flow,
+                AuthenticationFlow::SetupStatusUnavailable
+            )
+        {
+            form = form.push(
+                text("Could not check server.").size(sizes.scale_font(22.0)),
+            );
+        }
+    }
+    let error = if server_editing(state) {
+        state.endpoint.error.as_deref()
+    } else {
+        match &state.domains.auth.state.auth_flow {
+            AuthenticationFlow::SelectingUser { error, .. }
+            | AuthenticationFlow::PreAuthLogin { error, .. }
+            | AuthenticationFlow::EnteringCredentials { error, .. }
+            | AuthenticationFlow::SettingUpPin { error, .. } => {
+                error.as_deref()
+            }
+            _ => None,
+        }
+    };
+    if let Some(error) = error.filter(|error| !error.trim().is_empty()) {
+        form = form.push(
+            container(text(error).size(sizes.scale_font(22.0)))
+                .width(Length::Fill),
+        );
+    }
+    for field in fields.iter().copied() {
+        let value = field_value(state, field).unwrap_or("");
+        let input = editable_input::editable(
+            text_input(field.name(), value)
+                .id(field.id(&state.domains.auth.state.auth_flow))
+                .on_input({
+                    let visit = server_visit(state);
+                    move |value| {
+                        message(if field == Field::Server {
+                            Message::ServerTyped {
+                                visit: visit.expect("visible server draft"),
+                                value,
+                            }
+                        } else {
+                            Message::Typed { field, value }
+                        })
+                    }
+                })
+                .secure(field != Field::Username && field != Field::Server)
+                .padding(16.0 * scale)
+                .size(sizes.scale_font(26.0))
+                .width(Length::Fill),
+            value,
+            field.id(&state.domains.auth.state.auth_flow),
+        );
+        let has_focus = focused == Some(field.key());
+        let input = iced::widget::mouse_area(input)
+            .on_press(message(Message::FocusField(field)));
+        let control = container(
+            row![
+                input,
+                button(text("Keyboard").size(sizes.scale_font(24.0)))
+                    .padding(16.0 * scale)
+                    .on_press(message(Message::OpenKeyboard(field)))
+                    .style(control_style(has_focus, scale))
+            ]
+            .spacing(12.0 * scale),
+        );
+        let control = control.id(input_focus::reveal_id(&field.key()));
+        form = form.push(control);
+    }
+    if !server_editing(state)
+        && matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::FirstRunSetup { .. }
+        )
+    {
+        form = form.push(crate::domains::ui::views::auth::view_auth(
+            state,
+            &state.domains.auth.state.auth_flow,
+            state.domains.auth.state.user_permissions.as_ref(),
+        ));
+    }
+    for action in actions(state) {
+        let action_focus = action_key(&action);
+        let has_focus = focused == Some(action_focus.clone());
+        let control = container(
+            button(text(action.label).size(sizes.scale_font(26.0)))
+                .padding(16.0 * scale)
+                .width(Length::Fill)
+                .on_press(message(Message::ActivateAction {
+                    scene: scene(state),
+                    generation: state.focus.input_generation(),
+                    key: action_focus.clone(),
+                }))
+                .style(control_style(has_focus, scale)),
+        )
+        .width(Length::Fill);
+        let control = control.id(input_focus::reveal_id(&action_focus));
+        form = form.push(control);
+    }
+    let mut keyboard = column![].spacing(8.0 * scale);
+    if retained.keyboard.is_some() {
+        for (index, keys) in keyboard_rows(state).into_iter().enumerate() {
+            let mut keys_row = row![].spacing(8.0 * scale);
+            for label in keys {
+                let has_focus = focused
+                    == Some(SemanticFocusKey::new(
+                        format!("keyboard-row:{index}"),
+                        &label,
+                        "key",
+                    ));
+                let control = container(
+                    button(text(label.clone()).size(sizes.scale_font(24.0)))
+                        .padding(12.0 * scale)
+                        .width(Length::Fill)
+                        .on_press(message(Message::BoundKey {
+                            field: retained.keyboard.expect("visible keyboard"),
+                            visit: retained.keyboard_visit,
+                            key: label.clone(),
+                        }))
+                        .style(control_style(has_focus, scale)),
+                )
+                .width(Length::Fill);
+                let key = SemanticFocusKey::new(
+                    format!("keyboard-row:{index}"),
+                    &label,
+                    "key",
+                );
+                let control = control.id(input_focus::reveal_id(&key));
+                keys_row = keys_row.push(control);
+            }
+            keyboard = keyboard.push(keys_row);
+        }
+    } else {
+        keyboard = keyboard.push(Space::new());
+    }
+    let content = scrollable(
+        container(column![form, keyboard].spacing(24.0 * scale))
+            .max_width(1100.0 * scale)
+            .padding(32.0 * scale),
+    )
+    .id(retained.scrollable_id.clone())
+    .on_scroll(|viewport| message(Message::Scrolled(viewport)))
+    .width(Length::Fill)
+    .height(Length::Fill);
+    // Stable wrapper preserves the input tree when the keyboard opens/closes.
+    modal_scope(
+        Space::new().width(Length::Fill).height(Length::Fill),
+        content,
+        move |key, modifiers, repeat, composing| {
+            if composing
+                || modifiers.control()
+                || modifiers.alt()
+                || modifiers.logo()
+            {
+                return None;
+            }
+            use iced::keyboard::{Key, key::Named};
+            let action = match key {
+                Key::Named(Named::ArrowUp) => {
+                    SpatialAction::Move(SpatialDirection::Up)
+                }
+                Key::Named(Named::ArrowDown) => {
+                    SpatialAction::Move(SpatialDirection::Down)
+                }
+                Key::Named(Named::ArrowLeft) if retained.keyboard.is_some() => {
+                    SpatialAction::Move(SpatialDirection::Left)
+                }
+                Key::Named(Named::ArrowRight)
+                    if retained.keyboard.is_some() =>
+                {
+                    SpatialAction::Move(SpatialDirection::Right)
+                }
+                Key::Named(Named::Enter) if !repeat => SpatialAction::Activate,
+                Key::Named(Named::Escape) if !repeat => SpatialAction::Back,
+                Key::Named(Named::Enter | Named::Escape) => {
+                    return Some(DomainMessage::NoOp);
+                }
+                Key::Named(Named::ContextMenu) if !repeat => {
+                    SpatialAction::Menu
+                }
+                _ => return None,
+            };
+            Some(shell(UiShellMessage::TenFoot(
+                super::Message::WidgetInput { action, repeat },
+            )))
+        },
+    )
+}
+
+fn control_style(
+    focused: bool,
+    scale: f32,
+) -> impl Fn(&iced::Theme, iced::widget::button::Status) -> iced::widget::button::Style
+{
+    move |theme, status| {
+        let mut style = iced::widget::button::secondary(theme, status);
+        style.border = iced::Border {
+            color: if focused {
+                theme::MediaServerTheme::TEXT_PRIMARY
+            } else {
+                iced::Color::TRANSPARENT
+            },
+            width: if focused { 2.0 * scale } else { 0.0 },
+            radius: (8.0 * scale).into(),
+        };
+        style
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domains::auth::security::secure_credential::SecureCredential,
+        state::InterfaceMode,
+    };
+
+    fn fixture() -> State {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.interface_mode = InterfaceMode::TenFoot;
+        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+            username: String::new(),
+            password: SecureCredential::new("retained-password".into()),
+            show_password: false,
+            remember_device: false,
+            error: None,
+            loading: false,
+        };
+        state
+    }
+
+    #[tokio::test]
+    async fn completion_access_keyboard_pointer_follows_its_key_and_rejects_old_visits()
+     {
+        let mut state = fixture();
+        drop(update(&mut state, Message::OpenKeyboard(Field::Username)));
+        let old = state.domains.ui.state.tenfoot_shell.access.keyboard_visit;
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(1920.0, 1080.0),
+            view(&state),
+        );
+        ui.click("q").unwrap();
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        for message in messages {
+            let DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Shell(
+                    UiShellMessage::TenFoot(super::super::Message::Access(
+                        message,
+                    )),
+                ),
+            ) = message
+            else {
+                panic!("Expected access keyboard action");
+            };
+            drop(update(&mut state, message));
+        }
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .focus
+                .focused()
+                .unwrap()
+                .entity,
+            "q"
+        );
+        drop(update(&mut state, Message::OpenKeyboard(Field::Credential)));
+        let focus = state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .focus
+            .focused()
+            .cloned();
+        drop(update(
+            &mut state,
+            Message::BoundKey {
+                field: Field::Username,
+                visit: old,
+                key: "aA".into(),
+            },
+        ));
+        assert!(!state.domains.ui.state.tenfoot_shell.access.uppercase);
+        assert_eq!(
+            state.domains.ui.state.tenfoot_shell.access.focus.focused(),
+            focus.as_ref()
+        );
+        drop(update(&mut state, Message::CloseKeyboard));
+        assert_eq!(
+            state.domains.ui.state.tenfoot_shell.access.focus.focused(),
+            Some(&Field::Credential.key())
+        );
+        drop(update(&mut state, Message::OpenKeyboard(Field::Username)));
+        drop(update(
+            &mut state,
+            Message::BoundKey {
+                field: Field::Username,
+                visit: old,
+                key: "aA".into(),
+            },
+        ));
+        assert!(!state.domains.ui.state.tenfoot_shell.access.uppercase);
+        assert_eq!(
+            field_value(&state, Field::Credential),
+            Some("retained-password")
+        );
+    }
+
+    #[tokio::test]
+    async fn remote_edits_use_canonical_auth_values_and_reject_stale_widget_results()
+     {
+        let mut state = fixture();
+        let _ = update(
+            &mut state,
+            Message::Typed {
+                field: Field::Username,
+                value: "viewer".into(),
+            },
+        );
+        assert_eq!(field_value(&state, Field::Username), Some("viewer"));
+        let generation = state.focus.input_generation();
+        let _ = update(
+            &mut state,
+            Message::Edited {
+                generation: generation + 1,
+                field: Field::Credential,
+                edit: EditOutcome {
+                    previous: "retained-password".into(),
+                    value: "stale replacement".into(),
+                },
+            },
+        );
+        assert_eq!(
+            field_value(&state, Field::Credential),
+            Some("retained-password")
+        );
+        let _ = update(
+            &mut state,
+            Message::Edited {
+                generation,
+                field: Field::Credential,
+                edit: EditOutcome {
+                    previous: "different draft".into(),
+                    value: "stale replacement".into(),
+                },
+            },
+        );
+        assert_eq!(
+            field_value(&state, Field::Credential),
+            Some("retained-password")
+        );
+    }
+
+    #[tokio::test]
+    async fn access_keyboard_debug_redacts_input_and_back_keeps_the_credentials()
+     {
+        let mut state = fixture();
+        let _ = update(&mut state, Message::OpenKeyboard(Field::Credential));
+        let _ = update(&mut state, Message::Input(SpatialAction::Back));
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .keyboard
+                .is_none()
+        );
+        assert_eq!(
+            field_value(&state, Field::Credential),
+            Some("retained-password")
+        );
+        let debug = format!(
+            "{:?}",
+            Message::Typed {
+                field: Field::Credential,
+                value: "private secret".into()
+            }
+        );
+        assert!(!debug.contains("private secret"));
+    }
+}

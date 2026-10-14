@@ -34,6 +34,10 @@ mod episode_inspection_tests;
 #[cfg(test)]
 mod input_tests;
 #[cfg(test)]
+mod tenfoot_journey_tests;
+#[cfg(test)]
+mod tenfoot_search_channel_tests;
+#[cfg(test)]
 mod keyboard_action_tests;
 #[cfg(test)]
 mod pair_tests;

@@ -1,0 +1,319 @@
+//! Qualified personalized occurrences extend the existing explicit Home actor.
+use super::*;
+use crate::domains::ui::collection_save;
+use ferrex_core::{
+    api::types::discovery::{
+        DiscoveryItem, DiscoveryMediaType, DiscoveryPlaybackHint,
+    },
+    player_prelude::{EpisodeID, LibraryId, MovieID, SeriesID},
+};
+use runtime::layout::{self, OccurrenceKey};
+
+#[derive(Debug, Clone)]
+pub struct Selection {
+    visit: Uuid,
+    generation: u64,
+    occurrence: OccurrenceKey,
+    poster: PosterInstanceKey,
+    action: Action,
+    authority: ContentTaskAuthority,
+    target: MediaID,
+    parent_series: Option<SeriesID>,
+    position: Option<f32>,
+}
+#[derive(Debug, Clone)]
+pub struct Read {
+    selection: Selection,
+    request: ReferenceHydrationRequest,
+}
+#[derive(Debug, Clone)]
+pub struct Response {
+    references: ReferenceHydrationResponse,
+    bundle: Option<(LibraryId, SeriesID, rkyv::util::AlignedVec)>,
+}
+
+fn target(
+    item: &DiscoveryItem,
+    action: Action,
+) -> Option<(MediaID, Option<SeriesID>, Option<f32>)> {
+    match action {
+        Action::Details => Some((item.media_id, None, None)),
+        Action::Save
+            if matches!(
+                item.media_id,
+                MediaID::Movie(_) | MediaID::Series(_)
+            ) =>
+        {
+            Some((item.media_id, None, None))
+        }
+        Action::Play => {
+            let playback = item.playback?;
+            let target = match playback.target_media_type {
+                DiscoveryMediaType::Movie => {
+                    MediaID::Movie(MovieID(playback.target_media_id))
+                }
+                DiscoveryMediaType::Episode => {
+                    MediaID::Episode(EpisodeID(playback.target_media_id))
+                }
+                _ => return None,
+            };
+            let parent = match (item.media_id, target) {
+                (MediaID::Movie(card), MediaID::Movie(id))
+                    if card == id
+                        && playback.hint
+                            != DiscoveryPlaybackHint::NextEpisode =>
+                {
+                    None
+                }
+                (MediaID::Episode(card), MediaID::Episode(id))
+                    if card == id =>
+                {
+                    None
+                }
+                (MediaID::Series(series), MediaID::Episode(_)) => Some(series),
+                _ => return None,
+            };
+            let position = if playback.hint == DiscoveryPlaybackHint::Resume {
+                let position = item.watch?.position_seconds?;
+                if !position.is_finite() || position < 0.0 {
+                    return None;
+                }
+                Some(position)
+            } else {
+                None
+            };
+            Some((target, parent, position))
+        }
+        _ => None,
+    }
+}
+fn available(state: &State) -> bool {
+    state.interface_mode.is_tenfoot()
+        && runtime::active(state)
+        && !state.domains.ui.state.collection_save.visible
+        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
+        && !state.domains.search.state.presentation.is_open()
+}
+fn current(state: &State, selected: &Selection) -> bool {
+    available(state)
+        && selected.authority.is_current(state)
+        && selected.visit == layout::visit(state)
+        && selected.generation == layout::generation(state)
+        && selected.poster
+            == layout::poster_key(selected.visit, &selected.occurrence)
+        && layout::occurrence(state, &selected.occurrence)
+            .and_then(|item| target(item, selected.action))
+            == Some((
+                selected.target,
+                selected.parent_series,
+                selected.position,
+            ))
+}
+/// Rendering captures only current UI/authority qualification, never a request
+/// UUID, hydration or domain action. None means the leaf advertises no command.
+pub fn layout_message(
+    state: &State,
+    visit: Uuid,
+    occurrence: OccurrenceKey,
+    poster: PosterInstanceKey,
+    action: Action,
+) -> Option<UiMessage> {
+    if !available(state)
+        || visit != layout::visit(state)
+        || state.domains.ui.state.home_rows.actions.flight.is_some()
+        || poster != layout::poster_key(visit, &occurrence)
+    {
+        return None;
+    }
+    let (target, parent_series, position) =
+        target(layout::occurrence(state, &occurrence)?, action)?;
+    let selected = Selection {
+        visit,
+        generation: layout::generation(state),
+        authority: layout::authority(state, &occurrence)?,
+        occurrence,
+        poster,
+        action,
+        target,
+        parent_series,
+        position,
+    };
+    Some(LibraryUiMessage::HomeAction(Message::StartLayout(selected)).into())
+}
+pub(super) fn start(
+    state: &mut State,
+    selection: Selection,
+) -> DomainUpdateResult {
+    if !current(state, &selection)
+        || state.domains.ui.state.home_rows.actions.flight.is_some()
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let Some(authority) = selection.authority.snapshot.clone() else {
+        return failure(state);
+    };
+    let read = Read {
+        request: ReferenceHydrationRequest {
+            request_id: Uuid::new_v4(),
+            authority,
+            media_ids: vec![selection.target],
+        },
+        selection,
+    };
+    let references = state
+        .api_service
+        .hydrate_media_references(read.request.clone());
+    let api = state.api_service.clone();
+    let captured = read.clone();
+    state.domains.ui.state.tenfoot_shell.header_focus = None;
+    state.domains.ui.state.home_rows.actions.flight =
+        Some(Flight::Layout(read.clone()));
+    DomainUpdateResult::task(Task::perform(
+        async move {
+            let references = references.await.map_err(|e| e.to_string())?;
+            read.request
+                .validate_response(&references)
+                .map_err(|e| e.to_string())?;
+            let item = references.items.first().ok_or("Missing title")?;
+            let media = item.media.as_ref().ok_or("Title unavailable")?;
+            let library =
+                item.library_id.ok_or("Title ownership unavailable")?;
+            let series = match (read.selection.action, media) {
+                (Action::Details, Media::Series(media)) => Some(media.id),
+                (Action::Details, Media::Season(media)) => {
+                    Some(media.series_id)
+                }
+                (Action::Details, Media::Episode(media)) => {
+                    Some(media.series_id)
+                }
+                _ => None,
+            };
+            let bundle = if let Some(series) = series {
+                let bytes = api
+                    .fetch_series_bundle(library, series)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                validate_bundle_owner(library, series, &bytes)?;
+                let bundle = rkyv::access::<
+                    rkyv::Archived<SeriesBundleResponse>,
+                    rkyv::rancor::Error,
+                >(&bytes)
+                .map_err(|e| e.to_string())?;
+                match read.selection.target {
+                    MediaID::Season(id)
+                        if !bundle
+                            .seasons
+                            .iter()
+                            .any(|season| season.id.to_uuid() == id.0) =>
+                    {
+                        return Err("Season is no longer in its parent".into());
+                    }
+                    MediaID::Episode(id)
+                        if !bundle
+                            .episodes
+                            .iter()
+                            .any(|episode| episode.id.to_uuid() == id.0) =>
+                    {
+                        return Err("Episode is no longer in its parent".into());
+                    }
+                    _ => {}
+                }
+                Some((library, series, bytes))
+            } else {
+                None
+            };
+            Ok(Response { references, bundle })
+        },
+        move |result| {
+            DomainMessage::Ui(
+                LibraryUiMessage::HomeAction(Message::LayoutLoaded(
+                    captured.clone(),
+                    result,
+                ))
+                .into(),
+            )
+        },
+    ))
+}
+pub(super) fn loaded(
+    state: &mut State,
+    read: Read,
+    result: Result<Response, String>,
+) -> DomainUpdateResult {
+    if !state.domains.ui.state.home_rows.actions.flight.as_ref().is_some_and(|flight| matches!(flight, Flight::Layout(current) if current.request.request_id == read.request.request_id)) { return DomainUpdateResult::task(Task::none()); }
+    state.domains.ui.state.home_rows.actions.flight = None;
+    if !current(state, &read.selection) {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let result = result.and_then(|response| {
+        read.request.validate_response(&response.references).map_err(|e| e.to_string())?;
+        let item = response.references.items.into_iter().next().ok_or("Missing title")?;
+        let library = item.library_id.ok_or("Title unavailable")?;
+        let media = item.media.ok_or("Title unavailable")?;
+        if let Some(parent) = read.selection.parent_series {
+            if !matches!(&media, Media::Episode(episode) if episode.series_id == parent) { return Err("Episode parent changed".into()); }
+        }
+        let series = match &media { Media::Season(media) => Some(media.series_id), _ => None };
+        if let Some((owner, parent, bytes)) = response.bundle {
+            if owner != library { return Err("Title owner changed".into()); }
+            validate_bundle_owner(owner, parent, &bytes)?;
+            state.domains.library.state.repo_accessor.install_series_bundle(owner, parent, bytes).map_err(|e| e.to_string())?;
+        } else {
+            state.domains.library.state.repo_accessor.upsert(media, &library).map_err(|e| e.to_string())?;
+        }
+        Ok(series)
+    });
+    let Ok(series) = result else {
+        return failure(state);
+    };
+    match read.selection.target {
+        MediaID::Movie(id) => {
+            state.domains.ui.state.movie_yoke_cache.remove(&id.0);
+        }
+        MediaID::Series(id) => {
+            state.domains.ui.state.series_yoke_cache.remove(&id.0);
+        }
+        MediaID::Season(id) => {
+            state.domains.ui.state.season_yoke_cache.remove(&id.0);
+        }
+        MediaID::Episode(id) => {
+            state.domains.ui.state.episode_yoke_cache.remove(&id.0);
+        }
+    }
+    match (read.selection.action, read.selection.target) {
+        (Action::Details, MediaID::Movie(id)) => shell_ui::update_shell_ui(
+            state,
+            UiShellMessage::ViewMovieDetails(id),
+        ),
+        (Action::Details, MediaID::Series(id)) => {
+            shell_ui::update_shell_ui(state, UiShellMessage::ViewTvShow(id))
+        }
+        (Action::Details, MediaID::Season(id)) => series
+            .map(|series| {
+                shell_ui::update_shell_ui(
+                    state,
+                    UiShellMessage::ViewSeason(series, id),
+                )
+            })
+            .unwrap_or_else(|| failure(state)),
+        (Action::Details, MediaID::Episode(id)) => {
+            shell_ui::update_shell_ui(state, UiShellMessage::ViewEpisode(id))
+        }
+        (Action::Save, _) => collection_save::update(
+            state,
+            CollectionSaveMessage::OpenFromPoster(
+                read.selection.occurrence.media_id,
+                read.selection.poster,
+            ),
+        ),
+        (Action::Play, id) => playback_ui::update_playback_ui(
+            state,
+            read.selection
+                .position
+                .map(|position| {
+                    PlaybackMessage::PlayMediaWithIdAt(id, position)
+                })
+                .unwrap_or(PlaybackMessage::PlayMediaWithId(id)),
+        ),
+    }
+}

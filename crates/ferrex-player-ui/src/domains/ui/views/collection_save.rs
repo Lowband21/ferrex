@@ -391,6 +391,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     Some(Element::new(ModalScope {
         content: surface.into(),
         focus: save.focus.clone(),
+        tenfoot: state.interface_mode.is_tenfoot(),
     }))
 }
 
@@ -522,11 +523,44 @@ fn scoped_key_message(
     key_message(key, modifiers, repeat)
 }
 
+fn tenfoot_scoped_key_message(
+    key: &keyboard::Key,
+    modifiers: keyboard::Modifiers,
+    repeat: bool,
+    editing_name: bool,
+    composing: bool,
+) -> Option<CollectionSaveMessage> {
+    use crate::common::focus::{SpatialAction, SpatialDirection};
+    use keyboard::key::Named;
+    if modifiers.is_empty() && !(editing_name && composing) {
+        let direction = match key {
+            keyboard::Key::Named(Named::ArrowUp) => Some(SpatialDirection::Up),
+            keyboard::Key::Named(Named::ArrowDown) => {
+                Some(SpatialDirection::Down)
+            }
+            keyboard::Key::Named(Named::ArrowLeft) if !editing_name => {
+                Some(SpatialDirection::Left)
+            }
+            keyboard::Key::Named(Named::ArrowRight) if !editing_name => {
+                Some(SpatialDirection::Right)
+            }
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            return crate::domains::ui::collection_save::spatial_message(
+                SpatialAction::Move(direction),
+            );
+        }
+    }
+    scoped_key_message(key, modifiers, repeat, editing_name, composing)
+}
+
 /// Modal input is handled before the underlying detail widgets see an event.
 /// Global subscriptions are separately disabled while this panel is visible.
 struct ModalScope<'a> {
     content: Element<'a, UiMessage>,
     focus: Option<CollectionSaveFocus>,
+    tenfoot: bool,
 }
 
 fn focus_id(target: &CollectionSaveFocus) -> Id {
@@ -542,6 +576,7 @@ fn name_input_id() -> Id {
 struct ModalLocal {
     reveal_key: Option<(CollectionSaveFocus, Rectangle, Rectangle, Rectangle)>,
     composing: bool,
+    last_move: Option<std::time::Instant>,
 }
 struct NameFocus {
     desired: Option<bool>,
@@ -768,13 +803,46 @@ impl Widget<UiMessage, Theme, Renderer> for ModalScope<'_> {
             ..
         }) = event
         {
-            if let Some(message) = scoped_key_message(
+            let map_key = if self.tenfoot {
+                tenfoot_scoped_key_message
+            } else {
+                scoped_key_message
+            };
+            if let Some(message) = map_key(
                 key,
                 *modifiers,
                 *repeat,
                 editing_name,
                 tree.state.downcast_ref::<ModalLocal>().composing,
             ) {
+                if self.tenfoot
+                    && matches!(
+                        key,
+                        keyboard::Key::Named(
+                            keyboard::key::Named::ArrowUp
+                                | keyboard::key::Named::ArrowDown
+                                | keyboard::key::Named::ArrowLeft
+                                | keyboard::key::Named::ArrowRight
+                        )
+                    )
+                    && let CollectionSaveMessage::MoveFocus { backward } =
+                        &message
+                    && !crate::common::controller_input::admit_repeat(
+                        crate::common::focus::SpatialAction::Move(
+                            if *backward {
+                                crate::common::focus::SpatialDirection::Up
+                            } else {
+                                crate::common::focus::SpatialDirection::Down
+                            },
+                        ),
+                        *repeat,
+                        &mut tree.state.downcast_mut::<ModalLocal>().last_move,
+                        std::time::Instant::now(),
+                    )
+                {
+                    shell.capture_event();
+                    return;
+                }
                 shell.publish(message.into());
                 shell.capture_event();
                 return;
@@ -859,59 +927,84 @@ mod tests {
     #[test]
     fn editable_name_keeps_space_shortcuts_and_ime_commit_out_of_button_activation()
      {
-        for key in [
-            Key::Named(Named::Space),
-            Key::Character(" ".into()),
-            Key::Character("p".into()),
+        for scoped_key_message in [
+            scoped_key_message
+                as fn(
+                    &Key,
+                    Modifiers,
+                    bool,
+                    bool,
+                    bool,
+                ) -> Option<CollectionSaveMessage>,
+            tenfoot_scoped_key_message,
         ] {
+            for key in [
+                Key::Named(Named::Space),
+                Key::Named(Named::ArrowLeft),
+                Key::Named(Named::ArrowRight),
+                Key::Character(" ".into()),
+                Key::Character("p".into()),
+            ] {
+                assert!(
+                    scoped_key_message(
+                        &key,
+                        Modifiers::empty(),
+                        false,
+                        true,
+                        false
+                    )
+                    .is_none()
+                );
+            }
             assert!(
                 scoped_key_message(
-                    &key,
-                    Modifiers::empty(),
+                    &Key::Character("a".into()),
+                    Modifiers::CTRL,
                     false,
                     true,
                     false
                 )
                 .is_none()
             );
-        }
-        assert!(
-            scoped_key_message(
-                &Key::Character("a".into()),
-                Modifiers::CTRL,
-                false,
-                true,
-                false
-            )
-            .is_none()
-        );
-        for key in [Key::Named(Named::Enter), Key::Named(Named::Escape)] {
-            assert!(
-                scoped_key_message(&key, Modifiers::empty(), false, true, true)
+            for key in [
+                Key::Named(Named::Enter),
+                Key::Named(Named::Escape),
+                Key::Named(Named::ArrowUp),
+                Key::Named(Named::ArrowDown),
+            ] {
+                assert!(
+                    scoped_key_message(
+                        &key,
+                        Modifiers::empty(),
+                        false,
+                        true,
+                        true
+                    )
                     .is_none(),
-                "composition must see its completion/cancel key"
-            );
+                    "composition must see its completion/cancel key"
+                );
+            }
+            assert!(matches!(
+                scoped_key_message(
+                    &Key::Named(Named::Enter),
+                    Modifiers::empty(),
+                    false,
+                    true,
+                    false
+                ),
+                Some(CollectionSaveMessage::ActivateFocused)
+            ));
+            assert!(matches!(
+                scoped_key_message(
+                    &Key::Named(Named::Tab),
+                    Modifiers::SHIFT,
+                    false,
+                    true,
+                    true
+                ),
+                Some(CollectionSaveMessage::MoveFocus { backward: true })
+            ));
         }
-        assert!(matches!(
-            scoped_key_message(
-                &Key::Named(Named::Enter),
-                Modifiers::empty(),
-                false,
-                true,
-                false
-            ),
-            Some(CollectionSaveMessage::ActivateFocused)
-        ));
-        assert!(matches!(
-            scoped_key_message(
-                &Key::Named(Named::Tab),
-                Modifiers::SHIFT,
-                false,
-                true,
-                true
-            ),
-            Some(CollectionSaveMessage::MoveFocus { backward: true })
-        ));
     }
 
     #[test]

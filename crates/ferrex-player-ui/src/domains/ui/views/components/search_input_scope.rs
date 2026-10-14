@@ -19,6 +19,7 @@ pub(super) fn scope<'a>(
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
+    navigation: bool,
 ) -> Element<'a, DomainMessage> {
     Element::new(SearchInputScope {
         content,
@@ -29,6 +30,7 @@ pub(super) fn scope<'a>(
         card_offsets,
         card_keys,
         media_tab,
+        navigation,
     })
 }
 struct SearchInputScope<'a> {
@@ -40,6 +42,7 @@ struct SearchInputScope<'a> {
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
+    navigation: bool,
 }
 #[derive(Default)]
 struct InputState {
@@ -428,7 +431,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             ) => local.composing = false,
             _ => {}
         }
-        if !local.composing {
+        if !local.composing && self.navigation {
             if crate::domains::search::messages::subscriptions::is_search_shortcut(event) {
                 shell.publish(DomainMessage::Ui(
                     crate::domains::ui::shell_ui::UiShellMessage::OpenSearchOverlay.into(),

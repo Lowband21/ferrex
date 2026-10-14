@@ -5,6 +5,7 @@
 //! testable domains.
 
 pub mod auth;
+pub mod companion_receiver;
 pub mod library;
 pub mod media;
 pub mod metadata;

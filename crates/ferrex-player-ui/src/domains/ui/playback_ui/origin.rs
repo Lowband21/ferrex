@@ -39,7 +39,10 @@ pub(crate) struct PlaybackOrigin {
     detail: TenFootDetailState,
     home: TenFootHomeState,
     scroll: Option<(Id, f32)>,
-    personal: Option<super::super::channels::authoring::personal::model::GuardedReturn>,
+    library: super::super::shell_ui::return_point::LibraryPresentationReturn,
+    personal: Option<
+        super::super::channels::authoring::personal::model::GuardedReturn,
+    >,
 }
 
 fn account(state: &State) -> Option<Account> {
@@ -78,7 +81,8 @@ pub(crate) fn capture(state: &mut State) {
     ) {
         return;
     }
-    let scroll = match ui.view {
+    let library = super::super::shell_ui::return_point::LibraryPresentationReturn::capture(state);
+    let scroll = library.viewport().or_else(|| match ui.view {
         ViewState::MovieDetail { .. }
         | ViewState::SeriesDetail { .. }
         | ViewState::SeasonDetail { .. }
@@ -98,7 +102,9 @@ pub(crate) fn capture(state: &mut State) {
             }
         }
         ViewState::Library => {
-            if state.interface_mode.is_tenfoot() {
+            if state.interface_mode.is_tenfoot()
+                && ui.scope == super::super::shell_ui::Scope::Home
+            {
                 Some((
                     ui.tenfoot_home.scrollable_id.clone(),
                     ui.tenfoot_home.scroll_y,
@@ -115,7 +121,7 @@ pub(crate) fn capture(state: &mut State) {
             }
         }
         _ => None,
-    };
+    });
     let origin = PlaybackOrigin {
         account,
         navigation: NavigationReturnPoint::capture(ui, &state.tab_manager),
@@ -124,8 +130,8 @@ pub(crate) fn capture(state: &mut State) {
         detail: ui.tenfoot_detail.clone(),
         home: ui.tenfoot_home.clone(),
         scroll,
+        library,
         personal: (matches!(ui.view, ViewState::Channels)
-            && !state.interface_mode.is_tenfoot()
             && !ui.channels.personal_finite)
             .then(|| ui.channels.personal.presentation_return())
             .flatten(),
@@ -142,7 +148,14 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     }
     let personal_restore = if let Some(saved) = &origin.personal {
-        if !state.domains.ui.state.channels.personal.restore_presentation(saved) {
+        if !state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .restore_presentation(saved)
+        {
             return Task::none();
         }
         super::super::channels::personal_root::restore(&saved.token)
@@ -172,7 +185,8 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
         .scroll
         .map(|(id, y)| scroll_to(id, AbsoluteOffset { x: 0.0, y }))
         .unwrap_or_else(Task::none);
-    Task::batch([scroll, personal_restore])
+    let library = origin.library.restore(state);
+    Task::batch([scroll, personal_restore, library])
 }
 
 /// Explicit navigation abandons a pending launch. It must not leave a delayed

@@ -1,6 +1,115 @@
+pub mod access;
+pub mod browse;
+pub mod channels;
+pub mod collections;
+pub mod components;
 pub mod detail;
+pub mod discovery;
 pub mod home;
 pub mod player_overlay;
+pub mod search;
+pub mod settings;
+
+pub use crate::domains::ui::shell_ui::tenfoot::{EditorTarget, Message};
+
+use crate::{
+    domains::ui::{shell_ui::Scope, types::ViewState},
+    state::State,
+};
+use ferrex_core::{
+    api::types::collections::CollectionId, player_prelude::LibraryId,
+};
+
+/// Derived presentation route; retained shell/domain state remains authoritative.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Home,
+    Browse(LibraryId),
+    Collections,
+    Collection(CollectionId),
+    Channels,
+    Search,
+    Detail,
+    Settings,
+    Management(EditorTarget),
+    Playback,
+}
+
+pub fn route(state: &State) -> Option<Route> {
+    if !state.interface_mode.is_tenfoot() || !state.is_authenticated {
+        return None;
+    }
+    Some(match state.domains.ui.state.view {
+        ViewState::Library => match state.domains.ui.state.scope {
+            Scope::Home => Route::Home,
+            Scope::Library(id) => Route::Browse(id),
+            Scope::Collections => Route::Collections,
+            Scope::BrowseAll => {
+                crate::domains::ui::shell_ui::destinations::browse_destination(
+                    state,
+                )
+                .and_then(|destination| match destination {
+                    crate::domains::ui::shell_ui::Destination::Browse(id) => {
+                        Some(Route::Browse(id))
+                    }
+                    _ => None,
+                })
+                .unwrap_or(Route::Home)
+            }
+        },
+        ViewState::Channels => Route::Channels,
+        ViewState::Search(_) => Route::Search,
+        ViewState::CollectionDetail { collection_id } => {
+            Route::Collection(collection_id)
+        }
+        ViewState::MovieDetail { .. }
+        | ViewState::SeriesDetail { .. }
+        | ViewState::SeasonDetail { .. }
+        | ViewState::EpisodeDetail { .. } => Route::Detail,
+        ViewState::UserSettings => Route::Settings,
+        ViewState::LibraryManagement => {
+            Route::Management(EditorTarget::Libraries)
+        }
+        ViewState::AdminDashboard => {
+            Route::Management(EditorTarget::Administration)
+        }
+        ViewState::AdminUsers => Route::Management(EditorTarget::Users),
+        ViewState::Player
+        | ViewState::LoadingVideo { .. }
+        | ViewState::VideoError { .. } => Route::Playback,
+    })
+}
+
+pub fn is_home(state: &State) -> bool {
+    route(state) == Some(Route::Home)
+}
+
+pub fn header_height(state: &State) -> f32 {
+    let sizes = &state.domains.ui.state.size_provider;
+    sizes
+        .scale(72.0)
+        .max(sizes.scale_font(24.0) + sizes.scale(32.0))
+}
+
+pub(crate) fn library_surface_id(
+    state: &State,
+) -> Option<super::library_surface::SurfaceId> {
+    use super::library_surface::SurfaceId;
+    match route(state) {
+        Some(Route::Browse(id)) => Some(SurfaceId::Library(id)),
+        Some(Route::Collections) => Some(SurfaceId::Collections),
+        Some(Route::Collection(id)) => Some(SurfaceId::Collection(id)),
+        _ => None,
+    }
+}
+pub(crate) fn prepare_library(
+    state: &mut State,
+) -> iced::Task<crate::common::messages::DomainMessage> {
+    if let Some(id) = library_surface_id(state) {
+        super::library_surface::retained_mut(state).surface_mut(id);
+    }
+    components::navigation::prepare(state)
+}
 
 #[cfg(test)]
 mod detail_tests {

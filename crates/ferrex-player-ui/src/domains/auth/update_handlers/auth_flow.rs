@@ -15,6 +15,7 @@ use iced::Task;
 
 /// Handle loading users for user selection screen
 pub fn handle_load_users(state: &mut State) -> Task<AuthMessage> {
+    state.domains.auth.state.setup_status_failed = false;
     log::info!("[Auth] handle_load_users called - loading users for selection");
 
     // Set auth flow to LoadingUsers to show the loading screen
@@ -395,6 +396,7 @@ pub fn handle_login_success(
     // Mark as authenticated (both top-level and domain state)
     state.is_authenticated = true;
     state.domains.auth.state.is_authenticated = true;
+    state.domains.auth.state.setup_status_failed = false;
 
     // Store permissions
     state.domains.auth.state.user_permissions = Some(permissions.clone());

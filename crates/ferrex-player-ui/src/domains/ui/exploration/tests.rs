@@ -75,6 +75,274 @@ async fn act(state: &mut State, message: Message) {
     let task = update_task(state, message);
     drain(state, task).await;
 }
+
+#[tokio::test]
+async fn completion_native_discover_and_cancel_shortcuts_use_the_current_journal_command()
+ {
+    use crate::domains::search::{
+        SearchMessage, update::update as search_update,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) =
+        fixture(&dir.path().join("native-shortcut.json")).await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    state.domains.search.state.query = "Current native shortcut intent".into();
+    drop(search_update(&mut state, SearchMessage::Discover));
+    let pending = state.domains.ui.state.exploration.pending().unwrap();
+    let Command::Discover(request) = &pending.command else {
+        panic!()
+    };
+    assert_eq!(request.prompt, "Current native shortcut intent");
+    let id = request.request_id;
+    assert!(!pending.cancel_requested);
+    drop(search_update(&mut state, SearchMessage::CancelDiscovery));
+    let pending = state.domains.ui.state.exploration.pending().unwrap();
+    assert_eq!(pending.command.id(), id);
+    assert!(pending.cancel_requested);
+    assert!(
+        api.discovery_requests().is_empty(),
+        "shortcut admission does not execute dropped task effects"
+    );
+}
+#[tokio::test]
+async fn completion_native_child_keyboard_edits_canonical_fields_closes_before_child_and_refuses_retired_visits()
+ {
+    use crate::domains::ui::{
+        shell_ui::{remote_scope, search_keyboard as keyboard},
+        views::tenfoot,
+    };
+    use keyboard::{Field, Message as K};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) =
+        fixture(&dir.path().join("native-editor.json")).await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    let _ = start(&mut state, &api).await;
+    let query = state.domains.search.state.query.clone();
+    let requests = api.discovery_requests().len();
+    let mut opener = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1920.0, 1080.0),
+        remote_scope::search(&state, tenfoot::search::view(&state)),
+    );
+    opener.click("Refine remaining").unwrap();
+    for message in opener.into_messages().collect::<Vec<_>>() {
+        drop(crate::update::update(&mut state, message));
+    }
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .remote
+            .values()
+            .any(|point| point.focus
+                == Some(iced::widget::Id::from(
+                    "exploration:refine-remaining"
+                ))),
+        "native pointer entry must remember the clicked Refine control before opening its child"
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .is_some()
+    );
+    crate::common::input_focus::synchronize(&mut state);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1920.0, 1080.0),
+        remote_scope::search(&state, tenfoot::search::view(&state)),
+    );
+    ui.tap_key(iced::keyboard::key::Named::Enter);
+    for message in ui.into_messages().collect::<Vec<_>>() {
+        drop(crate::update::update(&mut state, message));
+    }
+    let binding = keyboard::token(&state)
+        .expect("the actual child input opens its keyboard");
+    assert_eq!(binding.field, Field::Instruction);
+    let previous = keyboard::value(&state, Field::Instruction)
+        .unwrap()
+        .to_owned();
+    drop(keyboard::update(
+        &mut state,
+        K::Apply(
+            binding.clone(),
+            crate::common::editable_input::EditOutcome {
+                previous,
+                value: "A quieter direction".into(),
+            },
+        ),
+    ));
+    assert_eq!(
+        keyboard::value(&state, Field::Instruction),
+        Some("A quieter direction")
+    );
+    assert_eq!(state.domains.search.state.query, query);
+    assert_eq!(
+        keyboard::key_label(
+            &state,
+            crate::domains::search::keyboard::TenFootKeyboardKey::Search
+        ),
+        "Done"
+    );
+    drop(keyboard::update(
+        &mut state,
+        K::Key(
+            binding.clone(),
+            crate::domains::search::keyboard::TenFootKeyboardKey::Search,
+        ),
+    ));
+    assert!(!state.domains.search.state.tenfoot_keyboard.is_open());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .is_some()
+    );
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    let fresh = keyboard::capture(&state, Field::Instruction).unwrap();
+    drop(keyboard::update(&mut state, K::Open(fresh)));
+    drop(keyboard::update(
+        &mut state,
+        K::Apply(
+            binding,
+            crate::common::editable_input::EditOutcome {
+                previous: "A quieter direction".into(),
+                value: "retired edit".into(),
+            },
+        ),
+    ));
+    assert_eq!(
+        keyboard::value(&state, Field::Instruction),
+        Some("A quieter direction")
+    );
+    drop(crate::domains::ui::shell_ui::update_shell_ui(
+        &mut state,
+        crate::domains::ui::shell_ui::UiShellMessage::NavigateBack,
+    ));
+    assert!(!state.domains.search.state.tenfoot_keyboard.is_open());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .is_some()
+    );
+    drop(update_task(
+        &mut state,
+        Message::Target(DiscoveryRefinementTarget::Quality {
+            media_id: ids()[0],
+            quality: "Initial quality".into(),
+        }),
+    ));
+    let binding = keyboard::capture(&state, Field::Quality).unwrap();
+    drop(keyboard::update(&mut state, K::Open(binding)));
+    let binding = keyboard::token(&state).unwrap();
+    drop(keyboard::update(
+        &mut state,
+        K::Apply(
+            binding,
+            crate::common::editable_input::EditOutcome {
+                previous: "Initial quality".into(),
+                value: "Character warmth".into(),
+            },
+        ),
+    ));
+    assert!(
+        matches!(&state.domains.ui.state.exploration.journal.as_ref().unwrap().draft.as_ref().unwrap().target, DiscoveryRefinementTarget::Quality { media_id, quality } if *media_id == ids()[0] && quality == "Character warmth")
+    );
+    drop(keyboard::close(&mut state));
+    drop(keyboard::back_child(&mut state));
+    crate::common::input_focus::synchronize(&mut state);
+    let mut restored = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1920.0, 1080.0),
+        remote_scope::search(&state, tenfoot::search::view(&state)),
+    );
+    restored.tap_key(iced::keyboard::key::Named::Enter);
+    let messages = restored.into_messages().collect::<Vec<_>>();
+    assert!(
+        messages.iter().any(|message| matches!(
+            message,
+            DomainMessage::Ui(UiMessage::SearchSession(crate::domains::ui::search_sessions::Message::Forward { id, message }))
+                if *id == state.domains.ui.state.search_sessions.active
+                    && matches!(message.as_ref(), DomainMessage::Ui(UiMessage::Exploration(Message::Refine(None))))
+        )),
+        "closing the child restores its actual pointer opener; actual messages: {messages:?}"
+    );
+    for message in messages {
+        drop(crate::update::update(&mut state, message));
+    }
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .is_some(),
+        "the real current-session Forward must reopen the canonical Refine child"
+    );
+    drop(update_task(&mut state, Message::CloseRefine));
+    drop(update_task(&mut state, Message::ReviewSave));
+    crate::common::input_focus::synchronize(&mut state);
+    let binding = keyboard::capture(&state, Field::SaveTitle).unwrap();
+    drop(keyboard::update(&mut state, K::Open(binding)));
+    let binding = keyboard::token(&state).unwrap();
+    let previous = keyboard::value(&state, Field::SaveTitle)
+        .unwrap()
+        .to_owned();
+    drop(keyboard::update(
+        &mut state,
+        K::Apply(
+            binding.clone(),
+            crate::common::editable_input::EditOutcome {
+                previous,
+                value: "Tonight's collection".into(),
+            },
+        ),
+    ));
+    drop(keyboard::update(
+        &mut state,
+        K::Key(
+            binding,
+            crate::domains::search::keyboard::TenFootKeyboardKey::Done,
+        ),
+    ));
+    assert_eq!(
+        keyboard::value(&state, Field::SaveTitle),
+        Some("Tonight's collection")
+    );
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    assert_eq!(api.discovery_requests().len(), requests);
+    assert!(api.live_create_requests().is_empty());
+}
+
 fn ids() -> Vec<MediaID> {
     (1..=4)
         .map(|i| MediaID::Movie(MovieID(Uuid::from_u128(i))))

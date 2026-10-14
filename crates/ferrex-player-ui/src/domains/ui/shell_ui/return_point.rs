@@ -15,6 +15,7 @@ pub(crate) struct NavigationReturnPoint {
     history: Vec<ViewState>,
     scope: Scope,
     tab: TabId,
+    current_library: Option<ferrex_core::player_prelude::LibraryId>,
 }
 
 impl NavigationReturnPoint {
@@ -24,6 +25,7 @@ impl NavigationReturnPoint {
             history: ui.navigation_history.clone(),
             scope: ui.scope,
             tab: tabs.active_tab_id(),
+            current_library: ui.current_library_id,
         }
     }
 
@@ -31,7 +33,66 @@ impl NavigationReturnPoint {
         tabs.set_active_tab(self.tab);
         ui.view = self.view;
         ui.scope = self.scope;
+        ui.current_library_id = self.current_library;
         ui.navigation_history = self.history;
+    }
+}
+
+/// Library focus/viewport only. The caller validates account/content authority;
+/// current filters, indices, membership, pending operations and runtime remain.
+#[derive(Debug, Clone)]
+pub(crate) struct LibraryPresentationReturn {
+    surface: Option<(
+        super::super::views::library_surface::SurfaceId,
+        super::super::views::library_surface::SurfaceState,
+    )>,
+    focus: super::super::views::tenfoot::components::navigation::State,
+}
+impl LibraryPresentationReturn {
+    pub(crate) fn capture(state: &crate::state::State) -> Self {
+        let surface = super::super::views::tenfoot::library_surface_id(state)
+            .and_then(|id| {
+                super::super::views::library_surface::retained(state)
+                    .surfaces
+                    .get(&id)
+                    .cloned()
+                    .map(|surface| (id, surface))
+            });
+        Self {
+            surface,
+            focus: state.domains.ui.state.tenfoot_library.clone(),
+        }
+    }
+    pub(crate) fn viewport(&self) -> Option<(iced::widget::Id, f32)> {
+        self.surface
+            .as_ref()
+            .map(|(_, surface)| (surface.scroll_id.clone(), surface.scroll_y))
+    }
+    pub(crate) fn restore(
+        &self,
+        state: &mut crate::state::State,
+    ) -> iced::Task<crate::common::messages::DomainMessage> {
+        if let Some((id, saved)) = &self.surface {
+            let current =
+                super::super::views::library_surface::retained_mut(state)
+                    .surface_mut(*id);
+            current.scroll_id = saved.scroll_id.clone();
+            current.scroll_y = saved.scroll_y;
+            current.anchor = saved.anchor.clone();
+            current.focused = saved.focused.clone();
+        }
+        state.domains.ui.state.tenfoot_library = self.focus.clone();
+        let scroll =
+            self.viewport().map_or_else(iced::Task::none, |(id, y)| {
+                iced::widget::operation::scroll_to(
+                    id,
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y },
+                )
+            });
+        iced::Task::batch([
+            scroll,
+            super::super::views::tenfoot::prepare_library(state),
+        ])
     }
 }
 

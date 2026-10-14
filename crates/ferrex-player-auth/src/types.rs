@@ -212,6 +212,9 @@ pub enum AuthenticationFlow {
     #[default]
     CheckingSetup,
 
+    /// Setup/account status is unknown after an unsuccessful current-endpoint read.
+    SetupStatusUnavailable,
+
     /// First-run admin setup wizard
     FirstRunSetup {
         // Wizard step tracking

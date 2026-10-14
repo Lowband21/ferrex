@@ -3,8 +3,7 @@ mod inline;
 mod progress;
 pub mod why;
 use crate::{
-    common::messages::DomainMessage,
-    domains::ui::{messages::UiMessage, shell_ui::UiShellMessage},
+    common::messages::DomainMessage, domains::ui::shell_ui::UiShellMessage,
     state::State,
 };
 use ferrex_core::api::types::semantic_discovery::{
@@ -24,6 +23,33 @@ pub use inline::inline_review;
 pub const REFINEMENT_INPUT: &str = "exploration-refinement-input";
 pub const SAVE_TITLE_INPUT: &str = "exploration-save-title-input";
 pub const QUALITY_INPUT: &str = "exploration-quality-input";
+
+pub(crate) fn keyboard_value(
+    state: &State,
+    field: crate::domains::ui::shell_ui::search_keyboard::Field,
+) -> Option<&str> {
+    use crate::domains::ui::shell_ui::search_keyboard::Field;
+    let e = &state.domains.ui.state.exploration;
+    let journal = e.journal.as_ref()?;
+    if field == Field::FailedPrompt {
+        return e
+            .failed_actions_ready()
+            .then(|| journal.failed_attempt.as_ref()?.edited_prompt.as_deref())
+            .flatten();
+    }
+    if !is_showing(state) || !e.can_edit() {
+        return None;
+    }
+    match field {
+        Field::Instruction => Some(&journal.draft.as_ref()?.instruction),
+        Field::Quality => match &journal.draft.as_ref()?.target {
+            DiscoveryRefinementTarget::Quality { quality, .. } => Some(quality),
+            _ => None,
+        },
+        Field::SaveTitle => Some(&journal.save.as_ref()?.title),
+        _ => None,
+    }
+}
 const INK: Color = Color::from_rgb8(10, 17, 23);
 const TEAL: Color = Color::from_rgb8(19, 44, 50);
 const PLUM: Color = Color::from_rgb8(48, 43, 55);
@@ -100,6 +126,64 @@ fn text<'a>(
 ) -> iced::widget::Text<'a> {
     iced::widget::text(label).font(iced::Font::with_name("Inter"))
 }
+fn action_key(message: &Message, label: &str) -> String {
+    let key = match message {
+        Message::Keep(id) => format!("keep:{id}"),
+        Message::Exclude(id) => format!("exclude:{id}"),
+        Message::Select(id) => format!("select:{id}"),
+        Message::SaveMember(id) => format!("save-member:{id}"),
+        Message::SavePin(id) => format!("save-pin:{id}"),
+        Message::Refine(Some(id)) => format!("refine:{id}"),
+        Message::Refine(None) => "refine-remaining".into(),
+        Message::AddConsidered(id) => format!("add-considered:{id}"),
+        Message::InspectConsidered(id) => format!("inspect-considered:{id}"),
+        Message::Target(target) => format!(
+            "target:{}",
+            ferrex_core::application::lab_selection::canonical_hash(target)
+                .unwrap_or_default()
+        ),
+        Message::ConsideredSort(order) => format!("considered-sort:{order:?}"),
+        Message::SelectionScope(value) => format!("selection-scope:{value}"),
+        Message::Interval(value) => format!("interval:{value}"),
+        Message::BrowseConsidered(cursor) => {
+            use sha2::Digest;
+            format!(
+                "considered-page:{:x}",
+                sha2::Sha256::digest(cursor.as_deref().unwrap_or_default())
+            )
+        }
+        Message::ReviewSave => "review-save".into(),
+        Message::Create => "create".into(),
+        Message::SubmitRefinement => "submit-refinement".into(),
+        Message::Apply => "apply".into(),
+        Message::Cancel => "cancel".into(),
+        Message::CloseRefine => "close-refine".into(),
+        Message::CloseSave => "close-save".into(),
+        Message::Continue => "continue".into(),
+        Message::Resume => "resume".into(),
+        Message::CheckStatus => "check-status".into(),
+        Message::Retry => "retry".into(),
+        Message::CheckFailed => "check-failed".into(),
+        Message::RetryFailed => "retry-failed".into(),
+        Message::RetryFailedWithPrimary => "retry-failed-primary".into(),
+        Message::EditFailed => "edit-failed".into(),
+        Message::SubmitEditedFailed => "submit-edited-failed".into(),
+        Message::CancelFailedEdit => "cancel-failed-edit".into(),
+        Message::FailureDetails => "failure-details".into(),
+        Message::RetryRestore => "retry-restore".into(),
+        Message::EditInterpretation => "edit-interpretation".into(),
+        Message::Start => "start".into(),
+        Message::DiscoverPrimary => "discover-primary".into(),
+        Message::CompareLocal => "compare-local".into(),
+        Message::CompareLuna => "compare-luna".into(),
+        Message::AddConsideredPage => "add-considered-page".into(),
+        Message::PreviousConsidered => "previous-considered".into(),
+        Message::CloseConsidered => "close-considered".into(),
+        Message::RefreshModels => "refresh-models".into(),
+        _ => format!("control:{label}:{:?}", std::mem::discriminant(message)),
+    };
+    format!("exploration:{key}")
+}
 fn action<'a>(
     label: impl Into<String>,
     msg: Message,
@@ -107,9 +191,41 @@ fn action<'a>(
     primary: bool,
     scale: f32,
 ) -> Element<'a, DomainMessage> {
-    button(text(label.into()).size(14.0 * scale))
+    let label = label.into();
+    let id = action_key(&msg, &label);
+    action_named(label, msg, enabled, primary, scale, id)
+}
+fn native_choice<'a>(
+    control: impl Into<Element<'a, DomainMessage>>,
+    msg: Message,
+    enabled: bool,
+    role: &str,
+    scale: f32,
+) -> Element<'a, DomainMessage> {
+    if enabled {
+        let id = format!("{role}:{}", action_key(&msg, role));
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            control,
+            message(msg),
+            scale,
+            id,
+        )
+    } else {
+        control.into()
+    }
+}
+fn action_named<'a>(
+    label: impl Into<String>,
+    msg: Message,
+    enabled: bool,
+    primary: bool,
+    scale: f32,
+    id: String,
+) -> Element<'a, DomainMessage> {
+    let event = message(msg);
+    let control = button(text(label.into()).size(14.0 * scale))
         .padding([7.0 * scale, 10.0 * scale])
-        .on_press_maybe(enabled.then(|| message(msg)))
+        .on_press_maybe(enabled.then(|| event.clone()))
         .style(move |_, status| {
             let hot = matches!(
                 status,
@@ -135,8 +251,14 @@ fn action<'a>(
                 },
                 ..Default::default()
             }
-        })
-        .into()
+        });
+    if enabled {
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            control, event, scale, id,
+        )
+    } else {
+        control.into()
+    }
 }
 fn choice_title(state: &State, id: MediaID) -> String {
     state
@@ -222,14 +344,18 @@ pub fn controls(
         .align_y(Alignment::Center);
     {
         let options = &journal.pipeline;
-        controls = controls.push(
+        controls = controls.push(native_choice(
             check(options.classifier_enabled)
                 .label("Jev")
                 .text_size(13.0 * scale)
                 .on_toggle_maybe(enabled.then_some(|enabled| {
                     message(Message::Classifier(enabled))
                 })),
-        );
+            Message::Classifier(!options.classifier_enabled),
+            enabled,
+            "pipeline-classifier",
+            scale,
+        ));
     }
     let mut content = column![controls.wrap()].spacing(6.0 * scale);
     if let Some(error) = &e.capabilities_error {
@@ -589,9 +715,20 @@ pub fn is_showing(state: &State) -> bool {
 
 pub(super) fn progress_visible(state: &State) -> bool {
     let e = &state.domains.ui.state.exploration;
-    !state.interface_mode.is_tenfoot()
-        && matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::Search(route)
+    !state.domains.ui.state.search_sessions.confirm_clear
+        && !state.domains.ui.state.collection_save.visible
+        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
+        && state.domains.search.state.presentation.is_open()
+        && (matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::Search(route)
             if route.session() == Some(state.domains.ui.state.search_sessions.active))
+            || (state.interface_mode.is_tenfoot()
+                && state.domains.search.state.presentation.is_overlay()
+                && !matches!(
+                    state.domains.ui.state.view,
+                    crate::domains::ui::types::ViewState::Search(
+                        crate::domains::ui::search_sessions::Route::History
+                    )
+                )))
         && (is_showing(state)
             || ((e.pending().is_some() || e.failed_attempt().is_some())
                 && e.view_generation
@@ -817,7 +954,7 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         content = content.push(actions.wrap());
         if let Some(prompt) = failed.edited_prompt.as_ref() {
             let changed = matches!(&failed.command, Command::Discover(request) if !prompt.trim().is_empty() && prompt.trim() != request.prompt.trim());
-            content = content.push(
+            let input = crate::common::editable_input::editable(
                 text_input("Describe what you want to watch", prompt)
                     .id("exploration-failed-prompt")
                     .style(input_style)
@@ -825,39 +962,55 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                     .font(iced::Font::with_name("Inter"))
                     .padding(9.0 * scale)
                     .on_input(|value| message(Message::FailedPrompt(value))),
+                prompt,
+                iced::widget::Id::from("exploration-failed-prompt"),
             );
             content = content.push(
-                row![
-                    action(
-                        discovery_label(
-                            if e.failed_command_available(&failed.command) {
-                                match &failed.command {
-                                    Command::Discover(request) => {
-                                        Some(request.pipeline.selector_profile)
+                container(
+                    column![
+                        input,
+                        row![
+                            action(
+                                discovery_label(
+                                    if e.failed_command_available(
+                                        &failed.command
+                                    ) {
+                                        match &failed.command {
+                                            Command::Discover(request) => Some(
+                                                request
+                                                    .pipeline
+                                                    .selector_profile,
+                                            ),
+                                            _ => None,
+                                        }
+                                    } else {
+                                        e.failed_primary_profile()
                                     }
-                                    _ => None,
-                                }
-                            } else {
-                                e.failed_primary_profile()
-                            }
-                        ),
-                        Message::SubmitEditedFailed,
-                        changed
-                            && e.failed_actions_ready()
-                            && (e.failed_command_available(&failed.command)
-                                || e.failed_primary_profile().is_some()),
-                        true,
-                        scale
-                    ),
-                    action(
-                        "Cancel edit",
-                        Message::CancelFailedEdit,
-                        e.failed_actions_ready(),
-                        false,
-                        scale
-                    ),
-                ]
-                .spacing(8.0 * scale),
+                                ),
+                                Message::SubmitEditedFailed,
+                                changed
+                                    && e.failed_actions_ready()
+                                    && (e.failed_command_available(
+                                        &failed.command
+                                    ) || e
+                                        .failed_primary_profile()
+                                        .is_some()),
+                                true,
+                                scale
+                            ),
+                            action(
+                                "Cancel edit",
+                                Message::CancelFailedEdit,
+                                e.failed_actions_ready(),
+                                false,
+                                scale
+                            ),
+                        ]
+                        .spacing(8.0 * scale)
+                    ]
+                    .spacing(8.0 * scale),
+                )
+                .id("exploration-failed-editor"),
             );
         }
         if e.failure_details_open
@@ -952,7 +1105,8 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             .spacing(10.0 * scale)
             .align_y(Alignment::Center),
         );
-        content = content.push(text("Suggestions can improve as more evidence is evaluated. Apply this preview to use the updated results.").size(13.0 * scale).color(MUTED));
+        content = content
+            .push(text("Preview not applied.").size(13.0 * scale).color(MUTED));
     } else if e.current.is_some() && !is_showing(state) {
         content = content.push(action(
             if e.preview.is_some() {
@@ -985,11 +1139,9 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         .align_y(Alignment::Center);
         if receipt.collection_available {
             saved = saved.push(
-                button(text("Open collection").size(14.0 * scale)).on_press(
-                    DomainMessage::Ui(UiMessage::Shell(
-                        UiShellMessage::ViewCollection(receipt.collection_id),
-                    )),
-                ),
+                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                    button(text("Open collection").size(14.0 * scale)).on_press(DomainMessage::Ui(UiShellMessage::ViewCollection(receipt.collection_id).into())),
+                    DomainMessage::Ui(UiShellMessage::ViewCollection(receipt.collection_id).into()),scale,format!("exploration-open-collection:{}",receipt.collection_id)),
             );
         }
         content = content.push(saved);
@@ -1073,12 +1225,13 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     .spacing(8.0 * scale)
     .align_y(Alignment::Center);
     for id in &journal.keeps {
-        kept = kept.push(action(
+        kept = kept.push(action_named(
             format!("{} ×", choice_title(state, *id)),
             Message::Keep(*id),
             e.can_edit(),
             false,
             scale,
+            format!("exploration-kept-summary:{id}"),
         ));
     }
     if !journal.keeps.is_empty() {
@@ -1132,8 +1285,11 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     }
     content = content.push(actions.wrap());
     if e.can_edit() && !e.can_continue() {
-        content = content.push(text("Continue is available for supported discovery results with a saved evaluation. Choose Discover for a fresh run.")
-            .size(13.0 * scale).color(MUTED));
+        content = content.push(
+            text("Continue requires a saved evaluation.")
+                .size(13.0 * scale)
+                .color(MUTED),
+        );
     }
     let current = e
         .current
@@ -1165,15 +1321,19 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         content = content.push(excluded.wrap());
     }
     Some(
-        container(scrollable(content).height(Length::Shrink))
-            .max_height(144.0 * scale)
-            .padding(12.0 * scale)
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(TEAL.into()),
-                ..Default::default()
-            })
-            .into(),
+        container(
+            scrollable(content)
+                .id("exploration-context-scroll")
+                .height(Length::Shrink),
+        )
+        .max_height(144.0 * scale)
+        .padding(12.0 * scale)
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(TEAL.into()),
+            ..Default::default()
+        })
+        .into(),
     )
 }
 
@@ -1184,22 +1344,26 @@ pub fn inspector(
 ) -> Option<Element<'_, DomainMessage>> {
     let content = inspector_content(state, scale)?;
     Some(
-        container(scrollable(content).height(Length::Fill))
-            .id("exploration-inspector")
-            .padding(16.0 * scale)
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(PLUM.into()),
-                text_color: Some(WHITE),
-                border: Border {
-                    color: Color::from_rgb8(75, 70, 82),
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            })
-            .into(),
+        container(
+            scrollable(content)
+                .id("exploration-inspector-scroll")
+                .height(Length::Fill),
+        )
+        .id("exploration-inspector")
+        .padding(16.0 * scale)
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(PLUM.into()),
+            text_color: Some(WHITE),
+            border: Border {
+                color: Color::from_rgb8(75, 70, 82),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        })
+        .into(),
     )
 }
 fn inspector_content(
@@ -1218,7 +1382,7 @@ fn inspector_content(
     if let Some(save) = &journal.save {
         content = content
             .push(text("New live collection").size(20.0 * scale).color(WHITE));
-        content = content.push(
+        content = content.push(crate::common::editable_input::editable(
             text_input("Collection name", &save.title)
                 .id(SAVE_TITLE_INPUT)
                 .style(input_style)
@@ -1226,7 +1390,9 @@ fn inspector_content(
                 .font(iced::Font::with_name("Inter"))
                 .padding(9.0 * scale)
                 .on_input(|v| message(Message::SaveTitle(v))),
-        );
+            &save.title,
+            iced::widget::Id::from(SAVE_TITLE_INPUT),
+        ));
         content = content.push(
             text(format!("{} titles", save.reviewed.len()))
                 .size(14.0 * scale)
@@ -1238,24 +1404,35 @@ fn inspector_content(
         {
             let id = choice.media_id;
             let reviewed = save.reviewed.contains(&id);
-            content =
-                content.push(
-                    column![
+            content = content.push(
+                column![
+                    native_choice(
                         check(reviewed)
                             .label(choice.title.clone())
                             .text_size(14.0 * scale)
                             .on_toggle_maybe(enabled.then_some(move |_| {
                                 message(Message::SaveMember(id))
                             })),
+                        Message::SaveMember(id),
+                        enabled,
+                        "save-choice",
+                        scale
+                    ),
+                    native_choice(
                         check(save.pinned.contains(&id))
                             .label("Pin through refreshes")
                             .text_size(13.0 * scale)
                             .on_toggle_maybe((enabled && reviewed).then_some(
                                 move |_| message(Message::SavePin(id))
                             )),
-                    ]
-                    .spacing(5.0 * scale),
-                );
+                        Message::SavePin(id),
+                        enabled && reviewed,
+                        "save-pin",
+                        scale
+                    ),
+                ]
+                .spacing(5.0 * scale),
+            );
         }
         for id in journal.additions.iter().filter(|id| {
             !journal.excluded.contains(id)
@@ -1265,20 +1442,33 @@ fn inspector_content(
             let reviewed = save.reviewed.contains(&id);
             content = content.push(
                 column![
-                    check(reviewed)
-                        .label(format!("{} · added", choice_title(state, id)))
-                        .text_size(14.0 * scale)
-                        .on_toggle_maybe(enabled.then_some(move |_| message(
-                            Message::SaveMember(id)
-                        ))),
-                    check(save.pinned.contains(&id))
-                        .label("Pin through refreshes")
-                        .text_size(13.0 * scale)
-                        .on_toggle_maybe(
-                            (enabled && reviewed).then_some(move |_| message(
-                                Message::SavePin(id)
+                    native_choice(
+                        check(reviewed)
+                            .label(format!(
+                                "{} · added",
+                                choice_title(state, id)
                             ))
-                        ),
+                            .text_size(14.0 * scale)
+                            .on_toggle_maybe(enabled.then_some(move |_| {
+                                message(Message::SaveMember(id))
+                            })),
+                        Message::SaveMember(id),
+                        enabled,
+                        "save-addition",
+                        scale
+                    ),
+                    native_choice(
+                        check(save.pinned.contains(&id))
+                            .label("Pin through refreshes")
+                            .text_size(13.0 * scale)
+                            .on_toggle_maybe((enabled && reviewed).then_some(
+                                move |_| message(Message::SavePin(id))
+                            )),
+                        Message::SavePin(id),
+                        enabled && reviewed,
+                        "save-addition-pin",
+                        scale
+                    ),
                 ]
                 .spacing(5.0 * scale),
             );
@@ -1397,22 +1587,25 @@ fn inspector_content(
             if let DiscoveryRefinementTarget::Quality { quality, .. } =
                 &draft.target
             {
-                content = content.push(
-                    text_input("Which quality?", quality)
-                        .id(QUALITY_INPUT)
-                        .font(iced::Font::with_name("Inter"))
-                        .style(input_style)
-                        .size(15.0 * scale)
-                        .padding(9.0 * scale)
-                        .on_input(move |quality| {
-                            message(Message::Target(
-                                DiscoveryRefinementTarget::Quality {
-                                    media_id: id,
-                                    quality,
-                                },
-                            ))
-                        }),
-                );
+                content =
+                    content.push(crate::common::editable_input::editable(
+                        text_input("Which quality?", quality)
+                            .id(QUALITY_INPUT)
+                            .font(iced::Font::with_name("Inter"))
+                            .style(input_style)
+                            .size(15.0 * scale)
+                            .padding(9.0 * scale)
+                            .on_input(move |quality| {
+                                message(Message::Target(
+                                    DiscoveryRefinementTarget::Quality {
+                                        media_id: id,
+                                        quality,
+                                    },
+                                ))
+                            }),
+                        quality,
+                        iced::widget::Id::from(QUALITY_INPUT),
+                    ));
             }
         } else {
             content = content.push(
@@ -1439,7 +1632,7 @@ fn inspector_content(
             .spacing(8.0 * scale)
             .wrap(),
         );
-        content = content.push(
+        content = content.push(crate::common::editable_input::editable(
             text_input("Add a direction…", &draft.instruction)
                 .id(REFINEMENT_INPUT)
                 .style(input_style)
@@ -1448,7 +1641,9 @@ fn inspector_content(
                 .font(iced::Font::with_name("Inter"))
                 .on_input(|v| message(Message::Instruction(v)))
                 .on_submit(message(Message::SubmitRefinement)),
-        );
+            &draft.instruction,
+            iced::widget::Id::from(REFINEMENT_INPUT),
+        ));
         let selected =
             matches!(draft.scope, DiscoveryRefinementScope::Selection { .. });
         content = content.push(text("Change").size(14.0 * scale).color(MUTED));
@@ -1476,7 +1671,7 @@ fn inspector_content(
         {
             for choice in choices {
                 let id = choice.media_id;
-                content = content.push(
+                content = content.push(native_choice(
                     check(media_ids.contains(&id))
                         .label(if e.is_excluded(id) {
                             format!("{} · excluded", choice.title)
@@ -1489,13 +1684,17 @@ fn inspector_content(
                                 message(Message::Select(id))
                             }),
                         ),
-                );
+                    Message::Select(id),
+                    enabled && !e.is_kept(id),
+                    "refine-choice",
+                    scale,
+                ));
             }
             for id in journal.additions.iter().filter(|id| {
                 !choices.iter().any(|choice| choice.media_id == **id)
             }) {
                 let id = *id;
-                content = content.push(
+                content = content.push(native_choice(
                     check(media_ids.contains(&id))
                         .label(format!(
                             "{} · added{}",
@@ -1512,7 +1711,11 @@ fn inspector_content(
                                 message(Message::Select(id))
                             }),
                         ),
-                );
+                    Message::Select(id),
+                    enabled && !e.is_kept(id),
+                    "refine-addition",
+                    scale,
+                ));
             }
         }
         if !journal.keeps.is_empty() {

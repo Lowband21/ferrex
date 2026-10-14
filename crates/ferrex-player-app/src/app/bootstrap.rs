@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+pub mod endpoint;
+
 use iced::Task;
 use uuid::Uuid;
 
@@ -25,10 +27,11 @@ pub struct AppConfig {
 
 impl AppConfig {
     pub fn new(server_url: impl Into<String>) -> Self {
+        let server_url = sanitize_server_url(&server_url.into());
         Self {
             background_store: None,
             design_preview: None,
-            server_url: Arc::from(server_url.into()),
+            server_url: Arc::from(server_url),
             use_test_stubs: false,
             tenfoot_mode: false,
             #[cfg(feature = "demo")]
@@ -42,7 +45,15 @@ impl AppConfig {
         // Prefer http by default during local development to avoid TLS surprises.
         // Rationale: release builds do not accept self-signed TLS; http avoids connection failures.
         let raw = std::env::var("FERREX_SERVER_URL")
-            .unwrap_or_else(|_| "http://localhost:3000".to_string());
+            .ok()
+            .or_else(|| {
+                crate::domains::auth::storage::AuthStorage::new()
+                    .ok()
+                    .and_then(|store| {
+                        store.load_selected_endpoint().ok().flatten()
+                    })
+            })
+            .unwrap_or_else(|| "http://localhost:3000".to_string());
         let server_url = sanitize_server_url(&raw);
         let tenfoot_mode = tenfoot_mode_requested();
 
@@ -133,20 +144,8 @@ impl AppConfig {
 }
 
 fn sanitize_server_url(input: &str) -> String {
-    let trimmed = input.trim();
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.to_string()
-    } else if trimmed.is_empty() {
-        "http://localhost:3000".to_string()
-    } else {
-        // Default to http if no scheme provided to avoid TLS issues with self-signed
-        format!("http://{}", trimmed)
-    }
-    .trim_end_matches('/')
-    .trim_end_matches("/api/v1")
-    .trim_end_matches("/api/v2")
-    .trim_end_matches('/')
-    .to_string()
+    crate::infra::ApiClient::normalize_endpoint(input)
+        .unwrap_or_else(|_| "http://localhost:3000".to_owned())
 }
 
 fn tenfoot_mode_requested() -> bool {
@@ -279,10 +278,8 @@ fn apply_test_stubs(state: &mut State) {
         SearchDomain::new_with_metrics(Some(api_stub.clone()), None);
 }
 
-/// Boot logic for the running application, returning the initial state and task batch.
-pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {
-    let state = base_state(config);
-
+/// Run the ordinary stored-auth/login bootstrap for the current factory bundle.
+pub(super) fn authentication_task(state: &State) -> Task<DomainMessage> {
     let auth_service = state.domains.auth.state.auth_service.clone();
 
     let auth_task = Task::perform(
@@ -356,6 +353,15 @@ pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {
             }
         },
     );
+
+    auth_task
+}
+
+/// Boot logic for the running application, returning the initial state and task batch.
+pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {
+    let state = base_state(config);
+
+    let auth_task = authentication_task(&state);
 
     #[cfg(feature = "demo")]
     let tasks = {
@@ -459,7 +465,11 @@ pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {
     #[cfg(not(feature = "demo"))]
     let tasks = vec![auth_task];
 
-    (state, Task::batch(tasks))
+    let generation = state.endpoint.generation;
+    (
+        state,
+        ferrex_player_ui::endpoint::fence(Task::batch(tasks), generation),
+    )
 }
 
 /// Utility helper for presets to reset authentication state.

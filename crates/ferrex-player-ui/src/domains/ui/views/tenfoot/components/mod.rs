@@ -1,0 +1,250 @@
+//! Distance presentation only. Media, actions and image authority stay owned by
+//! the caller and the ordinary native poster/library components.
+pub mod measure;
+pub mod navigation;
+use crate::{
+    domains::ui::{
+        messages::UiMessage,
+        widgets::{image_for, keyboard_action::keyboard_action_with_id},
+    },
+    infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
+    state::State,
+};
+use ferrex_core::player_prelude::{ImageSize, MediaID, Priority};
+use iced::{
+    Border, Color, Element, Length,
+    widget::{button, column, container, text},
+};
+
+pub const INK: Color = Color::from_rgb8(10, 17, 23);
+pub const PRIMARY: Color = Color::from_rgb8(242, 242, 235);
+pub const MUTED: Color = Color::from_rgb8(179, 192, 194);
+pub const EDGE: Color = Color::from_rgb8(56, 80, 90);
+
+/// Leaf coordinates start below the shared shell header. Native responsive
+/// bounds take precedence when rendering; this is the same fallback used by
+/// logical input and service demand before a viewport has been observed.
+pub fn content_height(state: &State) -> f32 {
+    (state.window_size.height - super::header_height(state)).max(1.0)
+}
+
+fn poster_caption_height(scale: f32) -> f32 {
+    // Two native title lines, one metadata line and their inner gap.
+    (54.0 + 22.0 + 2.0) * scale
+}
+
+pub fn poster_actions_height(scale: f32) -> f32 {
+    56.0 * scale
+}
+
+/// The same reservation is used by rendering, focus and viewport demand.
+pub fn portrait_card_height(width: f32, scale: f32) -> f32 {
+    let focus_padding = 4.0 * scale;
+    let art_height = (width - 2.0 * focus_padding).max(1.0) * 1.5;
+    art_height
+        + poster_caption_height(scale)
+        + poster_actions_height(scale)
+        + 2.0 * 4.0 * scale
+        + 2.0 * focus_padding
+}
+
+fn poster_caption<'a>(
+    title: String,
+    metadata: String,
+    width: f32,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    column![
+        container(
+            label(title, 22.0 * scale)
+                .line_height(1.2)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        )
+        .width(width)
+        .height(54.0 * scale)
+        .clip(true),
+        container(
+            label(metadata, 18.0 * scale)
+                .line_height(1.2)
+                .wrapping(iced::widget::text::Wrapping::None)
+                .color(MUTED)
+        )
+        .width(width)
+        .height(22.0 * scale)
+        .clip(true),
+    ]
+    .spacing(2.0 * scale)
+    .width(width)
+    .height(poster_caption_height(scale))
+    .into()
+}
+
+pub fn label<'a>(
+    value: impl iced::widget::text::IntoFragment<'a>,
+    size: f32,
+) -> iced::widget::Text<'a> {
+    text(value)
+        .font(iced::Font::with_name("Inter"))
+        .size(size)
+        .color(PRIMARY)
+}
+
+/// Focus is a sharp neutral outline. It does not change the artwork or the
+/// selected/saved paint supplied by an existing component.
+pub fn frame<'a>(
+    content: Element<'a, UiMessage>,
+    focused: bool,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    container(content)
+        .padding(4.0 * scale)
+        .style(move |_| container::Style {
+            border: Border {
+                color: if focused { PRIMARY } else { Color::TRANSPARENT },
+                width: 3.0 * scale,
+                radius: (7.0 * scale).into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+pub fn action<'a>(
+    title: impl Into<String>,
+    id: impl Into<iced::widget::Id>,
+    message: UiMessage,
+    selected: bool,
+    focused: bool,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    let control = button(label(title.into(), 22.0 * scale))
+        .padding([10.0 * scale, 16.0 * scale])
+        .on_press(message.clone())
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered);
+            button::Style {
+                text_color: PRIMARY,
+                background: Some(
+                    if selected || hovered {
+                        Color::from_rgb8(20, 35, 42)
+                    } else {
+                        Color::TRANSPARENT
+                    }
+                    .into(),
+                ),
+                border: Border {
+                    color: if focused {
+                        PRIMARY
+                    } else if selected {
+                        EDGE
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: if focused { 3.0 * scale } else { scale },
+                    radius: (4.0 * scale).into(),
+                },
+                ..Default::default()
+            }
+        });
+    keyboard_action_with_id(control, message, scale, id)
+}
+
+pub struct Poster {
+    pub media: MediaID,
+    pub iid: Option<uuid::Uuid>,
+    pub title: String,
+    pub metadata: String,
+    pub progress: Option<f32>,
+    pub key: PosterInstanceKey,
+    pub width: f32,
+    pub height: f32,
+    /// Home's bounded viewport planner prefetches posters; other callers use
+    /// the ordinary authorized image request path for visible cards.
+    pub skip_request: bool,
+    pub primary: UiMessage,
+    pub play: UiMessage,
+    pub selected_menu: Option<crate::domains::ui::menu::MenuButton>,
+    pub context_menu: bool,
+    /// Wide cards already own their caption; portrait cards reserve one native
+    /// caption here. Shader title/meta text is never enabled in either case.
+    pub native_caption: bool,
+}
+
+pub fn poster<'a>(state: &'a State, card: Poster) -> Element<'a, UiMessage> {
+    poster_with_play(state, card, true)
+}
+
+/// Keep the native poster while omitting an unavailable play affordance.
+pub fn poster_with_play<'a>(
+    state: &'a State,
+    card: Poster,
+    play_enabled: bool,
+) -> Element<'a, UiMessage> {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let caption = if card.native_caption {
+        Some(poster_caption(card.title, card.metadata, card.width, scale))
+    } else {
+        None
+    };
+    let menu = state.domains.ui.state.poster_menu_states.get(&card.key);
+    let open =
+        state.domains.ui.state.poster_menu_open.as_ref() == Some(&card.key);
+    let (face, rotation) = if let Some(menu) = menu {
+        (menu.face_from_angle(), Some(menu.angle))
+    } else if open {
+        (PosterFace::Back, Some(std::f32::consts::PI))
+    } else {
+        (PosterFace::Front, None)
+    };
+    let mut poster = image_for(*card.media.as_uuid())
+        .iid(card.iid)
+        .skip_request(card.skip_request || card.iid.is_none())
+        .request_size(ImageSize::Poster(
+            state.domains.settings.display.library_poster_quality,
+        ))
+        .display_size(card.width, card.height)
+        .radius(4.0 * state.domains.ui.state.size_provider.scale)
+        .priority(Priority::Visible)
+        .placeholder(if matches!(card.media, MediaID::Series(_)) {
+            lucide_icons::Icon::Tv
+        } else {
+            lucide_icons::Icon::Film
+        })
+        // Tight bounds govern layout, not whether shader captions draw. Leave
+        // title/meta unset so they cannot spill into the native caption below.
+        .theme_color(INK)
+        .face(face)
+        .selected_menu_button(card.selected_menu.filter(|_| open))
+        .context_menu(card.context_menu)
+        .hover_scale_enabled(false)
+        .tight_bounds()
+        .on_click(card.primary);
+    if play_enabled {
+        poster = poster.on_play(card.play);
+    }
+    if let Some(key) = card.key.carousel_key {
+        poster = poster.carousel_key(key);
+    }
+    if let Some(identity) = card.key.item_identity {
+        poster = poster.item_identity(identity);
+    }
+    if let Some(rotation) = rotation {
+        poster = poster.rotation_y(rotation);
+    }
+    if let Some(progress) = card.progress {
+        poster = poster.progress(progress);
+    }
+    let image: Element<'a, UiMessage> = container(Element::from(poster))
+        .width(Length::Fixed(card.width))
+        .height(Length::Fixed(card.height))
+        .into();
+    if let Some(caption) = caption {
+        column![image, caption]
+            .spacing(4.0 * scale)
+            .width(card.width)
+            .height(card.height + 4.0 * scale + poster_caption_height(scale))
+            .into()
+    } else {
+        image
+    }
+}

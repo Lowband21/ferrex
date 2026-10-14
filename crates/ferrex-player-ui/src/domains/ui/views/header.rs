@@ -751,95 +751,87 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
 }
 
 fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let is_detail = matches!(
-        state.domains.ui.state.view,
-        ViewState::MovieDetail { .. }
-            | ViewState::SeriesDetail { .. }
-            | ViewState::SeasonDetail { .. }
-            | ViewState::EpisodeDetail { .. }
-            | ViewState::CollectionDetail { .. }
-    );
-
-    let mut left_section_items =
-        vec![shell_icon_button(Icon::House, UiShellMessage::NavigateHome)];
-
-    if is_detail || !state.domains.ui.state.navigation_history.is_empty() {
-        left_section_items.push(shell_icon_button(
-            Icon::ChevronLeft,
-            UiShellMessage::NavigateBack,
-        ));
+    use crate::domains::ui::shell_ui::tenfoot::{
+        HEADER_TARGETS, HeaderTarget, Message,
+    };
+    use crate::domains::ui::views::tenfoot::Route;
+    let sizes = &state.domains.ui.state.size_provider;
+    let scale = sizes.scale;
+    let active = match crate::domains::ui::views::tenfoot::route(state) {
+        Some(Route::Home) => Some(HeaderTarget::Home),
+        Some(Route::Browse(_)) => Some(HeaderTarget::Browse),
+        Some(Route::Collections | Route::Collection(_)) => {
+            Some(HeaderTarget::Collections)
+        }
+        Some(Route::Channels) => Some(HeaderTarget::Channels),
+        Some(Route::Search) => Some(HeaderTarget::Search),
+        Some(Route::Settings | Route::Management(_)) => {
+            Some(HeaderTarget::Account)
+        }
+        _ => crate::domains::ui::shell_ui::destinations::active(state).map(
+            |destination| match destination {
+                Destination::Home => HeaderTarget::Home,
+                Destination::Browse(_) | Destination::BrowseAll => {
+                    HeaderTarget::Browse
+                }
+                Destination::Collections => HeaderTarget::Collections,
+                Destination::Channels => HeaderTarget::Channels,
+            },
+        ),
+    };
+    let focused = state.domains.ui.state.tenfoot_shell.header_focus;
+    let mut navigation =
+        row![].spacing(8.0 * scale).align_y(iced::Alignment::Center);
+    for target in HEADER_TARGETS {
+        if target == HeaderTarget::Search {
+            navigation = navigation.push(Space::new().width(Length::Fill));
+        }
+        let selected = active == Some(target);
+        let has_focus = focused == Some(target);
+        let control = button(text(target.label()).size(sizes.scale_font(24.0)))
+            .padding([10.0 * scale, 14.0 * scale])
+            .on_press(Message::ActivateHeader(target).into())
+            .style(move |_: &iced::Theme, status| {
+                iced::widget::button::Style {
+                    background: matches!(
+                        status,
+                        iced::widget::button::Status::Hovered
+                    )
+                    .then_some(iced::Background::Color(
+                        iced::Color::from_rgba(0.52, 0.78, 0.79, 0.1),
+                    )),
+                    text_color: if selected || has_focus {
+                        theme::MediaServerTheme::TEXT_PRIMARY
+                    } else {
+                        theme::MediaServerTheme::TEXT_SECONDARY
+                    },
+                    border: iced::Border {
+                        color: if has_focus {
+                            theme::MediaServerTheme::TEXT_PRIMARY
+                        } else if selected {
+                            theme::design_accent()
+                        } else {
+                            iced::Color::TRANSPARENT
+                        },
+                        width: if has_focus {
+                            2.0 * scale
+                        } else if selected {
+                            1.0 * scale
+                        } else {
+                            0.0
+                        },
+                        radius: (8.0 * scale).into(),
+                    },
+                    ..Default::default()
+                }
+            });
+        navigation = navigation.push(control);
     }
-
-    if !is_detail {
-        left_section_items.push(Space::new().width(20).into());
-        left_section_items.push(
-            container(create_library_tabs(state))
-                .align_y(iced::alignment::Vertical::Center)
-                .into(),
-        );
-    }
-
-    let left_section = row(left_section_items).align_y(iced::Alignment::Center);
-
-    let title = if is_detail { "Details" } else { "Ferrex Home" };
-    let center_section = container(
-        text(title)
-            .size(fonts.subtitle)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-    )
-    .width(Length::Shrink)
-    .height(HEIGHT)
-    .align_x(iced::alignment::Horizontal::Center)
-    .align_y(iced::alignment::Vertical::Center);
-
-    let mut right_section =
-        row![search_shortcut_button(), fullscreen_toggle_button(state),]
-            .align_y(iced::Alignment::Center);
-
-    if !state.domains.library.state.active_scans.is_empty() {
-        let active_count = state.domains.library.state.active_scans.len();
-        right_section = right_section.push(
-            container(
-                row![
-                    icon_text_with_size(Icon::FileScan, 16.0),
-                    text(format!(" {}", active_count))
-                        .size(fonts.caption)
-                        .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                ]
-                .spacing(6)
-                .align_y(iced::Alignment::Center),
-            )
-            .padding([0, 12])
-            .style(theme::Container::HeaderAccent.style()),
-        );
-    }
-
-    right_section = right_section.push(interface_mode_toggle_button(state));
-
-    Stack::new()
-        .push(
-            container(center_section)
-                .width(Length::Fill)
-                .height(HEIGHT)
-                .align_x(iced::alignment::Horizontal::Center)
-                .align_y(iced::alignment::Vertical::Center),
-        )
-        .push(
-            row![
-                container(left_section)
-                    .padding([0, 0])
-                    .align_y(iced::alignment::Vertical::Center),
-                Space::new().width(Length::Fill),
-                container(right_section)
-                    .padding([0, 0])
-                    .align_y(iced::alignment::Vertical::Center),
-            ]
-            .width(Length::Fill)
-            .height(HEIGHT),
-        )
+    container(navigation)
         .width(Length::Fill)
-        .height(HEIGHT)
+        .height(crate::domains::ui::views::tenfoot::header_height(state))
+        .align_y(iced::alignment::Vertical::Center)
+        .padding([6.0 * scale, 24.0 * scale])
         .into()
 }
 

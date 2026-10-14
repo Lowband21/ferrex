@@ -198,6 +198,11 @@ num-bigint = "0.4.6"
 # Not sure if this is worth the added dep
 # tap = "1.0.1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Native gamepad producer: synchronous, explicitly nonblocking, no helper threads.
+evdev = { version = "=0.13.2", default-features = false }
+udev = { version = "=0.9.3", default-features = false }
+
 [features]
 # Opt-in private diagnostics; never enabled by the normal player package.
 discovery-diagnostics = ["ferrex-player-api/discovery-diagnostics"]

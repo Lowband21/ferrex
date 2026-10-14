@@ -1,0 +1,237 @@
+use super::*;
+use ferrex_core::api::types::channels::*;
+use ferrex_model::{LibraryId, MediaID, MovieID};
+
+fn ready() -> ChannelsState {
+    let channel = Uuid::new_v4();
+    let media = MediaID::Movie(MovieID(Uuid::new_v4()));
+    let entry = ChannelEntry {
+        occurrence_id: Uuid::new_v4(),
+        media_id: media,
+        title: "Accepted item".into(),
+        duration_ms: Some(180_000),
+        resume_position_ms: 0,
+        source_media_id: media,
+        locked: false,
+    };
+    ChannelsState {
+        selected: Some(channel),
+        available: true,
+        device_id: Uuid::new_v4(),
+        definitions: vec![ChannelDefinition {
+            id: channel,
+            revision: 1,
+            schema_version: 1,
+            archived: false,
+            collection_source_state: None,
+            preview: ChannelPreview {
+                preview_id: Uuid::new_v4(),
+                schema_version: 1,
+                expires_at: i64::MAX,
+                content_hash: "accepted".into(),
+                entries: vec![entry],
+                warnings: vec![],
+                authoring_provenance: None,
+                collection_source: None,
+                request: ChannelPreviewRequest {
+                    title: "Finite saved channel".into(),
+                    library_id: LibraryId(Uuid::new_v4()),
+                    additional_library_ids: vec![],
+                    source: ChannelSource::Manual {
+                        media_ids: vec![media],
+                    },
+                    policy: ChannelPolicy::default(),
+                },
+            },
+        }],
+        ..Default::default()
+    }
+}
+fn has(
+    actions: &[FiniteAction],
+    test: impl Fn(&ChannelsMessage) -> bool,
+) -> bool {
+    actions.iter().any(|action| {
+        matches!(&action.message,
+        Some(DomainMessage::Ui(UiMessage::Channels(message))) if test(message))
+    })
+}
+
+#[test]
+fn finite_tenfoot_native_pending_keeps_original_retry_and_blocks_new_playback()
+{
+    let mut state = ready();
+    let request = ChannelCommandRequest {
+        command_id: Uuid::new_v4(),
+        expected_mode_revision: 0,
+        expected_session_revision: Some(0),
+        expected_definition_revision: Some(1),
+        device_id: state.device_id,
+        command: ChannelCommand::Start {
+            channel_id: state.selected.unwrap(),
+        },
+    };
+    state.commands.begin(request.clone()).unwrap();
+    let actions = finite_tenfoot_actions(&state, None);
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::RetryCommand
+    )));
+    assert!(!has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Start
+            | ChannelsMessage::Resume
+            | ChannelsMessage::Switch
+    )));
+    assert_eq!(state.commands.pending.as_ref(), Some(&request));
+    let retry = actions
+        .iter()
+        .find(|action| {
+            matches!(
+                &action.message,
+                Some(DomainMessage::Ui(UiMessage::Channels(
+                    ChannelsMessage::RetryCommand
+                )))
+            )
+        })
+        .unwrap();
+    assert_eq!(finite_tenfoot_preferred_focus(&state, None), retry.id);
+    state.busy = true;
+    let focus = finite_tenfoot_focus_ids(&state, None);
+    assert!(focus.contains(&id(state.selected, "start")));
+    assert!(has(
+        &finite_tenfoot_actions(&state, None),
+        |message| matches!(message, ChannelsMessage::PersonalDirectory)
+    ));
+    assert_eq!(state.commands.pending.as_ref(), Some(&request));
+}
+
+#[test]
+fn finite_tenfoot_native_program_uses_committed_lineup_and_next_is_finite() {
+    let mut state = ready();
+    let channel = state.selected.unwrap();
+    let original = state.definitions[0].preview.entries[0].clone();
+    let session_id = Uuid::new_v4();
+    state.mode.mode.active_channel_id = Some(channel);
+    state.mode.sessions.push(ChannelSession {
+        id: session_id,
+        channel_id: channel,
+        revision: 3,
+        lineup: ChannelLineup {
+            id: Uuid::new_v4(),
+            definition_revision: 1,
+            content_hash: "fixed".into(),
+            entries: vec![original.clone()],
+        },
+        cursor: 0,
+        has_started: true,
+        position_ms: 45_000,
+        duration_ms: Some(180_000),
+        status: ChannelSessionStatus::Paused,
+        last_engine_generation: None,
+        last_event_sequence: None,
+        ticket: Some(ChannelPlaybackTicket {
+            directive_id: Uuid::new_v4(),
+            channel_id: channel,
+            session_id,
+            occurrence_id: original.occurrence_id,
+            server_generation: 2,
+            lease_epoch: None,
+            media_id: original.media_id,
+            resume_position_ms: 45_000,
+        }),
+    });
+    state.definitions[0].revision = 2;
+    state.definitions[0].preview.entries[0].title =
+        "Changed future saved program".into();
+    state.definitions[0].preview.entries[0].occurrence_id = Uuid::new_v4();
+    assert_eq!(program(&state), [original]);
+    let actions = finite_tenfoot_actions(&state, None);
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Resume
+    )));
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Next
+    )));
+    assert!(!has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Personal(_)
+    )));
+    let occurrence = state.mode.sessions[0].lineup.entries[0].occurrence_id;
+    assert!(
+        finite_tenfoot_focus_ids(&state, None)
+            .contains(&id(state.selected, format!("item:{occurrence}")))
+    );
+    state.definitions[0].preview.entries.clear();
+    assert!(has(
+        &finite_tenfoot_actions(&state, None),
+        |message| matches!(message, ChannelsMessage::Resume)
+    ));
+    assert_eq!(program(&state)[0].occurrence_id, occurrence);
+}
+
+#[test]
+fn finite_tenfoot_native_unavailable_has_back_and_never_dispatches_raw_editor()
+{
+    let mut state = ready();
+    state.available = false;
+    state.error = Some("Reload required".into());
+    let actions = finite_tenfoot_actions(&state, None);
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::PersonalDirectory
+    )));
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Refresh
+    )));
+    assert!(!has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Edit
+            | ChannelsMessage::EditDraft
+            | ChannelsMessage::BeginTailEdit
+    )));
+    let editor = actions
+        .iter()
+        .find(|action| action.id == id(state.selected, "editor"))
+        .unwrap();
+    assert!(editor.message.is_none());
+    assert_eq!(
+        finite_tenfoot_preferred_focus(&state, None),
+        id(state.selected, "back")
+    );
+}
+
+#[tokio::test]
+async fn finite_tenfoot_native_retained_save_recovery_preserves_payload_and_identity()
+ {
+    let mut state = ready();
+    let root = State::new("http://127.0.0.1:9".into());
+    let mut save = authoring::SaveAttempt::new(
+        authoring::Scope::capture(&root),
+        state.definitions[0].preview.clone(),
+        Some((state.selected.unwrap(), 1)),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    save.phase = authoring::Phase::Unknown;
+    let payload = save.payload.clone();
+    let save_id = save.id;
+    state.save_attempt = Some(save.clone());
+    let actions = finite_tenfoot_actions(&state, None);
+    assert!(has(&actions, |message| matches!(
+        message,
+        ChannelsMessage::Save
+    )));
+    assert_eq!(state.save_attempt.as_ref().unwrap().payload, payload);
+    assert_eq!(state.save_attempt.as_ref().unwrap().id, save_id);
+    state.save_attempt = None;
+    state.unresolved_saves.push(save);
+    assert!(has(
+        &finite_tenfoot_actions(&state, None),
+        |message| matches!(message, ChannelsMessage::RetryRetainedSave(id) if *id == save_id)
+    ));
+    assert_eq!(state.unresolved_saves[0].payload, payload);
+}

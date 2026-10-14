@@ -23,7 +23,7 @@ use crate::domains::ui::views::movies::view_movie_detail;
 use crate::domains::ui::views::settings::view_unified_settings;
 use crate::domains::ui::views::tenfoot::{
     detail::{is_tenfoot_detail_route, view_tenfoot_detail},
-    home::{is_tenfoot_home_route, view_tenfoot_home},
+    home::view_tenfoot_home,
     player_overlay::{
         view_loading_status as view_tenfoot_loading_status,
         view_player as view_tenfoot_player,
@@ -72,6 +72,41 @@ fn view_content(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage> {
+    if state.endpoint.retiring {
+        let sizes = &state.domains.ui.state.size_provider;
+        let mut content = column![
+            text(if state.endpoint.draining() {
+                "Changing server…"
+            } else {
+                "Connecting…"
+            })
+            .size(sizes.scale_font(28.0))
+        ]
+        .spacing(16.0 * sizes.scale);
+        if let Some(error) = state
+            .endpoint
+            .error
+            .as_deref()
+            .filter(|error| !error.trim().is_empty())
+        {
+            content = content.push(text(error).size(sizes.scale_font(22.0)));
+        }
+        return container(content)
+            .padding(32.0 * sizes.scale)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into();
+    }
+
+    if state.interface_mode.is_tenfoot()
+        && state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+            == Some(window_id)
+        && crate::domains::ui::views::tenfoot::access::server_editing(state)
+    {
+        return crate::domains::ui::views::tenfoot::access::view(state);
+    }
     // Rendering also checks the deadline; queued timer cleanup cannot extend
     // the offline browsing allowance or expose a previous account's content.
     if state.is_authenticated
@@ -99,9 +134,16 @@ fn view_content(
         .get(crate::domains::ui::windows::WindowKind::Search)
         .is_some_and(|id| id == window_id)
     {
-        return crate::domains::ui::views::components::view_search_window(
-            state,
-        );
+        let content = if state.interface_mode.is_tenfoot() {
+            crate::domains::ui::views::tenfoot::search::view(state)
+        } else {
+            crate::domains::ui::views::components::view_search_window(state)
+        };
+        return if state.interface_mode.is_tenfoot() {
+            crate::domains::ui::shell_ui::remote_scope::search(state, content)
+        } else {
+            content
+        };
     }
     if state.windows.is_player_overlay_window(window_id) {
         // A dedicated native-root overlay renders no library shell, header, or
@@ -113,12 +155,16 @@ fn view_content(
     // Check for first-run setup
     // Check authentication state
     if !state.is_authenticated {
-        let auth_content = view_auth(
-            state,
-            &state.domains.auth.state.auth_flow,
-            state.domains.auth.state.user_permissions.as_ref(),
-        )
-        .map(DomainMessage::from);
+        let auth_content = if state.interface_mode.is_tenfoot() {
+            crate::domains::ui::views::tenfoot::access::view(state)
+        } else {
+            view_auth(
+                state,
+                &state.domains.auth.state.auth_flow,
+                state.domains.auth.state.user_permissions.as_ref(),
+            )
+            .map(DomainMessage::from)
+        };
 
         // Extend the background shader to auth views with a simple gradient
         let mut bg_shader = state
@@ -146,12 +192,45 @@ fn view_content(
     // Get the view content. In 10-foot mode, authenticated shell-like
     // views converge on the TV Home surface while detail/player paths keep
     // their dedicated routes.
-    let tenfoot_home_active = is_tenfoot_home_route(state);
+    let tenfoot_home_active =
+        crate::domains::ui::views::tenfoot::is_home(state);
     let tenfoot_detail_active = is_tenfoot_detail_route(state);
     let content = if tenfoot_home_active {
         view_tenfoot_home(state).map(DomainMessage::from)
     } else if tenfoot_detail_active {
         view_tenfoot_detail(state).map(DomainMessage::from)
+    } else if let Some(route) = crate::domains::ui::views::tenfoot::route(state)
+        .filter(|route| {
+            matches!(
+                route,
+                crate::domains::ui::views::tenfoot::Route::Browse(_)
+                    | crate::domains::ui::views::tenfoot::Route::Collections
+                    | crate::domains::ui::views::tenfoot::Route::Collection(_)
+                    | crate::domains::ui::views::tenfoot::Route::Channels
+                    | crate::domains::ui::views::tenfoot::Route::Search
+                    | crate::domains::ui::views::tenfoot::Route::Settings
+                    | crate::domains::ui::views::tenfoot::Route::Management(_)
+            )
+        })
+    {
+        use crate::domains::ui::views::tenfoot::{self, Route};
+        match route {
+            Route::Browse(_) => {
+                tenfoot::browse::view(state).map(DomainMessage::from)
+            }
+            Route::Collections => {
+                tenfoot::collections::view(state).map(DomainMessage::from)
+            }
+            Route::Collection(id) => {
+                tenfoot::collections::detail(state, id).map(DomainMessage::from)
+            }
+            Route::Search => tenfoot::search::view(state),
+            Route::Channels => tenfoot::channels::view(state),
+            Route::Settings | Route::Management(_) => {
+                tenfoot::settings::view(state)
+            }
+            _ => unreachable!(),
+        }
     } else {
         match &state.domains.ui.state.view {
             ViewState::Library => view_library(state).map(DomainMessage::from),
@@ -207,6 +286,28 @@ fn view_content(
         }
     };
 
+    let content = if state.interface_mode.is_tenfoot() {
+        match state.domains.ui.state.view {
+            ViewState::Search(_) => {
+                crate::domains::ui::shell_ui::remote_scope::search(
+                    state, content,
+                )
+            }
+            ViewState::Channels => {
+                let content =
+                    crate::domains::ui::channels::with_playback_recovery(
+                        state, content,
+                    );
+                crate::domains::ui::shell_ui::remote_scope::channels(
+                    state, content,
+                )
+            }
+            _ => content,
+        }
+    } else {
+        content
+    };
+
     // Pair preview composes below all production search/Save overlays.
     let content = if !state.interface_mode.is_tenfoot()
         && state.ordinary_playback.retry_available()
@@ -222,7 +323,28 @@ fn view_content(
             ].spacing(8)).padding(12),
             content,
         ].into()
-    } else { content };
+    } else {
+        content
+    };
+    let content = if state.interface_mode.is_tenfoot() {
+        if let Some(notice) = state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .notice
+            .as_deref()
+            .filter(|notice| !notice.trim().is_empty())
+        {
+            column![container(column![text(notice).size(state.domains.ui.state.size_provider.scale_font(24.0)),
+                button("Dismiss").on_press(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
+                    crate::domains::ui::shell_ui::tenfoot::Message::DismissNotice).into()))].spacing(12)).padding(24), content].into()
+        } else {
+            content
+        }
+    } else {
+        content
+    };
     let content = crate::domains::ui::views::pair::compose(state, content);
     let content = crate::domains::ui::views::collection_continuation::compose(
         state, content,
@@ -231,14 +353,24 @@ fn view_content(
     let content =
         crate::domains::ui::views::atmosphere::compose(state, content);
 
+    let content = if !state.interface_mode.is_tenfoot()
+        && crate::domains::ui::shell_ui::tenfoot::editor_active(state)
+    {
+        column![
+            container(button("Return to couch view").on_press(DomainMessage::Ui(
+                crate::domains::ui::shell_ui::UiShellMessage::ReturnFromDesktopEditor.into(),
+            ))).padding(12).width(Length::Fill),
+            content,
+        ].into()
+    } else {
+        content
+    };
+
     // Add the shared shell header whenever the active surface needs a top bar.
     // 10-foot home/detail routes are rendered through dedicated TV surfaces, but
     // they still use the same header container so the runtime mode switch stays
     // available without exposing settings/admin/profile controls.
-    let should_show_header = state.domains.ui.state.view.has_header()
-        && (!state.interface_mode.is_tenfoot()
-            || tenfoot_home_active
-            || tenfoot_detail_active);
+    let should_show_header = state.domains.ui.state.view.has_header();
     let content_with_header = if should_show_header {
         let header = view_header(state).map(|message| {
             if crate::domains::settings::sections::theme::background::on_appearance(state)
@@ -448,11 +580,20 @@ fn view_content(
 
     let with_search_overlay =
         if state.domains.search.state.presentation.is_overlay() {
-            if let Some(overlay) =
+            if let Some(overlay) = if state.interface_mode.is_tenfoot() {
+                Some(crate::domains::ui::views::tenfoot::search::view(state))
+            } else {
                 crate::domains::ui::views::components::view_search_overlay(
                     state,
                 )
-            {
+            } {
+                let overlay = if state.interface_mode.is_tenfoot() {
+                    crate::domains::ui::shell_ui::remote_scope::search(
+                        state, overlay,
+                    )
+                } else {
+                    overlay
+                };
                 Stack::new()
                     .push(layered)
                     .push(overlay)
@@ -491,6 +632,16 @@ fn view_content(
         };
 
     let with_collection_save = compose_browse_save(state, with_collection_save);
+    let with_collection_save = if state.interface_mode.is_tenfoot()
+        && state.domains.ui.state.tenfoot_shell.confirm_sign_out
+    {
+        crate::domains::ui::shell_ui::tenfoot::sign_out_view(
+            state,
+            with_collection_save,
+        )
+    } else {
+        with_collection_save
+    };
 
     // Overlay toast notifications if any are active
     if state.domains.ui.state.toast_manager.has_toasts() {
@@ -569,8 +720,12 @@ fn detail_theater_plate_context(
     })
 }
 
-fn detail_theater_plate_header_height(_state: &State, view: &ViewState) -> f32 {
-    view.header_height().unwrap_or(0.0)
+fn detail_theater_plate_header_height(state: &State, view: &ViewState) -> f32 {
+    if state.interface_mode.is_tenfoot() && view.has_header() {
+        crate::domains::ui::views::tenfoot::header_height(state)
+    } else {
+        view.header_height().unwrap_or(0.0)
+    }
 }
 
 fn theater_plate_source_for_view(

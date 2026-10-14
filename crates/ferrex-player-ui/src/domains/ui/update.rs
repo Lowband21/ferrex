@@ -20,7 +20,41 @@ use iced::Task;
 use std::time::Instant;
 
 pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
+    super::views::tenfoot::components::navigation::capture_action(
+        state, &message,
+    );
     super::collection_save::sync_account(state);
+    if let UiMessage::CollectionSave(
+        super::collection_save::CollectionSaveMessage::OpenFromPoster(
+            media,
+            poster,
+        ),
+    ) = &message
+        && let Some(super::views::tenfoot::Route::Browse(library_id)) =
+            super::views::tenfoot::route(state)
+    {
+        let key = super::views::library_surface::MediaKey {
+            library_id,
+            media_id: *media,
+        };
+        if *poster == super::views::tenfoot::browse::poster_key(key)
+            && !state.domains.ui.state.collection_save.is_busy()
+        {
+            let request = super::library_ui::browse_actions::Message::Start(
+                key,
+                super::library_ui::browse_actions::Action::Save,
+            );
+            super::views::tenfoot::components::navigation::capture_action(
+                state,
+                &UiMessage::Library(
+                    super::library_ui::LibraryUiMessage::BrowseAction(
+                        request.clone(),
+                    ),
+                ),
+            );
+            return super::library_ui::browse_actions::update(state, request);
+        }
+    }
     match message {
         UiMessage::FrameTick(now) => update_frame_tick(state, now),
         UiMessage::Shell(shell_msg) => update_shell_ui(state, shell_msg),

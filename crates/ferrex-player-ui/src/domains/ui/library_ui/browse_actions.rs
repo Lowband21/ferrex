@@ -25,6 +25,7 @@ use uuid::Uuid;
 pub enum Action {
     Details,
     Play,
+    Save,
 }
 #[derive(Debug, Clone)]
 pub struct Flight {
@@ -35,6 +36,7 @@ pub struct Flight {
     media: MediaKey,
     action: Action,
     mode: ViewMode,
+    origin: Option<crate::domains::ui::collection_save::OriginContext>,
 }
 #[derive(Debug, Clone)]
 pub struct Response {
@@ -153,6 +155,8 @@ fn dispatch(
         return failure(state, key);
     }
     match (key.media_id, action) {
+        (MediaID::Movie(_) | MediaID::Series(_), Action::Save) => crate::domains::ui::collection_save::update(state,
+            crate::domains::ui::collection_save::CollectionSaveMessage::OpenFromPoster(key.media_id, crate::domains::ui::views::tenfoot::browse::poster_key(key))),
         (MediaID::Movie(id), Action::Details) => shell_ui::update_shell_ui(
             state,
             UiShellMessage::ViewMovieDetails(id),
@@ -195,16 +199,17 @@ pub(crate) fn update(
             retained_mut(state).flight = None;
             retained_mut(state).authority = Some(authority.clone());
             retained_mut(state).error = None;
-            let needs_bundle = match media.media_id {
-                MediaID::Series(series) => !state
-                    .domains
-                    .ui
-                    .state
-                    .repo_accessor
-                    .is_series_backed_by_bundle(&series)
-                    .unwrap_or(false),
-                _ => false,
-            };
+            let needs_bundle = !matches!(action, Action::Save)
+                && match media.media_id {
+                    MediaID::Series(series) => !state
+                        .domains
+                        .ui
+                        .state
+                        .repo_accessor
+                        .is_series_backed_by_bundle(&series)
+                        .unwrap_or(false),
+                    _ => false,
+                };
             if full(state, media) && !needs_bundle {
                 return dispatch(state, media, action);
             }
@@ -223,7 +228,8 @@ pub(crate) fn update(
                 accepted,
                 media,
                 action,
-                mode: library_surface::retained(state).preferences.browse,
+                mode: library_surface::retained(state).preferences.mode(if state.domains.ui.state.scope == Scope::BrowseAll { library_surface::SurfaceId::BrowseAll } else {library_surface::SurfaceId::Library(media.library_id)}),
+                origin: matches!(action,Action::Save).then(||crate::domains::ui::collection_save::capture_origin(state,Some(crate::domains::ui::views::tenfoot::browse::poster_key(media)))).flatten(),
             };
             let read =
                 state.api_service.hydrate_media_references(request.clone());
@@ -283,8 +289,15 @@ pub(crate) fn update(
             if !flight.authority.is_current(state)
                 || state.domains.ui.state.scope != flight.scope
                 || accepted(state, flight.media) != Some(flight.accepted)
-                || library_surface::retained(state).preferences.browse
-                    != flight.mode
+                || library_surface::retained(state).preferences.mode(
+                    if flight.scope == Scope::BrowseAll {
+                        library_surface::SurfaceId::BrowseAll
+                    } else {
+                        library_surface::SurfaceId::Library(
+                            flight.media.library_id,
+                        )
+                    },
+                ) != flight.mode
             {
                 return DomainUpdateResult::task(Task::none());
             }
@@ -366,7 +379,18 @@ pub(crate) fn update(
                 }
                 _ => {}
             }
-            dispatch(state, flight.media, flight.action)
+            if matches!(flight.action, Action::Save) {
+                crate::domains::ui::collection_save::open_prepared(
+                    state,
+                    flight.media.media_id,
+                    crate::domains::ui::views::tenfoot::browse::poster_key(
+                        flight.media,
+                    ),
+                    flight.origin,
+                )
+            } else {
+                dispatch(state, flight.media, flight.action)
+            }
         }
     }
 }

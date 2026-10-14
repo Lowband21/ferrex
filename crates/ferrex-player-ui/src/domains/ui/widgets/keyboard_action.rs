@@ -2,7 +2,7 @@
 /// replacing its drawing or pointer behavior. Pass the same UI scale as the
 /// wrapped button. The caller owns the action message and enabled state; wrap
 /// enabled buttons only. Focus uses the current user accent.
-pub fn keyboard_action<'a, Message: Clone + 'a>(
+pub fn keyboard_action<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
@@ -11,7 +11,7 @@ pub fn keyboard_action<'a, Message: Clone + 'a>(
 }
 
 /// The existing action/focus paint with a stable native focus target.
-pub fn keyboard_action_with_id<'a, Message: Clone + 'a>(
+pub fn keyboard_action_with_id<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
@@ -19,7 +19,7 @@ pub fn keyboard_action_with_id<'a, Message: Clone + 'a>(
 ) -> iced::Element<'a, Message> {
     keyboard_action_inner(content, message, scale, Some(id.into()))
 }
-fn keyboard_action_inner<'a, Message: Clone + 'a>(
+fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
@@ -42,6 +42,13 @@ struct KeyboardAction<'a, Message> {
     message: Message,
     scale: f32,
 }
+/// Read-only admission snapshot for the existing measured native dispatcher.
+/// The widget retains the actual enabled action supplied by its owner.
+#[derive(Debug, Clone)]
+pub(crate) struct NativeAction<Message> {
+    pub message: Message,
+    pub focused: bool,
+}
 #[derive(Default)]
 struct ActionFocus {
     focused: bool,
@@ -58,7 +65,7 @@ impl iced::advanced::widget::operation::Focusable for ActionFocus {
         self.focused = false;
     }
 }
-impl<Message: Clone>
+impl<Message: Clone + 'static>
     iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
     for KeyboardAction<'_, Message>
 {
@@ -111,6 +118,14 @@ impl<Message: Clone>
             self.id.as_ref(),
             layout.bounds(),
             tree.state.downcast_mut::<ActionFocus>(),
+        );
+        operation.custom(
+            self.id.as_ref(),
+            layout.bounds(),
+            &mut NativeAction {
+                message: self.message.clone(),
+                focused: tree.state.downcast_ref::<ActionFocus>().focused,
+            },
         );
         self.content.as_widget_mut().operate(
             &mut tree.children[0],

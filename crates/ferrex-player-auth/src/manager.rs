@@ -191,6 +191,7 @@ pub struct AuthManager {
     refresh_lock: Arc<Mutex<()>>,
     device_setup: Arc<Mutex<()>>,
     auth_storage: Arc<AuthStorage>,
+    legacy_storage: Option<Arc<AuthStorage>>,
     device_trust_expires_at: Arc<Mutex<Option<DateTime<Utc>>>>,
 }
 
@@ -217,7 +218,10 @@ impl AuthManager {
             DeviceIdentity::config_path().unwrap_or_else(|_| {
                 auth_storage.cache_path().with_file_name("device.json")
             });
-        Self::with_context(api_client, auth_storage, identity_path)
+        let scoped = Arc::new(auth_storage.for_endpoint(api_client.base_url()));
+        let mut manager = Self::with_context(api_client, scoped, identity_path);
+        manager.legacy_storage = Some(auth_storage);
+        manager
     }
 
     /// Construct a complete isolated context before installing callbacks.
@@ -237,6 +241,7 @@ impl AuthManager {
             refresh_lock: Arc::new(Mutex::new(())),
             device_setup: Arc::new(Mutex::new(())),
             auth_storage,
+            legacy_storage: None,
             device_trust_expires_at: Arc::new(Mutex::new(None)),
         };
 
@@ -256,6 +261,87 @@ impl AuthManager {
 
     pub fn auth_storage(&self) -> &Arc<AuthStorage> {
         &self.auth_storage
+    }
+
+    pub fn endpoint_is_retired(&self) -> bool {
+        self.api_client.is_retired()
+    }
+
+    pub fn retire_endpoint(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        self.api_client.retire_endpoint();
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
+        self.auth_state.logout();
+        let manager = self.clone();
+        Box::pin(async move {
+            let _commit = manager.session_commit.lock().await;
+            manager.api_client.set_token(None).await;
+            manager.auth_state.logout();
+        })
+    }
+
+    /// Read the new namespace, or copy only a verified same-origin legacy login.
+    pub async fn load_stored_auth(&self) -> AuthResult<Option<StoredAuth>> {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
+        let fingerprint = self.device_auth_cache_fingerprint().await?;
+        let stored = self
+            .auth_storage
+            .load_auth(&fingerprint)
+            .await
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        if stored.is_some() {
+            return Ok(stored);
+        }
+        let Some(legacy) = &self.legacy_storage else {
+            return Ok(None);
+        };
+        let Some(stored) = legacy
+            .load_auth(&fingerprint)
+            .await
+            .map_err(|e| AuthError::Internal(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        if ApiClient::normalize_endpoint(&stored.server_url)
+            .ok()
+            .zip(ApiClient::normalize_endpoint(self.api_client.base_url()).ok())
+            .is_none_or(|(stored, current)| stored != current)
+        {
+            return Ok(None);
+        }
+        let _commit = self.session_commit.lock().await;
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
+        if self
+            .auth_storage
+            .load_device_key()
+            .await
+            .map_err(|e| AuthError::Internal(e.to_string()))?
+            .is_none()
+            && let Some(key) = legacy
+                .load_device_key()
+                .await
+                .map_err(|e| AuthError::Internal(e.to_string()))?
+        {
+            let key = zeroize::Zeroizing::new(key);
+            self.auth_storage
+                .save_device_key(&key)
+                .await
+                .map_err(|e| AuthError::Internal(e.to_string()))?;
+        }
+        let auto_login = legacy
+            .is_auto_login_enabled(&stored.user.id)
+            .await
+            .unwrap_or(false);
+        self.auth_storage
+            .set_auto_login(&stored.user.id, auto_login)
+            .await
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        self.auth_storage
+            .save_auth(&stored, &fingerprint)
+            .await
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
+        Ok(Some(stored))
     }
 
     /// Stable local identifier used to encrypt/decrypt the remembered-auth cache.
@@ -315,7 +401,9 @@ impl AuthManager {
     }
 
     fn check_epoch(&self, epoch: u64) -> AuthResult<()> {
-        if self.session_epoch.load(Ordering::SeqCst) != epoch {
+        if self.api_client.is_retired()
+            || self.session_epoch.load(Ordering::SeqCst) != epoch
+        {
             return Err(AuthError::NotAuthenticated);
         }
         Ok(())
@@ -425,6 +513,7 @@ impl AuthManager {
         T: Serialize + ?Sized,
         R: DeserializeOwned,
     {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         let url = self.api_client.build_url(path);
         let mut request = self.api_client.http_client().post(&url).json(body);
         if let Some(device_id) = client_device_id {
@@ -450,6 +539,7 @@ impl AuthManager {
     where
         T: Serialize + ?Sized,
     {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         let url = self.api_client.build_url(path);
         let mut request = self.api_client.http_client().post(&url).json(body);
         if let Some(device_id) = client_device_id {
@@ -768,8 +858,11 @@ impl AuthManager {
         mut stored: StoredAuth,
     ) -> AuthResult<()> {
         // Compare normalized server endpoints before any credential is transmitted.
-        let cached_url = ApiClient::new(stored.server_url.clone());
-        if cached_url.base_url() != self.api_client.base_url() {
+        if ApiClient::normalize_endpoint(&stored.server_url)
+            .ok()
+            .zip(ApiClient::normalize_endpoint(self.api_client.base_url()).ok())
+            .is_none_or(|(stored, current)| stored != current)
+        {
             return Err(AuthError::Permission(
                 "Saved sign-in belongs to a different server".into(),
             ));
@@ -895,6 +988,7 @@ impl AuthManager {
         path: &str,
         token: &AuthToken,
     ) -> AuthResult<T> {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         let response = self
             .api_client
             .http_client()
@@ -1026,6 +1120,7 @@ impl AuthManager {
         &self,
         previous: &AuthToken,
     ) -> AuthResult<AuthToken> {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         if previous.refresh_token.is_empty() {
             return Err(TokenError::RefreshTokenMissing.into());
         }
@@ -1062,6 +1157,7 @@ impl AuthManager {
     }
 
     async fn save_current_auth_locked(&self) -> AuthResult<()> {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         let state_snapshot = self.auth_state.current();
         let stored_auth = if let AuthState::Authenticated {
             user,
@@ -1106,6 +1202,7 @@ impl AuthManager {
 
     /// Clear stored authentication from encrypted storage
     pub async fn clear_keychain(&self) -> AuthResult<()> {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         self.auth_storage.clear_auth().await.map_err(|e| {
             AuthError::Storage(StorageError::WriteFailed(
                 std::io::Error::other(format!("Failed to clear auth: {}", e)),
@@ -1155,6 +1252,7 @@ impl AuthManager {
         let local_result;
         {
             let _commit = self.session_commit.lock().await;
+            self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
             self.session_epoch.fetch_add(1, Ordering::SeqCst);
             token = self.api_client.get_token().await;
             let user = self.get_current_user().await;
@@ -1746,6 +1844,9 @@ impl AuthManager {
 
     /// Get current authenticated user
     pub async fn get_current_user(&self) -> Option<User> {
+        if self.endpoint_is_retired() {
+            return None;
+        }
         self.auth_state.with_state(|state| match state {
             AuthState::Authenticated { user, .. } => Some(*user.clone()),
             _ => None,
@@ -1754,6 +1855,9 @@ impl AuthManager {
 
     /// Get current user permissions
     pub async fn get_current_permissions(&self) -> Option<UserPermissions> {
+        if self.endpoint_is_retired() {
+            return None;
+        }
         self.auth_state.with_state(|state| match state {
             AuthState::Authenticated { permissions, .. } => {
                 Some(*permissions.clone())
@@ -2017,6 +2121,7 @@ impl AuthManager {
 
     /// Clear the user cache for the current server base URL
     pub async fn clear_current_server_user_cache(&self) -> AuthResult<()> {
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         self.auth_storage
             .clear_user_summaries_for_server(self.api_client.base_url())
             .await
@@ -2033,6 +2138,7 @@ impl AuthManager {
     /// Clear local auth, remembered-device, and fallback caches for recovery.
     pub async fn reset_local_auth_state(&self) -> AuthResult<()> {
         let _commit = self.session_commit.lock().await;
+        self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
         let _setup = self.device_setup.lock().await;
         self.session_epoch.fetch_add(1, Ordering::SeqCst);
         self.api_client.set_token(None).await;

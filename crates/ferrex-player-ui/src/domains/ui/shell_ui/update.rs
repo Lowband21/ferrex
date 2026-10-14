@@ -26,6 +26,79 @@ pub fn update_shell_ui(
     state: &mut State,
     message: UiShellMessage,
 ) -> DomainUpdateResult {
+    let editor_transition = matches!(
+        message,
+        UiShellMessage::OpenDesktopEditor(_)
+            | UiShellMessage::ReturnFromDesktopEditor
+    );
+    let detail = super::tenfoot::capture_detail_navigation(state, &message);
+    let back = matches!(message, UiShellMessage::NavigateBack);
+    let previous_detail =
+        super::tenfoot::detail_scene(&state.domains.ui.state.view);
+    let mut result = update_shell_ui_inner(state, message);
+    let restored = if editor_transition {
+        Task::none()
+    } else {
+        super::tenfoot::complete_detail_navigation(
+            state,
+            previous_detail,
+            detail,
+            back,
+        )
+    };
+    result.task = Task::batch([result.task, restored]);
+    // Legacy All is not a couch destination. Normalize only once the caller
+    // actually returns to Library; a mode change must retain an open child.
+    if state.interface_mode.is_tenfoot()
+        && matches!(state.domains.ui.state.view, ViewState::Library)
+        && state.domains.ui.state.scope == Scope::BrowseAll
+    {
+        let destination = super::destinations::browse_destination(state)
+            .unwrap_or_else(|| {
+                state.domains.ui.state.tenfoot_shell.notice =
+                    Some("No libraries are available for this account.".into());
+                super::Destination::Home
+            });
+        let normalized = update_shell_ui_inner(
+            state,
+            UiShellMessage::SelectDestination(destination),
+        );
+        result.task = Task::batch([result.task, normalized.task]);
+        result.events.extend(normalized.events);
+    }
+    result
+}
+
+fn update_shell_ui_inner(
+    state: &mut State,
+    message: UiShellMessage,
+) -> DomainUpdateResult {
+    if matches!(message, UiShellMessage::NavigateBack) {
+        if state.domains.ui.state.tenfoot_shell.confirm_sign_out {
+            return super::tenfoot::update(
+                state,
+                super::tenfoot::Message::CancelSignOut,
+            );
+        }
+        if state.domains.ui.state.collection_save.visible {
+            return crate::domains::ui::collection_save::update(state, crate::domains::ui::collection_save::CollectionSaveMessage::Dismiss);
+        }
+        if crate::domains::ui::collections::authoring::browse_save_visible(
+            state,
+        ) {
+            return collections::update_collections_ui(
+                state,
+                collections::CollectionsMessage::CancelBrowseSave,
+            );
+        }
+        if state.domains.search.state.presentation.is_open() {
+            if state.domains.search.state.tenfoot_keyboard.is_open() {
+                state.domains.search.state.tenfoot_keyboard.close();
+                return DomainUpdateResult::task(Task::none());
+            }
+            return search_surface::close(state);
+        }
+    }
     if state.domains.ui.state.playback_origin.is_some() {
         use crate::domains::player::{
             messages::PlayerMessage, update::update_player,
@@ -44,7 +117,9 @@ pub fn update_shell_ui(
             | UiShellMessage::ViewTvShow(_)
             | UiShellMessage::ViewSeason(_, _)
             | UiShellMessage::ViewEpisode(_)
-            | UiShellMessage::ViewCollection(_) => {
+            | UiShellMessage::ViewCollection(_)
+            | UiShellMessage::OpenAccount
+            | UiShellMessage::OpenDesktopEditor(_) => {
                 crate::domains::ui::playback_ui::origin::abandon(state);
                 let mut stopped =
                     update_player(state, PlayerMessage::StopForNavigation);
@@ -57,8 +132,36 @@ pub fn update_shell_ui(
         }
     }
     match message {
+        UiShellMessage::TenFoot(message) => {
+            super::tenfoot::update(state, message)
+        }
+        UiShellMessage::OpenDesktopEditor(target) => {
+            super::tenfoot::enter_editor(state, target)
+        }
+        UiShellMessage::ReturnFromDesktopEditor => {
+            super::tenfoot::return_from_editor(state)
+        }
+        UiShellMessage::OpenAccount => {
+            if matches!(state.domains.ui.state.view, ViewState::UserSettings) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            crate::domains::ui::settings_ui::update_settings_ui(state, crate::domains::ui::settings_ui::SettingsUiMessage::ShowSettings)
+        }
         UiShellMessage::SelectDestination(destination) => {
-            super::destinations::select(state, destination)
+            if destination == super::Destination::BrowseAll
+                && state.interface_mode.is_tenfoot()
+                && super::destinations::browse_destination(state).is_none()
+            {
+                state.domains.ui.state.tenfoot_shell.notice =
+                    Some("No libraries are available for this account.".into());
+                return DomainUpdateResult::task(Task::none());
+            }
+            let mut result = super::destinations::select(state, destination);
+            result.task = Task::batch([
+                result.task,
+                crate::domains::ui::views::tenfoot::prepare_library(state),
+            ]);
+            result
         }
         UiShellMessage::SelectScope(scope) => {
             super::destinations::select_scope(state, scope)
@@ -125,8 +228,26 @@ pub fn update_shell_ui(
             vec![CrossDomainEvent::MediaToggleFullscreen],
         ),
         UiShellMessage::ToggleInterfaceMode => {
+            if !state.interface_mode.is_tenfoot()
+                && super::tenfoot::editor_active(state)
+            {
+                return super::tenfoot::return_from_editor(state);
+            }
             state.interface_mode = state.interface_mode.toggled();
-            DomainUpdateResult::task(Task::none())
+            if state.interface_mode.is_tenfoot()
+                && state.domains.ui.state.scope == Scope::BrowseAll
+                && matches!(state.domains.ui.state.view, ViewState::Library)
+            {
+                return update_shell_ui(
+                    state,
+                    UiShellMessage::SelectDestination(
+                        super::Destination::BrowseAll,
+                    ),
+                );
+            }
+            DomainUpdateResult::task(
+                crate::domains::ui::views::tenfoot::prepare_library(state),
+            )
         }
         UiShellMessage::SelectLibraryAndMode(library_id) => {
             log::warn!(
@@ -158,7 +279,37 @@ pub fn update_shell_ui(
             DomainUpdateResult::task(task.map(DomainMessage::Ui))
         }
         UiShellMessage::ViewCollection(collection_id) => {
-            super::return_point::open_collection(state, collection_id)
+            let mut result =
+                super::return_point::open_collection(state, collection_id);
+            result.task = Task::batch([
+                result.task,
+                crate::domains::ui::views::tenfoot::prepare_library(state),
+            ]);
+            result
+        }
+        UiShellMessage::RetryBrowseQuery(library_id) => {
+            if !matches!(state.domains.ui.state.view, ViewState::Library)
+                || state.domains.ui.state.scope != Scope::Library(library_id)
+                || !super::destinations::browse_libraries(state)
+                    .any(|library| library.id == library_id)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            DomainUpdateResult::task(
+                super::super::library_ui::query_state::submit(state, false),
+            )
+        }
+        UiShellMessage::RetryCollectionDefinition(collection_id) => {
+            if !matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id: current } if current == collection_id)
+                || !crate::common::messages::ContentTaskAuthority::capture(state).is_some_and(|authority| authority.is_current(state))
+                || !collections::collections_tab(state).is_some_and(|tab| matches!(tab.detail_state(collection_id), crate::domains::ui::tabs::CollectionDetailLoadState::NotLoaded | crate::domains::ui::tabs::CollectionDetailLoadState::Error(_)))
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            DomainUpdateResult::task(collections::start_collection_detail_load(
+                state,
+                collection_id,
+            ))
         }
         UiShellMessage::NavigateHome => {
             if super::super::home_rows::runtime::managed(state) {
@@ -197,6 +348,24 @@ pub fn update_shell_ui(
         UiShellMessage::NavigateBack => {
             if state.domains.ui.state.collection_save.visible {
                 return crate::domains::ui::collection_save::update(state, crate::domains::ui::collection_save::CollectionSaveMessage::Dismiss);
+            }
+            if state.domains.search.state.presentation.is_open() {
+                if state.domains.search.state.tenfoot_keyboard.is_open() {
+                    return super::search_keyboard::close(state);
+                }
+                if let Some(result) = super::search_keyboard::back_child(state)
+                {
+                    return result;
+                }
+                if matches!(
+                    state.domains.ui.state.view,
+                    ViewState::Search(
+                        super::super::search_sessions::Route::History
+                    )
+                ) {
+                    return super::super::search_sessions::back(state);
+                }
+                return search_surface::close(state);
             }
             if let Some(result) =
                 super::return_point::return_from_collection(state)
@@ -320,7 +489,7 @@ pub fn update_shell_ui(
                                     library_id,
                                 );
 
-                            return DomainUpdateResult::task(Task::batch([scroll_task, crate::domains::ui::views::library_surface::restore_scroll(state)]));
+                            return DomainUpdateResult::task(Task::batch([scroll_task, crate::domains::ui::views::library_surface::restore_scroll(state),crate::domains::ui::views::tenfoot::prepare_library(state)]));
                         }
                         _ => {
                             // Detail views don't have scrollable content in current implementation

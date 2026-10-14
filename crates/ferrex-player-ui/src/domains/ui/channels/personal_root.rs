@@ -66,7 +66,6 @@ fn authority(state: &State) -> Option<personal::model::Authority> {
 
 pub(super) fn visible(state: &State) -> bool {
     authority(state).is_some()
-        && !state.interface_mode.is_tenfoot()
         && !state.domains.ui.state.channels.personal_finite
         && matches!(state.domains.ui.state.view, ViewState::Channels)
         && !state.domains.search.state.presentation.is_open()

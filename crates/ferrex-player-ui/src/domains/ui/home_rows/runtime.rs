@@ -1,4 +1,5 @@
 //! Reducer-owned Home transport and viewport binding. No canonical reads.
+pub mod layout;
 use super::{
     demand::{
         self, CountState, Demand, Failure, Flight, LoadedWindow,
@@ -45,6 +46,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Default)]
 pub struct Controller {
+    pub layout: layout::StateData,
     pub actions: super::actions::StateData,
     pub rows: demand::State,
     authority: Option<ContentTaskAuthority>,
@@ -81,6 +83,11 @@ impl From<ferrex_player_foundation::repository::RepositoryError>
 }
 #[derive(Debug, Clone)]
 pub enum Message {
+    LayoutLoaded(
+        layout::Read,
+        Result<ferrex_player_api::home_layout::HomeLayoutReadResponse, String>,
+    ),
+    RetryLayout,
     Loaded(Read, Result<HomeRowsResponse, ReadFailure>),
     Retry(Option<RowKey>),
     Wake(Uuid, u64),
@@ -99,7 +106,7 @@ pub fn active(state: &State) -> bool {
         && managed(state)
 }
 pub fn managed(state: &State) -> bool {
-    state.design_preview.is_none() && !state.interface_mode.is_tenfoot()
+    state.design_preview.is_none()
 }
 pub fn controller(state: &State) -> &Controller {
     &state.domains.ui.state.home_rows
@@ -110,6 +117,7 @@ fn controller_mut(state: &mut State) -> &mut Controller {
 /// Explicit Home selection starts a new visit. Exact Back bypasses this entry
 /// and restores the existing shell/tab owner and its retained Home visit.
 pub fn start_visit(state: &mut State) {
+    layout::revoke(state);
     card_summaries::release_home(state);
     let home = controller_mut(state);
     home.rows.revoke();
@@ -119,6 +127,7 @@ pub fn start_visit(state: &mut State) {
     home.actions = Default::default();
 }
 pub fn invalidate(state: &mut State) {
+    layout::invalidate(state);
     card_summaries::release_home(state);
     let home = controller_mut(state);
     home.rows.invalidate();
@@ -164,7 +173,11 @@ pub fn specs(state: &State) -> Vec<RowSpec> {
         wire,
         query: None,
     })
-    .filter(|spec| controller(state).rows.count(&spec.key) != CountState::Empty)
+    .filter(|spec| {
+        !(state.interface_mode.is_tenfoot()
+            && spec.wire == HomeRowKey::ContinueWatching)
+            && controller(state).rows.count(&spec.key) != CountState::Empty
+    })
     .collect::<Vec<_>>();
     let Some(grant) = state
         .content_access
@@ -243,6 +256,9 @@ pub fn section_height(state: &State) -> f32 {
         + (vcl::HEADER_HEIGHT_EST + vcl::HEADER_SCROLL_SPACING) * layout.scale
 }
 pub fn vertical(state: &State) -> Range<f32> {
+    if state.interface_mode.is_tenfoot() {
+        return crate::domains::ui::views::tenfoot::home::vertical(state);
+    }
     let (top, height) = match state.tab_manager.get_tab(TabId::Home) {
         Some(TabState::Home(tab)) => {
             (tab.focus.scroll_y, tab.focus.viewport_height)
@@ -257,6 +273,9 @@ pub fn vertical(state: &State) -> Range<f32> {
     top..top + height
 }
 pub fn demand(state: &State, specs: &[RowSpec]) -> Vec<Demand> {
+    if state.interface_mode.is_tenfoot() {
+        return crate::domains::ui::views::tenfoot::home::demands(state, specs);
+    }
     let sections = geometry::sections(state, specs, geometry::width(state));
     demand::plan(
         specs.iter().zip(sections).map(|(spec, section)| {
@@ -294,6 +313,11 @@ pub fn demand(state: &State, specs: &[RowSpec]) -> Vec<Demand> {
     )
 }
 pub fn initialize(state: &mut State) {
+    if state.interface_mode.is_tenfoot() {
+        // The leaf owns its logical row windows and viewport. Do not project
+        // ordinary desktop carousel geometry into the ten-foot service visit.
+        return;
+    }
     let width = state.window_size.width.max(1.0);
     let scale = state.domains.ui.state.scaled_layout.scale;
     let specs = specs(state);
@@ -566,6 +590,11 @@ pub(crate) fn has_current_authority(state: &State) -> bool {
 }
 
 pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
+    let catalog = reconcile_catalog_rows(state);
+    let personalized = layout::reconcile(state);
+    Task::batch([catalog, personalized])
+}
+fn reconcile_catalog_rows(state: &mut State) -> Task<DomainMessage> {
     let Some(authority) = ContentTaskAuthority::capture(state)
         .filter(|a| a.is_current(state) && a.snapshot.is_some())
     else {
@@ -686,6 +715,21 @@ pub fn message(value: Message) -> DomainMessage {
 }
 pub fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
+        Message::LayoutLoaded(read, result) => {
+            layout::install(state, read, result);
+            return Task::none();
+        }
+        Message::RetryLayout => {
+            return if active(state)
+                && controller(state).layout.error.is_some()
+                && !layout::loading(state)
+            {
+                layout::invalidate(state);
+                layout::reconcile(state)
+            } else {
+                Task::none()
+            };
+        }
         Message::Measured(report) => {
             if !geometry::valid(state, &report) {
                 return Task::none();
@@ -923,13 +967,22 @@ fn row_result(
     }
 }
 pub fn prefetch(state: &mut State) {
-    if !active(state) || card_summaries::home_support(state) != Some(true) {
+    if !active(state) {
         return;
     }
     let now = Instant::now();
     if controller(state).image_at.is_some_and(|last| {
         now.duration_since(last) < Duration::from_millis(33)
     }) {
+        return;
+    }
+    if state.interface_mode.is_tenfoot() {
+        for request in layout::image_demands(state) {
+            state.image_service.request_image(request);
+        }
+        controller_mut(state).image_at = Some(now);
+    }
+    if card_summaries::home_support(state) != Some(true) {
         return;
     }
     let Some(handle) = state.domains.metadata.state.planner_handle.as_ref()

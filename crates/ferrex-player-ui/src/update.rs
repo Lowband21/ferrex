@@ -77,6 +77,16 @@ pub fn update(
         profiling::finish_frame!();
     }
 
+    let Some(message) =
+        crate::endpoint::admit(message, state.endpoint.generation)
+    else {
+        return Task::none();
+    };
+    if let DomainMessage::WindowFocusObserved { window, focused } = &message {
+        return crate::domains::ui::windows::observe_window_focus(
+            state, *window, *focused,
+        );
+    }
     let mut message = message;
     while let DomainMessage::ContentScoped {
         authority,
@@ -149,8 +159,71 @@ pub fn update(
         }
     }
 
+    if matches!(
+        &message,
+        DomainMessage::Auth(
+            crate::domains::auth::messages::AuthMessage::Logout
+        )
+    ) {
+        crate::companion_receiver_root::revoke(state);
+    }
+    if let DomainMessage::Player(player) = &message {
+        use crate::domains::player::messages::PlayerMessage;
+        if matches!(
+            player,
+            PlayerMessage::PlayPersonalChannelDirective { .. }
+                | PlayerMessage::PlayIdentifiedOrdinary { .. }
+                | PlayerMessage::PlayChannelDirective { .. }
+                | PlayerMessage::PlayMedia(_)
+                | PlayerMessage::PlayMediaWithId(_, _)
+                | PlayerMessage::ContinueMediaIfCurrent { .. }
+                | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
+                | PlayerMessage::NavigateBack
+                | PlayerMessage::NavigateHome
+                | PlayerMessage::Play
+                | PlayerMessage::Pause
+                | PlayerMessage::PlayPause
+                | PlayerMessage::Stop
+                | PlayerMessage::StopForNavigation
+                | PlayerMessage::Seek(_)
+                | PlayerMessage::SeekTo(_)
+                | PlayerMessage::SeekRelative(_)
+                | PlayerMessage::SeekRelease
+                | PlayerMessage::SeekDragCancelled
+                | PlayerMessage::SeekBarPressed
+                | PlayerMessage::NextEpisode
+                | PlayerMessage::PreviousEpisode
+                | PlayerMessage::Reload
+                | PlayerMessage::PlayExternal
+                | PlayerMessage::PlayExternalIfCurrent(_)
+                | PlayerMessage::SetStreamSource(_)
+                | PlayerMessage::SetVolume(_)
+                | PlayerMessage::ToggleMute
+                | PlayerMessage::SetPlaybackSpeed(_)
+                | PlayerMessage::QualityProfileSelected(_)
+                | PlayerMessage::AudioTrackSelected(_)
+                | PlayerMessage::SubtitleTrackSelected(_)
+                | PlayerMessage::ChapterSelected(_)
+                | PlayerMessage::EditionSelected(_)
+                | PlayerMessage::ToggleSubtitles
+                | PlayerMessage::ToggleAppsinkBackend
+                | PlayerMessage::CycleAudioTrack
+                | PlayerMessage::CycleSubtitleTrack
+                | PlayerMessage::CycleSubtitleSimple
+                | PlayerMessage::VideoClicked
+        ) {
+            crate::companion_receiver_root::local_intent(state);
+        }
+    }
+
     // Process the message and collect any events
     let update_result = match message {
+        DomainMessage::CompanionReceiverTick => DomainUpdateResult::task(
+            crate::companion_receiver_root::tick(state),
+        ),
+        DomainMessage::CompanionReceiver(message) => DomainUpdateResult::task(
+            crate::companion_receiver_root::update(state, message),
+        ),
         // Route auth messages to the auth domain handler
         DomainMessage::Auth(auth_msg) => update_auth(state, auth_msg),
 
@@ -334,12 +407,16 @@ pub fn update(
             DomainUpdateResult::task(task)
         }
 
-        DomainMessage::ContentScoped { .. } => {
+        DomainMessage::ContentScoped { .. }
+        | DomainMessage::EndpointScoped { .. } => {
             unreachable!("authority envelopes were unwrapped")
         }
 
         // Cross-domain messages
-        DomainMessage::NoOp | DomainMessage::DesignPreview(_) => {
+        DomainMessage::NoOp
+        | DomainMessage::DesignPreview(_)
+        | DomainMessage::Endpoint(_)
+        | DomainMessage::WindowFocusObserved { .. } => {
             DomainUpdateResult::task(Task::none())
         }
 
@@ -375,7 +452,7 @@ pub fn update(
         ));
     }
 
-    if !state.interface_mode.is_tenfoot() && state.design_preview.is_none() {
+    if state.design_preview.is_none() {
         use crate::domains::ui::{exploration, search_sessions};
         tasks.push(search_sessions::initialize(state));
         tasks.push(search_sessions::reconcile(state));
@@ -397,10 +474,19 @@ pub fn update(
     }
 
     tasks.push(crate::domains::library::startup::reconcile(state));
-    tasks.push(crate::domains::ui::channels::personal_root::synchronize(state));
-    tasks.push(crate::domains::ui::playback_ui::ordinary::synchronize(state));
+    tasks.push(crate::domains::ui::channels::personal_root::synchronize(
+        state,
+    ));
+    tasks.push(crate::domains::ui::shell_ui::tenfoot::synchronize_follow(
+        state,
+    ));
+    tasks.push(crate::domains::ui::playback_ui::ordinary::synchronize(
+        state,
+    ));
     if refresh_personal {
-        tasks.push(crate::domains::ui::channels::personal_root::invalidate(state));
+        tasks.push(crate::domains::ui::channels::personal_root::invalidate(
+            state,
+        ));
     }
     crate::domains::ui::views::browse_controls::synchronize(state);
     tasks.push(
@@ -409,6 +495,7 @@ pub fn update(
         ),
     );
     tasks.push(crate::domains::ui::home_rows::runtime::reconcile(state));
+    crate::domains::ui::home_rows::runtime::prefetch(state);
     crate::domains::ui::views::library_surface::wide_images::prefetch(
         state,
         std::time::Instant::now(),
@@ -424,7 +511,10 @@ pub fn update(
 
     // Bind content results through reducer application, including responses
     // queued before an account change or known policy revocation.
+    crate::domains::ui::shell_ui::tenfoot::synchronize(state);
     input_focus::synchronize(state);
+    crate::domains::ui::shell_ui::search_keyboard::synchronize(state);
+    crate::domains::ui::shell_ui::tenfoot::synchronize_controller(state);
     let generation = state.focus.input_generation();
     let main = state
         .windows
@@ -470,7 +560,9 @@ pub fn update(
 }
 
 fn personal_sources_changed(message: &DomainMessage) -> bool {
-    use crate::domains::ui::{collections::CollectionsMessage as C, messages::UiMessage};
+    use crate::domains::ui::{
+        collections::CollectionsMessage as C, messages::UiMessage,
+    };
     fn completed(value: &C) -> bool {
         match value {
             C::RequestCompleted { completion, .. } => completed(completion),
@@ -480,9 +572,19 @@ fn personal_sources_changed(message: &DomainMessage) -> bool {
             | C::PickerItemAdded { result: Ok(_), .. }
             | C::ItemRemoved { result: Ok(_), .. }
             | C::ItemReordered { result: Ok(_), .. } => true,
-            C::EditsCompleted { result: Ok(outcome), .. }
-            | C::BrowseSaveCompleted { result: Ok(outcome), .. } => matches!(outcome.result,
-                crate::domains::ui::collections::authoring::WriteResult::Saved(_)),
+            C::EditsCompleted {
+                result: Ok(outcome),
+                ..
+            }
+            | C::BrowseSaveCompleted {
+                result: Ok(outcome),
+                ..
+            } => matches!(
+                outcome.result,
+                crate::domains::ui::collections::authoring::WriteResult::Saved(
+                    _
+                )
+            ),
             _ => false,
         }
     }

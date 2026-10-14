@@ -781,6 +781,7 @@ pub(crate) fn view<'a>(
     if preview.curation.is_some()
         || preview.pair.is_some()
         || preview.continuation.is_some()
+        || state.interface_mode.is_tenfoot()
     {
         // Keep review chrome outside the measured keyboard viewport. An overlay
         // would hide a correctly revealed bottom-row control at small sizes.

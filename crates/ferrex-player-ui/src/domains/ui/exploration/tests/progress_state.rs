@@ -20,6 +20,8 @@ fn begin_observed(state: &mut State) -> (DiscoveryOperation, RunBinding) {
     state.domains.ui.state.view = ViewState::Search(Route::Results(
         state.domains.ui.state.search_sessions.active,
     ));
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Page;
     state.domains.search.state.query = "Disposable progress fixture".into();
     drop(update_task(state, Message::Start));
     let Command::Discover(request) = state
@@ -49,6 +51,54 @@ fn observe(state: &mut State, op: DiscoveryOperation) {
         op.request_id,
         Ok(Outcome::Operation(op)),
     ));
+}
+
+#[tokio::test]
+async fn completion_native_progress_accepts_current_overlay_and_refuses_hidden_history_modal_or_stale_session()
+ {
+    use crate::domains::search::types::SearchPresentation;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, _) =
+        fixture(&dir.path().join("native-progress.json")).await;
+    let (op, binding) = begin_observed(&mut state);
+    observe(&mut state, op);
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Library;
+    state.domains.search.state.presentation = SearchPresentation::Overlay;
+    assert!(view::progress_visible(&state));
+    let task = update_task(
+        &mut state,
+        Message::Presentation(presentation::Message::StartDisplayClock {
+            binding: binding.clone(),
+        }),
+    );
+    assert_eq!(outputs(task).await.len(), 1);
+    state.domains.ui.state.view = ViewState::Search(Route::History);
+    assert!(!view::progress_visible(&state));
+    state.domains.ui.state.view = ViewState::Library;
+    state.domains.search.state.presentation = SearchPresentation::Hidden;
+    assert!(!view::progress_visible(&state));
+    state.domains.search.state.presentation = SearchPresentation::Overlay;
+    state.domains.ui.state.search_sessions.confirm_clear = true;
+    assert!(!view::progress_visible(&state));
+    state.domains.ui.state.search_sessions.confirm_clear = false;
+    state.domains.ui.state.collection_save.visible = true;
+    assert!(!view::progress_visible(&state));
+    state.domains.ui.state.collection_save.visible = false;
+    state.domains.ui.state.search_sessions.active = Uuid::new_v4();
+    drop(update_task(
+        &mut state,
+        Message::Presentation(presentation::Message::StopDisplayClock {
+            binding: binding.clone(),
+        }),
+    ));
+    let task = update_task(
+        &mut state,
+        Message::Presentation(presentation::Message::StartDisplayClock {
+            binding,
+        }),
+    );
+    assert!(outputs(task).await.is_empty());
 }
 
 #[tokio::test]

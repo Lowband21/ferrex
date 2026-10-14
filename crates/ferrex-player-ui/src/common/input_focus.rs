@@ -80,9 +80,14 @@ pub fn synchronize(state: &mut State) {
     use crate::domains::ui::types::ViewState;
     use ferrex_player_auth::types::AuthenticationFlow;
     let view = match &state.domains.ui.state.view {
-        ViewState::Channels if !state.interface_mode.is_tenfoot()
-            && !state.domains.ui.state.channels.personal_finite => {
-            format!("personal:{:?}", state.domains.ui.state.channels.personal.focus_scene())
+        ViewState::Channels
+            if !state.interface_mode.is_tenfoot()
+                && !state.domains.ui.state.channels.personal_finite =>
+        {
+            format!(
+                "personal:{:?}",
+                state.domains.ui.state.channels.personal.focus_scene()
+            )
         }
         ViewState::Search(route) => format!("search:{:?}", route.session()),
         ViewState::MovieDetail { movie_id, .. } => {
@@ -136,6 +141,10 @@ pub fn synchronize(state: &mut State) {
             .map(|form| form.id),
         state.focus.generation(),
     );
+    let signature = format!(
+        "{:?}:{}:{signature}",
+        state.interface_mode, state.endpoint.generation
+    );
     let e = &state.domains.ui.state.exploration;
     let signature = format!(
         "{signature}:{}:{}:{}:{}:{}",
@@ -151,6 +160,11 @@ pub fn synchronize(state: &mut State) {
     let signature = format!(
         "{signature}:{}",
         crate::domains::ui::collections::authoring::browse_save_visible(state)
+    );
+    let signature = format!(
+        "{signature}:{:?}:{:?}",
+        crate::domains::ui::views::tenfoot::access::keyboard_visit(state),
+        crate::domains::ui::views::tenfoot::access::server_visit(state),
     );
     state.focus.synchronize_input_scene(signature);
 }
@@ -288,4 +302,127 @@ pub fn blur_search(state: &State) -> Task<DomainMessage> {
             ),
         },
     }))
+}
+
+/// Stable semantic target; reducer admission checks the current selected control.
+pub(crate) fn reveal_id(key: &crate::common::focus::SemanticFocusKey) -> Id {
+    Id::from(format!("control-reveal:{key:?}"))
+}
+
+#[derive(Debug, Clone)]
+pub struct RevealMeasurement {
+    window: window::Id,
+    generation: u64,
+    pub y: f32,
+    pub viewport_height: f32,
+}
+impl RevealMeasurement {
+    pub fn is_current(&self, state: &State) -> bool {
+        state.windows.get(WindowKind::Main) == Some(self.window)
+            && state.focus.input_generation() == self.generation
+    }
+    pub fn apply(&self, state: &State, scrollable: Id) -> Task<DomainMessage> {
+        if !self.is_current(state) {
+            return Task::none();
+        }
+        iced::advanced::widget::operate(operation::scope(
+            scope_id(self.window, self.generation),
+            operation::scrollable::scroll_to::<()>(
+                scrollable,
+                operation::scrollable::AbsoluteOffset {
+                    x: None,
+                    y: Some(self.y),
+                },
+            ),
+        ))
+        .map(|()| DomainMessage::NoOp)
+    }
+}
+
+/// Read the rendered control and its actual current scroll viewport. No scale
+/// constants, text-height estimates or field-index offsets participate.
+pub fn measure_reveal(
+    state: &State,
+    target: Id,
+    scrollable: Id,
+) -> Task<RevealMeasurement> {
+    let Some(window) = state.windows.get(WindowKind::Main) else {
+        return Task::none();
+    };
+    let generation = state.focus.input_generation();
+    iced::advanced::widget::operate(operation::scope(
+        scope_id(window, generation),
+        MeasureReveal {
+            target,
+            scrollable,
+            window,
+            generation,
+            bounds: None,
+            region: None,
+        },
+    ))
+}
+struct MeasureReveal {
+    target: Id,
+    scrollable: Id,
+    window: window::Id,
+    generation: u64,
+    bounds: Option<Rectangle>,
+    region: Option<(Rectangle, Rectangle, iced::Vector)>,
+}
+impl Operation<RevealMeasurement> for MeasureReveal {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn Operation<RevealMeasurement>),
+    ) {
+        operate(self);
+    }
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(&self.target) {
+            self.bounds = Some(bounds);
+        }
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: iced::Vector,
+        _: &mut dyn operation::Scrollable,
+    ) {
+        if id == Some(&self.scrollable) {
+            self.region = Some((bounds, content, translation));
+        }
+    }
+    fn finish(&self) -> operation::Outcome<RevealMeasurement> {
+        let (Some(target), Some((viewport, content, translation))) =
+            (self.bounds, self.region)
+        else {
+            return operation::Outcome::None;
+        };
+        let maximum = (content.height - viewport.height).max(0.0);
+        let top = (target.y - content.y).max(0.0);
+        let old = translation.y.clamp(0.0, maximum);
+        // Pinned Iced rounds scroll translation to whole logical pixels.
+        // Round toward revealing the edge so a fractional row stays complete.
+        let y = if target.height > viewport.height || top < old {
+            top.floor()
+        } else if top + target.height > old + viewport.height {
+            (top + target.height - viewport.height).ceil()
+        } else {
+            old
+        };
+        if ![maximum, top, y, viewport.height, target.height]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return operation::Outcome::None;
+        }
+        operation::Outcome::Some(RevealMeasurement {
+            window: self.window,
+            generation: self.generation,
+            y: y.clamp(0.0, maximum),
+            viewport_height: viewport.height,
+        })
+    }
 }
