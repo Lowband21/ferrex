@@ -1,4 +1,5 @@
 //! New domain persistence/mutation checks; reuse the accepted disposable fixture.
+mod composed_locks;
 mod existing_empty;
 use super::*;
 use crate::database::repositories::{

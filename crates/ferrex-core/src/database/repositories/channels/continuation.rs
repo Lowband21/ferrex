@@ -332,9 +332,23 @@ impl PostgresChannelRepository {
         corpus: &AuthorizedCorpus,
         ids: &[Uuid],
     ) -> DomainResult<ChannelMode> {
-        // Caller already holds users FOR UPDATE and current auth/device locks.
-        let mode = self.lock_mode(corpus.account_id(), tx).await?;
-        let current = corpus_on(tx, corpus.account_id()).await?;
+        self.lock_connected_sources_in_transaction(tx, corpus, ids, &[])
+            .await
+    }
+
+    /// Preflight the full composed operation before its first watch-account lock.
+    /// Caller holds users/auth/device/receiver/grant locks and owns commit. Token
+    /// reads are owner-scoped immutable evidence, not consumption or execution.
+    pub(crate) async fn lock_connected_sources_in_transaction(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        channel_ids: &[Uuid],
+        continuations: &[ContinuationRef],
+    ) -> DomainResult<ChannelMode> {
+        let owner = corpus.account_id();
+        let mode = self.lock_mode(owner, tx).await?;
+        let current = corpus_on(tx, owner).await?;
         if current.server_id() != corpus.server_id()
             || current.policy_revision() != corpus.policy_revision()
             || current.corpus_revision() != corpus.corpus_revision()
@@ -344,47 +358,157 @@ impl PostgresChannelRepository {
                 MediaError::NotFound("content access changed".into()).into()
             );
         }
-        // Lock source definitions only, without resolving future programming.
+        let mut ids = channel_ids.to_vec();
         let mut collections = Vec::new();
+        let mut retained = Vec::new();
+        let mut histories = Vec::new();
+        let mut tokens = continuations.to_vec();
+        tokens.sort_by_key(|token| token.token_id);
+        tokens.dedup();
+        for token in tokens {
+            let (payload, _) =
+                self.saved_token_on(tx, owner, token, false).await?;
+            if let Some(id) = token_channel(&payload) {
+                ids.push(id);
+            }
+            match payload.channel {
+                Some(ChannelFence::Personal {
+                    channel_id,
+                    state,
+                    sources,
+                    ..
+                }) => {
+                    for (_, source) in sources {
+                        if let PersonalChannelSource::Collection {
+                            collection_id,
+                        } = source
+                        {
+                            retained.push(collection_id.0);
+                        }
+                    }
+                    if !state["turn"].is_null() {
+                        let turn: CommittedTurn =
+                            serde_json::from_value(state["turn"].clone())?;
+                        histories.push((
+                            channel_id,
+                            turn.definition_revision,
+                            Some(turn.source_id),
+                        ));
+                    }
+                }
+                Some(ChannelFence::Finite {
+                    channel_id,
+                    session,
+                    source_identity,
+                    ..
+                }) => {
+                    if let Some(id) = source_identity.get("collection") {
+                        retained.push(
+                            serde_json::from_value::<CollectionId>(id.clone())?
+                                .0,
+                        );
+                    }
+                    histories.push((
+                        channel_id,
+                        session.lineup.definition_revision,
+                        None,
+                    ));
+                }
+                None => {}
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.iter().any(Uuid::is_nil) {
+            return Err(DomainHookError::InvalidRequest);
+        }
         for id in ids {
             let value: Option<Value> = sqlx::query_scalar(
                 "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
             )
-            .bind(corpus.account_id())
+            .bind(owner)
             .bind(id)
             .fetch_optional(&mut **tx)
             .await?;
-            if let Some(value) = value {
-                if value["kind"] == "personal" {
-                    let stored: personal::StoredPersonal =
-                        serde_json::from_value(value)?;
-                    for entry in stored.definition.sources {
-                        if let PersonalChannelSource::Collection {
-                            collection_id,
-                        } = entry.source
-                        {
-                            collections.push(collection_id.0);
-                        }
-                    }
-                } else {
-                    let stored: StoredChannel = serde_json::from_value(value)?;
-                    if let ChannelSource::Collection { collection_id } =
-                        stored.definition.preview.request.source
+            let value = value.ok_or(DomainHookError::Superseded)?;
+            if value["kind"] == "personal" {
+                let stored: personal::StoredPersonal =
+                    serde_json::from_value(value)?;
+                for entry in stored.definition.sources {
+                    if let PersonalChannelSource::Collection { collection_id } =
+                        entry.source
                     {
                         collections.push(collection_id.0);
                     }
                 }
+                if let Some(turn) = stored.session.current_turn {
+                    histories.push((
+                        id,
+                        turn.definition_revision,
+                        Some(turn.source_id),
+                    ));
+                }
+            } else {
+                let stored: StoredChannel = serde_json::from_value(value)?;
+                if let ChannelSource::Collection { collection_id } =
+                    stored.definition.preview.request.source
+                {
+                    collections.push(collection_id.0);
+                }
+                if stored.session.has_started
+                    && stored.session.status != ChannelSessionStatus::Exhausted
+                {
+                    histories.push((
+                        id,
+                        stored.session.lineup.definition_revision,
+                        None,
+                    ));
+                }
             }
         }
+        histories.sort_unstable();
+        histories.dedup();
+        for (id, revision, source_id) in histories {
+            let value: Option<Value> = sqlx::query_scalar("SELECT document FROM channel_definition_versions WHERE owner_id=$1 AND channel_id=$2 AND revision=$3 FOR SHARE")
+                .bind(owner).bind(id).bind(ledger::signed(revision)?).fetch_optional(&mut **tx).await?;
+            let value = value.ok_or(DomainHookError::Superseded)?;
+            if let Some(source_id) = source_id {
+                let definition: PersonalChannelDefinitionV2 =
+                    serde_json::from_value(value)?;
+                let source = definition
+                    .sources
+                    .into_iter()
+                    .find(|entry| entry.source_id == source_id)
+                    .ok_or(DomainHookError::Superseded)?;
+                if let PersonalChannelSource::Collection { collection_id } =
+                    source.source
+                {
+                    retained.push(collection_id.0);
+                }
+            } else {
+                let definition: ChannelDefinition =
+                    serde_json::from_value(value)?;
+                if let ChannelSource::Collection { collection_id } =
+                    definition.preview.request.source
+                {
+                    retained.push(collection_id.0);
+                }
+            }
+        }
+        retained.sort_unstable();
+        retained.dedup();
+        collections.extend(&retained);
         collections.sort_unstable();
         collections.dedup();
-        let _: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM collection_definitions WHERE id=ANY($1) ORDER BY id FOR SHARE")
+        // Every source is acquired in one stable set before the watch fence.
+        // Missing mutable future sources retain existing unavailable semantics;
+        // missing sealed/committed evidence cannot reconstruct authority.
+        let locked: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM collection_definitions WHERE id=ANY($1) ORDER BY id FOR SHARE")
             .bind(&collections).fetch_all(&mut **tx).await?;
-        PostgresWatchStatusRepository::lock_watch_account(
-            tx,
-            corpus.account_id(),
-        )
-        .await?;
+        if retained.iter().any(|id| !locked.contains(id)) {
+            return Err(DomainHookError::Superseded);
+        }
+        PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;
         Ok(mode)
     }
 
@@ -1466,7 +1590,13 @@ impl PostgresChannelRepository {
             )
             .await?;
         let ids = token_channel(&payload).into_iter().collect::<Vec<_>>();
-        self.domain_locks_on(tx, corpus, &ids).await?;
+        self.lock_connected_sources_in_transaction(
+            tx,
+            corpus,
+            &ids,
+            &[request.continuation],
+        )
+        .await?;
         let input = json!({"playback_domain":{"resume":request,"negotiation":negotiation}});
         if let Some(receipt) = ledger::receipt_on(
             tx,
@@ -1719,7 +1849,16 @@ impl PostgresChannelRepository {
         if let Some((_, payload)) = &retained {
             ids.extend(token_channel(payload));
         }
-        self.domain_locks_on(tx, corpus, &ids).await?;
+        self.lock_connected_sources_in_transaction(
+            tx,
+            corpus,
+            &ids,
+            &request
+                .retained_continuation
+                .into_iter()
+                .collect::<Vec<_>>(),
+        )
+        .await?;
         let input = json!({"playback_domain":{"transfer":request,"negotiation":negotiation}});
         if let Some(receipt) = ledger::receipt_on(
             tx,
