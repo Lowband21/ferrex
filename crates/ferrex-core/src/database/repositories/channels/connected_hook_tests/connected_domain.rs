@@ -1,4 +1,5 @@
 //! New domain persistence/mutation checks; reuse the accepted disposable fixture.
+mod channel_start;
 mod composed_locks;
 mod existing_empty;
 mod unstarted_viewing_cancel;

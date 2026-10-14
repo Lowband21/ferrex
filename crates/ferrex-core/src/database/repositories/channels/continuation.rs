@@ -122,6 +122,22 @@ pub(crate) struct ResumeRequest {
     pub destination_device_id: Uuid,
     pub continuation: ContinuationRef,
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum StartChannelTarget {
+    Finite { channel_id: Uuid },
+    Personal { channel_id: Uuid },
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StartChannelRequest {
+    pub command_id: Uuid,
+    pub destination_device_id: Uuid,
+    pub target: StartChannelTarget,
+    pub expected_mode_revision: u64,
+    pub expected_session_revision: u64,
+    pub expected_definition_revision: u64,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TransferRequest {
@@ -168,6 +184,7 @@ pub(crate) enum DomainOutcome {
     Retained,
     Prepared,
     Waiting,
+    NeedsAttention,
     Exhausted,
     Transferred,
 }
@@ -510,6 +527,186 @@ impl PostgresChannelRepository {
         }
         PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;
         Ok(mode)
+    }
+
+    /// Canonical Start plus a retained domain fact in the caller's transaction.
+    /// Services preflights its COMPLETE source set before this or any context
+    /// lookup, and owns Full endpoint/empty-runtime proof and the eventual commit.
+    pub(crate) async fn start_channel_in_transaction(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        request: &StartChannelRequest,
+        negotiation: ChannelNegotiation,
+    ) -> DomainResult<DomainHookResult> {
+        if request.command_id.is_nil() || request.destination_device_id.is_nil()
+        {
+            return Err(DomainHookError::InvalidRequest);
+        }
+        let id = match request.target {
+            StartChannelTarget::Finite { channel_id }
+            | StartChannelTarget::Personal { channel_id } => channel_id,
+        };
+        let owner = corpus.account_id();
+        let mode = self.domain_locks_on(tx, corpus, &[id]).await?;
+        let input = json!({"playback_domain":{"start":request,"negotiation":negotiation}});
+        if let Some(receipt) =
+            ledger::receipt_on(tx, owner, request.command_id, &input).await?
+        {
+            return Ok(DomainHookResult::Replayed { receipt });
+        }
+        // A raw normal Start receipt cannot become a first connected issuance.
+        let historical: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND command_id=$2)")
+            .bind(owner).bind(request.command_id).fetch_one(&mut **tx).await?;
+        if historical || mode.revision != request.expected_mode_revision {
+            return Err(DomainHookError::Superseded);
+        }
+        let personal =
+            matches!(request.target, StartChannelTarget::Personal { .. });
+        if Self::personal_kind_on(tx, owner, id).await? != personal {
+            return Err(DomainHookError::Superseded);
+        }
+        require_domain_ready_on(tx, owner, !personal).await?;
+        let (prepared, row, outcome) = if personal {
+            let stored = self.load_personal_on(tx, owner, id).await?;
+            if stored.definition.archived
+                || stored.definition.revision
+                    != request.expected_definition_revision
+                || stored.session.revision != request.expected_session_revision
+            {
+                return Err(DomainHookError::Superseded);
+            }
+            let response = self
+                .personal_command_in_transaction(
+                    tx,
+                    owner,
+                    PersonalChannelCommandRequest {
+                        command_id: request.command_id,
+                        device_id: request.destination_device_id,
+                        expected_mode_revision: request.expected_mode_revision,
+                        expected_session_revision: Some(
+                            request.expected_session_revision,
+                        ),
+                        expected_definition_revision: Some(
+                            request.expected_definition_revision,
+                        ),
+                        command: PersonalChannelCommand::Start {
+                            channel_id: id,
+                        },
+                    },
+                    negotiation,
+                )
+                .await?;
+            if response.receipt.replayed {
+                return Err(DomainHookError::Superseded);
+            }
+            let session =
+                response.session.ok_or(DomainHookError::Superseded)?;
+            if let Some(ticket) = response.directive {
+                let row = ledger::acknowledge_channel_issue_on(
+                    tx,
+                    owner,
+                    ticket.viewing_binding.viewing_id,
+                )
+                .await?;
+                let prepared = PreparedDomainPlayback::Personal {
+                    mode_revision: response.mode.revision,
+                    session_revision: session.revision,
+                    resume_position_ms: ticket.ticket.resume_position_ms,
+                    ticket,
+                    initial_viewing_revision: ledger::unsigned(row.revision)?,
+                };
+                (Some(prepared), Some(row), DomainOutcome::Prepared)
+            } else {
+                let outcome = match session.status {
+                    PersonalSessionStatus::Waiting => DomainOutcome::Waiting,
+                    PersonalSessionStatus::NeedsAttention => {
+                        DomainOutcome::NeedsAttention
+                    }
+                    _ => return Err(DomainHookError::Superseded),
+                };
+                (None, None, outcome)
+            }
+        } else {
+            let stored = self.connected_finite_on(tx, owner, id).await?;
+            if stored.definition.archived
+                || stored.definition.revision
+                    != request.expected_definition_revision
+                || stored.session.revision != request.expected_session_revision
+            {
+                return Err(DomainHookError::Superseded);
+            }
+            let response = self
+                .command_with_source_in_transaction(
+                    tx,
+                    owner,
+                    ChannelCommandRequest {
+                        command_id: request.command_id,
+                        device_id: request.destination_device_id,
+                        expected_mode_revision: request.expected_mode_revision,
+                        expected_session_revision: Some(
+                            request.expected_session_revision,
+                        ),
+                        expected_definition_revision: Some(
+                            request.expected_definition_revision,
+                        ),
+                        command: ChannelCommand::Start { channel_id: id },
+                    },
+                    negotiation.collection_source_version,
+                )
+                .await?;
+            let session =
+                response.session.ok_or(DomainHookError::Superseded)?;
+            if let Some(ticket) = response.directive {
+                let row = ledger::open_finite_viewing_on(
+                    tx,
+                    owner,
+                    &session,
+                    &ticket,
+                    request.destination_device_id,
+                )
+                .await?;
+                let row = ledger::acknowledge_channel_issue_on(
+                    tx,
+                    owner,
+                    row.viewing_id,
+                )
+                .await?;
+                let prepared = PreparedDomainPlayback::Finite {
+                    mode_revision: response.mode.revision,
+                    session_revision: session.revision,
+                    resume_position_ms: ticket.resume_position_ms,
+                    ticket,
+                    initial_viewing_revision: ledger::unsigned(row.revision)?,
+                };
+                (Some(prepared), Some(row), DomainOutcome::Prepared)
+            } else {
+                let outcome = match session.status {
+                    ChannelSessionStatus::Exhausted => DomainOutcome::Exhausted,
+                    ChannelSessionStatus::NeedsAttention => {
+                        DomainOutcome::NeedsAttention
+                    }
+                    _ => return Err(DomainHookError::Superseded),
+                };
+                (None, None, outcome)
+            }
+        };
+        let receipt = DomainReceipt {
+            command_id: request.command_id,
+            outcome,
+            observation_command_id: None,
+            continuation: None,
+            issued: row.as_ref().map(fact).transpose()?,
+        };
+        ledger::store_receipt_on(
+            tx,
+            corpus,
+            request.command_id,
+            input,
+            &receipt,
+        )
+        .await?;
+        Ok(DomainHookResult::Applied { receipt, prepared })
     }
 
     /// Lookup and validate existing identified context; never creates/rebinds.
