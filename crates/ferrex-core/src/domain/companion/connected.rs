@@ -21,6 +21,7 @@ pub(crate) mod queue;
 
 #[path = "connected_selected.rs"]
 mod selected;
+pub(crate) use selected::ChannelSelection;
 
 #[path = "connected_boundary.rs"]
 pub(crate) mod boundary;
@@ -425,6 +426,12 @@ pub struct ConnectedOperation {
     replacement_target_before_effect: Option<ReplacementTargetBeforeEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     start_cancellation: Option<selected::OrdinaryStartCancellation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_start: Option<AuthorizeCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_start_outcome: Option<ChannelStartOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_selection: Option<selected::ChannelSelection>,
 }
 impl ConnectedOperation {
     pub fn accept(
@@ -479,6 +486,9 @@ impl ConnectedOperation {
             replacement: None,
             replacement_target_before_effect: None,
             start_cancellation: None,
+            channel_start: None,
+            channel_start_outcome: None,
+            channel_selection: None,
         })
     }
     pub(crate) fn request(&self) -> &SubmitCommand {
@@ -508,7 +518,10 @@ impl ConnectedOperation {
         ) {
             return Err(ConnectedError::NotPending);
         }
-        let new_target_fact = if self.replacement.is_some()
+        let domain_started = self.replacement.is_some()
+            || self.channel_start_outcome
+                == Some(ChannelStartOutcome::Prepared);
+        let new_target_fact = if domain_started
             && report.kind == FailureKind::BeforeEffect
             && self.replacement_target_before_effect.is_none()
         {
@@ -525,11 +538,9 @@ impl ConnectedOperation {
             None
         };
         let state = match report.kind {
-            // Source Stop has already committed in this phase. A target load
-            // failure cannot certify that the whole replacement had no effect.
-            FailureKind::BeforeEffect if self.replacement.is_some() => {
-                Execution::Unknown
-            }
+            // Source close or canonical channel Start has already committed.
+            // A target load failure cannot certify no domain effect.
+            FailureKind::BeforeEffect if domain_started => Execution::Unknown,
             FailureKind::BeforeEffect => Execution::FailedBeforeEffect,
             FailureKind::Unknown => Execution::Unknown,
         };
@@ -538,8 +549,12 @@ impl ConnectedOperation {
                 self.advance(Execution::Unknown)?;
                 self.replacement_target_before_effect = new_target_fact;
                 self.receipt.reason = Some(
-                    "replacement_source_closed_load_failed_before_effect"
-                        .into(),
+                    if self.replacement.is_some() {
+                        "replacement_source_closed_load_failed_before_effect"
+                    } else {
+                        "channel_started_load_failed_before_effect"
+                    }
+                    .into(),
                 );
             }
             return Ok(&self.receipt);
@@ -563,6 +578,16 @@ impl ConnectedOperation {
                     FailureKind::Unknown => {
                         "replacement_source_closed_load_unconfirmed"
                     }
+                }
+                .into(),
+            );
+        } else if domain_started {
+            self.receipt.reason = Some(
+                match report.kind {
+                    FailureKind::BeforeEffect => {
+                        "channel_started_load_failed_before_effect"
+                    }
+                    FailureKind::Unknown => "channel_started_load_unconfirmed",
                 }
                 .into(),
             );
@@ -717,24 +742,43 @@ impl ConnectedOperation {
             return Err(ConnectedError::NotPending);
         }
         let Action::PlaySelected {
-            target: StartTarget::OrdinaryMedia { media_id, .. },
+            target,
             placement: Placement::Now,
         } = &self.request.action
         else {
             return Err(ConnectedError::UnsupportedAction);
         };
-        let PreparedPlayback::Ordinary {
-            binding,
-            initial_viewing_revision,
-            ..
-        } = &prepared
-        else {
-            return Err(ConnectedError::UnsupportedContext);
+        let context = prepared.context();
+        let initial_viewing_revision = match &prepared {
+            PreparedPlayback::Ordinary {
+                initial_viewing_revision,
+                ..
+            }
+            | PreparedPlayback::FiniteChannel {
+                initial_viewing_revision,
+                ..
+            }
+            | PreparedPlayback::PersonalChannel {
+                initial_viewing_revision,
+                ..
+            } => *initial_viewing_revision,
         };
-        PlaybackContext::Ordinary {
-            binding: binding.clone(),
-        }
-        .validate()?;
+        context.validate()?;
+        let target_matches = match (target, &context) {
+            (
+                StartTarget::OrdinaryMedia { media_id, .. },
+                PlaybackContext::Ordinary { binding },
+            ) => *media_id == binding.media_id,
+            (
+                StartTarget::FiniteChannel { channel_id },
+                PlaybackContext::FiniteChannel { ticket, .. },
+            ) => *channel_id == ticket.channel_id,
+            (
+                StartTarget::PersonalChannel { channel_id },
+                PlaybackContext::PersonalChannel { ticket, .. },
+            ) => *channel_id == ticket.ticket.channel_id,
+            _ => false,
+        };
         snapshot.validate()?;
         let old = &self.request.expected;
         if old.context.is_some()
@@ -744,9 +788,11 @@ impl ConnectedOperation {
             || snapshot.fence.control_epoch != old.fence.control_epoch
             || snapshot.fence.local_generation <= old.fence.local_generation
             || snapshot.sequence <= old.snapshot_sequence
-            || binding.media_id != *media_id
-            || *initial_viewing_revision == 0
-            || !number(*initial_viewing_revision)
+            || !target_matches
+            || !snapshot.capabilities.contexts.contains(&context.kind())
+            || !service.contexts.contains(&context.kind())
+            || initial_viewing_revision == 0
+            || !number(initial_viewing_revision)
         {
             return Err(ConnectedError::ContextChanged);
         }
@@ -907,14 +953,8 @@ impl ConnectedOperation {
             .as_ref()
             .ok_or(ConnectedError::ObservationMismatch)?;
         report.snapshot.validate()?;
-        let selected_context = match &self.prepared_start {
-            Some(PreparedPlayback::Ordinary { binding, .. }) => {
-                Some(PlaybackContext::Ordinary {
-                    binding: binding.clone(),
-                })
-            }
-            _ => None,
-        };
+        let selected_context =
+            self.prepared_start.as_ref().map(PreparedPlayback::context);
         let selected_start = selected_context.is_some();
         if report.snapshot.fence != baseline.fence
             || report.snapshot.sequence <= baseline.sequence

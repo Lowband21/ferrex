@@ -72,6 +72,7 @@ pub struct PostgresCompanionRepository {
     connected_queue_enabled: bool,
     connected_idle_starts: bool,
     connected_ordinary_replacements: bool,
+    connected_channel_starts: bool,
 }
 
 impl PostgresCompanionRepository {
@@ -82,6 +83,7 @@ impl PostgresCompanionRepository {
             connected_queue_enabled: false,
             connected_idle_starts: false,
             connected_ordinary_replacements: false,
+            connected_channel_starts: false,
         }
     }
 

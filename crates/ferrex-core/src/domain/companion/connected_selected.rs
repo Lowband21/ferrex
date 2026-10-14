@@ -1,6 +1,18 @@
 //! Two distinct native authorizations for busy ordinary Play now. Source
 //! quiescence never authorizes a load; a saved load fact never reissues one.
 use super::*;
+use crate::{
+    api::types::channels::ChannelNegotiation,
+    database::repositories::channels::continuation::StartChannelRequest,
+};
+
+/// Acceptance-time target fences, before any domain attempt has begun.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChannelSelection {
+    pub request: StartChannelRequest,
+    pub negotiation: ChannelNegotiation,
+}
 use crate::domain::watch::{
     CancelUnobservedOrdinaryViewingReceipt,
     CancelUnobservedOrdinaryViewingRequest, OrdinaryStartDispatchEvidence,
@@ -16,6 +28,64 @@ pub(crate) struct OrdinaryStartCancellation {
 }
 
 impl ConnectedOperation {
+    pub(crate) fn capture_channel_selection(
+        &mut self,
+        selection: ChannelSelection,
+    ) -> Result<()> {
+        require(
+            self.channel_selection.is_none()
+                && self.receipt.execution == Execution::Pending,
+        )?;
+        self.channel_selection = Some(selection);
+        Ok(())
+    }
+    pub(crate) fn channel_selection(&self) -> Option<&ChannelSelection> {
+        self.channel_selection.as_ref()
+    }
+    pub(crate) fn channel_start_outcome(&self) -> Option<ChannelStartOutcome> {
+        self.channel_start_outcome
+    }
+
+    pub(crate) fn channel_start_replay(
+        &self,
+        packet: &AuthorizeCommand,
+    ) -> Result<bool> {
+        match &self.channel_start {
+            Some(saved) if saved == packet => Ok(true),
+            Some(_) => Err(ConnectedError::ObservationMismatch),
+            None => Ok(false),
+        }
+    }
+
+    pub(crate) fn record_channel_start(
+        &mut self,
+        packet: AuthorizeCommand,
+        outcome: ChannelStartOutcome,
+    ) -> Result<()> {
+        require(self.channel_start.is_none())?;
+        if outcome != ChannelStartOutcome::Prepared {
+            if self.receipt.execution != Execution::Pending {
+                return Err(ConnectedError::NotPending);
+            }
+            self.advance(Execution::Observed)?;
+            // This is a canonical domain result, not a native Started sample.
+            self.receipt.reason = Some(
+                match outcome {
+                    ChannelStartOutcome::Waiting => "channel_waiting",
+                    ChannelStartOutcome::Exhausted => "channel_exhausted",
+                    ChannelStartOutcome::NeedsAttention => {
+                        "channel_needs_attention"
+                    }
+                    ChannelStartOutcome::Prepared => unreachable!(),
+                }
+                .into(),
+            );
+        }
+        self.channel_start = Some(packet);
+        self.channel_start_outcome = Some(outcome);
+        Ok(())
+    }
+
     pub(crate) fn start_cancellation(
         &self,
     ) -> Option<&OrdinaryStartCancellation> {

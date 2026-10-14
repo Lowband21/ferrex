@@ -6,7 +6,8 @@ use crate::database::repositories::channels::{
     PostgresChannelRepository,
     continuation::{
         DomainHookError, DomainHookResult, DomainReceipt, FinishRequest,
-        PreparedDomainPlayback, ResumeRequest, SuspendRequest, TransferRequest,
+        PreparedDomainPlayback, ResumeRequest, StartChannelRequest,
+        SuspendRequest, TransferRequest,
     },
 };
 use crate::domain::content_access::AuthorizedCorpus;
@@ -80,6 +81,12 @@ macro_rules! continuation_phase {
         }
     };
 }
+continuation_phase!(
+    StartChannelRequest,
+    Start,
+    start_channel_in_transaction,
+    |_: &StartChannelRequest| None
+);
 continuation_phase!(
     FinishRequest,
     Finish,

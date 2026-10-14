@@ -21,13 +21,6 @@ impl PostgresCompanionRepository {
         action: &Action,
     ) -> Result<()> {
         snapshot.validate().map_err(admission)?;
-        if !snapshot
-            .capabilities
-            .contexts
-            .contains(&ContextKind::Ordinary)
-        {
-            return Err(CompanionError::Conflict("unsupported_context"));
-        }
         if snapshot.context.is_some() || snapshot.state != RuntimeState::Idle {
             return Err(CompanionError::Conflict(
                 "busy_start_requires_quiescence",
@@ -40,6 +33,14 @@ impl PostgresCompanionRepository {
         else {
             return Err(CompanionError::Conflict("unsupported_action"));
         };
+        let kind = match target {
+            StartTarget::OrdinaryMedia { .. } => ContextKind::Ordinary,
+            StartTarget::FiniteChannel { .. } => ContextKind::FiniteChannel,
+            StartTarget::PersonalChannel { .. } => ContextKind::PersonalChannel,
+        };
+        if !snapshot.capabilities.contexts.contains(&kind) {
+            return Err(CompanionError::Conflict("unsupported_context"));
+        }
         let mode: Option<Value> = sqlx::query_scalar(
             "SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE",
         )

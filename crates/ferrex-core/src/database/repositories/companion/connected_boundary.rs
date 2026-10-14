@@ -450,7 +450,7 @@ impl PostgresCompanionRepository {
             .bind(owner).bind(sequence).bind(stored.incarnation).bind(id).execute(&mut **tx).await?;
         Ok(())
     }
-    async fn queue_preflight(
+    pub(super) async fn queue_preflight(
         tx: &mut Tx<'_>,
         owner: Uuid,
         incarnation: Uuid,

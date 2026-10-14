@@ -86,7 +86,22 @@ impl PostgresCompanionRepository {
         target: &StartTarget,
     ) -> Result<StartTarget> {
         let StartTarget::OrdinaryMedia { media_id, intent } = target else {
-            return Err(CompanionError::Conflict("unsupported_action"));
+            let (id, kind) = match target {
+                StartTarget::FiniteChannel { channel_id } => {
+                    (*channel_id, "finite")
+                }
+                StartTarget::PersonalChannel { channel_id } => {
+                    (*channel_id, "personal")
+                }
+                _ => unreachable!(),
+            };
+            let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channels WHERE owner_id=$1 AND id=$2 AND COALESCE(document->>'kind','finite')=$3 AND NOT COALESCE((document#>>'{definition,archived}')::boolean,false))")
+                .bind(corpus.account_id()).bind(id).bind(kind).fetch_one(&mut **tx).await?;
+            return if allowed {
+                Ok(target.clone())
+            } else {
+                Err(CompanionError::NotFound)
+            };
         };
         // These new inputs are canonical typed reference IDs, never file aliases.
         // Resolve ownership/file/provider identity without the watch writer's

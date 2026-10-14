@@ -20,6 +20,9 @@ mod selected_start;
 #[path = "connected_ordinary_replacement.rs"]
 mod ordinary_replacement;
 
+#[path = "connected_channel_start.rs"]
+mod channel_start;
+
 struct StoredCommand {
     controller: Uuid,
     receiver: Uuid,
@@ -83,7 +86,10 @@ impl PostgresCompanionRepository {
     }
     fn control_support(&self) -> ReceiverCapabilities {
         let mut actions = self.connected_controls.clone();
-        if self.connected_idle_starts || self.connected_ordinary_replacements {
+        if self.connected_idle_starts
+            || self.connected_ordinary_replacements
+            || self.connected_channel_starts
+        {
             actions.push(ActionKind::PlaySelected);
         }
         if self.connected_queue_enabled {
@@ -93,7 +99,9 @@ impl PostgresCompanionRepository {
             actions.extend([ActionKind::QueueRemove, ActionKind::QueueMove]);
         }
         ReceiverCapabilities {
-            contexts: if self.connected_queue_enabled {
+            contexts: if self.connected_queue_enabled
+                || self.connected_channel_starts
+            {
                 vec![
                     ContextKind::Ordinary,
                     ContextKind::FiniteChannel,
@@ -117,13 +125,21 @@ impl PostgresCompanionRepository {
         } else {
             vec![]
         };
-        if self.connected_idle_starts
-            && snapshot.context.is_none()
-            && snapshot.state == RuntimeState::Idle
+        if ((self.connected_idle_starts
             && snapshot
                 .capabilities
                 .contexts
-                .contains(&ContextKind::Ordinary)
+                .contains(&ContextKind::Ordinary))
+            || (self.connected_channel_starts
+                && snapshot.capabilities.contexts.iter().any(|kind| {
+                    matches!(
+                        kind,
+                        ContextKind::FiniteChannel
+                            | ContextKind::PersonalChannel
+                    )
+                })))
+            && snapshot.context.is_none()
+            && snapshot.state == RuntimeState::Idle
         {
             actions.push(ActionKind::PlaySelected);
         }
@@ -450,7 +466,8 @@ impl PostgresCompanionRepository {
         if (queue_command && !self.connected_queue_enabled)
             || (selected_start
                 && !self.connected_idle_starts
-                && !self.connected_ordinary_replacements)
+                && !self.connected_ordinary_replacements
+                && !self.connected_channel_starts)
             || (!queue_command
                 && !selected_start
                 && self.connected_controls.is_empty())
@@ -526,7 +543,33 @@ impl PostgresCompanionRepository {
         if count >= MAX_OPERATIONS || (!queue_command && active >= MAX_ACTIVE) {
             return Err(CompanionError::Capacity);
         }
-        if selected_start {
+        let channel_selection = if selected_start
+            && matches!(
+                &request.action,
+                Action::PlaySelected {
+                    target: StartTarget::FiniteChannel { .. }
+                        | StartTarget::PersonalChannel { .. },
+                    ..
+                }
+            ) {
+            if !self.connected_channel_starts || snapshot.context.is_some() {
+                return Err(CompanionError::Conflict("unsupported_action"));
+            }
+            Some(
+                self.capture_idle_channel_selection(
+                    &mut tx,
+                    actor,
+                    corpus,
+                    &receiver,
+                    &snapshot,
+                    &request.action,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        if selected_start && channel_selection.is_none() {
             if snapshot.context.is_some() {
                 if !self.connected_ordinary_replacements {
                     return Err(CompanionError::Conflict(
@@ -562,6 +605,8 @@ impl PostgresCompanionRepository {
                 )
                 .await?;
             }
+        } else if channel_selection.is_some() {
+            // Selection captured after complete-source preflight above.
         } else if queue_command
             && matches!(
                 snapshot.context,
@@ -592,6 +637,11 @@ impl PostgresCompanionRepository {
             now,
         )
         .map_err(admission)?;
+        if let Some(selection) = channel_selection {
+            operation
+                .capture_channel_selection(selection)
+                .map_err(admission)?;
+        }
         if queue_command {
             let (revision, entry_id) = Self::apply_connected_queue_action(
                 &mut tx,
@@ -870,15 +920,34 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("selection_changed"));
         }
-        self.ordinary_control_authority(
-            &mut tx,
-            actor,
-            corpus,
-            &receiver,
-            &report.snapshot,
-            false,
-        )
-        .await?;
+        if matches!(
+            &report.snapshot.context,
+            Some(
+                PlaybackContext::FiniteChannel { .. }
+                    | PlaybackContext::PersonalChannel { .. }
+            )
+        ) {
+            if report.progress.is_some() {
+                return Err(CompanionError::Conflict("unsupported_context"));
+            }
+            self.connected_context(
+                &mut tx,
+                actor.owner_id,
+                &receiver,
+                report.snapshot.context.as_ref(),
+            )
+            .await?;
+        } else {
+            self.ordinary_control_authority(
+                &mut tx,
+                actor,
+                corpus,
+                &receiver,
+                &report.snapshot,
+                false,
+            )
+            .await?;
+        }
         let latest =
             Self::snapshot_on(&mut tx, actor.owner_id, stored.incarnation)
                 .await?;
