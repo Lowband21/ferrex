@@ -8,6 +8,8 @@ use ferrex_core::domain::users::auth::{
 };
 use std::sync::Arc;
 
+#[path = "retired_selected.rs"]
+mod retired_selected;
 #[path = "retirement.rs"]
 mod retirement;
 

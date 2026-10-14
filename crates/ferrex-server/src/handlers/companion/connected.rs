@@ -130,11 +130,16 @@ async fn recover_command(
         ferrex_core::domain::content_access::AuthorizedCorpus,
     >,
     Path(id): Path<Uuid>,
-    Query(request): Query<RecoverCommand>,
+    Query(request): Query<ReadRetiredCommandFacts>,
 ) -> Result<RetiredCommandFacts> {
     response(
         repo(&s)
-            .recover_connected_command(actor(u, c), &corpus, id, request)
+            .read_retired_connected_command_facts(
+                actor(u, c),
+                &corpus,
+                id,
+                request,
+            )
             .await,
         false,
     )

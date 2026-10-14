@@ -760,6 +760,7 @@ async fn executor_retirement_full_recovery_uses_current_publication_and_retains_
             requires_fresh_selection: true,
             effect_unknown: true,
             target_failed_before_effect: None,
+            channel_start_outcome: None,
             last_receipt: CommandReceipt {
                 version: 1,
                 operation_id: operation,

@@ -10,11 +10,35 @@ impl PostgresCompanionRepository {
         id: Uuid,
         request: RecoverCommand,
     ) -> Result<RetiredCommandFacts> {
+        self.read_retired_connected_command_facts(
+            actor,
+            corpus,
+            id,
+            ReadRetiredCommandFacts {
+                original_auth_session_id: request.original_auth_session_id,
+                channel_start_outcome_version: None,
+            },
+        )
+        .await
+    }
+    pub async fn read_retired_connected_command_facts(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+        request: ReadRetiredCommandFacts,
+    ) -> Result<RetiredCommandFacts> {
         let mut tx = self.connected_command_tx(actor).await?;
         let original = request.original_auth_session_id;
         let (stored, endpoint) = self
             .retired_command_authority(&mut tx, actor, corpus, id, original)
             .await?;
+        if request
+            .channel_start_outcome_version
+            .is_some_and(|version| version != 1)
+        {
+            return Err(CompanionError::Conflict("unsupported_protocol"));
+        }
         let last_receipt = stored.operation.receipt().clone();
         let facts = RetiredCommandFacts {
             version: PROTOCOL_VERSION,
@@ -31,6 +55,18 @@ impl PostgresCompanionRepository {
                 .operation
                 .target_failed_before_effect()
                 .cloned(),
+            channel_start_outcome: request
+                .channel_start_outcome_version
+                .and_then(|_| {
+                    stored.operation.channel_start_outcome().filter(|outcome| {
+                        matches!(
+                            outcome,
+                            ChannelStartOutcome::Waiting
+                                | ChannelStartOutcome::Exhausted
+                                | ChannelStartOutcome::NeedsAttention
+                        )
+                    })
+                }),
         };
         Self::finish(tx, actor).await?;
         Ok(facts)

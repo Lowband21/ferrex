@@ -1,5 +1,8 @@
 //! Factual reconciliation after a Full-session replacement. Never executable.
-use super::{CommandReceipt, ReceiverFence, ReplacementTargetBeforeEffect};
+use super::{
+    ChannelStartOutcome, CommandReceipt, ReceiverFence,
+    ReplacementTargetBeforeEffect,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -9,6 +12,16 @@ use uuid::Uuid;
 pub struct RecoverCommand {
     /// Untrusted locator; the server proves the endpoint and refresh lineage.
     pub original_auth_session_id: Uuid,
+}
+
+/// Existing factual GET query. Version one explicitly opts into the persisted
+/// canonical no-load outcome; omission retains the legacy response shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRetiredCommandFacts {
+    pub original_auth_session_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_start_outcome_version: Option<u16>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +50,10 @@ pub struct RetiredCommandFacts {
     /// does not erase this positively known no-load fact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_failed_before_effect: Option<ReplacementTargetBeforeEffect>,
+    /// Only explicit query version one exposes the original persisted Waiting,
+    /// Exhausted or NeedsAttention fact. Never Prepared or load authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_start_outcome: Option<ChannelStartOutcome>,
 }
 
 /// Constructed by a cooperating receiver only after its original durable
