@@ -339,3 +339,73 @@ fn local_intent_fences_before_async_work_while_passive_ticks_do_not() {
         )
     );
 }
+
+#[test]
+fn ordinary_issuance_and_row_baselines_remain_independent_across_native_admission()
+ {
+    use crate::channel_mode::{
+        OrdinaryEngineObservation, OrdinaryObservationQueue,
+    };
+    use ferrex_core::domain::watch::{
+        OrdinaryViewingReceipt, OrdinaryViewingTerminal,
+    };
+    let (mut state, snapshot) = fixture();
+    let Some(IdentifiedPlaybackBinding::Ordinary(issued)) =
+        state.identified_playback.as_mut()
+    else {
+        unreachable!()
+    };
+    issued.revision = 9;
+    let issued = issued.clone();
+    let mut row = issued.clone();
+    row.revision = 0;
+    state
+        .ordinary_observations
+        .insert(issued.delivery_id, OrdinaryObservationQueue::new(row));
+    let captured = state.capture_companion_binding(&snapshot, Some(1)).unwrap();
+    assert!(
+        matches!(&captured.context,ReceiverPlaybackContext::Ordinary(binding) if binding.revision==0)
+    );
+    let queue = state
+        .ordinary_observations
+        .get_mut(&issued.delivery_id)
+        .unwrap();
+    assert!(queue.capture(OrdinaryEngineObservation {
+        local_engine_generation: 1,
+        event_sequence: 2,
+        position_ms: 10_000,
+        duration_ms: None,
+        terminal: OrdinaryViewingTerminal::Heartbeat
+    }));
+    let request = queue.dispatch().unwrap();
+    assert!(queue.acknowledge(
+        &request,
+        &OrdinaryViewingReceipt {
+            command_id: request.command_id,
+            viewing_id: issued.viewing_id,
+            accepted_event_sequence: 2,
+            viewing_revision: 1,
+            ordinary_watch_revision: 17,
+            global_watch_revision: 28,
+            completion_applied: false,
+            playback_closed: false
+        }
+    ));
+    state.identified_playback =
+        Some(IdentifiedPlaybackBinding::Ordinary(queue.binding().clone()));
+    let current = state.capture_companion_binding(&snapshot, Some(1)).unwrap();
+    assert!(
+        captured.admits_current(&current),
+        "a real row0 to row1 acknowledgement does not supersede native admission at issuance9"
+    );
+    assert!(
+        !current.admits_current(&captured),
+        "the independent row baseline still cannot regress"
+    );
+    assert_eq!(request.binding.revision, 0);
+    assert_eq!(issued.revision, 9);
+    state.invalidate_companion_execution();
+    assert!(!captured.admits_current(
+        &state.capture_companion_binding(&snapshot, Some(1)).unwrap()
+    ));
+}

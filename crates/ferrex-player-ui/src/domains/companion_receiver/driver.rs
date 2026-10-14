@@ -855,8 +855,12 @@ impl Driver {
                 track_id: id.map(|id| id.as_str().to_owned()),
             },
         };
+        let row_baseline=match &native.binding.context {
+            ferrex_player_playback::companion_receiver::ReceiverPlaybackContext::Ordinary(binding)=>Some(binding.revision),
+            _=>None,
+        };
         let progress = progress.filter(|linked| {
-            linked_progress_matches_snapshot(linked, &snapshot)
+            linked_progress_matches_snapshot(linked, &snapshot, row_baseline)
         });
         let request = ObservedCommand {
             execution_id: authorization.permit.execution_id,
@@ -1252,6 +1256,7 @@ fn native_action(action: &Action) -> Result<NativeAction, DriverError> {
 fn linked_progress_matches_snapshot(
     progress: &IdentifiedObservation,
     snapshot: &ReceiverSnapshot,
+    row_baseline: Option<u64>,
 ) -> bool {
     match (
         progress,
@@ -1265,7 +1270,8 @@ fn linked_progress_matches_snapshot(
         ) => {
             let mut identity = request.binding.clone();
             identity.revision = binding.revision;
-            request.binding.revision>=binding.revision && identity==*binding
+            row_baseline.is_some_and(|baseline|request.expected_viewing_revision>=baseline)
+                && request.binding.revision==request.expected_viewing_revision && identity==*binding
                 && request.terminal==ferrex_core::domain::watch::OrdinaryViewingTerminal::Heartbeat
                 && request.local_engine_generation==snapshot.fence.local_generation
                 && request.event_sequence==position.event_sequence && request.position_ms==position.position_ms
@@ -1273,6 +1279,14 @@ fn linked_progress_matches_snapshot(
         }
         _ => false,
     }
+}
+fn ordinary_issuance_matches_row(
+    issued: &ferrex_core::domain::watch::OrdinaryViewingBinding,
+    row: &ferrex_core::domain::watch::OrdinaryViewingBinding,
+) -> bool {
+    let mut identity = row.clone();
+    identity.revision = issued.revision;
+    identity == *issued
 }
 fn compatible(expected: &ExpectedPlayback, current: &ReceiverSnapshot) -> bool {
     if expected.fence != current.fence
@@ -1325,14 +1339,7 @@ pub(super) fn validate_native_snapshot(
         (
             NativeContext::Ordinary(actual),
             Some(PlaybackContext::Ordinary { binding }),
-        ) => {
-            let mut captured = binding.clone();
-            if actual.revision < captured.revision {
-                return Err(DriverError::Fenced);
-            }
-            captured.revision = actual.revision;
-            captured == *actual
-        }
+        ) => ordinary_issuance_matches_row(binding, actual),
         (
             NativeContext::FiniteChannel(actual),
             Some(PlaybackContext::FiniteChannel {

@@ -525,7 +525,7 @@ fn selected_linked_heartbeat_preserves_reporter_request_and_omits_stale_native_s
         domain::watch::*,
         player_prelude::{MediaID, MovieID},
     };
-    let binding = OrdinaryViewingBinding {
+    let issued = OrdinaryViewingBinding {
         version: 1,
         viewing_id: Uuid::from_u128(30),
         media_id: MediaID::Movie(MovieID::new_uuid()),
@@ -536,41 +536,88 @@ fn selected_linked_heartbeat_preserves_reporter_request_and_omits_stale_native_s
         device_id: Uuid::from_u128(9),
         delivery_id: Uuid::from_u128(31),
         server_generation: 3,
-        revision: 4,
+        revision: 9,
         progress_policy: ChannelProgressPolicy::Ordinary,
     };
     let mut snapshot = snapshot();
     snapshot.context = Some(PlaybackContext::Ordinary {
-        binding: binding.clone(),
+        binding: issued.clone(),
     });
     snapshot.position = Some(ConfirmedPosition {
         event_sequence: 10,
         position_ms: 2_000,
         duration_ms: Some(60_000),
     });
-    let request = OrdinaryViewingObservationRequest {
-        command_id: Uuid::from_u128(32),
-        binding,
-        local_engine_generation: 1,
-        event_sequence: 10,
-        position_ms: 2_000,
-        duration_ms: Some(60_000),
-        terminal: OrdinaryViewingTerminal::Heartbeat,
-        expected_viewing_revision: 19,
-    };
-    let progress = IdentifiedObservation::Ordinary {
-        request: request.clone(),
-    };
-    assert!(linked_progress_matches_snapshot(&progress, &snapshot));
-    snapshot.position.as_mut().unwrap().event_sequence = 11;
-    assert!(!linked_progress_matches_snapshot(&progress, &snapshot));
-    let IdentifiedObservation::Ordinary { request: retained } = &progress
-    else {
-        unreachable!()
-    };
-    assert_eq!(retained, &request);
-    assert_eq!(
-        retained.expected_viewing_revision, 19,
-        "native and watch counters have distinct owners"
-    );
+    for row in [0, 1, 19] {
+        let mut mutable = issued.clone();
+        mutable.revision = row;
+        let request = OrdinaryViewingObservationRequest {
+            command_id: Uuid::from_u128(32),
+            binding: mutable.clone(),
+            local_engine_generation: 1,
+            event_sequence: 10,
+            position_ms: 2_000,
+            duration_ms: Some(60_000),
+            terminal: OrdinaryViewingTerminal::Heartbeat,
+            expected_viewing_revision: row,
+        };
+        let original_bytes = serde_json::to_vec(&request).unwrap();
+        let progress = IdentifiedObservation::Ordinary {
+            request: request.clone(),
+        };
+        assert!(linked_progress_matches_snapshot(
+            &progress,
+            &snapshot,
+            Some(row)
+        ));
+        assert!(
+            !linked_progress_matches_snapshot(
+                &progress,
+                &snapshot,
+                Some(row + 1)
+            ),
+            "a stale reporter row cannot be promoted from issuance or native counters"
+        );
+        let mut stale = snapshot.clone();
+        stale.position.as_mut().unwrap().event_sequence = 11;
+        assert!(!linked_progress_matches_snapshot(
+            &progress,
+            &stale,
+            Some(row)
+        ));
+        let mut wrong = request.clone();
+        wrong.binding.delivery_id = Uuid::from_u128(99);
+        assert!(!linked_progress_matches_snapshot(
+            &IdentifiedObservation::Ordinary { request: wrong },
+            &snapshot,
+            Some(row)
+        ));
+        let mut wrong = request.clone();
+        wrong.local_engine_generation = 2;
+        assert!(!linked_progress_matches_snapshot(
+            &IdentifiedObservation::Ordinary { request: wrong },
+            &snapshot,
+            Some(row)
+        ));
+        let mut wrong = request.clone();
+        wrong.expected_viewing_revision = row + 1;
+        assert!(!linked_progress_matches_snapshot(
+            &IdentifiedObservation::Ordinary { request: wrong },
+            &snapshot,
+            Some(row)
+        ));
+        assert!(ordinary_issuance_matches_row(&issued, &request.binding));
+        let IdentifiedObservation::Ordinary { request: retained } = &progress
+        else {
+            unreachable!()
+        };
+        assert_eq!(serde_json::to_vec(retained).unwrap(), original_bytes);
+        assert_eq!(retained.expected_viewing_revision, row);
+        assert_eq!(
+            snapshot.context,
+            Some(PlaybackContext::Ordinary {
+                binding: issued.clone()
+            })
+        );
+    }
 }

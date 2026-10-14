@@ -234,7 +234,20 @@ impl PlayerDomainState {
                 Some(IdentifiedPlaybackBinding::Ordinary(binding)),
                 PlaybackContext::Ordinary,
             ) if Some(binding.media_id) == self.current_media_id => {
-                ReceiverPlaybackContext::Ordinary(binding.clone())
+                let mut current = binding.clone();
+                if let Some(queue) =
+                    self.ordinary_observations.get(&binding.delivery_id)
+                {
+                    let mut identity = queue.binding().clone();
+                    identity.revision = binding.revision;
+                    if identity != *binding {
+                        return Err(ReceiverRejection::BindingChanged);
+                    }
+                    // Native admission follows the existing reporter's actual
+                    // row baseline. Issuance remains the root's immutable fence.
+                    current.revision = queue.binding().revision;
+                }
+                ReceiverPlaybackContext::Ordinary(current)
             }
             (
                 Some(IdentifiedPlaybackBinding::PersonalChannel(ticket)),
