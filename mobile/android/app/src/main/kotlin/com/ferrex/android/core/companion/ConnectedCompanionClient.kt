@@ -535,6 +535,37 @@ class ConnectedCompanionClient(
             }.isSuccess
         }
     }
+    /** Explicit projection version one: a persisted no-load outcome, never reason inference or renewed execution. */
+    suspend fun retiredChannelSourceReplacementFacts(original: CompanionChannelSourceTargetCapture,
+        known: ChannelStartReply.Facts? = null): CompanionHttpResult<RetiredChannelSourceReplacementFacts> {
+        if (original.originalServerOrigin.trimEnd('/') != authority.serverOrigin.trimEnd('/') || authority.serverAuthSessionId == null ||
+            original.originalAuthSessionId.value == authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        if (known != null && !original.matches(known)) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        val result = get<RetiredCommandOutcomeWire>("$CONNECTED/commands/${original.operationId.value}/recovery?original_auth_session_id=${original.originalAuthSessionId.value}&channel_start_outcome_version=1") {
+            runCatching {
+                val facts = it.facts()
+                require(facts.version == 1 && facts.authorityRetired && facts.requiresFreshSelection && facts.endpoint == RecoveredEndpoint.Receiver &&
+                    facts.originalAuthSessionId == original.originalAuthSessionId)
+                if (it.channelStartOutcome != null) {
+                    require(it.channelStartOutcome in setOf(ChannelStartOutcome.Waiting, ChannelStartOutcome.Exhausted, ChannelStartOutcome.NeedsAttention) &&
+                        !facts.effectUnknown && facts.targetFailedBeforeEffect == null &&
+                        original.matches(ChannelStartReply.Facts(facts.lastReceipt, it.channelStartOutcome)))
+                } else {
+                    facts.validate()
+                    require(original.matchesRetiredTarget(facts.lastReceipt, facts.targetFailedBeforeEffect))
+                }
+                known?.let { prior -> require(facts.lastReceipt.sequence >= prior.receipt.sequence &&
+                    facts.lastReceipt.executionId == prior.receipt.executionId && facts.lastReceipt.acceptedAt == prior.receipt.acceptedAt &&
+                    facts.lastReceipt.expiresAt == prior.receipt.expiresAt &&
+                    (prior.outcome !in setOf(ChannelStartOutcome.Waiting, ChannelStartOutcome.Exhausted, ChannelStartOutcome.NeedsAttention) || it.channelStartOutcome == prior.outcome)) }
+            }.isSuccess
+        }
+        return when (result) {
+            is CompanionHttpResult.Failure -> result
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(RetiredChannelSourceReplacementFacts(result.value.facts(), result.value.channelStartOutcome))
+        }
+    }
     /** Runtime supplies its independently drained TARGET closure and exact saved retirement bytes. */
     suspend fun retireChannelSourceTargetMetadata(original: CompanionChannelSourceTargetCapture,
         known: ChannelStartReply.Facts, capturedBody: String): CompanionHttpResult<RetiredReceiverFacts> {

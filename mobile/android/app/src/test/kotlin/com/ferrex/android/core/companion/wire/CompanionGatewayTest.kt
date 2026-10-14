@@ -33,16 +33,18 @@ class CompanionGatewayTest {
         wireId(session).value, wireId(91).value, wireId(92).value)
     private suspend fun eventually(predicate: () -> Boolean) = withTimeout(5000) { while (!predicate()) delay(10) }
 
-    @Test fun displayedChannelPlayEligibilityIsPureAndUsesActualContextCapabilitiesAndIdleStateBeforeStaging() = runBlocking {
+    @Test fun displayedChannelPlayEligibilityIsPureAndUsesActualCapabilitiesAndSupportedIdleOrChannelSourceBeforeStaging() = runBlocking {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val actual = java.util.concurrent.atomic.AtomicReference(snapshot().copy(context = null, state = RuntimeState.Idle, position = null,
             capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected))))
+        val advertised = java.util.concurrent.atomic.AtomicReference(service().copy(contexts = ContextKind.entries, actions = listOf(ActionKind.PlaySelected)))
+        val now = AtomicLong(1000)
         try {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
                     "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
-                    "/api/v1/companion/connected/capabilities" -> reply(service().copy(contexts = ContextKind.entries, actions = listOf(ActionKind.PlaySelected)))
+                    "/api/v1/companion/connected/capabilities" -> reply(advertised.get())
                     "/api/v1/companion/targets" -> reply(listOf(target()))
                     "/api/v1/companion/grants" -> reply(selected())
                     "/api/v1/companion/connected/grants" -> reply(connected().copy(actions = listOf(ActionKind.PlaySelected)))
@@ -52,10 +54,10 @@ class CompanionGatewayTest {
             }
             val root = temporary.newFolder()
             val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 90), server.url("/").toString(), "fixture", { true }), OkHttpClient(), CompanionCommandJournal(root))
-            val gateway = CompanionGateway(scope, { 1000 }); gateway.bind(client)
+            val gateway = CompanionGateway(scope, now::get); gateway.bind(client)
             assertTrue(gateway.refresh()); assertTrue(gateway.chooseDestination(ReceiverKey(wireId(60).value, wireId(22).value)))
             eventually { gateway.controller.state.value.observation?.sequence == 5L }
-            val actions = com.ferrex.android.ui.companion.PhoneCompanionActions(gateway, { 1000 })
+            val actions = com.ferrex.android.ui.companion.PhoneCompanionActions(gateway, now::get)
             val finite = CompanionStartTarget.FiniteChannel(wireId(101).value)
             val personal = CompanionStartTarget.PersonalChannel(wireId(102).value)
             val displayed = CompanionActionFence.capture(gateway.controller.state.value)!!
@@ -80,6 +82,38 @@ class CompanionGatewayTest {
             assertFalse(actions.canStageDisplayedPlay(finite, busyFrame)); assertFalse(actions.stageDisplayedPlay(finite, busyFrame))
             assertTrue(actions.canStageDisplayedPlay(CompanionStartTarget.Movie(wireId(10).value, CompanionStartIntent.Resume), busyFrame))
             assertEquals(busyCount, server.requestCount); assertTrue(gateway.controller.state.value.operationJournal.isEmpty())
+            val movie = CompanionStartTarget.Movie(wireId(10).value, CompanionStartIntent.Resume)
+            for (sourceKind in listOf(ContextKind.FiniteChannel, ContextKind.PersonalChannel)) {
+                val resource = if (sourceKind == ContextKind.FiniteChannel) "finite_channel" else "personal_channel"
+                val raw = javaClass.getResourceAsStream("/companion/actual-sdk-$resource-omitted-lease-eof.json")!!.use { it.readBytes().toString(Charsets.UTF_8) }
+                val sourceContext = connectedJson.decodeFromString<SubmitQueueBoundary>(raw).snapshot.context!!
+                advertised.set(advertised.get().copy(contexts = ContextKind.entries))
+                actual.set(actual.get().copy(sequence = actual.get().sequence + 1, fence = actual.get().fence.copy(localGeneration = actual.get().fence.localGeneration + 1),
+                    context = sourceContext, capabilities = ReceiverCapabilities(ContextKind.entries, listOf(ActionKind.PlaySelected))))
+                assertTrue(gateway.refresh())
+                val sourceFrame = CompanionActionFence.capture(gateway.controller.state.value)!!
+                val count = server.requestCount; val factual = gateway.controller.state.value
+                assertFalse(actions.canStageDisplayedPlay(finite, busyFrame))
+                for (target in listOf(movie, finite, personal)) assertTrue(actions.canStageDisplayedPlay(target, sourceFrame))
+                assertEquals(count, server.requestCount); assertEquals(factual, gateway.controller.state.value)
+                assertTrue(actions.stageDisplayedPlay(finite, sourceFrame)); assertTrue(actions.playChoice.value!!.nowAvailable)
+                assertFalse(actions.playChoice.value!!.nextAvailable); actions.closeChoices()
+                actual.set(actual.get().copy(sequence = actual.get().sequence + 1, capabilities = ReceiverCapabilities(listOf(sourceKind), listOf(ActionKind.PlaySelected))))
+                assertTrue(gateway.refresh()); val unsupportedTarget = CompanionActionFence.capture(gateway.controller.state.value)!!
+                assertFalse(actions.canStageDisplayedPlay(movie, unsupportedTarget))
+                assertFalse(actions.canStageDisplayedPlay(if (sourceKind == ContextKind.FiniteChannel) personal else finite, unsupportedTarget))
+                actual.set(actual.get().copy(sequence = actual.get().sequence + 1, capabilities = ReceiverCapabilities(ContextKind.entries, listOf(ActionKind.PlaySelected))))
+                advertised.set(advertised.get().copy(contexts = listOf(ContextKind.Ordinary)))
+                assertTrue(gateway.refresh()); assertFalse(actions.canStageDisplayedPlay(movie, CompanionActionFence.capture(gateway.controller.state.value)!!))
+                advertised.set(advertised.get().copy(contexts = ContextKind.entries))
+                actual.set(actual.get().copy(sequence = actual.get().sequence + 1, capabilities = ReceiverCapabilities(ContextKind.entries, emptyList())))
+                assertTrue(gateway.refresh()); assertFalse(actions.canStageDisplayedPlay(finite, CompanionActionFence.capture(gateway.controller.state.value)!!))
+            }
+            actual.set(actual.get().copy(sequence = actual.get().sequence + 1, capabilities = ReceiverCapabilities(ContextKind.entries, listOf(ActionKind.PlaySelected))))
+            assertTrue(gateway.refresh()); val expired = CompanionActionFence.capture(gateway.controller.state.value)!!
+            now.set(gateway.controller.state.value.observation!!.freshUntilMillis + 1)
+            val staleCount = server.requestCount; assertFalse(actions.canStageDisplayedPlay(personal, expired)); assertEquals(staleCount, server.requestCount)
+            assertTrue(gateway.controller.state.value.operationJournal.isEmpty())
             assertTrue((client.recover() as CompanionHttpResult.Success).value.isEmpty())
             gateway.close()
         } finally { scope.cancel(); server.shutdown() }

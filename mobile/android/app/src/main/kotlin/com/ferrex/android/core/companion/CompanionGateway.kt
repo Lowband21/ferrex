@@ -447,8 +447,11 @@ class CompanionGateway(
             ActionKind.PlaySelected !in service.actions || ActionKind.PlaySelected !in snapshot.capabilities.actions) return CompanionPlayAvailability()
         val idle = snapshot.state == RuntimeState.Idle && snapshot.context == null
         val channel = kind != ContextKind.Ordinary
-        val nowSource = idle || !channel && recovery == null && queueReturn == null && queuedRecovery == null && transferRecovery == null && playbackRecovery == null && snapshot.context is PlaybackContext.Ordinary &&
+        val selectedReplacement = recovery == null && queueReturn == null && queuedRecovery == null && transferRecovery == null && playbackRecovery == null &&
             snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
+        val channelSource = snapshot.context.isChannelSource() && snapshot.context?.contextKind() in service.contexts &&
+            snapshot.context?.contextKind() in snapshot.capabilities.contexts
+        val nowSource = idle || selectedReplacement && (channelSource || !channel && snapshot.context is PlaybackContext.Ordinary)
         val now = nowSource && CompanionController.canRequest(state, nowCommand, nowMillis())
         val next = !channel && recovery == null && queueReturn == null && queuedRecovery == null && transferRecovery == null && playbackRecovery == null && service.queue && p.queue != null &&
             CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())
