@@ -1,0 +1,264 @@
+//! Additive status/selection service. Pure-control lifecycle is not exposed as a
+//! capability before its receiver path and durable command storage are composed.
+use super::*;
+use crate::{
+    api::types::companion::connected::*, domain::companion::connected as rules,
+};
+use sqlx::Row;
+
+fn admission(error: rules::ConnectedError) -> CompanionError {
+    use rules::ConnectedError::*;
+    match error {
+        Invalid => CompanionError::Invalid("invalid_request"),
+        UnsupportedProtocol => CompanionError::Conflict("unsupported_protocol"),
+        UnsupportedAction => CompanionError::Conflict("unsupported_action"),
+        UnsupportedContext => CompanionError::Conflict("unsupported_context"),
+        ContextChanged => CompanionError::Conflict("context_changed"),
+        CommandIdReused => CompanionError::Conflict("command_id_reused"),
+        AlreadyAuthorized => {
+            CompanionError::Conflict("execution_already_authorized")
+        }
+        ObservationMismatch => CompanionError::Conflict("observation_mismatch"),
+        Expired => CompanionError::Conflict("operation_expired"),
+        NotPending => CompanionError::Conflict("operation_not_pending"),
+    }
+}
+impl PostgresCompanionRepository {
+    pub async fn connected_capabilities(
+        &self,
+        actor: CompanionActor,
+    ) -> Result<ConnectedServiceCapabilities> {
+        let tx = self.begin(actor).await?;
+        Self::finish(tx, actor).await?;
+        let mut capabilities = rules::service_capabilities();
+        capabilities.target_state = true;
+        // This is implemented status storage, not enabled remote execution.
+        capabilities.contexts = vec![ContextKind::Ordinary];
+        Ok(capabilities)
+    }
+    async fn connected_own_receiver(
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        incarnation: Uuid,
+    ) -> Result<ReceiverRow> {
+        let row = Self::receiver(tx, actor.owner_id, incarnation).await?;
+        if row.auth_session_id != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        if Self::presence(tx, actor.owner_id, &row).await?.state
+            != PresenceState::Fresh
+        {
+            return Err(CompanionError::Conflict("receiver_unavailable"));
+        }
+        Ok(row)
+    }
+    /// Read only the genuine acknowledged ordinary binding. User FOR UPDATE
+    /// from begin excludes the watch writer's owner-share lock. No watch write,
+    /// count, initialization or copied channel context is performed here.
+    async fn connected_context(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        receiver: &ReceiverRow,
+        context: Option<&PlaybackContext>,
+    ) -> Result<()> {
+        let Some(context) = context else {
+            return Ok(());
+        };
+        let PlaybackContext::Ordinary { binding } = context else {
+            return Err(CompanionError::Conflict("unsupported_context"));
+        };
+        let readable: bool =
+            sqlx::query_scalar("SELECT content_account_can_read_media($1,$2)")
+                .bind(owner)
+                .bind(binding.media_id.as_uuid())
+                .fetch_one(&mut **tx)
+                .await?;
+        if !readable {
+            return Err(CompanionError::NotFound);
+        }
+        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 AND media_id=$3 AND device_id=$4 AND delivery_id=$5 AND server_generation=$6 AND delivery_revision=$7 AND canonical_media_key=$8 AND progress_policy='ordinary' AND channel_id IS NULL AND NOT playback_closed)")
+            .bind(owner).bind(binding.viewing_id).bind(serde_json::to_value(binding.media_id)?).bind(receiver.client_device_id)
+            .bind(binding.delivery_id).bind(binding.server_generation as i64).bind(binding.revision as i64).bind(binding.canonical_media_key.storage_key())
+            .fetch_one(&mut **tx).await?;
+        if !valid || binding.device_id != receiver.client_device_id {
+            return Err(CompanionError::Conflict("context_changed"));
+        }
+        Ok(())
+    }
+    pub async fn publish_connected_state(
+        &self,
+        actor: CompanionActor,
+        incarnation: Uuid,
+        snapshot: ReceiverSnapshot,
+    ) -> Result<ReceiverSnapshot> {
+        snapshot.validate().map_err(admission)?;
+        if snapshot.fence.incarnation != incarnation {
+            return Err(CompanionError::Invalid("receiver_identity_mismatch"));
+        }
+        let mut tx = self.begin(actor).await?;
+        let receiver =
+            Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
+        let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
+        if snapshot.fence.control_epoch != epoch as u64 {
+            return Err(CompanionError::Conflict("context_changed"));
+        }
+        Self::connected_context(
+            &mut tx,
+            actor.owner_id,
+            &receiver,
+            snapshot.context.as_ref(),
+        )
+        .await?;
+        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
+        if let Some(previous) = previous {
+            let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
+            if !snapshot.admit_after(&previous).map_err(admission)? {
+                Self::finish(tx, actor).await?;
+                return Ok(previous);
+            }
+        }
+        sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()")
+            .bind(actor.owner_id).bind(incarnation).bind(snapshot.sequence as i64).bind(serde_json::to_value(&snapshot)?).execute(&mut *tx).await?;
+        Self::finish(tx, actor).await?;
+        Ok(snapshot)
+    }
+    pub async fn connect_selection(
+        &self,
+        actor: CompanionActor,
+        request: ConnectSelection,
+    ) -> Result<ConnectedGrant> {
+        if request.selection_grant_id.is_nil()
+            || request.expected_revision > i64::MAX as u64
+        {
+            return Err(CompanionError::Invalid("invalid_request"));
+        }
+        let mut tx = self.begin(actor).await?;
+        let payload = serde_json::to_value(&request)?;
+        if let Some(old) = Self::receipt::<ConnectedGrant>(
+            &mut tx,
+            actor,
+            request.request_id,
+            request.issued_at,
+            "connected_grant",
+            &payload,
+        )
+        .await?
+        {
+            let current =
+                Self::connected_grant_on(&mut tx, actor, old.grant_id).await?;
+            Self::finish(tx, actor).await?;
+            return Ok(current);
+        }
+        let selected =
+            Self::grant(&mut tx, actor.owner_id, request.selection_grant_id)
+                .await?;
+        if selected.controller_session_id != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        let selection =
+            Self::selection(&mut tx, actor.owner_id, &selected).await?;
+        if selected.scope != "read_target"
+            || selected.revision as u64 != request.expected_revision
+            || selection.state != SelectionState::Active
+        {
+            return Err(CompanionError::Conflict("selection_changed"));
+        }
+        // Same selection may coexist with another endpoint's grant; never
+        // rewrite the phone's visible destination or revoke the source here.
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_grants WHERE owner_id=$1 AND expires_at>clock_timestamp() AND NOT revoked")
+            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        if count >= MAX_GRANTS {
+            return Err(CompanionError::Capacity);
+        }
+        sqlx::query("DELETE FROM companion_connected_grants WHERE owner_id=$1 AND expires_at<clock_timestamp()-interval '7 days'")
+            .bind(actor.owner_id).execute(&mut *tx).await?;
+        let id = Uuid::now_v7();
+        sqlx::query("INSERT INTO companion_connected_grants(owner_id,id,selection_grant_id,controller_session_id,expires_at) VALUES($1,$2,$3,$4,$5)")
+            .bind(actor.owner_id).bind(id).bind(selected.id).bind(actor.auth_session_id).bind(selected.expires_at).execute(&mut *tx).await?;
+        let grant = Self::connected_grant_on(&mut tx, actor, id).await?;
+        Self::save_receipt(
+            &mut tx,
+            actor,
+            request.request_id,
+            request.issued_at,
+            "connected_grant",
+            payload,
+            &grant,
+        )
+        .await?;
+        Self::finish(tx, actor).await?;
+        Ok(grant)
+    }
+    async fn connected_grant_on(
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        id: Uuid,
+    ) -> Result<ConnectedGrant> {
+        let row = sqlx::query("SELECT selection_grant_id,controller_session_id,revision,expires_at,revoked FROM companion_connected_grants WHERE owner_id=$1 AND id=$2")
+            .bind(actor.owner_id).bind(id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        let controller: Uuid = row.try_get("controller_session_id")?;
+        if controller != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        let selection_id: Uuid = row.try_get("selection_grant_id")?;
+        let selected = Self::grant(tx, actor.owner_id, selection_id).await?;
+        if selected.controller_session_id != actor.auth_session_id {
+            return Err(CompanionError::NotFound);
+        }
+        let selection = Self::selection(tx, actor.owner_id, &selected).await?;
+        let expires: DateTime<Utc> = row.try_get("expires_at")?;
+        let revoked: bool = row.try_get("revoked")?;
+        if revoked
+            || expires <= Self::now(tx).await?
+            || selection.state != SelectionState::Active
+        {
+            return Err(CompanionError::Conflict("selection_changed"));
+        }
+        Ok(ConnectedGrant {
+            grant_id: id,
+            revision: row.try_get::<i64, _>("revision")? as u64,
+            selection_grant_id: selection_id,
+            target_incarnation: selection.target.incarnation,
+            expires_at: expires.min(selection.expires_at),
+            actions: vec![],
+        })
+    }
+    pub async fn read_connected_state(
+        &self,
+        actor: CompanionActor,
+        grant_id: Uuid,
+    ) -> Result<Option<ReceiverSnapshot>> {
+        let mut tx = self.begin(actor).await?;
+        let grant = Self::connected_grant_on(&mut tx, actor, grant_id).await?;
+        let row =
+            Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
+                .await?;
+        let value: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(grant.target_incarnation).fetch_optional(&mut *tx).await?;
+        let mut snapshot: Option<ReceiverSnapshot> =
+            value.map(serde_json::from_value).transpose()?;
+        if let Some(s) = &snapshot {
+            let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+                .bind(actor.owner_id).bind(grant.target_incarnation).fetch_one(&mut *tx).await?;
+            if s.fence.control_epoch != epoch as u64 {
+                return Err(CompanionError::Conflict("context_changed"));
+            }
+            Self::connected_context(
+                &mut tx,
+                actor.owner_id,
+                &row,
+                s.context.as_ref(),
+            )
+            .await?;
+        }
+        if let Some(s) = &mut snapshot {
+            // Native claims are not service capabilities. No control is exposed
+            // until service+receiver+context hooks are deliberately composed.
+            s.capabilities.actions.clear();
+        }
+        Self::finish(tx, actor).await?;
+        Ok(snapshot)
+    }
+}

@@ -105,3 +105,5 @@ pub struct SelectionGrant {
 }
 
 pub mod operations;
+
+pub mod connected;

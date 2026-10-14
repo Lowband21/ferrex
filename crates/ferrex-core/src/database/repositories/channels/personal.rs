@@ -1061,25 +1061,52 @@ impl PostgresChannelRepository {
     ) -> Result<PersonalChannelCommandResponse> {
         require_personal(negotiation)?;
         let mut tx = self.source_transaction().await?;
-        let mut mode = self.lock_mode(owner, &mut tx).await?;
-        let corpus = corpus_on(&mut tx, owner).await?;
+        let response = self
+            .personal_command_in_transaction(
+                &mut tx,
+                owner,
+                request,
+                negotiation,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+
+    /// Personal effects and immutable receipts in the caller's transaction.
+    ///
+    /// Before any query, the caller must use `source_command_transaction` or
+    /// equivalent repeatable-read / five-second statement-timeout setup. Lock
+    /// users and auth/device authority before this hook; it takes channel mode,
+    /// current corpus/source authority, then the watch-account fence. Existing
+    /// next-item/forecast/disclosure savepoints do not commit the caller's tx.
+    /// Caller alone commits, rolls back and publishes executable directives.
+    pub(crate) async fn personal_command_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        request: PersonalChannelCommandRequest,
+        negotiation: ChannelNegotiation,
+    ) -> Result<PersonalChannelCommandResponse> {
+        require_personal(negotiation)?;
+        let mut mode = self.lock_mode(owner, tx).await?;
+        let corpus = corpus_on(tx, owner).await?;
         let input = json!({"personal_command":request});
         if let Some(value) =
-            receipt(owner, request.command_id, &input, &mut tx).await?
+            receipt(owner, request.command_id, &input, tx).await?
         {
             let mut response: PersonalChannelCommandResponse =
                 serde_json::from_value(value)?;
             if let Some(session) = response.session.take() {
                 let session =
-                    disclose_command_session_on(&mut tx, &corpus, session)
-                        .await?;
+                    disclose_command_session_on(tx, &corpus, session).await?;
                 if session.ticket.is_none() {
                     response.directive = None;
                     response.receipt.directive_current = false;
                 }
                 response.session = Some(session);
             }
-            let ready=sqlx::query_scalar!("SELECT global_watch_ready FROM catalog_index_watch_sequence WHERE account_id=$1",owner).fetch_one(&mut *tx).await?;
+            let ready=sqlx::query_scalar!("SELECT global_watch_ready FROM catalog_index_watch_sequence WHERE account_id=$1",owner).fetch_one(&mut **tx).await?;
             if !ready {
                 response.directive = None;
                 response.session = None;
@@ -1113,7 +1140,7 @@ impl PostgresChannelRepository {
         if mode.active_channel_id.is_some_and(|id| id != target) && !switching {
             return Err(conflict("channel_switch_required"));
         }
-        let mut stored = self.load_personal_on(&mut tx, owner, target).await?;
+        let mut stored = self.load_personal_on(tx, owner, target).await?;
         require_collection(&stored.definition.sources, negotiation)?;
         if stored.definition.archived {
             return Err(conflict("channel_archived"));
@@ -1126,7 +1153,7 @@ impl PostgresChannelRepository {
             target
         };
         let mut old = if old_id != target {
-            Some(self.load_personal_on(&mut tx, owner, old_id).await?)
+            Some(self.load_personal_on(tx, owner, old_id).await?)
         } else {
             None
         };
@@ -1138,22 +1165,21 @@ impl PostgresChannelRepository {
         // Capture them before the watch lock, then commit waiting/no-load below.
         let resolved = resolve_sources_on(
             self,
-            &mut tx,
+            tx,
             &corpus,
             &stored.definition.sources,
             false,
         )
         .await;
-        PostgresWatchStatusRepository::lock_watch_account(&mut tx, owner)
-            .await?;
+        PostgresWatchStatusRepository::lock_watch_account(tx, owner).await?;
         if !matches!(
             request.command,
             PersonalChannelCommand::Exit { observation: None }
         ) {
-            ledger::require_ready_on(&mut tx, owner).await?;
+            ledger::require_ready_on(tx, owner).await?;
         }
-        let mut traversals = load_traversals_on(&mut tx, owner, target).await?;
-        let mut cursors = load_cursors_on(&mut tx, owner, target).await?;
+        let mut traversals = load_traversals_on(tx, owner, target).await?;
+        let mut cursors = load_cursors_on(tx, owner, target).await?;
         let mut directive = None;
         let mut select = false;
         let mut deliver = false;
@@ -1175,7 +1201,7 @@ impl PostgresChannelRepository {
                 let previous = old.as_mut().expect("switch has old session");
                 if let Some(observation) = observation {
                     observe_current_on(
-                        &mut tx,
+                        tx,
                         &corpus,
                         &mode,
                         previous,
@@ -1187,7 +1213,7 @@ impl PostgresChannelRepository {
                 previous.session.status = PersonalSessionStatus::Paused;
                 previous.session.ticket = None;
                 bump(&mut previous.session.revision)?;
-                self.store_personal_on(&mut tx, owner, previous).await?;
+                self.store_personal_on(tx, owner, previous).await?;
                 if stored.session.current_turn.is_none() {
                     select = true;
                 } else {
@@ -1197,7 +1223,7 @@ impl PostgresChannelRepository {
             PersonalChannelCommand::Checkpoint { observation }
             | PersonalChannelCommand::Pause { observation } => {
                 observe_current_on(
-                    &mut tx,
+                    tx,
                     &corpus,
                     &mode,
                     &mut stored,
@@ -1217,7 +1243,7 @@ impl PostgresChannelRepository {
             PersonalChannelCommand::Exit { observation } => {
                 if let Some(observation) = observation {
                     observe_current_on(
-                        &mut tx,
+                        tx,
                         &corpus,
                         &mode,
                         &mut stored,
@@ -1241,7 +1267,7 @@ impl PostgresChannelRepository {
                     return Err(conflict("channel_ticket_mismatch"));
                 }
                 observe_current_on(
-                    &mut tx,
+                    tx,
                     &corpus,
                     &mode,
                     &mut stored,
@@ -1255,8 +1281,8 @@ impl PostgresChannelRepository {
                     .clone()
                     .ok_or_else(|| conflict("channel_turn_missing"))?;
                 let at = stored.session.item_index as usize;
-                let plan = load_turn_on(&mut tx, owner, turn.turn_id).await?;
-                let changed=sqlx::query!("UPDATE channel_turn_item_states SET state='completed',revision=revision+1 WHERE owner_id=$1 AND turn_id=$2 AND occurrence_id=$3 AND state='pending'" ,owner,turn.turn_id,ticket.ticket.occurrence_id).execute(&mut *tx).await?.rows_affected();
+                let plan = load_turn_on(tx, owner, turn.turn_id).await?;
+                let changed=sqlx::query!("UPDATE channel_turn_item_states SET state='completed',revision=revision+1 WHERE owner_id=$1 AND turn_id=$2 AND occurrence_id=$3 AND state='pending'" ,owner,turn.turn_id,ticket.ticket.occurrence_id).execute(&mut **tx).await?.rows_affected();
                 if changed != 1 {
                     return Err(conflict("channel_item_already_advanced"));
                 }
@@ -1269,7 +1295,7 @@ impl PostgresChannelRepository {
                     .clone();
                 traversals.insert(turn.source_id, traversal.clone());
                 store_traversal_on(
-                    &mut tx,
+                    tx,
                     owner,
                     target,
                     turn.source_id,
@@ -1277,7 +1303,7 @@ impl PostgresChannelRepository {
                     None,
                 )
                 .await?;
-                let next = sqlx::query_scalar!("SELECT item_index FROM channel_turn_item_states WHERE owner_id=$1 AND turn_id=$2 AND item_index>$3 AND state='pending' ORDER BY item_index LIMIT 1",owner,turn.turn_id,at as i16).fetch_optional(&mut *tx).await?;
+                let next = sqlx::query_scalar!("SELECT item_index FROM channel_turn_item_states WHERE owner_id=$1 AND turn_id=$2 AND item_index>$3 AND state='pending' ORDER BY item_index LIMIT 1",owner,turn.turn_id,at as i16).fetch_optional(&mut **tx).await?;
                 let boundary =
                     next.map_or(turn.items.len(), |index| index as usize);
                 for skipped in at + 1..boundary {
@@ -1285,7 +1311,7 @@ impl PostgresChannelRepository {
                         plan.plan.items[skipped].traversal_after.clone();
                     traversals.insert(turn.source_id, traversal.clone());
                     store_traversal_on(
-                        &mut tx,
+                        tx,
                         owner,
                         target,
                         turn.source_id,
@@ -1319,7 +1345,7 @@ impl PostgresChannelRepository {
                         return Err(conflict("channel_ticket_mismatch"));
                     }
                     observe_current_on(
-                        &mut tx,
+                        tx,
                         &corpus,
                         &mode,
                         &mut stored,
@@ -1333,10 +1359,10 @@ impl PostgresChannelRepository {
                     .current_turn
                     .as_ref()
                     .ok_or_else(|| conflict("channel_turn_missing"))?;
-                sqlx::query!("UPDATE channel_turn_item_states s SET ordinary_revision_at_suspend=COALESCE((SELECT m.revision FROM watch_viewings v JOIN watch_ordinary_mutations m ON m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key WHERE v.owner_id=s.owner_id AND v.viewing_id=s.viewing_id),0) WHERE s.owner_id=$1 AND s.turn_id=$2 AND s.state='pending'",owner,turn.turn_id).execute(&mut *tx).await?;
+                sqlx::query!("UPDATE channel_turn_item_states s SET ordinary_revision_at_suspend=COALESCE((SELECT m.revision FROM watch_viewings v JOIN watch_ordinary_mutations m ON m.owner_id=v.owner_id AND m.canonical_media_key=v.canonical_media_key WHERE v.owner_id=s.owner_id AND v.viewing_id=s.viewing_id),0) WHERE s.owner_id=$1 AND s.turn_id=$2 AND s.state='pending'",owner,turn.turn_id).execute(&mut **tx).await?;
                 let traversal = traversals.entry(turn.source_id).or_default();
                 store_traversal_on(
-                    &mut tx,
+                    tx,
                     owner,
                     target,
                     turn.source_id,
@@ -1510,12 +1536,11 @@ impl PostgresChannelRepository {
         } else {
             stored.session.future.stale = true;
         }
-        self.store_personal_on(&mut tx, owner, &stored).await?;
-        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" ,owner,serde_json::to_value(&mode)?).execute(&mut *tx).await?;
+        self.store_personal_on(tx, owner, &stored).await?;
+        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" ,owner,serde_json::to_value(&mode)?).execute(&mut **tx).await?;
         let had_turn = stored.session.current_turn.is_some();
         let disclosed =
-            disclose_command_session_on(&mut tx, &corpus, stored.session)
-                .await?;
+            disclose_command_session_on(tx, &corpus, stored.session).await?;
         let hidden = had_turn && disclosed.current_turn.is_none();
         if hidden {
             directive = None;
@@ -1537,10 +1562,9 @@ impl PostgresChannelRepository {
             request.command_id,
             input,
             serde_json::to_value(&response)?,
-            &mut tx,
+            tx,
         )
         .await?;
-        tx.commit().await?;
         Ok(response)
     }
     async fn select_personal_turn_on(

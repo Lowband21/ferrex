@@ -684,3 +684,5 @@ impl PostgresCompanionRepository {
 }
 
 pub mod operations;
+
+pub mod connected;

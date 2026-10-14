@@ -1,5 +1,7 @@
 //! Private durable channels. One owner row lock serializes switches and watch writes.
 mod collection_source;
+#[cfg(test)]
+mod connected_hook_tests;
 mod personal;
 mod personal_source;
 use crate::database::repositories::content_access::PostgresContentAccessRepository;
@@ -543,6 +545,15 @@ impl PostgresChannelRepository {
         Ok(result)
     }
 
+    /// Configure source snapshots before the caller's first authority query.
+    /// This is the existing personal/qualified finite transaction setup: repeatable
+    /// read and a local five-second statement timeout. Caller alone commits.
+    pub(crate) async fn source_command_transaction(
+        &self,
+    ) -> Result<Transaction<'_, Postgres>> {
+        self.source_transaction().await
+    }
+
     /// Trusted server composition only. Caller owns the transaction; the same
     /// owner-before-mode lock and channel validation apply to both entrypoints.
     pub(crate) async fn command_in_transaction(
@@ -563,13 +574,21 @@ impl PostgresChannelRepository {
             .await
     }
 
-    async fn command_with_source_in_transaction(
+    /// Source-aware finite composition. Personal targets remain refused; `None`
+    /// retains legacy source negotiation. Caller must establish source snapshot
+    /// setup before any query (see `source_command_transaction`), then users →
+    /// auth/device → mode → corpus/source → watch lock order. No commit occurs
+    /// here, and a directive must not execute until the caller commits.
+    pub(crate) async fn command_with_source_in_transaction(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         owner: Uuid,
         request: ChannelCommandRequest,
         source_version: Option<u16>,
     ) -> Result<ChannelCommandResponse> {
+        if source_version.is_some() {
+            collection_source::negotiated(source_version)?;
+        }
         let mut mode = self.lock_mode(owner, tx).await?;
         let target = match request.command {
             ChannelCommand::Start { channel_id }

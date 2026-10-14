@@ -494,16 +494,190 @@ pub(crate) async fn observe_on(
 impl PostgresWatchStatusRepository {
     async fn identified_tx(&self, corpus: &AuthorizedCorpus) -> Result<Tx<'_>> {
         let mut tx = self.pool.begin().await?;
-        let current = corpus_on(&mut tx, corpus.account_id()).await?;
+        Self::lock_identified_on(&mut tx, corpus).await?;
+        Ok(tx)
+    }
+
+    async fn lock_identified_on(
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+    ) -> Result<()> {
+        let current = corpus_on(tx, corpus.account_id()).await?;
         if current.policy_revision() != corpus.policy_revision()
             || current.corpus_revision() != corpus.corpus_revision()
             || current.library_ids() != corpus.library_ids()
         {
             return Err(MediaError::NotFound("content access changed".into()));
         }
-        Self::lock_watch_account(&mut tx, corpus.account_id()).await?;
-        Ok(tx)
+        Self::lock_watch_account(tx, corpus.account_id()).await?;
+        Ok(())
     }
+}
+
+/// Apply an ordinary watch operation in the caller's transaction.
+///
+/// The caller must lock users and auth/device authority before channel mode or
+/// this hook. Current corpus authority and the watch-account fence are checked
+/// here, including receipt replay. Caller alone commits or rolls back; no pool
+/// transaction or post-commit callback is created by this hook.
+pub(crate) async fn begin_ordinary_viewing_in_transaction(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    device: Uuid,
+    request: &BeginOrdinaryViewingRequest,
+) -> Result<OrdinaryViewingBinding> {
+    PostgresWatchStatusRepository::lock_identified_on(tx, corpus).await?;
+    let (media, key) = resolve_on(tx, corpus, request.media_id).await?;
+    let input = json!({"begin_ordinary_viewing":request,"device_id":device});
+    if let Some(response) = receipt_on::<OrdinaryViewingBinding>(
+        tx,
+        corpus.account_id(),
+        request.command_id,
+        &input,
+    )
+    .await?
+    {
+        require_ready_on(tx, corpus.account_id()).await?;
+        let current =
+            viewing_on(tx, corpus.account_id(), response.viewing_id).await?;
+        if current.delivery_id != Some(response.delivery_id)
+            || current.playback_closed
+        {
+            return Err(conflict("watch_receipt_reconcile_required"));
+        }
+        return Ok(response);
+    }
+    require_ready_on(tx, corpus.account_id()).await?;
+    let owner = corpus.account_id();
+    if request.intent == OrdinaryViewingStartIntent::ReplayFromBeginning
+        && request.resume_viewing_id.is_some()
+    {
+        return Err(invalid("watch_replay_resume_conflict"));
+    }
+    let existing = if let Some(id) = request.resume_viewing_id {
+        let row = viewing_on(tx, owner, id).await?;
+        if row.channel_id.is_some()
+            || row.progress_policy != "ordinary"
+            || row.canonical_media_key != key.storage_key()
+            || row.playback_closed
+        {
+            return Err(conflict("watch_viewing_resume_unavailable"));
+        }
+        Some(row.viewing_id)
+    } else {
+        sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND canonical_media_key=$2 AND device_id=$3 AND channel_id IS NULL AND NOT playback_closed FOR UPDATE" ,owner,key.storage_key(),device).fetch_optional(&mut **tx).await?
+    };
+    let existing = if request.intent
+        == OrdinaryViewingStartIntent::ReplayFromBeginning
+    {
+        if let Some(id) = existing {
+            let row = viewing_on(tx, owner, id).await?;
+            if row.device_id.is_some_and(|id| id != device) {
+                return Err(conflict("watch_playback_owned_by_another_device"));
+            }
+            sqlx::query!("UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2" ,owner,id).execute(&mut **tx).await?;
+        }
+        None
+    } else {
+        existing
+    };
+    if let Some(id) = existing {
+        let row = viewing_on(tx, owner, id).await?;
+        if row.device_id.is_some_and(|id| id != device) {
+            return Err(conflict("watch_playback_owned_by_another_device"));
+        }
+    }
+    let viewing = existing.unwrap_or_else(Uuid::now_v7);
+    sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id) VALUES($1,$2,$3,$4,'ordinary',$5) ON CONFLICT DO NOTHING" ,owner,viewing,key.storage_key(),serde_json::to_value(media)?,device).execute(&mut **tx).await?;
+    let delivery = Uuid::now_v7();
+    let revision=sqlx::query!("UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision" ,owner,viewing,serde_json::to_value(media)?,device,delivery).fetch_one(&mut **tx).await?;
+    let response = OrdinaryViewingBinding {
+        version: 1,
+        viewing_id: viewing,
+        media_id: media,
+        canonical_media_key: key,
+        device_id: device,
+        delivery_id: delivery,
+        server_generation: unsigned(revision.server_generation.clone())?,
+        revision: unsigned(revision.revision.clone())?,
+        progress_policy: ChannelProgressPolicy::Ordinary,
+    };
+    store_receipt_on(tx, corpus, request.command_id, input, &response).await?;
+    Ok(response)
+}
+
+/// Apply an ordinary watch operation in the caller's transaction.
+///
+/// The caller must lock users and auth/device authority before channel mode or
+/// this hook. Current corpus authority and the watch-account fence are checked
+/// here, including receipt replay. Caller alone commits or rolls back; no pool
+/// transaction or post-commit callback is created by this hook.
+pub(crate) async fn observe_ordinary_viewing_in_transaction(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    device: Uuid,
+    viewing: Uuid,
+    request: &OrdinaryViewingObservationRequest,
+) -> Result<OrdinaryViewingReceipt> {
+    PostgresWatchStatusRepository::lock_identified_on(tx, corpus).await?;
+    let owner = corpus.account_id();
+    let input = json!({"ordinary_observation":request,"device_id":device,"viewing_id":viewing});
+    // Current authority must be checked even for a historical receipt.
+    let (_, key) = resolve_on(tx, corpus, request.binding.media_id).await?;
+    if let Some(response) =
+        receipt_on(tx, owner, request.command_id, &input).await?
+    {
+        return Ok(response);
+    }
+    require_ready_on(tx, owner).await?;
+    let row = viewing_on(tx, owner, viewing).await?;
+    if request.binding.version != 1
+        || request.binding.progress_policy != ChannelProgressPolicy::Ordinary
+        || row.channel_id.is_some()
+        || request.binding.viewing_id != viewing
+        || request.binding.device_id != device
+        || request.binding.canonical_media_key != key
+        || row.canonical_media_key != key.storage_key()
+        || request.binding.revision != unsigned(row.delivery_revision)?
+        || serde_json::to_value(request.binding.media_id)? != row.media_id
+        || request.expected_viewing_revision != unsigned(row.revision)?
+    {
+        return Err(conflict("watch_viewing_binding_changed"));
+    }
+    let result = observe_on(
+        tx,
+        corpus,
+        viewing,
+        &ConfirmedObservation {
+            device_id: device,
+            delivery_id: request.binding.delivery_id,
+            server_generation: request.binding.server_generation,
+            local_engine_generation: request.local_engine_generation,
+            event_sequence: request.event_sequence,
+            position_ms: request.position_ms,
+            duration_ms: request.duration_ms,
+            intent: match request.terminal {
+                OrdinaryViewingTerminal::Heartbeat => {
+                    WatchObservationIntent::Heartbeat
+                }
+                OrdinaryViewingTerminal::Eof => WatchObservationIntent::Eof,
+                OrdinaryViewingTerminal::Stop => WatchObservationIntent::Stop,
+            },
+        },
+    )
+    .await?;
+    let response = OrdinaryViewingReceipt {
+        command_id: request.command_id,
+        viewing_id: viewing,
+        accepted_event_sequence: request.event_sequence,
+        viewing_revision: result.viewing_revision,
+        ordinary_watch_revision: result.ordinary_revision,
+        global_watch_revision: watch_revision_on(tx, owner).await?,
+        completion_applied: result.completion_applied,
+        playback_closed: result.playback_closed,
+    };
+    store_receipt_on(tx, corpus, request.command_id, input, &response).await?;
+    Ok(response)
 }
 
 #[async_trait]
@@ -544,89 +718,11 @@ impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
         device: Uuid,
         request: &BeginOrdinaryViewingRequest,
     ) -> Result<OrdinaryViewingBinding> {
-        let mut tx = self.identified_tx(corpus).await?;
-        let (media, key) =
-            resolve_on(&mut tx, corpus, request.media_id).await?;
-        let input =
-            json!({"begin_ordinary_viewing":request,"device_id":device});
-        if let Some(response) = receipt_on::<OrdinaryViewingBinding>(
-            &mut tx,
-            corpus.account_id(),
-            request.command_id,
-            &input,
+        let mut tx = self.pool.begin().await?;
+        let response = begin_ordinary_viewing_in_transaction(
+            &mut tx, corpus, device, request,
         )
-        .await?
-        {
-            require_ready_on(&mut tx, corpus.account_id()).await?;
-            let current =
-                viewing_on(&mut tx, corpus.account_id(), response.viewing_id)
-                    .await?;
-            if current.delivery_id != Some(response.delivery_id)
-                || current.playback_closed
-            {
-                return Err(conflict("watch_receipt_reconcile_required"));
-            }
-            return Ok(response);
-        }
-        require_ready_on(&mut tx, corpus.account_id()).await?;
-        let owner = corpus.account_id();
-        if request.intent == OrdinaryViewingStartIntent::ReplayFromBeginning
-            && request.resume_viewing_id.is_some()
-        {
-            return Err(invalid("watch_replay_resume_conflict"));
-        }
-        let existing = if let Some(id) = request.resume_viewing_id {
-            let row = viewing_on(&mut tx, owner, id).await?;
-            if row.channel_id.is_some()
-                || row.progress_policy != "ordinary"
-                || row.canonical_media_key != key.storage_key()
-                || row.playback_closed
-            {
-                return Err(conflict("watch_viewing_resume_unavailable"));
-            }
-            Some(row.viewing_id)
-        } else {
-            sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND canonical_media_key=$2 AND device_id=$3 AND channel_id IS NULL AND NOT playback_closed FOR UPDATE" ,owner,key.storage_key(),device).fetch_optional(&mut *tx).await?
-        };
-        let existing = if request.intent
-            == OrdinaryViewingStartIntent::ReplayFromBeginning
-        {
-            if let Some(id) = existing {
-                let row = viewing_on(&mut tx, owner, id).await?;
-                if row.device_id.is_some_and(|id| id != device) {
-                    return Err(conflict(
-                        "watch_playback_owned_by_another_device",
-                    ));
-                }
-                sqlx::query!("UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2" ,owner,id).execute(&mut *tx).await?;
-            }
-            None
-        } else {
-            existing
-        };
-        if let Some(id) = existing {
-            let row = viewing_on(&mut tx, owner, id).await?;
-            if row.device_id.is_some_and(|id| id != device) {
-                return Err(conflict("watch_playback_owned_by_another_device"));
-            }
-        }
-        let viewing = existing.unwrap_or_else(Uuid::now_v7);
-        sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id) VALUES($1,$2,$3,$4,'ordinary',$5) ON CONFLICT DO NOTHING" ,owner,viewing,key.storage_key(),serde_json::to_value(media)?,device).execute(&mut *tx).await?;
-        let delivery = Uuid::now_v7();
-        let revision=sqlx::query!("UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision" ,owner,viewing,serde_json::to_value(media)?,device,delivery).fetch_one(&mut *tx).await?;
-        let response = OrdinaryViewingBinding {
-            version: 1,
-            viewing_id: viewing,
-            media_id: media,
-            canonical_media_key: key,
-            device_id: device,
-            delivery_id: delivery,
-            server_generation: unsigned(revision.server_generation.clone())?,
-            revision: unsigned(revision.revision.clone())?,
-            progress_policy: ChannelProgressPolicy::Ordinary,
-        };
-        store_receipt_on(&mut tx, corpus, request.command_id, input, &response)
-            .await?;
+        .await?;
         tx.commit().await?;
         Ok(response)
     }
@@ -637,69 +733,11 @@ impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
         viewing: Uuid,
         request: &OrdinaryViewingObservationRequest,
     ) -> Result<OrdinaryViewingReceipt> {
-        let mut tx = self.identified_tx(corpus).await?;
-        let owner = corpus.account_id();
-        let input = json!({"ordinary_observation":request,"device_id":device,"viewing_id":viewing});
-        // Current authority must be checked even for a historical receipt.
-        let (_, key) =
-            resolve_on(&mut tx, corpus, request.binding.media_id).await?;
-        if let Some(response) =
-            receipt_on(&mut tx, owner, request.command_id, &input).await?
-        {
-            return Ok(response);
-        }
-        require_ready_on(&mut tx, owner).await?;
-        let row = viewing_on(&mut tx, owner, viewing).await?;
-        if request.binding.version != 1
-            || request.binding.progress_policy
-                != ChannelProgressPolicy::Ordinary
-            || row.channel_id.is_some()
-            || request.binding.viewing_id != viewing
-            || request.binding.device_id != device
-            || request.binding.canonical_media_key != key
-            || row.canonical_media_key != key.storage_key()
-            || request.binding.revision != unsigned(row.delivery_revision)?
-            || serde_json::to_value(request.binding.media_id)? != row.media_id
-            || request.expected_viewing_revision != unsigned(row.revision)?
-        {
-            return Err(conflict("watch_viewing_binding_changed"));
-        }
-        let result = observe_on(
-            &mut tx,
-            corpus,
-            viewing,
-            &ConfirmedObservation {
-                device_id: device,
-                delivery_id: request.binding.delivery_id,
-                server_generation: request.binding.server_generation,
-                local_engine_generation: request.local_engine_generation,
-                event_sequence: request.event_sequence,
-                position_ms: request.position_ms,
-                duration_ms: request.duration_ms,
-                intent: match request.terminal {
-                    OrdinaryViewingTerminal::Heartbeat => {
-                        WatchObservationIntent::Heartbeat
-                    }
-                    OrdinaryViewingTerminal::Eof => WatchObservationIntent::Eof,
-                    OrdinaryViewingTerminal::Stop => {
-                        WatchObservationIntent::Stop
-                    }
-                },
-            },
+        let mut tx = self.pool.begin().await?;
+        let response = observe_ordinary_viewing_in_transaction(
+            &mut tx, corpus, device, viewing, request,
         )
         .await?;
-        let response = OrdinaryViewingReceipt {
-            command_id: request.command_id,
-            viewing_id: viewing,
-            accepted_event_sequence: request.event_sequence,
-            viewing_revision: result.viewing_revision,
-            ordinary_watch_revision: result.ordinary_revision,
-            global_watch_revision: watch_revision_on(&mut tx, owner).await?,
-            completion_applied: result.completion_applied,
-            playback_closed: result.playback_closed,
-        };
-        store_receipt_on(&mut tx, corpus, request.command_id, input, &response)
-            .await?;
         tx.commit().await?;
         Ok(response)
     }

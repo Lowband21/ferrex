@@ -18,8 +18,11 @@ use ferrex_core::{
 };
 use uuid::Uuid;
 
+mod connected;
+
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(connected::routes())
         .route("/api/v1/companion/capabilities", get(capabilities))
         .route("/api/v1/companion/receivers", post(register))
         .route("/api/v1/companion/receivers/current", get(current_receiver))

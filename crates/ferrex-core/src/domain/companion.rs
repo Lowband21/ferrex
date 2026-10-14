@@ -20,3 +20,5 @@ pub struct CompanionActor {
 }
 
 pub mod operations;
+
+pub mod connected;
