@@ -8,6 +8,9 @@ import kotlinx.serialization.json.*
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
 import okhttp3.OkHttpClient
@@ -29,6 +32,157 @@ class CompanionGatewayTest {
     private fun authority(server: MockWebServer, session: Int) = CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login", "pub-$session",
         wireId(session).value, wireId(91).value, wireId(92).value)
     private suspend fun eventually(predicate: () -> Boolean) = withTimeout(5000) { while (!predicate()) delay(10) }
+
+    @Test fun initialQueueReadAndRefreshAreOrderedBeforeDisplayLookupAndSameRevisionAvailabilityCannotRegress() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val firstSeen = CountDownLatch(1); val releaseFirst = CountDownLatch(1)
+        val queueReads = AtomicInteger(); val lateLabels = AtomicInteger(); val labels = AtomicInteger()
+        val secondSeen = AtomicBoolean()
+        try {
+            val entry = QueueEntry(wireId(100), wireId(20), StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, wireId(101)), StartIntent.Resume))
+            val available = QueueSnapshot(1, 2, listOf(entry), emptyList(), ContextKind.PersonalChannel, false)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
+                    "/api/v1/companion/connected/capabilities" -> reply(service().copy(queue = true))
+                    "/api/v1/companion/targets" -> reply(listOf(target()))
+                    "/api/v1/companion/grants" -> reply(selected())
+                    "/api/v1/companion/connected/grants" -> reply(connected())
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot())
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> when (queueReads.incrementAndGet()) {
+                        1 -> { firstSeen.countDown(); check(releaseFirst.await(5, TimeUnit.SECONDS)); reply(available) }
+                        else -> { secondSeen.set(true); reply(available.copy(unavailableEntryIds = listOf(entry.entryId))) }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 90), server.url("/").toString(), "fixture", { true }),
+                OkHttpClient(), CompanionCommandJournal(temporary.newFolder()))
+            val gateway = CompanionGateway(scope, { 1000 }, queueFactory = { scoped -> ConnectedQueuePort(scoped, CompanionQueueDisplayCache {
+                if (secondSeen.get()) lateLabels.incrementAndGet()
+                labels.incrementAndGet(); "Cached movie title"
+            }) })
+            gateway.bind(client)
+            assertTrue(gateway.refresh())
+            assertTrue(gateway.chooseDestination(ReceiverKey(wireId(60).value, wireId(22).value)))
+            assertTrue(firstSeen.await(5, TimeUnit.SECONDS))
+            val newer = async(Dispatchers.Default) { gateway.refresh() }
+            delay(100)
+            assertFalse(newer.isCompleted)
+            assertEquals(1, queueReads.get())
+            releaseFirst.countDown()
+            assertTrue(withTimeout(5000) { newer.await() })
+            val facts = gateway.controller.state.value.observation!!
+            assertEquals(2, facts.queueRevision)
+            assertEquals(listOf(CompanionOneOff(entry.entryId.value, "Unavailable item", false)), facts.oneOffs)
+            assertEquals(1, labels.get())
+            assertEquals(0, lateLabels.get())
+            assertEquals(2, queueReads.get())
+            assertEquals(CompanionPlaybackStatus.Playing, facts.status)
+            assertEquals(CompanionContinuation.PersonalChannel, facts.continuation)
+        } finally { releaseFirst.countDown(); scope.cancel(); server.shutdown() }
+    }
+
+    @Test fun serviceUpdatesRefreshRealSnapshotWithoutUiAndNeverSelectOrResendAfterAuthorityReplacement() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val sampleSequence = AtomicLong(5)
+        val calls = CopyOnWriteArrayList<RecordedRequest>()
+        try {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    calls += request
+                    return when (request.path) {
+                        "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
+                        "/api/v1/companion/connected/capabilities" -> reply(service())
+                        "/api/v1/companion/targets" -> reply(listOf(target()))
+                        "/api/v1/companion/grants" -> reply(selected())
+                        "/api/v1/companion/connected/grants" -> reply(connected())
+                        "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot().copy(sequence = sampleSequence.get(),
+                            state = if (sampleSequence.get() == 5L) RuntimeState.Playing else RuntimeState.Paused,
+                            capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.Pause))))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val root = temporary.newFolder()
+            fun client(session: Int) = ConnectedCompanionClient(CompanionHttpBinding(authority(server, session), server.url("/").toString(), "fixture", { true }),
+                OkHttpClient(), CompanionCommandJournal(root))
+            val gateway = CompanionGateway(scope, { 1000 })
+            gateway.bind(client(90))
+            assertTrue(gateway.startUpdates(1000))
+            assertFalse(gateway.startUpdates(1000))
+            eventually { gateway.controller.state.value.targets.isNotEmpty() && !gateway.state.value.refreshing }
+            assertTrue(calls.all { it.method == "GET" })
+            val key = ReceiverKey(wireId(60).value, wireId(22).value)
+            assertTrue(gateway.chooseDestination(key))
+            eventually { gateway.controller.state.value.observation?.sequence == 5L }
+            assertEquals(CompanionPlaybackStatus.Playing, gateway.controller.state.value.observation!!.status)
+            sampleSequence.set(6)
+            eventually { gateway.controller.state.value.observation?.sequence == 6L }
+            assertEquals(CompanionPlaybackStatus.Paused, gateway.controller.state.value.observation!!.status)
+            val mutations = calls.count { it.method != "GET" }
+            assertEquals(2, mutations) // The sole explicit C1 and connected selection.
+            gateway.bind(client(93))
+            eventually { !gateway.state.value.refreshing && calls.count { it.path == "/api/v1/companion/targets" } >= 3 }
+            assertEquals(DestinationStatus.Unavailable, gateway.controller.state.value.destinationStatus)
+            assertEquals(key, gateway.controller.state.value.destination!!.key)
+            assertNull(gateway.controller.state.value.selection)
+            assertNull(gateway.controller.state.value.observation)
+            assertEquals(mutations, calls.count { it.method != "GET" })
+            gateway.close()
+            assertNull(gateway.controller.state.value.authority)
+        } finally { scope.cancel(); server.shutdown() }
+    }
+
+    @Test fun queueFactoryKeepsOldGrantWithCapturedClientDuringReplacementAndNeverReadsItWithNewCredential() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val seen = CountDownLatch(1); val release = CountDownLatch(1)
+        val oldCurrent = AtomicBoolean(true)
+        val calls = CopyOnWriteArrayList<RecordedRequest>()
+        try {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    calls += request
+                    return when (request.path) {
+                        "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
+                        "/api/v1/companion/connected/capabilities" -> reply(service().copy(queue = true))
+                        "/api/v1/companion/targets" -> reply(listOf(target()))
+                        "/api/v1/companion/grants" -> reply(selected())
+                        "/api/v1/companion/connected/grants" -> reply(connected())
+                        "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot())
+                        "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> {
+                            seen.countDown(); check(release.await(5, TimeUnit.SECONDS))
+                            reply(QueueSnapshot(1, 0, emptyList(), emptyList(), null, false))
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val root = temporary.newFolder()
+            fun client(session: Int, token: String, current: () -> Boolean) = ConnectedCompanionClient(
+                CompanionHttpBinding(authority(server, session), server.url("/").toString(), token, current), OkHttpClient(), CompanionCommandJournal(root))
+            val gateway = CompanionGateway(scope, { 1000 }, queueFactory = { ConnectedQueuePort(it) })
+            gateway.bind(client(90, "old", oldCurrent::get))
+            assertTrue(gateway.refresh())
+            val key = ReceiverKey(wireId(60).value, wireId(22).value)
+            assertTrue(gateway.chooseDestination(key))
+            assertTrue(seen.await(5, TimeUnit.SECONDS))
+            oldCurrent.set(false)
+            gateway.bind(client(93, "new", { true }))
+            assertTrue(gateway.refresh())
+            release.countDown()
+            eventually { gateway.controller.state.value.destinationStatus == DestinationStatus.Unavailable }
+            assertEquals(key, gateway.controller.state.value.destination!!.key)
+            assertNull(gateway.controller.state.value.selection)
+            assertNull(gateway.controller.state.value.observation)
+            val oldQueue = calls.single { it.path!!.endsWith("/queue") }
+            assertEquals("Bearer old", oldQueue.getHeader("Authorization"))
+            assertTrue(calls.filter { it.getHeader("Authorization") == "Bearer new" }.none { it.path!!.contains("/grants/") })
+        } finally { release.countDown(); scope.cancel(); server.shutdown() }
+    }
 
     @Test fun defaultIdsAndIssueClockPassRealAdmissionAfterDelayedCapabilitiesWithDeviceClockSkew() = runBlocking {
         val server = MockWebServer(); server.start()

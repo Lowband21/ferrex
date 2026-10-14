@@ -19,7 +19,8 @@ data class CompanionGatewayState(val refreshing: Boolean = false, val selectionR
     val selectionProblem: CompanionHttpFailure? = null, val history: List<CompanionHistory> = emptyList())
 data class CompanionPairEndpoint(val selection: CompanionSelection, val observation: CompanionObservation,
     internal val snapshot: ReceiverSnapshot)
-data class CompanionQueueFacts(val expected: ExpectedPlayback, val revision: Long, val entries: List<CompanionOneOff>)
+data class CompanionQueueFacts(val expected: ExpectedPlayback, val revision: Long, val entries: List<CompanionOneOff>,
+    val continuation: CompanionContinuation? = null, val boundaryPending: Boolean = false)
 /** Bound only to a released server/channel queue adapter; no queue protocol is serialized here. */
 fun interface CompanionQueuePort { suspend fun read(grant: ConnectedGrant, snapshot: ReceiverSnapshot): CompanionQueueFacts? }
 
@@ -28,15 +29,16 @@ class CompanionGateway(
     private val serviceScope: CoroutineScope,
     private val nowMillis: () -> Long,
     private val displayCache: CompanionDisplayCache = CompanionDisplayCache { null },
-    private val queue: CompanionQueuePort? = null,
-    private val transfer: CompanionOperationTransport? = null,
+    private val queueFactory: ((ConnectedCompanionClient) -> CompanionQueuePort?)? = null,
+    private val transferFactory: ((ConnectedCompanionClient) -> CompanionOperationTransport?)? = null,
 ) {
     private val lock = Any()
     private val reads = Mutex()
     private val mutable = MutableStateFlow(CompanionGatewayState())
     val state: StateFlow<CompanionGatewayState> = mutable.asStateFlow()
     private data class Sample(val snapshot: ReceiverSnapshot, val observation: CompanionObservation)
-    private class Publication(val client: ConnectedCompanionClient, val scope: CoroutineScope) {
+    private class Publication(val client: ConnectedCompanionClient, val scope: CoroutineScope,
+        val queue: CompanionQueuePort?, val transfer: CompanionOperationTransport?) {
         @Volatile var clock: CompanionServiceClock? = null
         @Volatile var presence: PresenceCapabilities? = null
         @Volatile var service: ConnectedServiceCapabilities? = null
@@ -49,6 +51,7 @@ class CompanionGateway(
         lateinit var transport: ConnectedOperationTransport
     }
     @Volatile private var publication: Publication? = null
+    private var updates: Job? = null
     private val router = object : CompanionOperationTransport {
         override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
             val p = publication?.takeIf { it.client.authority == operation.authority && it.client.isCurrent() && it.scope.isActive }
@@ -77,8 +80,8 @@ class CompanionGateway(
         old?.scope?.cancel()
         if (client != null) {
             val child = CoroutineScope(serviceScope.coroutineContext + SupervisorJob(serviceScope.coroutineContext[Job]))
-            val p = Publication(client, child)
-            p.transport = ConnectedOperationTransport(child, client, transfer) { capture(p, it) }
+            val p = Publication(client, child, queueFactory?.invoke(client), transferFactory?.invoke(client))
+            p.transport = ConnectedOperationTransport(child, client, p.transfer) { capture(p, it) }
             publication = p
         }
     }
@@ -89,12 +92,32 @@ class CompanionGateway(
         if (publication?.client?.isCurrent() == false) bind(null)
         controller.expire()
     }
+    /** Runtime/Foundation starts once in its retained owner, independently of any visible Activity. */
+    fun startUpdates(intervalMillis: Long = 5000): Boolean = synchronized(lock) {
+        require(intervalMillis in 1000..60_000)
+        if (updates?.isActive == true || !serviceScope.isActive) return@synchronized false
+        updates = serviceScope.launch {
+            while (isActive) {
+                tick()
+                if (publication != null) {
+                    try { refresh() } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { controller.expire() }
+                }
+                delay(intervalMillis)
+            }
+        }
+        true
+    }
+    fun stopUpdates() = synchronized(lock) { updates?.cancel(); updates = null }
 
     suspend fun refresh(): Boolean = reads.withLock {
         val p = synchronized(lock) { publication } ?: return@withLock false
         val fence = controller.readFence() ?: return@withLock false
         synchronized(lock) { if (current(p, fence)) mutable.value = state.value.copy(refreshing = true) }
         try {
+            // Keep command admission consistent with the client's negotiation gate while refreshing.
+            // Presence/grant/last observation remain factual; no receiver state is optimistically changed.
+            disable(p, fence)
             val start = nowMillis()
             val presence = p.client.presenceCapabilities()
             val arrived = nowMillis()
@@ -134,7 +157,9 @@ class CompanionGateway(
             if (result == null) { controller.selectionUnavailable(fence); return@launch }
             p.selection = result.first; p.connected = result.second
             val selection = selection(p, result.first, result.second) ?: run { controller.selectionUnavailable(fence); return@launch }
-            if (controller.publishSelection(fence, selection)) readSnapshot(p, fence, result.second)
+            if (controller.publishSelection(fence, selection)) reads.withLock {
+                if (current(p, fence)) readSnapshot(p, fence, result.second)
+            }
         }
         true
     }
@@ -220,10 +245,10 @@ class CompanionGateway(
         // Same-sequence metadata changes use their own factual cache publication; never manufacture an engine sequence.
         if (!controller.publishObservation(fence, observation)) controller.publishDisplay(fence, observation.receiver,
             observation.sessionId, observation.title, observation.subtitle)
-        val queueFacts = queue?.read(grant, snapshot)
+        val queueFacts = p.queue?.read(grant, snapshot)
         if (current(p, fence) && queueFacts != null && queueFacts.expected == snapshot.expected() && queueFacts.revision >= 0 &&
             queueFacts.entries.size <= (p.service?.maxQueueEntries ?: 0) && queueFacts.entries.all { runCatching { WireUuid(it.id) }.isSuccess })
-            controller.publishQueue(fence, observation.receiver, observation.sessionId, queueFacts.revision, queueFacts.entries)
+            controller.publishQueue(fence, observation.receiver, observation.sessionId, queueFacts.revision, queueFacts.entries, queueFacts.continuation, queueFacts.boundaryPending)
     }
     private fun admitSample(p: Publication, key: ReceiverKey, snapshot: ReceiverSnapshot): CompanionObservation? = synchronized(p) {
         if (!current(p) || snapshot.fence.incarnation.value != key.incarnation || runCatching { snapshot.validate() }.isFailure) return@synchronized null
@@ -238,7 +263,12 @@ class CompanionGateway(
         val now = nowMillis()
         // The released status DTO has no observation timestamp. Only a new receiver sequence gets a new freshness window.
         val seconds = p.presence?.presenceSeconds ?: return@synchronized null
-        val observation = snapshot.neutral(key, now, Math.addExact(now, Math.multiplyExact(seconds, 1000)), available(p)).withDisplay(snapshot.context)
+        val observation = snapshot.neutral(key, now, Math.addExact(now, Math.multiplyExact(seconds, 1000)), available(p)).withDisplay(snapshot.context).let { fresh ->
+            val prior = controller.state.value.observation?.takeIf { it.receiver == key && it.sessionId == fresh.sessionId &&
+                it.controlEpoch == fresh.controlEpoch && it.localGeneration == fresh.localGeneration }
+            if (prior == null) fresh else fresh.copy(queueRevision = prior.queueRevision, oneOffs = prior.oneOffs,
+                continuation = prior.continuation, queueBoundaryPending = prior.queueBoundaryPending)
+        }
         p.samples[key] = Sample(snapshot, observation)
         observation
     }
@@ -260,7 +290,7 @@ class CompanionGateway(
             java.time.Instant.parse(issued.issuedAt).plusMillis(expiry - issued.monotonicMillis).toString())
     }
     fun request(command: CompanionCommand): CompletableFuture<CompanionReceipt> { tick(); return controller.request(command) }
-    fun close() = bind(null)
+    fun close() { stopUpdates(); bind(null) }
     fun checkStatus(operationId: String? = null): Boolean = controller.readback(operationId)
 
     /** Explicit cold-history GET reconciliation. Retired facts never become active command/grant authority. */
@@ -299,9 +329,9 @@ class CompanionGateway(
         val caps = p.service ?: return emptySet()
         if (!caps.commandLifecycle) return emptySet()
         val enabled = caps.actions.neutral().toMutableSet()
-        if (!caps.queue || queue == null) enabled.removeAll(setOf(CompanionCapability.PlayNext, CompanionCapability.RemoveOneOff, CompanionCapability.MoveOneOff))
+        if (!caps.queue || p.queue == null) enabled.removeAll(setOf(CompanionCapability.PlayNext, CompanionCapability.RemoveOneOff, CompanionCapability.MoveOneOff))
         // Transfer stays unavailable until its exact adapter and coordinated completion are installed.
-        if (!caps.transfer || transfer == null) enabled.remove(CompanionCapability.Transfer)
+        if (!caps.transfer || p.transfer == null) enabled.remove(CompanionCapability.Transfer)
         return enabled
     }
 }

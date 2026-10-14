@@ -110,12 +110,12 @@ class CompanionController(
     }
 
     fun publishQueue(fence: CompanionReadFence, receiver: ReceiverKey, sessionId: String?, revision: Long,
-                     entries: List<CompanionOneOff>): Boolean = synchronized(lock) {
+                     entries: List<CompanionOneOff>, continuation: CompanionContinuation? = null, boundaryPending: Boolean = false): Boolean = synchronized(lock) {
         if (!current(fence) || entries.map { it.id }.distinct().size != entries.size) return@synchronized false
         val observation = state.value.observation ?: return@synchronized false
         if (observation.receiver != receiver || observation.sessionId != sessionId || revision < observation.queueRevision) return@synchronized false
-        if (revision == observation.queueRevision && entries != observation.oneOffs) return@synchronized false
-        mutable.value = state.value.copy(observation = observation.copy(queueRevision = revision, oneOffs = entries))
+        if (revision == observation.queueRevision && entries.map { it.id } != observation.oneOffs.map { it.id }) return@synchronized false
+        mutable.value = state.value.copy(observation = observation.copy(queueRevision = revision, oneOffs = entries, continuation = continuation, queueBoundaryPending = boundaryPending))
         true
     }
 
@@ -281,6 +281,8 @@ class CompanionController(
             }
             if (capability !in selection.allowed || capability !in currentTarget.capabilities) return false
             if (observation == null || capability !in observation.capabilities) return false
+            if (observation.queueBoundaryPending && (command is CompanionCommand.RemoveOneOff || command is CompanionCommand.MoveOneOff ||
+                command is CompanionCommand.PlayItem && command.placement == Placement.Next)) return false
             return when (command) {
                 is CompanionCommand.Seek -> observation?.positionMillis != null && command.positionMillis >= 0 && observation.durationMillis?.let { command.positionMillis <= it } == true
                 is CompanionCommand.Volume -> command.value.isFinite() && command.value in 0f..1f && observation?.volume != null

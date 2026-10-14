@@ -140,6 +140,10 @@ class ConnectedCompanionClient(
         it == null || runCatching { it.validate(); it.fence.incarnation == grant.targetIncarnation }.getOrDefault(false)
     }
 
+    suspend fun queue(grant: ConnectedGrant): CompanionHttpResult<QueueSnapshot> = get("$CONNECTED/grants/${grant.grantId.value}/queue") {
+        runCatching { it.validate(capabilities?.maxQueueEntries ?: 64) }.isSuccess
+    }
+
     suspend fun publish(incarnation: WireUuid, snapshot: ReceiverSnapshot): CompanionHttpResult<ReceiverSnapshot> {
         if (snapshot.fence.incarnation != incarnation || runCatching { snapshot.validate() }.isFailure)
             return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
@@ -148,6 +152,105 @@ class ConnectedCompanionClient(
     }
     suspend fun localEvent(incarnation: WireUuid, request: LocalSupersession): CompanionHttpResult<Long> =
         post("$CONNECTED/receivers/${incarnation.value}/local-events", connectedJson.encodeToString(request)) { it >= 0 }
+
+    /** Receiver HTTP transport only. Runtime remains the sole execution/journal/drain owner. */
+    suspend fun receiverEvents(incarnation: WireUuid, after: Long): CompanionHttpResult<CommandEventPage> {
+        if (after < 0) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return get("$CONNECTED/receivers/${incarnation.value}/commands?after=$after") { page ->
+            page.nextSequence >= after && page.events.size <= (capabilities?.maxEventPage ?: 64) &&
+                page.events.map { it.eventSequence }.distinct().size == page.events.size &&
+                page.events.zipWithNext().all { (a, b) -> a.eventSequence < b.eventSequence } &&
+                page.events.all { it.eventSequence > after && it.eventSequence <= page.nextSequence && validDelivery(it) &&
+                    it.receipt.expected.fence.incarnation == incarnation }
+        }
+    }
+    suspend fun acknowledgeReceiverDelivery(delivery: CommandDelivery): CompanionHttpResult<CommandReceipt> {
+        if (!validDelivery(delivery)) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/commands/${delivery.receipt.operationId.value}/delivered",
+            connectedJson.encodeToString(AcknowledgeDelivery(delivery.payloadDigest))) { matchesDelivery(delivery, it) }
+    }
+    /** No retry on lost response. A GET/retired historical receipt can never return this fresh wrapper. */
+    suspend fun authorizeReceiver(delivery: CommandDelivery, snapshot: ReceiverSnapshot): CompanionHttpResult<FreshReceiverAuthorization> {
+        val cap = capabilities
+        if (cap?.commandLifecycle != true || delivery.receipt.action.actionKind() !in cap.actions ||
+            delivery.receipt.action.actionKind() !in setOf(ActionKind.Play, ActionKind.Pause, ActionKind.Seek, ActionKind.SetVolume,
+                ActionKind.SetMuted, ActionKind.SelectAudio, ActionKind.SelectSubtitle))
+            return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        val expected = delivery.receipt.expected
+        if (!validDelivery(delivery) || delivery.receipt.execution != Execution.Pending || runCatching { snapshot.validate() }.isFailure ||
+            snapshot.fence != expected.fence || snapshot.context != expected.context || snapshot.sequence < expected.snapshotSequence ||
+            delivery.receipt.action.actionKind() !in snapshot.capabilities.actions)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val body = connectedJson.encodeToString(AuthorizeCommand(delivery.payloadDigest, snapshot))
+        val result = post<ExecutionPermit>("$CONNECTED/commands/${delivery.receipt.operationId.value}/authorize", body) {
+            it.operationId == delivery.receipt.operationId && it.action == delivery.receipt.action &&
+                it.expected == snapshot.expected() && it.prepared == null && runCatching { Instant.parse(it.expiresAt) }.isSuccess
+        }
+        return when (result) {
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(FreshReceiverAuthorization.captured(authority, result.value,
+                delivery.payloadDigest, body, connectedJson.encodeToString(result.value), binding::current))
+            is CompanionHttpResult.Failure -> result
+        }
+    }
+    /** Packet is supplied verbatim from Runtime's admitted factual record, never a later passive sample. */
+    suspend fun observeReceiver(delivery: CommandDelivery, permit: ExecutionPermit, packet: ObservedCommand): CompanionHttpResult<CommandReceipt> {
+        if (!validDelivery(delivery) || packet.executionId != permit.executionId || permit.operationId != delivery.receipt.operationId ||
+            permit.action != delivery.receipt.action || runCatching { packet.snapshot.validate() }.isFailure ||
+            packet.snapshot.fence != permit.expected.fence || packet.snapshot.context != permit.expected.context ||
+            packet.snapshot.sequence <= permit.expected.snapshotSequence)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/commands/${permit.operationId.value}/observed", connectedJson.encodeToString(packet)) {
+            matchesDelivery(delivery, it) && it.executionId == permit.executionId && it.execution == Execution.Observed && it.observed == packet.effect
+        }
+    }
+    /** BeforeEffect must be Runtime's positive no-dispatch witness; ambiguous native work uses Unknown. */
+    suspend fun reportReceiverFailure(delivery: CommandDelivery, permit: ExecutionPermit, kind: FailureKind): CompanionHttpResult<CommandReceipt> {
+        if (!validDelivery(delivery) || permit.operationId != delivery.receipt.operationId || permit.action != delivery.receipt.action)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/commands/${permit.operationId.value}/failure", connectedJson.encodeToString(ReportFailure(permit.executionId, kind))) {
+            matchesDelivery(delivery, it) && it.executionId == permit.executionId &&
+                it.execution == if (kind == FailureKind.BeforeEffect) Execution.FailedBeforeEffect else Execution.Unknown
+        }
+    }
+    /**
+     * Factual retirement transport only. Runtime supplies bytes already captured/fsynced in its sole
+     * journal after its approved physical drain. No constructor, native witness, retry or new journal here.
+     */
+    suspend fun retireReceiver(originalServerOrigin: String, operationId: WireUuid, originalPermit: ExecutionPermit,
+                               capturedBody: String): CompanionHttpResult<RetiredReceiverFacts> {
+        val request = runCatching { connectedJson.decodeFromString<RetireReceiverCommand>(capturedBody) }.getOrNull()
+            ?: return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val valid = runCatching {
+            require(capturedBody.toByteArray(Charsets.UTF_8).size <= 65_536 && request.version == 1)
+            require(originalServerOrigin.trimEnd('/') == authority.serverOrigin.trimEnd('/'))
+            require(authority.serverAuthSessionId != null && request.originalAuthSessionId.value != authority.serverAuthSessionId)
+            require(operationId == originalPermit.operationId && request.executionId == originalPermit.executionId && request.expected == originalPermit.expected.fence)
+            request.expected.validate()
+            require(request.quiescence.dispatchBarrier >= 0 && request.quiescence.drainedThrough == request.quiescence.dispatchBarrier)
+            require(java.util.UUID.fromString(request.quiescence.witnessId.value).version() == 7)
+            val created = CompanionRequestIdentity.timestamp(request.requestId.value)
+            require(java.time.Duration.between(created, Instant.parse(request.issuedAt)).toMillis() in -1000..1000)
+        }.isSuccess
+        if (!valid) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/commands/${operationId.value}/retire-receiver", capturedBody) { facts ->
+            runCatching {
+                facts.validate()
+                require(facts.operationId == operationId && facts.requestId == request.requestId && facts.witnessId == request.quiescence.witnessId)
+                require(facts.receipt.version == 1 && facts.receipt.sequence > 0 && facts.receipt.executionId == originalPermit.executionId &&
+                    facts.receipt.action == originalPermit.action && facts.receipt.expected.fence == originalPermit.expected.fence &&
+                    facts.receipt.expected.context == originalPermit.expected.context && facts.receipt.expected.snapshotSequence <= originalPermit.expected.snapshotSequence)
+            }.isSuccess
+        }
+    }
+    private fun validDelivery(delivery: CommandDelivery): Boolean = runCatching {
+        require(delivery.eventSequence > 0 && delivery.receipt.version == 1 && delivery.receipt.sequence > 0)
+        delivery.receipt.expected.fence.validate(); delivery.receipt.expected.context?.validate()
+        require(delivery.receipt.expected.snapshotSequence > 0 && delivery.payloadDigest.length == 64 && delivery.payloadDigest.all { it in "0123456789abcdef" })
+    }.isSuccess
+    private fun matchesDelivery(delivery: CommandDelivery, receipt: CommandReceipt): Boolean =
+        receipt.version == 1 && receipt.operationId == delivery.receipt.operationId && receipt.sequence >= delivery.receipt.sequence &&
+            receipt.expected == delivery.receipt.expected && receipt.action == delivery.receipt.action &&
+            receipt.observedWitnessPresent()
 
     /** Own-session factual counters only; never an executable incarnation restore or Play. */
     suspend fun enrollment(incarnation: WireUuid): CompanionHttpResult<ReceiverEnrollment> =
@@ -256,7 +359,7 @@ class ConnectedCompanionClient(
     }
     private fun matches(original: SubmitCommand, receipt: CommandReceipt): Boolean = receipt.version == 1 && receipt.sequence > 0 &&
         receipt.operationId == original.operationId && receipt.expected == original.expected && receipt.action == original.action &&
-        (receipt.execution != Execution.Observed || (receipt.executionId != null && receipt.observed != null))
+        receipt.observedWitnessPresent()
 
     private suspend inline fun <reified T> get(path: String, crossinline valid: (T) -> Boolean = { true }): CompanionHttpResult<T> =
         execute(path, null, valid)

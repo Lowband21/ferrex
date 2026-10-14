@@ -45,7 +45,8 @@ enum class CompanionNext { Episode, Item, Turn }
 enum class CompanionContextKind { OrdinaryMovie, OrdinaryEpisode, FiniteChannel, PersonalChannel }
 
 data class CompanionTrack(val id: String, val label: String, val selected: Boolean)
-data class CompanionOneOff(val id: String, val title: String)
+data class CompanionOneOff(val id: String, val title: String, val available: Boolean = true)
+enum class CompanionContinuation { Ordinary, FiniteChannel, PersonalChannel }
 
 /** All identity, cursor, next-kind and queue values must come from a reviewed authoritative read. */
 data class CompanionObservation(
@@ -73,6 +74,8 @@ data class CompanionObservation(
     val causedByOperationId: String? = null,
     val localGeneration: Long = 1,
     val contextKind: CompanionContextKind? = CompanionContextKind.OrdinaryEpisode,
+    val continuation: CompanionContinuation? = null,
+    val queueBoundaryPending: Boolean = false,
 )
 
 sealed interface CompanionCommand {

@@ -18,6 +18,8 @@ data class PhoneCompanionPresentation(
     val subtitleTracks: List<CompanionTrack>,
     val operationStatus: CompanionOperationStatus?,
     val problem: String?,
+    val continuation: CompanionContinuation? = null,
+    val queueBoundaryPending: Boolean = false,
 ) {
     companion object {
         fun from(state: CompanionState, now: Long): PhoneCompanionPresentation {
@@ -37,7 +39,7 @@ data class PhoneCompanionPresentation(
                 o?.title, o?.subtitle, if (stale) "Last observed" else o?.status?.name ?: "No playback observed",
                 o?.positionMillis, o?.let { (now - it.observedAtMillis).coerceAtLeast(0) }, controls,
                 when (o?.next) { CompanionNext.Episode -> "Next episode"; CompanionNext.Item -> "Next item"; CompanionNext.Turn -> "Next turn"; null -> null },
-                o?.oneOffs.orEmpty(), o?.audioTracks.orEmpty(), o?.subtitleTracks.orEmpty(), state.operation?.status, state.problem)
+                o?.oneOffs.orEmpty(), o?.audioTracks.orEmpty(), o?.subtitleTracks.orEmpty(), state.operation?.status, state.problem, o?.continuation, o?.queueBoundaryPending ?: false)
         }
     }
 }

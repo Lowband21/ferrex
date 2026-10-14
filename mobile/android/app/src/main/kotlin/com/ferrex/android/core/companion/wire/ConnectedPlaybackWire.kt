@@ -175,6 +175,7 @@ private fun boundedText(s: String, limit: Int) = s.isNotEmpty() && s.toByteArray
     @SerialName("failed_before_effect") FailedBeforeEffect, @SerialName("unknown") Unknown, @SerialName("cancelled") Cancelled,
     @SerialName("superseded") Superseded, @SerialName("expired") Expired }
 @Serializable sealed class ObservedEffect {
+    @Serializable @SerialName("queue_changed") data class QueueChanged(val revision: Long, @SerialName("entry_id") val entryId: WireUuid) : ObservedEffect()
     @Serializable @SerialName("playback_state") data class PlaybackState(val playing: Boolean) : ObservedEffect()
     @Serializable @SerialName("seek") data class Seek(val position: ConfirmedPosition) : ObservedEffect()
     @Serializable @SerialName("volume") data class Volume(val volume: PlayerVolume) : ObservedEffect()
@@ -213,6 +214,10 @@ private fun boundedText(s: String, limit: Int) = s.isNotEmpty() && s.toByteArray
 @Serializable data class CommandEventPage(val events: List<CommandDelivery>, @SerialName("next_sequence") val nextSequence: Long)
 @Serializable data class AcknowledgeDelivery(@SerialName("payload_digest") val payloadDigest: String)
 @Serializable data class AuthorizeCommand(@SerialName("payload_digest") val payloadDigest: String, val snapshot: ReceiverSnapshot)
+@Serializable data class ObservedCommand(@SerialName("execution_id") val executionId: WireUuid,
+    val progress: JsonElement? = null, val effect: ObservedEffect, val snapshot: ReceiverSnapshot)
+@Serializable enum class FailureKind { @SerialName("before_effect") BeforeEffect, @SerialName("unknown") Unknown }
+@Serializable data class ReportFailure(@SerialName("execution_id") val executionId: WireUuid, val kind: FailureKind)
 
 /** Strict tagged variants and full fields; a client cannot decode personal into finite or ordinary. */
 internal val connectedJson = Json { classDiscriminator = "kind"; encodeDefaults = true; explicitNulls = true; ignoreUnknownKeys = false }

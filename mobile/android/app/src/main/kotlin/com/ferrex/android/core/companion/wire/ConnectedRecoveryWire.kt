@@ -18,7 +18,7 @@ import kotlinx.serialization.Serializable
     fun validate() {
         require(version == 1 && authorityRetired && requiresFreshSelection)
         require(effectUnknown == (lastReceipt.execution != Execution.Observed && lastReceipt.execution != Execution.FailedBeforeEffect))
-        if (lastReceipt.execution == Execution.Observed) require(lastReceipt.executionId != null && lastReceipt.observed != null)
+        require(lastReceipt.observedWitnessPresent())
     }
 }
 @Serializable data class ReceiverEnrollment(
