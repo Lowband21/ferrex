@@ -54,6 +54,34 @@ impl CompanionSession {
             .map(|p| p.expect_id("/original_auth_session_id", original_auth_session_id)
                 .expect_id("/last_receipt/operation_id", operation))
     }
+    pub fn connected_retire_receiver(
+        &self,
+        operation: Uuid,
+        request: &RetireReceiverCommand,
+    ) -> Result<PreparedCompanion<RetiredReceiverFacts>> {
+        if operation.is_nil()
+            || request.version != 1
+            || request.original_auth_session_id.is_nil()
+            || request.original_auth_session_id
+                == self.identity().auth_session_id
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/commands/{operation}/retire-receiver"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/operation_id", operation)
+                .expect_id("/receipt/operation_id", operation)
+                .expect_id("/request_id", request.request_id)
+                .expect_id("/witness_id", request.quiescence.witness_id)
+        })
+    }
     pub fn connected_publish(
         &self,
         incarnation: Uuid,

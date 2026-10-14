@@ -1,6 +1,6 @@
 //! One retained receiver per application, independent of standard/ten-foot view.
-//! Read-only C1 scope capture and native readback; command enrollment waits for
-//! the service-owned connected-playback-v1 contract and durable effect driver.
+//! Actual C1 enrollment and factual scope capture share one durable worker.
+//! Native execution uses only the service-owned connected-playback contracts.
 use ferrex_core::api::types::companion::{PresenceState, ReceiverPlatform};
 use ferrex_player_api::companion::{CompanionIdentity, CompanionSession};
 use ferrex_player_playback::{
@@ -10,9 +10,11 @@ use ferrex_player_playback::{
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 pub mod driver;
+mod enrollment;
 pub mod journal;
 pub mod projection;
 pub mod runtime;
+pub mod shell;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiverIdentity {
@@ -36,6 +38,56 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    pub(super) fn from_presence(
+        session: CompanionSession,
+        server_id: Uuid,
+        presence: ferrex_core::api::types::companion::ReceiverPresence,
+        server_time: chrono::DateTime<chrono::Utc>,
+        started: Instant,
+    ) -> Result<Self, ReceiverRejection> {
+        if server_id.is_nil()
+            || presence.platform != ReceiverPlatform::Iced
+            || presence.state != PresenceState::Fresh
+            || presence.device_session_id
+                != session.identity().device_session_id
+            || presence.incarnation.is_nil()
+            || presence.client_device_id.is_nil()
+        {
+            return Err(ReceiverRejection::Unavailable);
+        }
+        session
+            .check_current()
+            .map_err(|_| ReceiverRejection::BindingChanged)?;
+        let lease = presence
+            .expires_at
+            .signed_duration_since(server_time)
+            .to_std()
+            .map_err(|_| ReceiverRejection::Expired)?
+            .min(Duration::from_secs(30));
+        let lease_deadline = started
+            .checked_add(lease)
+            .ok_or(ReceiverRejection::Expired)?;
+        if Instant::now() >= lease_deadline {
+            return Err(ReceiverRejection::Expired);
+        }
+        let identity = ReceiverIdentity {
+            credentials: session.identity().clone(),
+            server_id,
+            client_device_id: presence.client_device_id,
+            incarnation: presence.incarnation,
+            run_id: Uuid::new_v4(),
+        };
+        let effect_fence = driver::EffectFence::new(identity.run_id);
+        Ok(Self {
+            session,
+            identity,
+            lease_deadline,
+            revoked: false,
+            effect_fence,
+            clock_server: server_time,
+            clock_started: started,
+        })
+    }
     /// Capture only an already-enrolled, fresh Iced presence under the same
     /// credential publication. No registration, grant, effect or automatic retry.
     pub async fn capture(

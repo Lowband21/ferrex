@@ -26,7 +26,8 @@ pub struct Scope {
     pub account_id: Uuid,
     pub auth_session_id: Uuid,
     pub device_session_id: Uuid,
-    pub incarnation: Uuid,
+    /// None is an actual not-yet-enrolled scope, never a fabricated incarnation.
+    pub incarnation: Option<Uuid>,
 }
 impl From<&ReceiverIdentity> for Scope {
     fn from(id: &ReceiverIdentity) -> Self {
@@ -36,7 +37,7 @@ impl From<&ReceiverIdentity> for Scope {
             account_id: id.credentials.account_id,
             auth_session_id: id.credentials.auth_session_id,
             device_session_id: id.credentials.device_session_id,
-            incarnation: id.incarnation,
+            incarnation: Some(id.incarnation),
         }
     }
 }
@@ -58,6 +59,14 @@ pub struct Record {
     pub dispatch_sequence: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retired_facts: Option<RetiredCommandFacts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<RetirementRecord>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetirementRecord {
+    pub request: StoredRequest<RetireReceiverCommand>,
+    pub dispatched: bool,
+    pub response: Option<RetiredReceiverFacts>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochRequest {
@@ -86,7 +95,21 @@ pub struct ExecutorRecord {
     pub dispatch_sequence: u64,
     pub closed_at: Option<u64>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegistrationRecord {
+    pub request_id: Uuid,
+    pub bytes: Vec<u8>,
+    pub dispatched: bool,
+    pub receipt: Option<ferrex_core::api::types::companion::ReceiverPresence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_effect: Option<RegistrationNoEffect>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegistrationNoEffect {
+    Rejected,
+    NotDispatched,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub epoch: Option<EpochRecord>,
     pub scope: Scope,
@@ -98,9 +121,29 @@ pub struct Snapshot {
     pub enrollment: Option<EnrollmentSeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<ExecutorRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration: Option<RegistrationRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_registrations: Option<BTreeMap<Uuid, RegistrationRecord>>,
 }
 #[derive(Debug, Clone)]
 pub enum Transition {
+    RegistrationNoEffect {
+        request_id: Uuid,
+        classification: RegistrationNoEffect,
+    },
+    RetirementPrepared {
+        operation: Uuid,
+        request: StoredRequest<RetireReceiverCommand>,
+    },
+    RetirementDispatched(Uuid),
+    ReceiverRetired(RetiredReceiverFacts),
+    RegistrationPrepared {
+        request_id: Uuid,
+        bytes: Vec<u8>,
+    },
+    RegistrationDispatched(Uuid),
+    Registered(ferrex_core::api::types::companion::ReceiverPresence),
     Enrolled(EnrollmentSeed),
     AttachExecutor(ExecutorRecord),
     CloseExecutor {
@@ -140,7 +183,7 @@ pub enum JournalError {
     Invalid,
     Uncertain,
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Durable {
     pub version: u64,
     pub snapshot: Snapshot,
@@ -159,6 +202,11 @@ pub struct Journal {
 }
 #[derive(Debug)]
 enum Message {
+    BindReceiver {
+        version: u64,
+        presence: ferrex_core::api::types::companion::ReceiverPresence,
+        reply: oneshot::Sender<Result<Snapshot, JournalError>>,
+    },
     Write {
         version: u64,
         transition: Transition,
@@ -208,6 +256,19 @@ impl Journal {
                             close = Some(reply);
                             break;
                         }
+                        Message::BindReceiver {
+                            version,
+                            presence,
+                            reply,
+                        } => {
+                            let result = store.bind_receiver(version, presence);
+                            let uncertain =
+                                result == Err(JournalError::Uncertain);
+                            let _ = reply.send(result);
+                            if uncertain {
+                                break;
+                            }
+                        }
                     }
                 }
                 drop(store);
@@ -246,6 +307,29 @@ impl Journal {
     pub fn revoke(&self) {
         self.revoked.store(true, Ordering::SeqCst);
     }
+    pub(super) async fn bind_receiver(
+        &self,
+        version: u64,
+        presence: ferrex_core::api::types::companion::ReceiverPresence,
+    ) -> Result<Snapshot, JournalError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Err(JournalError::Revoked);
+        }
+        let (reply, done) = oneshot::channel();
+        self.sender
+            .try_send(Message::BindReceiver {
+                version,
+                presence,
+                reply,
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => JournalError::Busy,
+                mpsc::TrySendError::Disconnected(_) => {
+                    JournalError::Unavailable
+                }
+            })?;
+        done.await.map_err(|_| JournalError::Uncertain)?
+    }
     pub async fn close(self) -> Result<(), JournalError> {
         let (reply, done) = oneshot::channel();
         self.sender
@@ -264,6 +348,8 @@ struct Store {
     _lock: File,
     path: PathBuf,
     snapshot: Snapshot,
+    root: PathBuf,
+    index: Vec<String>,
 }
 impl Store {
     fn open(root: &Path, scope: Scope) -> Result<Self, JournalError> {
@@ -357,6 +443,8 @@ impl Store {
                 records: BTreeMap::new(),
                 enrollment: None,
                 executor: None,
+                registration: None,
+                closed_registrations: None,
             };
             write_snapshot(&path, &snapshot)?;
             index.push(key);
@@ -380,6 +468,8 @@ impl Store {
             _lock: lock,
             path,
             snapshot,
+            root: root.to_path_buf(),
+            index,
         })
     }
     fn write(
@@ -389,6 +479,27 @@ impl Store {
     ) -> Result<Durable, JournalError> {
         if version != self.snapshot.version {
             return Err(JournalError::Conflict);
+        }
+        if matches!(&transition, Transition::RegistrationPrepared { .. }) {
+            for key in &self.index {
+                let old = indexed_snapshot(&self.root, key)?;
+                if old.scope.origin == self.snapshot.scope.origin
+                    && old.scope.server_id == self.snapshot.scope.server_id
+                    && old.scope.account_id == self.snapshot.scope.account_id
+                    && old.scope.device_session_id
+                        == self.snapshot.scope.device_session_id
+                    && old
+                        .records
+                        .values()
+                        .any(|record| record.dispatch_started)
+                    && old
+                        .executor
+                        .as_ref()
+                        .is_none_or(|executor| executor.closed_at.is_none())
+                {
+                    return Err(JournalError::Conflict);
+                }
+            }
         }
         let mut next = self.snapshot.clone();
         apply(&mut next, transition)?;
@@ -400,12 +511,315 @@ impl Store {
             snapshot: self.snapshot.clone(),
         })
     }
+    fn bind_receiver(
+        &mut self,
+        version: u64,
+        presence: ferrex_core::api::types::companion::ReceiverPresence,
+    ) -> Result<Snapshot, JournalError> {
+        use ferrex_core::api::types::companion::{
+            PresenceState, ReceiverPlatform,
+        };
+        if self.snapshot.version != version
+            || self.snapshot.scope.incarnation.is_some()
+            || !self.snapshot.records.is_empty()
+            || self.snapshot.executor.is_some()
+            || presence.incarnation.is_nil()
+            || presence.client_device_id.is_nil()
+            || presence.device_session_id
+                != self.snapshot.scope.device_session_id
+            || presence.platform != ReceiverPlatform::Iced
+            || presence.state != PresenceState::Fresh
+            || self
+                .snapshot
+                .registration
+                .as_ref()
+                .is_some_and(|registration| {
+                    registration.no_effect.is_none()
+                        && registration.receipt.as_ref().is_none_or(|receipt| {
+                            receipt.incarnation != presence.incarnation
+                                || receipt.client_device_id
+                                    != presence.client_device_id
+                        })
+                })
+        {
+            return Err(JournalError::Conflict);
+        }
+        let mut scope = self.snapshot.scope.clone();
+        scope.incarnation = Some(presence.incarnation);
+        let key = hex(&Sha256::digest(
+            serde_json::to_vec(&scope).map_err(|_| JournalError::Invalid)?,
+        ));
+        let path = self.root.join(&key).join("state.json");
+        let snapshot = if self.index.contains(&key) {
+            let snapshot = indexed_snapshot(&self.root, &key)?;
+            if snapshot.scope != scope {
+                return Err(JournalError::ScopeChanged);
+            }
+            snapshot
+        } else {
+            if self.index.len() == 8 {
+                return Err(JournalError::Capacity);
+            }
+            let directory = self.root.join(&key);
+            if directory.exists() {
+                return Err(JournalError::Corrupt);
+            }
+            fs::create_dir(&directory)
+                .map_err(|_| JournalError::Unavailable)?;
+            let snapshot = Snapshot {
+                scope,
+                version: 0,
+                cursor: 0,
+                records: BTreeMap::new(),
+                epoch: None,
+                enrollment: None,
+                executor: None,
+                registration: self.snapshot.registration.clone(),
+                closed_registrations: self
+                    .snapshot
+                    .closed_registrations
+                    .clone(),
+            };
+            write_snapshot(&path, &snapshot)?;
+            let mut index = self.index.clone();
+            index.push(key);
+            atomic_write(
+                &self.root.join("index.json"),
+                &serde_json::to_vec(&index)
+                    .map_err(|_| JournalError::Invalid)?,
+            )?;
+            self.index = index;
+            snapshot
+        };
+        self.path = path;
+        self.snapshot = snapshot.clone();
+        Ok(snapshot)
+    }
+}
+fn indexed_snapshot(root: &Path, key: &str) -> Result<Snapshot, JournalError> {
+    let directory = root.join(key);
+    if !fs::symlink_metadata(&directory)
+        .map_err(|_| JournalError::Corrupt)?
+        .file_type()
+        .is_dir()
+        || fs::read_dir(&directory)
+            .map_err(|_| JournalError::Unavailable)?
+            .any(|entry| {
+                entry.map_or(true, |entry| entry.file_name() != "state.json")
+            })
+    {
+        return Err(JournalError::Corrupt);
+    }
+    let envelope: Envelope = serde_json::from_slice(&bounded_read(
+        &directory.join("state.json"),
+        MAX_BYTES,
+    )?)
+    .map_err(|_| JournalError::Corrupt)?;
+    if envelope.schema != 1
+        || envelope.checksum != checksum(&envelope.payload)?
+        || envelope.payload.records.len() > MAX_RECORDS
+        || hex(&Sha256::digest(
+            serde_json::to_vec(&envelope.payload.scope)
+                .map_err(|_| JournalError::Invalid)?,
+        )) != key
+    {
+        return Err(JournalError::Corrupt);
+    }
+    Ok(envelope.payload)
 }
 fn apply(
     snapshot: &mut Snapshot,
     transition: Transition,
 ) -> Result<(), JournalError> {
     match transition {
+        Transition::RegistrationNoEffect {
+            request_id,
+            classification,
+        } => {
+            let registration = snapshot
+                .registration
+                .as_mut()
+                .ok_or(JournalError::Invalid)?;
+            if snapshot.scope.incarnation.is_some()
+                || registration.request_id != request_id
+                || !registration.dispatched
+                || registration.receipt.is_some()
+                || registration.no_effect.is_some()
+            {
+                return Err(JournalError::Conflict);
+            }
+            registration.no_effect = Some(classification);
+        }
+        Transition::RetirementPrepared { operation, request } => {
+            validate_bytes(&request)?;
+            let executor =
+                snapshot.executor.as_ref().ok_or(JournalError::Conflict)?;
+            let record = snapshot
+                .records
+                .get_mut(&operation)
+                .ok_or(JournalError::Invalid)?;
+            let wire = &request.request;
+            let original = record
+                .authorization
+                .as_ref()
+                .ok_or(JournalError::Conflict)?;
+            let execution = record
+                .permit
+                .as_ref()
+                .map(|permit| permit.execution_id)
+                .or_else(|| {
+                    record
+                        .retired_facts
+                        .as_ref()
+                        .and_then(|facts| facts.last_receipt.execution_id)
+                });
+            if record.retirement.is_some()
+                || wire.version != 1
+                || wire.request_id.get_version_num() != 7
+                || wire.quiescence.witness_id.get_version_num() != 7
+                || wire.original_auth_session_id
+                    != snapshot.scope.auth_session_id
+                || Some(wire.expected.incarnation) != snapshot.scope.incarnation
+                || wire.expected != original.request.snapshot.fence
+                || execution != Some(wire.execution_id)
+                || wire.execution_id.is_nil()
+                || wire.quiescence.executor_instance_id != executor.instance_id
+                || executor.closed_at != Some(wire.quiescence.dispatch_barrier)
+                || executor.dispatch_sequence
+                    != wire.quiescence.dispatch_barrier
+                || wire.quiescence.drained_through
+                    != wire.quiescence.dispatch_barrier
+                || wire.quiescence.dispatch_barrier > i64::MAX as u64
+                || executor.local_generation != wire.expected.local_generation
+            {
+                return Err(JournalError::Conflict);
+            }
+            record.retirement = Some(RetirementRecord {
+                request,
+                dispatched: false,
+                response: None,
+            });
+        }
+        Transition::RetirementDispatched(operation) => {
+            let retirement = snapshot
+                .records
+                .get_mut(&operation)
+                .and_then(|record| record.retirement.as_mut())
+                .ok_or(JournalError::Invalid)?;
+            if retirement.dispatched || retirement.response.is_some() {
+                return Err(JournalError::Conflict);
+            }
+            retirement.dispatched = true;
+        }
+        Transition::ReceiverRetired(facts) => {
+            let record = snapshot
+                .records
+                .get_mut(&facts.operation_id)
+                .ok_or(JournalError::Invalid)?;
+            let retirement =
+                record.retirement.as_mut().ok_or(JournalError::Invalid)?;
+            if !retirement.dispatched
+                || facts.version != 1
+                || facts.request_id != retirement.request.request.request_id
+                || facts.witness_id
+                    != retirement.request.request.quiescence.witness_id
+                || !facts.authority_retired
+                || !facts.requires_fresh_selection
+                || facts.receipt.operation_id != facts.operation_id
+                || facts.receipt.version != 1
+                || facts.receipt.sequence == 0
+                || facts.receipt.sequence > i64::MAX as u64
+                || facts.receipt.expected.fence
+                    != retirement.request.request.expected
+                || facts.receipt.action != record.delivery.receipt.action
+                || facts.receipt.execution_id
+                    != Some(retirement.request.request.execution_id)
+                || facts.effect_unknown
+                    == matches!(
+                        facts.receipt.execution,
+                        Execution::Observed | Execution::FailedBeforeEffect
+                    )
+                || (facts.effect_unknown
+                    && (facts.receipt.execution != Execution::Superseded
+                        || facts.receipt.reason.as_deref()
+                            != Some("retired_authority_effect_unknown")))
+                || retirement
+                    .response
+                    .as_ref()
+                    .is_some_and(|old| old != &facts)
+            {
+                return Err(JournalError::Conflict);
+            }
+            retirement.response = Some(facts);
+        }
+        Transition::RegistrationPrepared { request_id, bytes } => {
+            use ferrex_core::api::types::companion::{
+                ReceiverPlatform, RegisterReceiver,
+            };
+            let wire: RegisterReceiver = serde_json::from_slice(&bytes)
+                .map_err(|_| JournalError::Invalid)?;
+            if snapshot.scope.incarnation.is_some()
+                || snapshot
+                    .registration
+                    .as_ref()
+                    .is_some_and(|old| old.no_effect.is_none())
+                || request_id.is_nil()
+                || wire.request_id != request_id
+                || bytes.len() > 16 * 1024
+                || wire.platform != ReceiverPlatform::Iced
+                || wire.protocol_version != 1
+                || !wire.supported_actions.is_empty()
+                || wire.expected_incarnation.is_some()
+            {
+                return Err(JournalError::Conflict);
+            }
+            if let Some(old) = snapshot.registration.take() {
+                let closed = snapshot
+                    .closed_registrations
+                    .get_or_insert_with(BTreeMap::new);
+                if closed.len() >= 16
+                    || old.request_id == request_id
+                    || closed.contains_key(&request_id)
+                {
+                    return Err(JournalError::Capacity);
+                }
+                closed.insert(old.request_id, old);
+            }
+            snapshot.registration = Some(RegistrationRecord {
+                request_id,
+                bytes,
+                dispatched: false,
+                receipt: None,
+                no_effect: None,
+            });
+        }
+        Transition::RegistrationDispatched(request_id) => {
+            let registration = snapshot
+                .registration
+                .as_mut()
+                .ok_or(JournalError::Invalid)?;
+            if registration.request_id != request_id
+                || registration.dispatched
+                || registration.receipt.is_some()
+                || registration.no_effect.is_some()
+                || snapshot.scope.incarnation.is_some()
+            {
+                return Err(JournalError::Conflict);
+            }
+            registration.dispatched = true;
+        }
+        Transition::Registered(presence) => {
+            let registration = snapshot
+                .registration
+                .as_mut()
+                .ok_or(JournalError::Invalid)?;
+            if !registration.dispatched || registration.no_effect.is_some() || snapshot.scope.incarnation.is_some() || presence.incarnation.is_nil()
+                || presence.device_session_id != snapshot.scope.device_session_id || presence.client_device_id.is_nil()
+                || presence.platform != ferrex_core::api::types::companion::ReceiverPlatform::Iced
+                || registration.receipt.as_ref().is_some_and(|old| old.incarnation != presence.incarnation || old.client_device_id != presence.client_device_id)
+            { return Err(JournalError::Conflict); }
+            registration.receipt = Some(presence);
+        }
         Transition::RetiredFacts(facts) => {
             let record = snapshot
                 .records
@@ -557,7 +971,7 @@ fn apply(
                     || delivery.receipt.operation_id.is_nil()
                     || delivery.payload_digest.is_empty()
                     || delivery.payload_digest.len() > 128
-                    || delivery.receipt.expected.fence.incarnation
+                    || Some(delivery.receipt.expected.fence.incarnation)
                         != snapshot.scope.incarnation
                 {
                     return Err(JournalError::Invalid);
@@ -589,6 +1003,7 @@ fn apply(
                             unknown: false,
                             dispatch_sequence: None,
                             retired_facts: None,
+                            retirement: None,
                         },
                     );
                 }

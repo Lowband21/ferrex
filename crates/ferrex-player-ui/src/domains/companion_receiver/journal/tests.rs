@@ -7,7 +7,7 @@ fn scope() -> Scope {
         account_id: Uuid::from_u128(2),
         auth_session_id: Uuid::from_u128(3),
         device_session_id: Uuid::from_u128(4),
-        incarnation: Uuid::from_u128(5),
+        incarnation: Some(Uuid::from_u128(5)),
     }
 }
 fn page() -> CommandEventPage {
@@ -24,7 +24,7 @@ fn page() -> CommandEventPage {
                 expires_at: Utc::now() + chrono::Duration::seconds(30),
                 expected: ExpectedPlayback {
                     fence: ReceiverFence {
-                        incarnation: scope().incarnation,
+                        incarnation: scope().incarnation.unwrap(),
                         control_epoch: 1,
                         local_generation: 1,
                     },
@@ -396,6 +396,38 @@ async fn executor_retirement_legacy_checksum_is_preserved_and_prior_dispatch_is_
             .await,
         Err(JournalError::Conflict)
     ));
+    journal.close().await.unwrap();
+    let mut unbound = scope();
+    unbound.incarnation = None;
+    let (journal, _) =
+        Journal::open(temporary.path().join("receiver"), unbound)
+            .await
+            .unwrap();
+    let wire = ferrex_core::api::types::companion::RegisterReceiver {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        expected_incarnation: None,
+        platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced,
+        protocol_version: 1,
+        supported_actions: vec![],
+    };
+    assert!(
+        matches!(
+            journal
+                .submit(
+                    0,
+                    Transition::RegistrationPrepared {
+                        request_id: wire.request_id,
+                        bytes: serde_json::to_vec(&wire).unwrap()
+                    }
+                )
+                .unwrap()
+                .finish()
+                .await,
+            Err(JournalError::Conflict)
+        ),
+        "initial C1 enrollment cannot bypass an undrained legacy native dispatch"
+    );
     journal.close().await.unwrap();
 }
 #[tokio::test]

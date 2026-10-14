@@ -41,6 +41,7 @@ pub struct Runtime {
     retirement_native: Option<NativeExecutorQuiescence>,
     retired_executor: Option<RetiredExecutor>,
     retirement_refused: bool,
+    retirement_results: Vec<(Uuid, Result<RetiredReceiverFacts, DriverError>)>,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -63,6 +64,10 @@ enum IoOutcome {
     Report(Result<CommandReceipt, DriverError>),
     Reconciled(Result<CommandReceipt, DriverError>),
     Retired(Result<RetiredExecutor, DriverError>),
+    RetirementBatch {
+        proof: RetiredExecutor,
+        results: Vec<(Uuid, Result<RetiredReceiverFacts, DriverError>)>,
+    },
 }
 impl Runtime {
     pub async fn open(
@@ -70,13 +75,28 @@ impl Runtime {
         root: PathBuf,
     ) -> Result<Self, DriverError> {
         let driver = Driver::open(&receiver, root).await?;
+        Ok(Self::with_driver(receiver, driver))
+    }
+    pub async fn enroll(
+        session: ferrex_player_api::companion::CompanionSession,
+        root: PathBuf,
+    ) -> Result<Self, DriverError> {
+        let (receiver, mut driver) =
+            super::enrollment::open(session, root).await?;
+        let ack = driver.bootstrap_enrollment().await?;
+        let projector = SnapshotProjector::new(&receiver, &ack)?;
+        let mut runtime = Self::with_driver(receiver, driver);
+        runtime.projector = Some(projector);
+        Ok(runtime)
+    }
+    fn with_driver(receiver: Receiver, driver: Driver) -> Self {
         let status = if driver.has_unresolved_recovery() {
             RuntimeStatus::NeedsRecovery
         } else {
             RuntimeStatus::Ready
         };
         let now = Instant::now();
-        Ok(Self {
+        Self {
             receiver,
             driver: Some(driver),
             projector: None,
@@ -90,13 +110,17 @@ impl Runtime {
             retirement_native: None,
             retired_executor: None,
             retirement_refused: false,
-        })
+            retirement_results: Vec::new(),
+        }
     }
     pub fn identity(&self) -> &super::ReceiverIdentity {
         self.receiver.identity()
     }
     pub fn status(&self) -> RuntimeStatus {
         self.status
+    }
+    pub fn scope_is_current(&self) -> bool {
+        self.receiver.check_current().is_ok()
     }
     pub fn revoke(&mut self, player: &mut PlayerDomainState) {
         if self.status == RuntimeStatus::Revoked {
@@ -114,6 +138,75 @@ impl Runtime {
     }
     pub fn take_retired_executor(&mut self) -> Option<RetiredExecutor> {
         self.retired_executor.take()
+    }
+    pub fn retirement_results(
+        &self,
+    ) -> &[(Uuid, Result<RetiredReceiverFacts, DriverError>)] {
+        &self.retirement_results
+    }
+    /// Current Full publication comes from the existing auth/bundle owner. The
+    /// original proof stays in this coordinator until all factual work returns.
+    pub fn retire_commands(
+        &mut self,
+        current: ferrex_player_api::companion::CompanionSession,
+    ) -> Task<Message> {
+        if self.status != RuntimeStatus::Revoked
+            || self.driver.is_none()
+            || self.retired_executor.is_none()
+        {
+            return Task::none();
+        }
+        let mut driver = self.driver.take().unwrap();
+        let proof = self.retired_executor.take().unwrap();
+        let run = self.identity().run_id;
+        task(run, async move {
+            let operations: Vec<_> = driver
+                .snapshot()
+                .records
+                .iter()
+                .filter(|(_, record)| {
+                    record.authorization.is_some()
+                        && record.retirement.as_ref().is_none_or(|retirement| {
+                            retirement.response.is_none()
+                        })
+                })
+                .map(|(operation, _)| *operation)
+                .collect();
+            let mut results = Vec::with_capacity(operations.len());
+            for operation in operations {
+                let result = if driver.snapshot().records[&operation]
+                    .retirement
+                    .is_some()
+                {
+                    driver
+                        .reconcile_retirement(current.clone(), operation)
+                        .await
+                } else {
+                    let needs_execution =
+                        driver.snapshot().records[&operation].permit.is_none();
+                    let facts = if needs_execution {
+                        driver
+                            .reconcile_retired(current.clone(), operation)
+                            .await
+                            .map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    match facts.and_then(|_| {
+                        driver.prepare_retirement(
+                            &proof,
+                            current.clone(),
+                            operation,
+                        )
+                    }) {
+                        Ok(pending) => driver.retire_receiver(pending).await,
+                        Err(error) => Err(error),
+                    }
+                };
+                results.push((operation, result));
+            }
+            (driver, IoOutcome::RetirementBatch { proof, results })
+        })
     }
     pub fn retirement_refused(&self) -> bool {
         self.retirement_refused
@@ -392,11 +485,18 @@ impl Runtime {
                     return Task::none();
                 };
                 if self.status == RuntimeStatus::Revoked {
-                    if let IoOutcome::Retired(result) = outcome {
-                        match result {
-                            Ok(proof) => self.retired_executor = Some(proof),
-                            Err(_) => self.retirement_refused = true,
+                    match outcome {
+                        IoOutcome::Retired(Ok(proof)) => {
+                            self.retired_executor = Some(proof)
                         }
+                        IoOutcome::Retired(Err(_)) => {
+                            self.retirement_refused = true
+                        }
+                        IoOutcome::RetirementBatch { proof, results } => {
+                            self.retired_executor = Some(proof);
+                            self.retirement_results = results;
+                        }
+                        _ => {}
                     }
                     self.driver = Some(driver);
                     return Task::none();
@@ -429,6 +529,9 @@ impl Runtime {
                 }
                 match outcome {
                     IoOutcome::Retired(_) => self.retirement_refused = true,
+                    IoOutcome::RetirementBatch { .. } => {
+                        self.retirement_refused = true
+                    }
                     IoOutcome::Poll(Ok(received)) => {
                         if self.queue.len() + received.len() > 64 {
                             self.status = RuntimeStatus::NeedsRecovery;

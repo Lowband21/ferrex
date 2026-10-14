@@ -29,6 +29,8 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+mod retirement;
+pub use retirement::PendingRetirement;
 
 #[derive(Debug, Clone)]
 pub struct EffectFence {
@@ -220,6 +222,17 @@ impl Driver {
         let (journal, durable) =
             Journal::open(root, journal::Scope::from(receiver.identity()))
                 .await?;
+        Self::from_journal(receiver, journal, durable)
+    }
+    pub(super) fn from_journal(
+        receiver: &Receiver,
+        journal: Journal,
+        durable: Snapshot,
+    ) -> Result<Self, DriverError> {
+        receiver.check_current().map_err(|_| DriverError::Fenced)?;
+        if durable.scope != journal::Scope::from(receiver.identity()) {
+            return Err(DriverError::Fenced);
+        }
         let recovered = durable
             .records
             .iter()
