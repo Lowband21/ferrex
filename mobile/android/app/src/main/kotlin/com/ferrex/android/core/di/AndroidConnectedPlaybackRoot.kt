@@ -73,6 +73,12 @@ internal class AndroidConnectedPlaybackRoot(
     }
     val localPlaybackSelected get() = localChannelDestinationSelected()
     fun monotonicNow() = now()
+    suspend fun retryOriginalReceivedNext(operationId: WireUuid, callerCurrent: () -> Boolean) =
+        receiverRuntime.retryOriginalNext(operationId, callerCurrent)
+    suspend fun retryOriginalReceivedObservation(operationId: WireUuid, callerCurrent: () -> Boolean) =
+        receiverRuntime.retryOriginalObservation(operationId, callerCurrent)
+    suspend fun retryOriginalEofPrepared(operationId: WireUuid, callerCurrent: () -> Boolean) =
+        receiverRuntime.retryOriginalEofPrepared(operationId, callerCurrent)
     private val channelLaunchRefusalMutable = MutableStateFlow<ChannelPlaybackContext?>(null)
     val channelLaunchRefusal: StateFlow<ChannelPlaybackContext?> = channelLaunchRefusalMutable.asStateFlow()
     internal data class ChannelDispatchFailure(val fence: ChannelFeatureFence, val nextTurn: Boolean)
@@ -429,7 +435,11 @@ internal class AndroidConnectedPlaybackRoot(
                     ownEnrollmentMutable.value = value
                     enrollmentClockMutable.value = EnrollmentClockReceipt(serverTime, received)
                 }
-            }, channels = channelRuntime)
+            }, channels = channelRuntime, channelSourceCommitted = { original ->
+                val binding = channelRuntime.controller.admittedState().binding
+                if (binding != null && current(binding) && ChannelJournalScope.from(binding) == original.key.scope)
+                    watchChanges.notifyWatchStateChanged("channel source commitment")
+            })
         host.onLocalMutation = { _, sequence -> receiverRuntime.localMutation(sequence) }
         host.bindCompanion(companion, now) { it == localReceiverMutable.value }
         companionGateway.startUpdates()

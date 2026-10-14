@@ -391,6 +391,11 @@ internal fun PhoneHomeScreen(
     val collectionVisibleKeys by remember(collectionGridState) { derivedStateOf { collectionGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
     val indexBinding = com.ferrex.android.core.browse.LibraryIndexBinding.current(state, indexAuthority)
     var playbackNotice by remember { mutableStateOf<String?>(null) }
+    var playbackNoticeVisit by remember { mutableStateOf<Any?>(null) }
+    fun showPlaybackFailure(message: String?) {
+        playbackNotice = message
+        playbackNoticeVisit = message?.let { Any() }
+    }
     var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     var hydratedDetail by remember(routePersistenceScope) { mutableStateOf<DetailLoadResult?>(null) }
     var collectionActionId by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
@@ -414,6 +419,7 @@ internal fun PhoneHomeScreen(
     }
     LaunchedEffect(selectedDetailRoute) {
         playbackNotice = null
+        playbackNoticeVisit = null
     }
     LaunchedEffect(activePlaybackContract, selectedDetailRoute) {
         val playbackRoute = activePlaybackContract ?: return@LaunchedEffect
@@ -766,6 +772,13 @@ internal fun PhoneHomeScreen(
     val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail) {
         selectedDetailRoute?.let { route -> hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
     }
+    val followDetailVisit = routes.selectedDetailVisit
+    val followDetailCaller = routes.captureDetailCaller()
+    val loadedSeriesFollow = com.ferrex.android.ui.detail.rememberPhoneDetailFollow(channelFeature, detailResult, followDetailVisit,
+        selectedDetailRoute != null && activePlaybackContract == null, detailConnectionUi.networkActionsEnabled) {
+            followDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false &&
+                detailResult?.route?.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
+        }
     LaunchedEffect(selectedDetailRoute, collectionOccurrenceResolver, scope) {
         val route = selectedDetailRoute ?: return@LaunchedEffect
         if (route.mediaType !in setOf(BrowseMediaType.Series, BrowseMediaType.Season, BrowseMediaType.Episode) ||
@@ -865,6 +878,7 @@ internal fun PhoneHomeScreen(
     fun runNetworkAction(action: suspend () -> Unit) {
         if (!detailConnectionUi.networkActionsEnabled) {
             playbackNotice = detailConnectionUi.networkActionMessage
+            playbackNoticeVisit = null
             return
         }
         coroutineScope.launch { action() }
@@ -884,6 +898,7 @@ internal fun PhoneHomeScreen(
     LaunchedEffect(state.connectionHealth, scope.directoryName) {
         if (recoveryRefreshGate.consumeOnlineRecoveryRefresh(state.connectionHealth)) {
             playbackNotice = null
+            playbackNoticeVisit = null
             val selectedLibraryId = when (selectedTab) {
                 HomeLibraryTab.Movies -> selectedMovieInfo?.id
                 HomeLibraryTab.Series -> selectedSeriesInfo?.id
@@ -910,8 +925,9 @@ internal fun PhoneHomeScreen(
         ) {
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
+                playbackNoticeVisit = null
                 if (!companionRoot.playbackDestinationCurrent()) {
-                    playbackNotice = "The playback destination changed. Press Play again."
+                    showPlaybackFailure("Playback destination changed")
                     return
                 }
                 if (!companionRoot.playbackDestination.local) {
@@ -923,12 +939,12 @@ internal fun PhoneHomeScreen(
                         else -> null
                     }
                     if (target == null || companionRoot.stagePlay?.invoke(target, detailResult?.let { DetailPageMapper.toPage(it).title }) != true)
-                        playbackNotice = "The chosen destination is unavailable. Open Now Playing to check devices."
+                        showPlaybackFailure("Destination unavailable")
                     return
                 }
                 if (ordinaryPlayback == null) {
                     routes.selectPlayback(decision.route)
-                    if (routes.activePlaybackContract == null) playbackNotice = "Playback authorization changed. Reopen the media and try again."
+                    if (routes.activePlaybackContract == null) showPlaybackFailure("Playback authorization changed")
                 } else {
                     val detailCurrent = routes.captureDetailCaller()
                     val inspection = collectionSaveController?.state?.value?.inspection?.navigationId
@@ -938,12 +954,12 @@ internal fun PhoneHomeScreen(
                     if (!ordinaryPlayback.request(decision.route, callerCurrent = current) { launched ->
                             if (current()) {
                                 if (launched) routes.selectPlayback(decision.route)
-                                else playbackNotice = "Playback could not start. Press Play to check the original request."
+                                else showPlaybackFailure("Playback did not start")
                             }
-                        }) playbackNotice = "Playback is unavailable while another viewing request needs attention."
+                        }) showPlaybackFailure("Playback needs attention")
                 }
             }
-            is PlaybackLaunchDecision.Blocked -> playbackNotice = decision.message
+            is PlaybackLaunchDecision.Blocked -> showPlaybackFailure(decision.message)
         }
     }
 
@@ -953,7 +969,7 @@ internal fun PhoneHomeScreen(
         val action = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume && it.enabled && it.playbackContract != null }
             ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play && it.enabled && it.playbackContract != null }
         if (action?.playbackContract != null) launchPlayback(action.playbackContract)
-        else playbackNotice = page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback is unavailable for this media. Use Retry in Details."
+        else showPlaybackFailure(page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback unavailable")
     }
     fun playCard(card: LibraryMediaCard) {
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)
@@ -1313,6 +1329,18 @@ internal fun PhoneHomeScreen(
             )
         } else if (detailResult != null && selectedDetailRoute != null) {
             callerStateHolder.SaveableStateProvider(routePersistenceScope + ":detail:" + selectedDetailRoute!!.stableKey) {
+            val displayedNotice = playbackNotice
+            val displayedNoticeVisit = playbackNoticeVisit
+            val recoveryCallerCurrent = routes.captureDetailCaller()
+            val displayedOperation = connectedPlayback?.companion?.state?.value?.operation?.operation
+            val openPlaybackRecovery = companionRoot.openNowPlaying?.takeIf {
+                displayedNotice != null && displayedNoticeVisit != null && companionRoot.playbackDestinationCurrent()
+            }?.let { open ->
+                {
+                    if (recoveryCallerCurrent() && playbackNoticeVisit === displayedNoticeVisit && playbackNotice == displayedNotice && companionRoot.playbackDestinationCurrent() &&
+                        connectedPlayback?.companion?.state?.value?.operation?.operation == displayedOperation) open()
+                }
+            }
             PhoneDetailScreen(
                 detailResult = detailResult,
                 watchState = watchState,
@@ -1323,6 +1351,7 @@ internal fun PhoneHomeScreen(
                 preparedPlaybackContract = null,
                 connectionStatus = detailConnectionUi,
                 actionNotice = playbackNotice,
+                onOpenNowPlaying = openPlaybackRecovery,
                 onBack = { handleExplicitBack() },
                 onRetryConnection = { shell?.retryAdmission(); onRetryConnection() },
                 onRetryCacheSync = { retryDetailCacheSync(selectedDetailRoute) },
@@ -1342,11 +1371,14 @@ internal fun PhoneHomeScreen(
                 onManualWatch = { original -> coroutineScope.launch {
                     if (watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false) {
                         val outcome = original().await()
-                        if (watchDetailCaller()) playbackNotice = when (outcome) {
-                            is com.ferrex.android.core.watch.ManualWatchOutcome.Committed -> null
-                            is com.ferrex.android.core.watch.ManualWatchOutcome.Rejected -> outcome.message
-                            is com.ferrex.android.core.watch.ManualWatchOutcome.RecoveryRequired -> outcome.message
-                            is com.ferrex.android.core.watch.ManualWatchOutcome.Unavailable -> outcome.message
+                        if (watchDetailCaller()) {
+                            playbackNoticeVisit = null
+                            playbackNotice = when (outcome) {
+                                is com.ferrex.android.core.watch.ManualWatchOutcome.Committed -> null
+                                is com.ferrex.android.core.watch.ManualWatchOutcome.Rejected -> outcome.message
+                                is com.ferrex.android.core.watch.ManualWatchOutcome.RecoveryRequired -> outcome.message
+                                is com.ferrex.android.core.watch.ManualWatchOutcome.Unavailable -> outcome.message
+                            }
                         }
                     }
                 } },
@@ -1355,6 +1387,7 @@ internal fun PhoneHomeScreen(
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
                 onOpenDetail = { routes.selectDetail(it) },
                 callerLabel = collectionState.inspection?.title ?: selectedDestination.name,
+                seriesFollow = loadedSeriesFollow,
                 onSave = if (collectionSaveController != null && (detailResult is DetailLoadResult.Movie || detailResult is DetailLoadResult.Series)) ({ saveCurrentDetail(detailResult.route) }) else null,
             )
             }

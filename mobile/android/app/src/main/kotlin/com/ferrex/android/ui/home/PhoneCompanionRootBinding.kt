@@ -89,21 +89,35 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     val presentation = PhoneCompanionPresentation.from(observed, now)
     val openNow: (() -> Unit)? = if (root == null) null else ({ if (current()) nowPlayingVisit = UUID.randomUUID().toString() })
     val displayedDestination = CompanionActionFence.capture(observed)
+    val displayedWaitingReturn = observed.observation?.let {
+        it.status == CompanionPlaybackStatus.Idle && it.sessionId == null && it.continuation != null && it.oneOffs.isEmpty()
+    } == true
     val playbackDestination = PhonePlaybackDestination.capture(observed, root?.localPlaybackSelected ?: true)
     val playbackDestinationCurrent = {
         (root == null || authority != null && root.companionClient.value?.isCurrent() == true) && playbackDestination.isCurrent(
             root?.companion?.state?.value ?: observed, root?.localPlaybackSelected ?: true)
     }
     val stagePlay: ((CompanionStartTarget, String?) -> Boolean)? = displayedDestination?.let { original ->
-        { target, title -> current() && actions?.stageDisplayedPlay(target, original, title) == true }
+        { target, title ->
+            current() && if (gateway?.captureDisplayedQueuePlaybackResume(target, original) != null)
+                actions?.stageDisplayedQueuePlaybackResume(target, original, title) == true
+            else actions?.stageDisplayedPlay(target, original, title) == true
+        }
     }
     val displayedChannelPlay: (ChannelFeatureFence, ChannelBoardReadModel, () -> Boolean) -> ChannelDisplayedRemotePlay? = {
         shownFence, shownBoard, boardCurrent ->
         displayedDestination?.takeIf { root != null }?.let { original ->
             phoneChannelRemotePlay(shownFence, shownBoard, original, { root!!.channelFeature.snapshot() },
                 { current() && playbackDestinationCurrent() && !playbackDestination.local && boardCurrent() },
-                { target, frame -> actions?.canStageDisplayedPlay(target, frame) == true },
-                { target, frame, title -> actions?.stageDisplayedPlay(target, frame, title) == true })
+                { target, frame ->
+                    if (displayedWaitingReturn) gateway?.captureDisplayedQueueReturn(target, frame)?.let { originalQueue ->
+                        gateway.displayedPlayAvailability(target, frame, null, originalQueue).now
+                    } == true else actions?.canStageDisplayedPlay(target, frame) == true
+                },
+                { target, frame, title ->
+                    if (displayedWaitingReturn) actions?.stageDisplayedQueueReturnResume(target, frame, title) == true
+                    else actions?.stageDisplayedPlay(target, frame, title) == true
+                })
         }
     }
     val strip: (@Composable () -> Unit)? = if (root == null || observed.destination == null) null else ({

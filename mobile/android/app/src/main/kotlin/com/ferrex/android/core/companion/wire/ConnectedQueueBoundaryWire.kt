@@ -107,10 +107,10 @@ fun SubmitQueueBoundary.hasFactualSourceEof(): Boolean = runCatching {
             observation["duration_ms"]?.takeIf { it != JsonNull }?.jsonPrimitive?.longOrNull == snapshot.position.durationMs)
     }
 }.isSuccess
-/** Released Services2c still requires queue-target capability on this snapshot; no invented advertisement. */
+/** Services95a9: actual source kind plus installed boundary signals, separate from target preparation. */
 internal fun SubmitQueueBoundary.validForDispatch(): Boolean = hasFactualSourceEof() &&
-    ContextKind.Ordinary in snapshot.capabilities.contexts &&
-    setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all { it in snapshot.capabilities.actions }
+    snapshot.context?.contextKind()?.let { it in snapshot.capabilities.contexts } == true &&
+    setOf(ActionKind.QueueMove, ActionKind.QueueRemove).all { it in snapshot.capabilities.actions }
 internal fun PrepareQueueBoundary.validFor(original: SubmitQueueBoundary): Boolean = runCatching {
     require(version == 1 && boundaryIdentityValid(requestId, issuedAt))
     runtime.validate()
