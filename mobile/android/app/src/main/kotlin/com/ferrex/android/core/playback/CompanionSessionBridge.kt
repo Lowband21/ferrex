@@ -25,7 +25,8 @@ internal class CompanionSessionBridge(
             val selection = state.selection ?: return@collect // Host's captured predicate immediately fences the previous target.
             val fence = controller.readFence() ?: return@collect
             val key = SelectionKey(fence, selection.target.key, selection.grantId, selection.grantRevision)
-            if (state.destinationStatus != DestinationStatus.Selected || key == selected) return@collect
+            if (state.destinationStatus != DestinationStatus.Selected) return@collect
+            if (key == selected) { host.refreshRemotePresentation(); return@collect }
             if (isLocalDestination(key.receiver)) {
                 selected = key
                 binding = null
@@ -61,6 +62,28 @@ internal class CompanionSessionBridge(
             return Futures.immediateFailedFuture<Unit>(IllegalStateException("Companion control selection changed"))
         }
         return current.player.request(command)
+    }
+    fun captureNext(expectedControlGeneration: Long): CompanionDisplayedCommand? {
+        val current = binding
+        if (closed || expectedControlGeneration != host.controlGeneration || current?.isCurrent() != true) return null
+        val command = current.player.nextCommand() ?: return null
+        val displayed = controller.state.value
+        if (displayed.observation?.next != command.kind || !CompanionController.canRequest(displayed, command, nowMillis())) return null
+        val fence = CompanionActionFence.capture(displayed) ?: return null
+        return CompanionDisplayedCommand(command, fence)
+    }
+    /** Atomic displayed-source capture, rather than rebinding an old notification to current playback. */
+    fun request(displayed: CompanionDisplayedCommand, expectedControlGeneration: Long): ListenableFuture<*> {
+        val current = binding
+        if (closed || expectedControlGeneration != host.controlGeneration || current?.isCurrent() != true)
+            return Futures.immediateFailedFuture<Unit>(IllegalStateException("Companion control selection changed"))
+        val receipt = controller.request(displayed)
+        if (receipt.isCompletedExceptionally) {
+            try { receipt.join() } catch (failure: java.util.concurrent.CompletionException) {
+                return Futures.immediateFailedFuture<Unit>(failure.cause ?: failure)
+            }
+        }
+        return Futures.immediateVoidFuture()
     }
 
     private inner class Binding(val key: SelectionKey, override val player: CompanionRemotePlayer) : RemotePlaybackBinding {

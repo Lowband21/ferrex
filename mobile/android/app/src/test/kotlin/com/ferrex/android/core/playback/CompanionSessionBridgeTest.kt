@@ -58,7 +58,7 @@ class CompanionSessionBridgeTest {
         val authority = CompanionAuthority("https://example.test", "account", "login")
         val remoteKey = ReceiverKey("tv", "inc")
         val localKey = ReceiverKey("phone", "local-inc")
-        val capabilities = setOf(CompanionCapability.Play, CompanionCapability.Pause, CompanionCapability.Seek)
+        val capabilities = setOf(CompanionCapability.Play, CompanionCapability.Pause, CompanionCapability.Seek, CompanionCapability.NextEpisode, CompanionCapability.NextItem)
         val target = CompanionTarget(remoteKey, "TV", CompanionPlatform.AndroidTv, 30000, capabilities)
         val phone = CompanionTarget(localKey, "Phone", CompanionPlatform.AndroidPhone, 30000, capabilities)
         var fence: CompanionReadFence
@@ -86,6 +86,44 @@ class CompanionSessionBridgeTest {
         fun idle() { test.runCurrent(); Shadows.shadowOf(Looper.getMainLooper()).idle() }
         fun session(): Any? = FerrexPlaybackService::class.java.getDeclaredField("session").apply { isAccessible = true }.get(service.get())
         fun close() { service.destroy(); host.close() }
+    }
+
+    @Test fun displayedNotificationNextCannotRetargetANewContextAndFreshNextUsesTheTypedOneItemBridge() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.idle()
+            val first = f.controller.state.value.observation!!.copy(sequence = 2, sessionId = "channel-session", contextReference = "ticket-a",
+                localGeneration = 2, next = CompanionNext.Item, contextKind = CompanionContextKind.FiniteChannel)
+            f.controller.publishObservation(f.fence, first); f.idle()
+            val generation = f.host.controlGeneration
+            val displayed = f.host.captureRemoteNext(generation)!!
+            assertEquals(CompanionCommand.Next(CompanionNext.Item), displayed.command)
+            val remote = f.host.notificationPlayer!!
+            assertEquals(1, remote.currentTimeline.windowCount)
+            assertFalse(remote.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
+            val manager = RuntimeEnvironment.getApplication().getSystemService(android.app.NotificationManager::class.java)
+            val notification = Shadows.shadowOf(manager).getNotification(1001)
+            val oldNext = notification.actions.single { it.title.toString() == "Next item" }.actionIntent
+            val oldIntent = Shadows.shadowOf(oldNext).savedIntent
+            f.controller.publishObservation(f.fence, first.copy(sequence = 3, contextReference = "ticket-b", localGeneration = 3)); f.idle()
+            assertEquals(generation, f.host.controlGeneration) // Same target; only the displayed source changed.
+            f.service.get().onStartCommand(oldIntent, 0, 1)
+            assertTrue(f.sent.isEmpty())
+            assertTrue(runCatching { f.host.requestRemote(displayed, generation).get() }.isFailure)
+            assertTrue(f.sent.isEmpty())
+            val freshNotification = Shadows.shadowOf(manager).getNotification(1001)
+            val currentNext = freshNotification.actions.single { it.title.toString() == "Next item" }.actionIntent
+            assertNotEquals(oldIntent.data, Shadows.shadowOf(currentNext).savedIntent.data)
+            f.service.get().onStartCommand(Shadows.shadowOf(currentNext).savedIntent, 0, 2)
+            assertEquals(1, f.sent.size)
+            assertEquals(CompanionCommand.Next(CompanionNext.Item), f.sent.single().command)
+            assertEquals("channel-session", f.sent.single().expectedSessionId)
+            assertEquals("ticket-b", f.sent.single().expectedObservation!!.contextReference)
+            assertEquals(3L, f.sent.single().expectedObservation!!.localGeneration)
+            assertEquals(1, remote.currentTimeline.windowCount)
+            assertSame(f.local, f.host.player)
+            assertEquals(1, f.preparations); assertEquals(0, f.exits)
+        } finally { f.close() }
     }
 
     @Test fun serviceTickExpiresRemoteObservationWhileRetainingOneSessionAndLocalProgress() = runTest(dispatcher) {

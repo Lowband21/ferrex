@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import android.os.Bundle
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -16,6 +17,14 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionResult
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.CommandButton
+import com.ferrex.android.core.companion.CompanionDisplayedCommand
+import com.ferrex.android.core.companion.CompanionCommand
+import com.ferrex.android.core.companion.CompanionNext
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import com.ferrex.android.core.playback.PlaybackSessionHost
 
 /** The only Android MediaSession host. Local playback remains owned while remote controls are selected. */
@@ -27,6 +36,7 @@ class FerrexPlaybackService : MediaSessionService() {
     private var foreground = false
     private var notificationNonce = java.util.UUID.randomUUID().toString()
     private var notificationFence: Pair<Long, Long>? = null
+    private var nextAction: CompanionDisplayedCommand? = null
     private val notificationListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) { updateNotification() }
     }
@@ -46,7 +56,7 @@ class FerrexPlaybackService : MediaSessionService() {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                     if (controller.packageName != packageName && !controller.isTrusted) return MediaSession.ConnectionResult.reject()
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(SessionCommands.EMPTY)
+                        .setAvailableSessionCommands(allowedSessionCommands())
                         .setAvailablePlayerCommands(allowedCommands(session.player))
                         .build()
                 }
@@ -54,12 +64,29 @@ class FerrexPlaybackService : MediaSessionService() {
                 override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int =
                     if (owner.notificationControlsCurrent && session.player.isCommandAvailable(playerCommand)) SessionResult.RESULT_SUCCESS
                     else SessionResult.RESULT_ERROR_INVALID_STATE
+                override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo, customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
+                    val displayed = nextAction
+                    if (displayed == null || customCommand.customAction != nextSessionCommand().customAction || !owner.notificationControlsCurrent)
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+                    val sent = owner.requestRemote(displayed, owner.controlGeneration)
+                    val result = Futures.transform(sent, { SessionResult(SessionResult.RESULT_SUCCESS) }, MoreExecutors.directExecutor())
+                    return Futures.catching(result, Throwable::class.java, { SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE) }, MoreExecutors.directExecutor())
+                }
             })
             .build().also(::addSession)
         owner.onLocalPlayerChanged = { selectSessionPlayer() }
         owner.onPlaybackChanged = { updateNotification() }
         selectSessionPlayer()
         owner.serviceAttached()
+    }
+
+    private fun nextSessionCommand() = SessionCommand(NEXT_CUSTOM_PREFIX + notificationNonce, Bundle.EMPTY)
+    private fun allowedSessionCommands(): SessionCommands = if (nextAction != null && host?.notificationControlsCurrent == true)
+        SessionCommands.Builder().add(nextSessionCommand()).build() else SessionCommands.EMPTY
+    private fun nextLabel(displayed: CompanionDisplayedCommand) = when ((displayed.command as CompanionCommand.Next).kind) {
+        CompanionNext.Episode -> "Next episode"
+        CompanionNext.Item -> "Next item"
+        CompanionNext.Turn -> "Next turn"
     }
 
     private fun allowedCommands(player: Player): Player.Commands {
@@ -122,7 +149,7 @@ class FerrexPlaybackService : MediaSessionService() {
         selected.addListener(notificationListener)
         session?.let { mediaSession ->
             mediaSession.connectedControllers.forEach { controller ->
-                mediaSession.setAvailableCommands(controller, SessionCommands.EMPTY, allowedCommands(selected))
+                mediaSession.setAvailableCommands(controller, allowedSessionCommands(), allowedCommands(selected))
             }
         }
         updateNotification()
@@ -135,11 +162,12 @@ class FerrexPlaybackService : MediaSessionService() {
         // are not authenticated controllers and cannot become a media-button load/control path.
         super.onStartCommand(null, flags, startId)
         val owner = host
-        if (intent?.action == ACTION_TOGGLE && owner != null &&
+        if (intent != null && (intent.action == ACTION_TOGGLE || intent.action == ACTION_NEXT) && owner != null &&
             intent.getLongExtra(EXTRA_GENERATION, -1) == owner.controlGeneration &&
             intent.getLongExtra(EXTRA_LAUNCH, -1) == owner.launchId &&
             intent.getStringExtra(EXTRA_NONCE) == notificationNonce && owner.notificationControlsCurrent) {
-            owner.notificationPlayer?.takeIf { it.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) }?.let {
+            if (intent.action == ACTION_NEXT) nextAction?.let { owner.requestRemote(it, owner.controlGeneration) }
+            else owner.notificationPlayer?.takeIf { it.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) }?.let {
                 mutateLocal(it) { it.playWhenReady = intent.getBooleanExtra(EXTRA_PLAY, false) }
             }
         }
@@ -159,14 +187,22 @@ class FerrexPlaybackService : MediaSessionService() {
         val mediaSession = session ?: return
         val owner = host ?: return
         val selected = owner.notificationPlayer
-        mediaSession.connectedControllers.forEach { controller ->
-            mediaSession.setAvailableCommands(controller, SessionCommands.EMPTY, allowedCommands(delegated ?: return@forEach))
-        }
         val fence = owner.controlGeneration to owner.launchId
-        if (notificationFence != fence) {
+        val displayedNext = owner.captureRemoteNext(owner.controlGeneration)
+        if (notificationFence != fence || nextAction != displayedNext) {
             notificationFence = fence
             notificationNonce = java.util.UUID.randomUUID().toString()
         }
+        nextAction = displayedNext
+        mediaSession.connectedControllers.forEach { controller ->
+            mediaSession.setAvailableCommands(controller, allowedSessionCommands(), allowedCommands(delegated ?: return@forEach))
+        }
+        @Suppress("DEPRECATION")
+        val nextLayout = displayedNext?.let {
+            listOf(CommandButton.Builder().setDisplayName(nextLabel(it)).setIconResId(android.R.drawable.ic_media_next)
+                .setSessionCommand(nextSessionCommand()).build())
+        } ?: emptyList()
+        mediaSession.setCustomLayout(nextLayout)
         val needsForeground = ongoing(owner.player) || ongoing(selected)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW))
@@ -189,7 +225,7 @@ class FerrexPlaybackService : MediaSessionService() {
         }
         if (owner.notificationControlsCurrent && selected?.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) == true) {
             val action = Intent(this, FerrexPlaybackService::class.java).setAction(ACTION_TOGGLE)
-                .setData(Uri.parse("ferrex-playback://control/${owner.controlGeneration}/${owner.launchId}"))
+                .setData(Uri.parse("ferrex-playback://control/${owner.controlGeneration}/${owner.launchId}/$notificationNonce/toggle"))
                 .putExtra(EXTRA_GENERATION, owner.controlGeneration).putExtra(EXTRA_LAUNCH, owner.launchId)
                 .putExtra(EXTRA_NONCE, notificationNonce).putExtra(EXTRA_PLAY, !selected.playWhenReady)
             val pending = PendingIntent.getService(this, 0, action, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -198,6 +234,14 @@ class FerrexPlaybackService : MediaSessionService() {
                     if (selected.playWhenReady) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play),
                 if (selected.playWhenReady) "Pause" else "Play", pending,
             ).build())
+        }
+        if (displayedNext != null && owner.notificationControlsCurrent) {
+            val action = Intent(this, FerrexPlaybackService::class.java).setAction(ACTION_NEXT)
+                .setData(Uri.parse("ferrex-playback://control/${owner.controlGeneration}/${owner.launchId}/$notificationNonce/next"))
+                .putExtra(EXTRA_GENERATION, owner.controlGeneration).putExtra(EXTRA_LAUNCH, owner.launchId).putExtra(EXTRA_NONCE, notificationNonce)
+            val pending = PendingIntent.getService(this, 1, action, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            notification.addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                nextLabel(displayedNext), pending).build())
         }
         if (needsForeground) {
             startForeground(NOTIFICATION_ID, notification.build())
@@ -216,6 +260,7 @@ class FerrexPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         delegated?.removeListener(notificationListener)
         delegated = null
+        nextAction = null
         session?.release()
         session = null
         host?.serviceDetached()
@@ -229,6 +274,8 @@ class FerrexPlaybackService : MediaSessionService() {
         private const val CHANNEL = "ferrex-playback"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_TOGGLE = "com.ferrex.android.playback.TOGGLE"
+        private const val ACTION_NEXT = "com.ferrex.android.playback.NEXT"
+        private const val NEXT_CUSTOM_PREFIX = "com.ferrex.android.playback.NEXT."
         private const val EXTRA_GENERATION = "controlGeneration"
         private const val EXTRA_LAUNCH = "launchId"
         private const val EXTRA_NONCE = "notificationNonce"

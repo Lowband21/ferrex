@@ -412,6 +412,15 @@ internal class PlaybackSessionHost(
     ): com.google.common.util.concurrent.ListenableFuture<*> = companion?.request(command, expectedControlGeneration)
         ?: com.google.common.util.concurrent.Futures.immediateFailedFuture<Unit>(IllegalStateException("Companion controller unavailable"))
 
+    fun captureRemoteNext(expectedControlGeneration: Long): com.ferrex.android.core.companion.CompanionDisplayedCommand? =
+        if (remoteControlSelected && notificationControlsCurrent) companion?.captureNext(expectedControlGeneration) else null
+
+    internal fun refreshRemotePresentation() { if (!cleared && remoteControlSelected) onPlaybackChanged() }
+
+    fun requestRemote(displayed: com.ferrex.android.core.companion.CompanionDisplayedCommand, expectedControlGeneration: Long):
+        com.google.common.util.concurrent.ListenableFuture<*> = companion?.request(displayed, expectedControlGeneration)
+        ?: com.google.common.util.concurrent.Futures.immediateFailedFuture<Unit>(IllegalStateException("Companion controller unavailable"))
+
     /** Switching a control target neither starts nor stops the local engine. */
     fun selectRemote(binding: RemotePlaybackBinding): Boolean {
         if (cleared || !binding.isCurrent() || !requestService()) return false
