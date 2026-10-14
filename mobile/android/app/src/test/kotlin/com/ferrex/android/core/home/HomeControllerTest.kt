@@ -1,6 +1,7 @@
 package com.ferrex.android.core.home
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.diagnostics.DiagnosticLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.*
@@ -56,6 +57,71 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     suspend fun close() { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively() }
 }
 class HomeControllerTest {
+    @Test fun homeEntryDoesNotReloadReadyOrFailedStateAndExplicitRefreshKeepsRowsDuringIo() = runBlocking {
+        val h = HomeHarness(); val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        try {
+            assertEquals(HomeActionResult.Done, h.controller.loadIfNeeded().await())
+            val admitted = h.controller.state.value.home
+            repeat(3) { assertEquals(HomeActionResult.Done, h.controller.loadIfNeeded().await()) }
+            assertEquals(2, h.server.requestCount)
+            h.server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/api/v1/native-capabilities") return homeResponse(h.capabilities)
+                entered.countDown(); check(release.await(3, TimeUnit.SECONDS))
+                return MockResponse().setResponseCode(503).setBody("unavailable")
+            } }
+            val refresh = h.controller.load()
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            assertEquals(HomeStatus.Loading, h.controller.state.value.status)
+            assertEquals(admitted, h.controller.state.value.home)
+            val session = com.ferrex.android.core.auth.SessionState.Authenticated(h.origin,
+                com.ferrex.android.core.api.CurrentUser(HOME_ACCOUNT, "fixture"), false, sessionKey = "login")
+            assertEquals(HomeStatus.Ready, HomeFeatureState.project(h.controller, session, null).status)
+            assertNull(HomeFeatureState.openRow(h.controller, session, "movies_up_to_90"))
+            release.countDown(); assertTrue(refresh.await() is HomeActionResult.Rejected)
+            assertEquals(HomeStatus.Error, h.controller.state.value.status)
+            assertNull(h.controller.state.value.home)
+            val requests = h.server.requestCount
+            repeat(3) { assertTrue(h.controller.loadIfNeeded().await() is HomeActionResult.Rejected) }
+            assertEquals(requests, h.server.requestCount)
+            assertTrue(DiagnosticLog.recentEntries().any { it.tag == "HomeRead" &&
+                it.message.contains("stage=home outcome=http_503") })
+        } finally { release.countDown(); h.close() }
+    }
+    @Test fun savedSkipSurvivesControllerRecreationAndReopeningChoicesWithoutAWrite() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); h.controller.beginChoices().await()
+            assertFalse(h.controller.state.value.draft!!.rows[1].hidden)
+            h.mutation = { _, body ->
+                val rows = homeJson.decodeFromJsonElement<List<HomePreference>>(body.getValue("rows"))
+                h.home = homeFixture(revision = 1, enrollment = HomeEnrollment.Skipped)
+                homeResponse(homeLayoutResult(body.getValue("mutation_id").jsonPrimitive.content)
+                    .copy(rows = rows, suggestion_enrollment = HomeEnrollment.Skipped))
+            }
+            assertEquals(HomeActionResult.Done, h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.Skip).await())
+            assertEquals("skip", homeJson.parseToJsonElement(h.writes.single().second).jsonObject["suggestion_action"]!!.jsonPrimitive.content)
+            h.reopen(); h.ready()
+            assertEquals(HomeEnrollment.Skipped, h.controller.state.value.home!!.suggestions!!.enrollment)
+            assertEquals(HomeActionResult.Done, h.controller.beginChoices().await())
+            assertEquals(homeRows().map { it.preference() }, h.controller.state.value.draft!!.rows)
+            assertEquals(1, h.writes.size)
+        } finally { h.close() }
+    }
+    @Test fun authorityMismatchClearsHomeAndRecordsOnlySanitizedReadRevisions() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); h.home = h.home.copy(authority = HomeAuthority(2, 3))
+            assertTrue(h.controller.load().await() is HomeActionResult.Rejected)
+            assertEquals(HomeStatus.Error, h.controller.state.value.status); assertNull(h.controller.state.value.home)
+            val entry = DiagnosticLog.recentEntries().last { it.tag == "HomeRead" }
+            assertTrue(entry.message.contains("stage=authority outcome=parse"))
+            assertTrue(entry.message.contains("binding_policy=1 binding_corpus=1"))
+            assertTrue(entry.message.contains("response_policy=2 response_corpus=3"))
+            listOf(h.origin, HOME_SERVER, HOME_ACCOUNT, h.current.get()!!.route.sessionKey).forEach {
+                assertFalse(entry.message.contains(it))
+            }
+        } finally { h.close() }
+    }
     @Test fun cancelledEntryWaiterAndFailedReadPreserveUncertainMutationWithoutStorageFailure() = runBlocking {
         val h = HomeHarness(); val entered = CountDownLatch(1); val release = CountDownLatch(1)
         try {

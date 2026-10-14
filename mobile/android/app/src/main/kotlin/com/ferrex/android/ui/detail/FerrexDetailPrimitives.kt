@@ -983,6 +983,7 @@ fun FerrexDetailHero(
                     imageLoader = imageLoader,
                     serverUrl = serverUrl,
                     fallbackPolicy = fallbackPolicy,
+                    showPlaceholderText = interactionMode == DetailSurfaceInteractionMode.TvDpad,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = heroArrangement, verticalAlignment = Alignment.Top) {
@@ -993,6 +994,7 @@ fun FerrexDetailHero(
                         imageLoader = imageLoader,
                         serverUrl = serverUrl,
                         fallbackPolicy = fallbackPolicy,
+                        showPlaceholderText = interactionMode == DetailSurfaceInteractionMode.TvDpad,
                         modifier = Modifier.width(foreground.role.heroWidth(interactionMode)),
                     )
                     DetailHeroCopy(page = page, interactionMode = interactionMode, modifier = Modifier.weight(1f))
@@ -1007,6 +1009,7 @@ fun FerrexDetailHero(
                     imageLoader = imageLoader,
                     serverUrl = serverUrl,
                     fallbackPolicy = fallbackPolicy,
+                    showPlaceholderText = interactionMode == DetailSurfaceInteractionMode.TvDpad,
                     modifier = Modifier.width(foreground.role.heroWidth(interactionMode)),
                 )
                 DetailHeroCopy(page = page, interactionMode = interactionMode, modifier = Modifier.weight(1f))
@@ -1022,6 +1025,7 @@ fun FerrexDetailHero(
                     imageLoader = imageLoader,
                     serverUrl = serverUrl,
                     fallbackPolicy = fallbackPolicy,
+                    showPlaceholderText = interactionMode == DetailSurfaceInteractionMode.TvDpad,
                     modifier = Modifier.widthIn(max = primaryArt.role.heroWidth(interactionMode)),
                 )
                 DetailHeroCopy(page = page, interactionMode = interactionMode)
@@ -1041,6 +1045,7 @@ fun FerrexDetailMediaObject(
     fallbackPolicy: MediaArtFallbackPolicy = MediaArtFallbackPolicy(),
     extraBadges: List<String> = emptyList(),
     singleBadgeLayer: Boolean = false,
+    showPlaceholderText: Boolean = true,
 ) {
     val mediaArt = art.mediaArt
     val renderArt = remember(mediaArt, presentation.grounding) {
@@ -1050,7 +1055,7 @@ fun FerrexDetailMediaObject(
             mediaArt
         }
     }
-    val combinedBadges = (extraBadges + presentation.badges).filter { it.isNotBlank() }.distinct().take(4)
+    val combinedBadges = (if (showPlaceholderText) extraBadges + presentation.badges else emptyList()).filter { it.isNotBlank() }.distinct().take(4)
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = presentation.sizing.minHeight)
@@ -1065,11 +1070,13 @@ fun FerrexDetailMediaObject(
                 imageLoader = imageLoader,
                 contentDescription = presentation.contentDescription,
                 fallback = renderArt.runtimeFallback(serverUrl, fallbackPolicy),
+                showPlaceholderText = showPlaceholderText,
                 modifier = Modifier.fillMaxWidth(),
             )
         } else {
             DetailImageFallbackSurface(
                 label = presentation.fallbackLabel,
+                showPlaceholderText = showPlaceholderText,
                 badges = if (singleBadgeLayer) emptyList() else combinedBadges,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1318,6 +1325,7 @@ private fun FerrexDetailRailItem(
                 fallbackPolicy = fallbackPolicy,
                 extraBadges = if (concise) listOfNotNull(item.badge) else presentation.badges,
                 singleBadgeLayer = concise,
+                showPlaceholderText = interactionMode == DetailSurfaceInteractionMode.TvDpad,
             )
             TheaterPlateText(
                 text = item.title,
@@ -1399,6 +1407,7 @@ private fun DetailImageFallbackSurface(
     label: String,
     badges: List<String>,
     modifier: Modifier = Modifier,
+    showPlaceholderText: Boolean = true,
 ) {
     FerrexStageSurface(
         variant = FerrexStageSurfaceVariant.EmptyState,
@@ -1408,7 +1417,7 @@ private fun DetailImageFallbackSurface(
         contentDescription = label,
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
+            if (showPlaceholderText) Text(
                 text = label,
                 style = MaterialTheme.typography.bodyMedium,
                 color = FerrexDesignTokens.Palette.TextSecondary,

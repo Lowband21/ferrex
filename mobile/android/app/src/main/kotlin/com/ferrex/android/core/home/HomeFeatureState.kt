@@ -37,6 +37,9 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey)
                 ?: HomeState(status = HomeStatus.Unsupported)
             val home = state.home
+            // Refreshing a retained Home must not insert a loading band and shift its rows.
+            // Controller status remains Loading so action admission still waits for settlement.
+            val status = if (state.status == HomeStatus.Loading && home != null) HomeStatus.Ready else state.status
             val rows = home?.rows.orEmpty().filterNot { it.hidden || it.state == HomeRowState.Hidden }
                 .sortedWith(compareByDescending<HomeRow> { it.pinned }.thenBy { it.position }.thenBy { it.row_key })
                 .map { row ->
@@ -86,7 +89,7 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                     }
                     HomeFeatureRow(row.row_key, row.title, explanation, row.kind, row.state, cards, row.destination())
                 }
-            val title = when (state.status) {
+            val title = when (status) {
                 HomeStatus.Unbound, HomeStatus.Idle, HomeStatus.Loading -> "Loading Home"
                 HomeStatus.Unsupported -> "Home service unavailable"
                 HomeStatus.Error -> "Home could not be loaded"
@@ -96,12 +99,12 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                 state.storageBlocked -> "Home changes need storage recovery. Browsing remains available."
                 state.recovery != null -> "A previous Home change needs explicit recovery. No change has been retried."
                 state.message != null -> state.message
-                state.status == HomeStatus.Unsupported -> "This server does not provide a supported Home service."
-                state.status == HomeStatus.Ready && rows.isEmpty() -> "Your saved Home preferences have no visible rows."
-                state.status in listOf(HomeStatus.Unbound, HomeStatus.Idle, HomeStatus.Loading) -> "Loading your server Home rows."
+                status == HomeStatus.Unsupported -> "This server does not provide a supported Home service."
+                status == HomeStatus.Ready && rows.isEmpty() -> "Your saved Home preferences have no visible rows."
+                status in listOf(HomeStatus.Unbound, HomeStatus.Idle, HomeStatus.Loading) -> "Loading your server Home rows."
                 else -> "Retry Home or check the server connection."
             }
-            return HomeFeatureState(state.status, title, message, rows)
+            return HomeFeatureState(status, title, message, rows)
         }
         /** Re-project at activation: a stale frame cannot navigate using a replacement account/cache. */
         fun open(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, row: String, item: String, allowColdDetails: Boolean = false): MediaRouteArgs? =

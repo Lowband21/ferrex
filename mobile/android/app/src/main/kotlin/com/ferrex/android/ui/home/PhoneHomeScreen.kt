@@ -349,7 +349,7 @@ internal fun PhoneHomeScreen(
     val homeVisible = selectedDestination == PhoneShellDestination.Home && selectedDetailRoute == null && activePlaybackContract == null
     LaunchedEffect(homeController, state.sessionKey, indexAuthority.epoch, homeVisible,
         homeFeature.status == HomeStatus.Unbound, homeFeature.status == HomeStatus.Idle) {
-        if (homeVisible && homeFeature.status !in listOf(HomeStatus.Unbound, HomeStatus.Loading)) homeController?.load()?.await()
+        if (homeVisible && homeFeature.status == HomeStatus.Idle) homeController?.loadIfNeeded()?.await()
     }
     LaunchedEffect(watchStateInvalidationBus, homeController) {
         watchStateInvalidationBus?.events?.collect { homeController?.load()?.await() }

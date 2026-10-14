@@ -1,6 +1,7 @@
 package com.ferrex.android.core.home
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.diagnostics.DiagnosticLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -127,6 +128,14 @@ internal class HomeController(
         ) }
     }
     fun load(): Deferred<HomeActionResult> = submit { b -> restore(b); refresh(b) }
+    /** A view visit initializes this authority once. Retry and invalidation remain explicit loads. */
+    fun loadIfNeeded(): Deferred<HomeActionResult> = submit { b ->
+        when (mutable.value.status) {
+            HomeStatus.Idle -> { restore(b); refresh(b) }
+            HomeStatus.Ready -> HomeActionResult.Done
+            else -> HomeActionResult.Rejected("Home entry does not retry a failed read")
+        }
+    }
     private suspend fun refresh(b: HomeBinding): HomeActionResult = coroutineScope {
         val read = async(start = CoroutineStart.LAZY) { refreshBound(b) }
         activeRead.set(read)
@@ -136,42 +145,78 @@ internal class HomeController(
         finally { activeRead.compareAndSet(read, null) }
     }
     private suspend fun refreshBound(b: HomeBinding): HomeActionResult {
+        // Retain admitted rows during IO; Loading continues to gate actions until the read settles.
         publish(b) { it.copy(status = HomeStatus.Loading) }
         val cap = transport.capabilities(b)
-        if (cap !is ApiResult.Success) return readFailure(b, cap)
+        if (cap !is ApiResult.Success) return readFailure(b, cap, "capabilities")
         if (!valid(b)) return HomeActionResult.Rejected("Authority changed")
         if (cap.data.schema_version != 1 || cap.data.home?.version != 1 || cap.data.server_id != b.scope.server) {
+            DiagnosticLog.warn("HomeRead", "stage=capabilities_validation schema=${cap.data.schema_version} " +
+                "home_version=${cap.data.home?.version} server_matches=${cap.data.server_id == b.scope.server} " +
+                "binding_epoch=${b.route.epoch} current=${valid(b)}")
             publish(b) { it.copy(status = HomeStatus.Unsupported, home = null, message = "Home service unsupported or server identity changed") }
             return HomeActionResult.Rejected("Unsupported Home service")
         }
         val response = transport.read(b)
-        if (response !is ApiResult.Success) return readFailure(b, response)
+        if (response !is ApiResult.Success) return readFailure(b, response, "home")
         val home = response.data
+        var validationStage = "schema"
         try {
-            require(home.schema_version == 1 && home.server_id == b.scope.server)
+            require(home.schema_version == 1)
+            validationStage = "server"
+            require(home.server_id == b.scope.server)
+            validationStage = "authority"
             require(home.authority == HomeAuthority(b.policyRevision, b.corpusRevision))
-            require(home.layout_revision >= 0); homeBytes(home.catalog_revision, 256)
+            validationStage = "layout_revision"
+            require(home.layout_revision >= 0)
+            validationStage = "catalog_revision"
+            homeBytes(home.catalog_revision, 256)
+            validationStage = "preferences"
             homePreferences(home.rows.map { it.preference() })
+            validationStage = "suggestions"
             require(home.suggestions?.version != 1L || home.suggestions.enrollment != null)
             home.rows.forEach { row ->
+                validationStage = "items"
                 require(row.items.size <= 20)
                 row.items.forEach { item ->
+                    validationStage = "item_identity"
                     require(item.id == item.media_id.itemKey && item.media_type.name.lowercase() == item.media_id.kind)
+                    validationStage = "playback_identity"
                     item.playback?.let { homeUuid(it.target_media_id) }
                 }
+                validationStage = "collection_source"
                 (row.source as? HomeSource.Collection)?.let { source ->
                     homeUuid(source.collection_id); require(row.row_key == HomeCommand.collectionKey(source.collection_id))
                     require(row.collection_id == source.collection_id); require(source.window_limit == null || source.window_limit in 0..40)
                 }
             }
-        } catch (_: Exception) { return readFailure(b, ApiResult.ParseError("Invalid Home authority or rows")) }
+        } catch (_: Exception) { return readFailure(b, ApiResult.ParseError("Invalid Home authority or rows"), validationStage, home) }
+        diagnoseRead(b, "complete", response, home)
         publish(b) { state -> state.copy(status = HomeStatus.Ready, home = home,
             draft = state.draft?.let { draft -> draft.copy(staleBase = draft.staleBase ||
                 draft.baseRevision != home.layout_revision || draft.baseCatalogRevision != home.catalog_revision) },
             message = null) }
         return if (valid(b)) HomeActionResult.Done else HomeActionResult.Rejected("Authority changed")
     }
-    private fun readFailure(b: HomeBinding, result: ApiResult<*>): HomeActionResult {
+    private fun diagnoseRead(b: HomeBinding, stage: String, result: ApiResult<*>, response: HomeResponse? = null) {
+        val outcome = when (result) {
+            is ApiResult.Success -> "success"
+            is ApiResult.HttpError -> "http_${result.code}"
+            is ApiResult.NetworkError -> "network"
+            is ApiResult.ParseError -> "parse"
+            is ApiResult.ServerError -> "server"
+            ApiResult.EmptyBody -> "empty_body"
+        }
+        // Only bounded classifications, counters and equality flags; never payload, URL, IDs or errors.
+        val message = "stage=$stage outcome=$outcome binding_epoch=${b.route.epoch} " +
+            "binding_policy=${b.policyRevision} binding_corpus=${b.corpusRevision} current=${valid(b)}" +
+            (response?.let { " response_schema=${it.schema_version} server_matches=${it.server_id == b.scope.server}" +
+                " response_policy=${it.authority.policy_revision} response_corpus=${it.authority.corpus_revision}" } ?: "")
+        if (result is ApiResult.Success) DiagnosticLog.debug("HomeRead", message)
+        else DiagnosticLog.warn("HomeRead", message)
+    }
+    private fun readFailure(b: HomeBinding, result: ApiResult<*>, stage: String, response: HomeResponse? = null): HomeActionResult {
+        diagnoseRead(b, stage, result, response)
         authFailure(b, result)
         publish(b) { it.copy(status = HomeStatus.Error, home = null, message = "Home read failed; reload required") }
         return HomeActionResult.Rejected("Home read failed")
@@ -179,14 +224,14 @@ internal class HomeController(
     private fun authFailure(b: HomeBinding, result: ApiResult<*>) {
         if (result is ApiResult.HttpError && result.code in listOf(401, 403) && valid(b)) onAuthFailure(b)
     }
-    /** Recommendations modify only an explicit picker draft. Configured choices always win. */
+    /** Recommendations seed only first-time choices. Saved choices, including Skip, always win. */
     fun beginChoices(): Deferred<HomeActionResult> = submit { b ->
         if (mutable.value.draft != null) return@submit HomeActionResult.Done
         val home = ready(); val suggestions = requireNotNull(home.suggestions)
         require(suggestions.version == 1L)
         val recommended = suggestions.recommended_row_keys.toSet()
         val rows = home.rows.map { row -> row.preference().let { pref ->
-            if (suggestions.enrollment == HomeEnrollment.Configured || row.row_key == "continue_watching") pref
+            if (suggestions.enrollment != HomeEnrollment.Pending || row.row_key == "continue_watching") pref
             else pref.copy(hidden = row.row_key !in recommended)
         } }
         publish(b) { it.copy(draft = HomeLayoutDraft(UUID.randomUUID().toString(), rows,

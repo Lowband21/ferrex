@@ -94,6 +94,7 @@ fun FerrexMediaArt(
     shape: Shape = FerrexDesignTokens.Shapes.PosterImage,
     placeholderRole: MediaArtPlaceholderRole = MediaArtPlaceholderRole.Default,
     imageState: MediaArtImageState? = null,
+    showPlaceholderText: Boolean = true,
 ) {
     val visualState = MediaArtVisualState.from(art, resolution, fallback)
     val loaded = visualState as? MediaArtVisualState.Loaded
@@ -140,12 +141,12 @@ fun FerrexMediaArt(
             modifier = baseModifier,
             contentScale = art.treatment.fitPolicy.contentScale(),
             alignment = art.treatment.cropPolicy?.focalPoint?.toAlignment() ?: Alignment.Center,
-            badges = visualState.screenshotLabels,
+            badges = if (showPlaceholderText) visualState.screenshotLabels else emptyList(),
             imageBinding = imageBinding,
             imageState = imageState,
             displayToken = displayToken,
         )
-        is MediaArtVisualState.Placeholder -> if (compactMissing) FerrexCompactMissingPoster(baseModifier) else {
+        is MediaArtVisualState.Placeholder -> if (!showPlaceholderText) Box(modifier = baseModifier) else if (compactMissing) FerrexCompactMissingPoster(baseModifier) else {
             ImageStatePlaceholder(label = visualState.label, badges = visualState.screenshotLabels, modifier = baseModifier)
         }
     }
