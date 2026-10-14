@@ -502,3 +502,69 @@ async fn executor_retirement_factual_enrollment_zero_and_pending_epoch_reconcili
     ));
     journal.close().await.unwrap();
 }
+
+#[test]
+fn c1_reenrollment_scope_requires_original_close_and_preserves_original_bytes()
+{
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("receiver");
+    let mut store = Store::open(&root, scope()).unwrap();
+    let executor = ExecutorRecord {
+        instance_id: Uuid::from_u128(10),
+        native_owner_id: Uuid::from_u128(11),
+        local_generation: 1,
+        run_id: Uuid::from_u128(12),
+        client_device_id: Uuid::from_u128(13),
+        dispatch_sequence: 0,
+        closed_at: None,
+    };
+    store
+        .write(0, Transition::AttachExecutor(executor.clone()))
+        .unwrap();
+    let origin = ReenrollmentOrigin {
+        original: scope(),
+        client_device_id: executor.client_device_id,
+        native_owner_id: Some(executor.native_owner_id),
+        local_generation: Some(executor.local_generation),
+        cas: None,
+    };
+    let mut replacement = scope();
+    replacement.auth_session_id = Uuid::from_u128(30);
+    replacement.incarnation = None;
+    assert!(
+        matches!(
+            store.reenrollment_scope(1, replacement.clone(), origin.clone()),
+            Err(JournalError::Conflict)
+        ),
+        "an admitted scope transition cannot replace an open original executor"
+    );
+    store
+        .write(
+            1,
+            Transition::CloseExecutor {
+                instance_id: executor.instance_id,
+                dispatch_barrier: 0,
+            },
+        )
+        .unwrap();
+    let original_path = store.path.clone();
+    let original_bytes = fs::read(&original_path).unwrap();
+    let next = store
+        .reenrollment_scope(2, replacement.clone(), origin.clone())
+        .unwrap();
+    assert_eq!(next.scope, replacement);
+    assert!(next.records.is_empty());
+    assert!(next.executor.is_none());
+    assert_eq!(next.reenrollment, Some(origin.clone()));
+    assert_eq!(fs::read(original_path).unwrap(), original_bytes);
+    let mut incompatible = origin;
+    incompatible.native_owner_id = Some(Uuid::from_u128(99));
+    assert!(matches!(
+        store.reenrollment_scope(0, replacement.clone(), incompatible),
+        Err(JournalError::Conflict)
+    ));
+    assert_eq!(
+        store.snapshot.scope, replacement,
+        "refusal cannot mutate the current writer scope"
+    );
+}

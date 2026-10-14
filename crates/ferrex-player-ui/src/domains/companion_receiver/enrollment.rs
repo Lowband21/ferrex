@@ -11,6 +11,7 @@ use ferrex_core::api::types::companion::{
 use ferrex_player_api::companion::CompanionSession;
 use std::{path::PathBuf, time::Instant};
 use uuid::Uuid;
+pub(super) mod rebind;
 
 pub(super) async fn open(
     session: CompanionSession,
@@ -236,4 +237,4 @@ async fn write(
     Ok(())
 }
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -109,6 +109,18 @@ pub enum RegistrationNoEffect {
     Rejected,
     NotDispatched,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReenrollmentCas {
+    pub incarnation: Option<Uuid>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReenrollmentOrigin {
+    pub original: Scope,
+    pub client_device_id: Uuid,
+    pub native_owner_id: Option<Uuid>,
+    pub local_generation: Option<u64>,
+    pub cas: Option<ReenrollmentCas>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub epoch: Option<EpochRecord>,
@@ -125,9 +137,12 @@ pub struct Snapshot {
     pub registration: Option<RegistrationRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_registrations: Option<BTreeMap<Uuid, RegistrationRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reenrollment: Option<ReenrollmentOrigin>,
 }
 #[derive(Debug, Clone)]
 pub enum Transition {
+    ReenrollmentCas(ReenrollmentCas),
     RegistrationNoEffect {
         request_id: Uuid,
         classification: RegistrationNoEffect,
@@ -202,6 +217,12 @@ pub struct Journal {
 }
 #[derive(Debug)]
 enum Message {
+    ReenrollmentScope {
+        version: u64,
+        scope: Scope,
+        origin: ReenrollmentOrigin,
+        reply: oneshot::Sender<Result<Snapshot, JournalError>>,
+    },
     BindReceiver {
         version: u64,
         presence: ferrex_core::api::types::companion::ReceiverPresence,
@@ -255,6 +276,21 @@ impl Journal {
                         Message::Close(reply) => {
                             close = Some(reply);
                             break;
+                        }
+                        Message::ReenrollmentScope {
+                            version,
+                            scope,
+                            origin,
+                            reply,
+                        } => {
+                            let result = store
+                                .reenrollment_scope(version, scope, origin);
+                            let uncertain =
+                                result == Err(JournalError::Uncertain);
+                            let _ = reply.send(result);
+                            if uncertain {
+                                break;
+                            }
                         }
                         Message::BindReceiver {
                             version,
@@ -320,6 +356,31 @@ impl Journal {
             .try_send(Message::BindReceiver {
                 version,
                 presence,
+                reply,
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => JournalError::Busy,
+                mpsc::TrySendError::Disconnected(_) => {
+                    JournalError::Unavailable
+                }
+            })?;
+        done.await.map_err(|_| JournalError::Uncertain)?
+    }
+    pub(super) async fn reenrollment_scope(
+        &self,
+        version: u64,
+        scope: Scope,
+        origin: ReenrollmentOrigin,
+    ) -> Result<Snapshot, JournalError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Err(JournalError::Revoked);
+        }
+        let (reply, done) = oneshot::channel();
+        self.sender
+            .try_send(Message::ReenrollmentScope {
+                version,
+                scope,
+                origin,
                 reply,
             })
             .map_err(|error| match error {
@@ -445,6 +506,7 @@ impl Store {
                 executor: None,
                 registration: None,
                 closed_registrations: None,
+                reenrollment: None,
             };
             write_snapshot(&path, &snapshot)?;
             index.push(key);
@@ -480,7 +542,9 @@ impl Store {
         if version != self.snapshot.version {
             return Err(JournalError::Conflict);
         }
-        if matches!(&transition, Transition::RegistrationPrepared { .. }) {
+        if matches!(&transition, Transition::RegistrationPrepared { .. })
+            && self.snapshot.reenrollment.is_none()
+        {
             for key in &self.index {
                 let old = indexed_snapshot(&self.root, key)?;
                 if old.scope.origin == self.snapshot.scope.origin
@@ -552,7 +616,10 @@ impl Store {
         let path = self.root.join(&key).join("state.json");
         let snapshot = if self.index.contains(&key) {
             let snapshot = indexed_snapshot(&self.root, &key)?;
-            if snapshot.scope != scope {
+            if snapshot.scope != scope
+                || (self.snapshot.reenrollment.is_some()
+                    && snapshot.reenrollment != self.snapshot.reenrollment)
+            {
                 return Err(JournalError::ScopeChanged);
             }
             snapshot
@@ -579,6 +646,111 @@ impl Store {
                     .snapshot
                     .closed_registrations
                     .clone(),
+                reenrollment: self.snapshot.reenrollment.clone(),
+            };
+            write_snapshot(&path, &snapshot)?;
+            let mut index = self.index.clone();
+            index.push(key);
+            atomic_write(
+                &self.root.join("index.json"),
+                &serde_json::to_vec(&index)
+                    .map_err(|_| JournalError::Invalid)?,
+            )?;
+            self.index = index;
+            snapshot
+        };
+        self.path = path;
+        self.snapshot = snapshot.clone();
+        Ok(snapshot)
+    }
+    fn reenrollment_scope(
+        &mut self,
+        version: u64,
+        scope: Scope,
+        mut origin: ReenrollmentOrigin,
+    ) -> Result<Snapshot, JournalError> {
+        if version != self.snapshot.version
+            || scope.incarnation.is_some()
+            || origin.original.incarnation.is_none()
+            || origin.client_device_id.is_nil()
+            || scope.origin != origin.original.origin
+            || scope.server_id != origin.original.server_id
+            || scope.account_id != origin.original.account_id
+            || scope.device_session_id != origin.original.device_session_id
+            || scope.auth_session_id == origin.original.auth_session_id
+            || !matches!(
+                (origin.native_owner_id, origin.local_generation),
+                (None, None) | (Some(_), Some(1..))
+            )
+            || (self.snapshot.scope != origin.original
+                && self
+                    .snapshot
+                    .reenrollment
+                    .as_ref()
+                    .is_none_or(|known| known.original != origin.original))
+        {
+            return Err(JournalError::ScopeChanged);
+        }
+        let original_key = hex(&Sha256::digest(
+            serde_json::to_vec(&origin.original)
+                .map_err(|_| JournalError::Invalid)?,
+        ));
+        let original = indexed_snapshot(&self.root, &original_key)?;
+        if original.scope != origin.original {
+            return Err(JournalError::ScopeChanged);
+        }
+        if let Some(executor) = original.executor.as_ref() {
+            if executor.closed_at != Some(executor.dispatch_sequence)
+                || Some(executor.native_owner_id) != origin.native_owner_id
+                || Some(executor.local_generation) != origin.local_generation
+                || executor.client_device_id != origin.client_device_id
+                || original.records.values().any(|record| {
+                    record.dispatch_started
+                        && record.dispatch_sequence.is_none()
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+        } else if original.records.values().any(|record| {
+            record.authorization.is_some() || record.dispatch_started
+        }) {
+            return Err(JournalError::Conflict);
+        }
+        origin.cas = None;
+        let key = hex(&Sha256::digest(
+            serde_json::to_vec(&scope).map_err(|_| JournalError::Invalid)?,
+        ));
+        let path = self.root.join(&key).join("state.json");
+        let snapshot = if self.index.contains(&key) {
+            let known = indexed_snapshot(&self.root, &key)?;
+            let mut source =
+                known.reenrollment.clone().ok_or(JournalError::Conflict)?;
+            source.cas = None;
+            if known.scope != scope || source != origin {
+                return Err(JournalError::ScopeChanged);
+            }
+            known
+        } else {
+            if self.index.len() == 8 {
+                return Err(JournalError::Capacity);
+            }
+            let directory = self.root.join(&key);
+            if directory.exists() {
+                return Err(JournalError::Corrupt);
+            }
+            fs::create_dir(&directory)
+                .map_err(|_| JournalError::Unavailable)?;
+            let snapshot = Snapshot {
+                scope,
+                version: 0,
+                cursor: 0,
+                records: BTreeMap::new(),
+                epoch: None,
+                enrollment: None,
+                executor: None,
+                registration: None,
+                closed_registrations: None,
+                reenrollment: Some(origin),
             };
             write_snapshot(&path, &snapshot)?;
             let mut index = self.index.clone();
@@ -632,6 +804,21 @@ fn apply(
     transition: Transition,
 ) -> Result<(), JournalError> {
     match transition {
+        Transition::ReenrollmentCas(cas) => {
+            let origin = snapshot
+                .reenrollment
+                .as_mut()
+                .ok_or(JournalError::Invalid)?;
+            if snapshot.scope.incarnation.is_some()
+                || cas.incarnation.is_some_and(|id| id.is_nil())
+                || snapshot.registration.as_ref().is_some_and(|registration| {
+                    registration.no_effect.is_none()
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+            origin.cas = Some(cas);
+        }
         Transition::RegistrationNoEffect {
             request_id,
             classification,
@@ -769,7 +956,12 @@ fn apply(
                 || wire.platform != ReceiverPlatform::Iced
                 || wire.protocol_version != 1
                 || !wire.supported_actions.is_empty()
-                || wire.expected_incarnation.is_some()
+                || match snapshot.reenrollment.as_ref() {
+                    None => wire.expected_incarnation.is_some(),
+                    Some(origin) => origin.cas.as_ref().is_none_or(|cas| {
+                        cas.incarnation != wire.expected_incarnation
+                    }),
+                }
             {
                 return Err(JournalError::Conflict);
             }
@@ -814,6 +1006,8 @@ fn apply(
                 .as_mut()
                 .ok_or(JournalError::Invalid)?;
             if !registration.dispatched || registration.no_effect.is_some() || snapshot.scope.incarnation.is_some() || presence.incarnation.is_nil()
+                || snapshot.reenrollment.as_ref().is_some_and(|origin| presence.client_device_id != origin.client_device_id
+                    || origin.cas.as_ref().is_some_and(|cas| cas.incarnation == Some(presence.incarnation)))
                 || presence.device_session_id != snapshot.scope.device_session_id || presence.client_device_id.is_nil()
                 || presence.platform != ferrex_core::api::types::companion::ReceiverPlatform::Iced
                 || registration.receipt.as_ref().is_some_and(|old| old.incarnation != presence.incarnation || old.client_device_id != presence.client_device_id)

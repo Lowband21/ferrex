@@ -10,17 +10,17 @@ use std::{
     time::Duration,
 };
 
-struct Request {
-    method: String,
-    path: String,
-    body: Vec<u8>,
+pub(crate) struct Request {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    pub(crate) body: Vec<u8>,
 }
-struct Reply {
-    data: Value,
-    truncate: bool,
-    status: u16,
+pub(crate) struct Reply {
+    pub(crate) data: Value,
+    pub(crate) truncate: bool,
+    pub(crate) status: u16,
 }
-fn serve(
+pub(crate) fn serve(
     count: usize,
     mut handler: impl FnMut(Request) -> Reply + Send + 'static,
 ) -> (String, thread::JoinHandle<()>) {
@@ -86,7 +86,7 @@ fn serve(
     });
     (url, thread)
 }
-async fn api(url: String) -> ApiClient {
+pub(crate) async fn api(url: String) -> ApiClient {
     let api = ApiClient::new(url);
     api.set_token(Some(AuthToken {
         access_token: "fixture".into(),
@@ -100,10 +100,10 @@ async fn api(url: String) -> ApiClient {
     .await;
     api
 }
-fn presence() -> Value {
+pub(crate) fn presence() -> Value {
     json!({"incarnation":Uuid::from_u128(5),"device_session_id":Uuid::from_u128(4),"client_device_id":Uuid::from_u128(9),"device_name":"Fixture","platform":"iced","sequence":0,"expires_at":chrono::Utc::now()+chrono::Duration::seconds(30),"state":"fresh"})
 }
-fn read(path: &str, registered: bool) -> Value {
+pub(crate) fn read(path: &str, registered: bool) -> Value {
     match path {
         "/api/v1/companion/capabilities" => {
             json!({"version":1,"target_presence":true,"selection_grants":true,"command_actions":[],"transfer":false,"tv_code_login":false,"heartbeat_seconds":10,"presence_seconds":30,"grant_seconds":30,"max_receivers":8,"max_grants":8,"request_window_seconds":30,"max_receipts":256,"server_time":chrono::Utc::now()})

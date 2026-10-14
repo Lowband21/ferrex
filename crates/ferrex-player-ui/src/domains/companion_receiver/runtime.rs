@@ -26,6 +26,13 @@ pub enum RuntimeStatus {
     NeedsRecovery,
     Revoked,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainClassification {
+    Pending,
+    ExecutorDrained,
+    NoExecutorJoined,
+    Refused,
+}
 #[derive(Debug)]
 pub struct Runtime {
     receiver: Receiver,
@@ -41,13 +48,24 @@ pub struct Runtime {
     retirement_native: Option<NativeExecutorQuiescence>,
     retired_executor: Option<RetiredExecutor>,
     retirement_refused: bool,
+    retirement_hard_refusal: bool,
     retirement_results: Vec<(Uuid, Result<RetiredReceiverFacts, DriverError>)>,
+    c1_native_boundary: Option<NativeExecutorQuiescence>,
+    reenrollment: Option<super::enrollment::rebind::Attempt>,
+    reenrollment_running: bool,
+    reenrollment_error: Option<DriverError>,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
+    Reenrolled(ReenrollmentCompletion),
     Completed(Completion),
     Reconcile(Uuid),
     RetryPresence,
+}
+#[derive(Debug, Clone)]
+pub struct ReenrollmentCompletion {
+    run: Uuid,
+    value: Arc<Mutex<Option<super::enrollment::rebind::Completed>>>,
 }
 /// Cloning an Iced root message does not clone a permit/driver; extraction is once.
 #[derive(Debug, Clone)]
@@ -110,7 +128,12 @@ impl Runtime {
             retirement_native: None,
             retired_executor: None,
             retirement_refused: false,
+            retirement_hard_refusal: false,
             retirement_results: Vec::new(),
+            c1_native_boundary: None,
+            reenrollment: None,
+            reenrollment_running: false,
+            reenrollment_error: None,
         }
     }
     pub fn identity(&self) -> &super::ReceiverIdentity {
@@ -133,7 +156,11 @@ impl Runtime {
         self.status = RuntimeStatus::Revoked;
         match player.retire_companion_executor() {
             Ok(pending) => self.retirement_pending = Some(pending),
-            Err(_) => self.retirement_refused = true,
+            Err(_) => {
+                self.retirement_refused = true;
+                self.retirement_hard_refusal =
+                    player.native_owner_identity().is_some();
+            }
         }
     }
     pub fn take_retired_executor(&mut self) -> Option<RetiredExecutor> {
@@ -143,6 +170,21 @@ impl Runtime {
         &self,
     ) -> &[(Uuid, Result<RetiredReceiverFacts, DriverError>)] {
         &self.retirement_results
+    }
+    pub fn needs_factual_retirement(&self) -> bool {
+        self.retired_executor.is_some()
+            && self.driver.as_ref().is_some_and(|driver| {
+                driver.snapshot().records.iter().any(|(operation, record)| {
+                    record.authorization.is_some()
+                        && record.retirement.as_ref().is_none_or(|retirement| {
+                            retirement.response.is_none()
+                        })
+                        && !self
+                            .retirement_results
+                            .iter()
+                            .any(|(seen, _)| seen == operation)
+                })
+            })
     }
     /// Current Full publication comes from the existing auth/bundle owner. The
     /// original proof stays in this coordinator until all factual work returns.
@@ -211,11 +253,165 @@ impl Runtime {
     pub fn retirement_refused(&self) -> bool {
         self.retirement_refused
     }
+    pub fn endpoint_drain_classification(&self) -> DrainClassification {
+        if self.status != RuntimeStatus::Revoked {
+            return DrainClassification::Pending;
+        }
+        if self.reenrollment_running {
+            return DrainClassification::Pending;
+        }
+        if let Some(attempt) = self.reenrollment.as_ref() {
+            return if self.retirement_hard_refusal {
+                DrainClassification::Refused
+            } else {
+                attempt.endpoint_drain_classification()
+            };
+        }
+        let Some(driver) = self.driver.as_ref() else {
+            return DrainClassification::Pending;
+        };
+        if self.retirement_hard_refusal {
+            return DrainClassification::Refused;
+        }
+        if self
+            .retired_executor
+            .as_ref()
+            .is_some_and(|proof| proof.scope() == &driver.snapshot().scope)
+        {
+            return DrainClassification::ExecutorDrained;
+        }
+        if driver.no_executor_joined() {
+            return DrainClassification::NoExecutorJoined;
+        }
+        if self.retirement_refused {
+            DrainClassification::Refused
+        } else {
+            DrainClassification::Pending
+        }
+    }
+    pub fn reenrollment_error(&self) -> Option<&DriverError> {
+        self.reenrollment_error.as_ref()
+    }
+    /// An explicit retry changes scheduling only. The retained request, CAS and
+    /// native boundary still decide whether it can make progress.
+    pub fn retry_reenrollment(&mut self) {
+        if self.status == RuntimeStatus::Revoked && !self.reenrollment_running {
+            self.reenrollment_error = None;
+        }
+    }
+    pub fn reenrollment_ready(&self, player: &PlayerDomainState) -> bool {
+        self.status == RuntimeStatus::Revoked
+            && !self.retirement_hard_refusal
+            && !self.reenrollment_running
+            && (self
+                .reenrollment
+                .as_ref()
+                .is_some_and(|attempt| attempt.admits(player))
+                || self.driver.as_ref().is_some_and(|driver| {
+                    self.retired_executor.is_some()
+                        || self.c1_native_boundary.is_some()
+                        || (driver.has_no_original_executor()
+                            && player.native_owner_identity().is_none())
+                }))
+    }
+    pub fn update_retired(
+        &mut self,
+        message: Message,
+        player: &mut PlayerDomainState,
+    ) -> Task<Message> {
+        if let Message::Reenrolled(completion) = message {
+            if let Some(work) = completion
+                .value
+                .lock()
+                .ok()
+                .and_then(|mut value| value.take())
+            {
+                if completion.run == self.identity().run_id {
+                    self.reenrollment_running = false;
+                    self.retirement_hard_refusal |=
+                        !work.attempt.admits(player);
+                    self.reenrollment = Some(work.attempt);
+                    self.reenrollment_error = Some(DriverError::Fenced);
+                }
+            }
+            return Task::none();
+        }
+        self.update(message, player, None)
+    }
+    pub fn re_enroll(
+        &mut self,
+        current: ferrex_player_api::companion::CompanionSession,
+        player: &mut PlayerDomainState,
+    ) -> Task<Message> {
+        use super::enrollment::rebind::{Attempt, Boundary};
+        if self.status != RuntimeStatus::Revoked
+            || self.reenrollment_running
+            || self.retirement_hard_refusal
+        {
+            return Task::none();
+        }
+        let attempt = if let Some(attempt) = self.reenrollment.take() {
+            if !attempt.admits(player) {
+                self.reenrollment = Some(attempt);
+                self.reenrollment_error = Some(DriverError::Fenced);
+                return Task::none();
+            }
+            attempt
+        } else {
+            let Some(driver) = self.driver.take() else {
+                return Task::none();
+            };
+            let boundary = if let Some(proof) = self.retired_executor.take() {
+                Boundary::Executor(proof)
+            } else if let Some(native) = self.c1_native_boundary.take() {
+                Boundary::NativeOnly(native)
+            } else if driver.has_no_original_executor() {
+                match player.quiesce_idle_companion_admission() {
+                    Ok(idle) => Boundary::Idle(idle),
+                    Err(_) => {
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
+                }
+            } else {
+                self.driver = Some(driver);
+                return Task::none();
+            };
+            if !boundary.admits(player) {
+                self.driver = Some(driver);
+                self.retirement_hard_refusal = true;
+                self.reenrollment_error = Some(DriverError::Fenced);
+                return Task::none();
+            }
+            match Attempt::new(driver, self.identity(), boundary) {
+                Ok(attempt) => attempt,
+                Err((driver, _, error)) => {
+                    self.driver = Some(driver);
+                    self.retirement_hard_refusal = true;
+                    self.reenrollment_error = Some(error);
+                    return Task::none();
+                }
+            }
+        };
+        self.reenrollment_running = true;
+        let run = self.identity().run_id;
+        Task::perform(attempt.run(current), move |result| {
+            Message::Reenrolled(ReenrollmentCompletion {
+                run,
+                value: Arc::new(Mutex::new(Some(result))),
+            })
+        })
+    }
     fn tick_retirement(
         &mut self,
         player: &mut PlayerDomainState,
     ) -> Task<Message> {
-        if self.retirement_refused || self.retired_executor.is_some() {
+        if self.retirement_refused
+            || self.retired_executor.is_some()
+            || self.c1_native_boundary.is_some()
+            || self.reenrollment_running
+            || self.reenrollment.is_some()
+        {
             return Task::none();
         }
         if let Some(pending) = self.retirement_pending.take() {
@@ -227,10 +423,12 @@ impl Runtime {
                     self.retirement_native = Some(native)
                 }
                 ExecutorRetirementReadback::OwnerChanged => {
-                    self.retirement_refused = true
+                    self.retirement_refused = true;
+                    self.retirement_hard_refusal = true;
                 }
                 ExecutorRetirementReadback::Unprovable(_) => {
-                    self.retirement_refused = true
+                    self.retirement_refused = true;
+                    self.retirement_hard_refusal = true;
                 }
             }
         }
@@ -241,6 +439,11 @@ impl Runtime {
         }
         let mut driver = self.driver.take().unwrap();
         let native = self.retirement_native.take().unwrap();
+        if driver.has_no_original_executor() {
+            self.c1_native_boundary = Some(native);
+            self.driver = Some(driver);
+            return Task::none();
+        }
         let run = self.identity().run_id;
         task(run, async move {
             let result = driver.close_executor(native).await;
@@ -447,11 +650,53 @@ impl Runtime {
         context: Option<PlaybackContext>,
     ) -> Task<Message> {
         if self.status == RuntimeStatus::Revoked
-            && !matches!(&message, Message::Completed(_))
+            && !matches!(
+                &message,
+                Message::Completed(_) | Message::Reenrolled(_)
+            )
         {
             return Task::none();
         }
         match message {
+            Message::Reenrolled(completion) => {
+                let Some(work) = completion
+                    .value
+                    .lock()
+                    .ok()
+                    .and_then(|mut value| value.take())
+                else {
+                    return Task::none();
+                };
+                if completion.run != self.identity().run_id
+                    || !self.reenrollment_running
+                    || self.status != RuntimeStatus::Revoked
+                {
+                    return Task::none();
+                }
+                self.reenrollment_running = false;
+                match work.result {
+                    Ok(ready) => match work.attempt.finish(ready, player) {
+                        Ok((receiver, driver, projector)) => {
+                            let mut fresh = Self::with_driver(receiver, driver);
+                            fresh.projector = Some(projector);
+                            *self = fresh;
+                        }
+                        Err((attempt, error)) => {
+                            self.retirement_hard_refusal |=
+                                !attempt.admits(player);
+                            self.reenrollment = Some(attempt);
+                            self.reenrollment_error = Some(error);
+                        }
+                    },
+                    Err(error) => {
+                        self.retirement_hard_refusal |=
+                            !work.attempt.admits(player);
+                        self.reenrollment = Some(work.attempt);
+                        self.reenrollment_error = Some(error);
+                    }
+                }
+                Task::none()
+            }
             Message::RetryPresence => {
                 let Some(mut driver) = self.driver.take() else {
                     return Task::none();
@@ -490,7 +735,8 @@ impl Runtime {
                             self.retired_executor = Some(proof)
                         }
                         IoOutcome::Retired(Err(_)) => {
-                            self.retirement_refused = true
+                            self.retirement_refused = true;
+                            self.retirement_hard_refusal = true;
                         }
                         IoOutcome::RetirementBatch { proof, results } => {
                             self.retired_executor = Some(proof);
@@ -643,5 +889,9 @@ fn task(
     })
 }
 
+#[cfg(test)]
+mod drain_tests;
+#[cfg(test)]
+mod reenrollment_tests;
 #[cfg(test)]
 mod tests;

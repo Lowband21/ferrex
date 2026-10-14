@@ -73,7 +73,7 @@ fn receipt() -> CommandReceipt {
         reason: None,
     }
 }
-pub(super) async fn historical_permit(driver: &mut Driver) -> ExecutionPermit {
+pub(crate) async fn historical_permit(driver: &mut Driver) -> ExecutionPermit {
     let receipt = receipt();
     let operation = receipt.operation_id;
     driver

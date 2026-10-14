@@ -37,6 +37,7 @@ pub const SEEK_BAR_CLICK_TOLERANCE_MULTIPLIER: f32 = 7.0;
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
     pub(crate) companion_epoch: u64,
+    pub(crate) companion_idle_retirement: Option<uuid::Uuid>,
     /// Local request identity allocated before asynchronous source resolution.
     pub playback_attempt: u64,
     pub last_finished_attempt: Option<u64>,
@@ -261,6 +262,7 @@ impl Default for PlayerDomainState {
     fn default() -> Self {
         Self {
             companion_epoch: 1,
+            companion_idle_retirement: None,
             playback_attempt: 0,
             last_finished_attempt: None,
             pending_source_attempt: None,

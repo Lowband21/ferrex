@@ -3,6 +3,19 @@
 #[path = "../src/domains/companion_receiver/mod.rs"]
 mod receiver;
 
+// Standalone consumer of the released 110bc39b endpoint type. Foundation owns
+// its root registration; this test-only four-value shape lets the exact callable
+// receiver method compile without importing or modifying those shared roots.
+mod endpoint {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DrainStatus {
+        Pending,
+        ExecutorDrained,
+        NoExecutorJoined,
+        Refused,
+    }
+}
+
 use ferrex_core::player_prelude::AuthToken;
 use ferrex_player_api::ApiClient;
 use ferrex_player_playback::{

@@ -56,6 +56,32 @@ fn fixture() -> (PlayerDomainState, PlaybackSnapshot) {
 }
 
 #[test]
+fn idle_reenrollment_boundary_is_consumed_and_local_birth_cannot_reopen_it() {
+    let mut state = PlayerDomainState::default();
+    let generation = state.playback_generation;
+    let witness = state.quiesce_idle_companion_admission().unwrap();
+    assert!(state.admits_idle_reenrollment(&witness));
+    assert!(state.quiesce_idle_companion_admission().is_err());
+    assert!(state.reopen_idle_companion_admission(witness));
+    assert_eq!(state.playback_generation, generation);
+    assert!(state.video_opt.is_none());
+    let witness = state.quiesce_idle_companion_admission().unwrap();
+    state.begin_playback_attempt();
+    assert!(!state.admits_idle_reenrollment(&witness));
+    assert!(!state.reopen_idle_companion_admission(witness));
+    state.reset();
+    assert!(
+        state.quiesce_idle_companion_admission().is_err(),
+        "reset cannot clear a closed admission gate"
+    );
+    let (mut active, _) = fixture();
+    assert!(
+        active.quiesce_idle_companion_admission().is_err(),
+        "identified source intent is not an empty native boundary"
+    );
+}
+
+#[test]
 fn passive_positions_and_checkpoint_revisions_do_not_supersede_but_control_does()
  {
     let (mut state, mut snapshot) = fixture();

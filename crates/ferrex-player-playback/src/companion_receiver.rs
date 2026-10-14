@@ -18,8 +18,8 @@ use uuid::Uuid;
 mod controls;
 mod quiescence;
 pub use quiescence::{
-    ExecutorDrainFailure, ExecutorRetirementReadback, NativeExecutorQuiescence,
-    NativeOwnerIdentity, PendingExecutorRetirement,
+    ExecutorDrainFailure, ExecutorRetirementReadback, IdleCompanionQuiescence,
+    NativeExecutorQuiescence, NativeOwnerIdentity, PendingExecutorRetirement,
 };
 #[cfg(feature = "mpv")]
 pub(crate) mod pause_probe;
@@ -167,6 +167,9 @@ impl PlayerDomainState {
     pub fn companion_readback(
         &mut self,
     ) -> Result<ReceiverReadback, ReceiverRejection> {
+        if self.companion_idle_retirement.is_some() {
+            return Err(ReceiverRejection::Unavailable);
+        }
         self.video_opt
             .as_mut()
             .ok_or(ReceiverRejection::Unavailable)?
@@ -201,6 +204,7 @@ impl PlayerDomainState {
         allow_seek: bool,
     ) -> Result<NativeBinding, ReceiverRejection> {
         if self.companion_epoch == 0
+            || self.companion_idle_retirement.is_some()
             || self.playback_attempt == 0
             || snapshot.generation != self.playback_generation
             || snapshot.generation.get() == 0

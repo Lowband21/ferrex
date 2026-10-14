@@ -61,6 +61,9 @@ impl EffectFence {
     pub fn revoke(&self) {
         self.revoked.store(true, Ordering::SeqCst);
     }
+    pub(super) fn local_gate(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
     pub(super) fn check(
         &self,
         run: Uuid,
@@ -262,6 +265,34 @@ impl Driver {
     pub fn fence(&self) -> EffectFence {
         self.fence.clone()
     }
+    pub(super) fn enrollment_journal(&self) -> &Journal {
+        &self.journal
+    }
+    /// Keep the original object on failure. Changing its receiver happens only
+    /// after the factual new scope is ready and the native boundary is consumed.
+    pub(super) fn rebound(
+        mut self,
+        receiver: &Receiver,
+        durable: Snapshot,
+    ) -> Result<Self, (Self, DriverError)> {
+        if receiver.check_current().is_err()
+            || durable.scope != journal::Scope::from(receiver.identity())
+        {
+            return Err((self, DriverError::Fenced));
+        }
+        self.session = receiver.session.clone();
+        self.identity = receiver.identity.clone();
+        self.fence = receiver.effect_fence.clone();
+        self.durable = durable;
+        self.active = None;
+        self.recovered = self.durable.records.keys().copied().collect();
+        self.acknowledged.clear();
+        self.clock_server = receiver.clock_server;
+        self.clock_started = receiver.clock_started;
+        self.lease_deadline = receiver.lease_deadline;
+        self.live_owner = None;
+        Ok(self)
+    }
     pub fn cursor(&self) -> u64 {
         self.durable.cursor
     }
@@ -416,6 +447,21 @@ impl Driver {
     }
     pub fn snapshot(&self) -> &Snapshot {
         &self.durable
+    }
+    pub(super) fn has_no_original_executor(&self) -> bool {
+        self.durable.executor.is_none()
+            && self.durable.records.values().all(|record| {
+                record.authorization.is_none() && !record.dispatch_started
+            })
+    }
+    pub(super) fn no_executor_joined(&self) -> bool {
+        self.live_owner.is_none()
+            && self.durable.executor.is_none()
+            && self
+                .durable
+                .records
+                .values()
+                .all(|record| !record.dispatch_started)
     }
     pub fn has_unresolved_recovery(&self) -> bool {
         !self.recovered.is_empty()
