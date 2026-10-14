@@ -1,0 +1,216 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+package com.ferrex.android.core.di
+
+import com.ferrex.android.core.companion.*
+import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.receiver.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.encodeToString
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
+
+class AndroidReceiverRuntimeRootTest {
+    private inline fun <reified T> reply(value: T) = MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(value)}}""")
+
+    @Test fun originalOwnEnrollmentAndOverlappingLocalEventsDoNotPublishAnIntermediateEpoch() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val process = CoroutineScope(SupervisorJob() + main)
+        val directory = Files.createTempDirectory("receiver-root-")
+        val server = MockWebServer()
+        val host = PlaybackSessionHost({ error("No legacy viewer") }, MutableStateFlow(0),
+            { error("No media allocation or decoder is requested") }, ownerScope = process)
+        val firstLocal = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        var root: AndroidReceiverRuntimeRoot? = null
+        try {
+            server.start()
+            val origin = server.url("/").toString().trimEnd('/')
+            val endpoint = rxEndpoint().copy(serverOrigin = origin)
+            val time = "2026-10-14T14:00:00Z"
+            val receiver = ReceiverPresence(rxId(8), endpoint.deviceSessionId, endpoint.clientDeviceId, "fixture",
+                ReceiverPlatform.AndroidPhone, 1, "2026-10-14T14:03:00Z", PresenceState.Fresh)
+            val presence = PresenceCapabilities(1, true, true, emptyList(), false, false, 60, 180, 60, 64, 64, 30, 256, time)
+            val service = ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), emptyList(), true, true, false, false, 64, 64, 15, 15)
+            val requests = CopyOnWriteArrayList<LocalSupersession>()
+            val registrations = CopyOnWriteArrayList<RegisterReceiver>()
+            val publishedEpochs = CopyOnWriteArrayList<Long>()
+            val observedFacts = CopyOnWriteArrayList<Pair<Long, Long>>()
+            var controlEpoch = 90L
+            var localSequence = 40L
+            var snapshotSequence: Long? = null
+            val enrolled = CompletableDeferred<Unit>()
+            val finalPublished = CompletableDeferred<Unit>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = synchronized(this) {
+                    when {
+                        request.path == "/api/v1/companion/capabilities" -> reply(presence)
+                        request.path == "/api/v1/companion/connected/capabilities" -> reply(service)
+                        request.path == "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(null)
+                        request.path == "/api/v1/companion/receivers" -> {
+                            registrations += connectedJson.decodeFromString<RegisterReceiver>(request.body.readUtf8())
+                            reply(receiver)
+                        }
+                        request.path?.endsWith("/enrollment") == true -> reply(ReceiverEnrollment(1, receiver, controlEpoch, localSequence, snapshotSequence, time))
+                        request.path?.endsWith("/local-events") == true -> {
+                            val event = connectedJson.decodeFromString<LocalSupersession>(request.body.readUtf8())
+                            requests += event
+                            assertEquals(controlEpoch, event.expectedControlEpoch)
+                            assertEquals(localSequence + 1, event.localSequence)
+                            controlEpoch++; localSequence = event.localSequence
+                            if (requests.size == 1) { firstLocal.countDown(); check(releaseFirst.await(5, TimeUnit.SECONDS)) }
+                            reply(controlEpoch)
+                        }
+                        request.method == "PUT" && request.path?.endsWith("/state") == true -> {
+                            val snapshot = connectedJson.decodeFromString<ReceiverSnapshot>(request.body.readUtf8())
+                            publishedEpochs += snapshot.fence.controlEpoch
+                            snapshotSequence = snapshot.sequence
+                            if (snapshot.fence.controlEpoch == 92L) finalPublished.complete(Unit)
+                            reply(snapshot)
+                        }
+                        request.path?.contains("/commands?after=") == true -> reply(CommandEventPage(emptyList(), 0))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val authority = CompanionAuthority(origin, endpoint.accountId.value, "login", "pub", endpoint.serverAuthSessionId.value,
+                endpoint.deviceSessionId.value, endpoint.clientDeviceId.value)
+            val client = ConnectedCompanionClient(CompanionHttpBinding(authority, origin, "fixture-never-live", { true }),
+                OkHttpClient(), CompanionCommandJournal(directory.resolve("commands").toFile()))
+            root = AndroidReceiverRuntimeRoot(host, process, ReceiverExecutionFileStore({ directory.resolve("executions") }),
+                { endpoint }, { false }, ReceiverPlatform.AndroidPhone, { System.nanoTime() / 1_000_000 },
+                ordinaryOwner = { _, _ -> null }, resolvePreparedRoute = { null }, prepareTarget = { false }, installed = {},
+                retainEnrollment = { facts, _ ->
+                    observedFacts += facts.controlEpoch to facts.localSequence
+                    if (facts.controlEpoch == 90L) enrolled.complete(Unit)
+                })
+            withContext(main) { root.bind(client, null) }
+            withTimeout(5000) { enrolled.await() }
+            // These trusted hook inputs model two successive local intents while the first original POST is pending.
+            withContext(main) { root.localMutation(1) }
+            assertTrue(withContext(Dispatchers.IO) { firstLocal.await(5, TimeUnit.SECONDS) })
+            withContext(main) { root.localMutation(2) }
+            assertEquals(1, requests.size)
+            releaseFirst.countDown()
+            withTimeout(5000) { finalPublished.await() }
+            assertEquals(listOf(LocalSupersession(90, 41), LocalSupersession(91, 42)), requests.toList())
+            assertEquals(listOf(90L to 40L, 91L to 41L, 92L to 42L), observedFacts.toList())
+            assertFalse(publishedEpochs.contains(91L))
+            assertTrue(publishedEpochs.contains(92L))
+            assertEquals(1, registrations.size)
+            assertNull(registrations.single().expectedIncarnation)
+            assertEquals(ReceiverPlatform.AndroidPhone, registrations.single().platform)
+            assertTrue(registrations.single().supportedActions.isEmpty())
+        } finally {
+            releaseFirst.countDown(); withContext(main) { root?.close(); host.close() }; process.coroutineContext[Job]?.cancelAndJoin()
+            server.shutdown(); Dispatchers.resetMain(); main.close(); directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test fun changedPublicationRetainsTheOriginalLocalEventAndSettlesOnlyTheNewOwnReceiver() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val process = CoroutineScope(SupervisorJob() + main)
+        val directory = Files.createTempDirectory("receiver-root-publication-")
+        val server = MockWebServer()
+        val host = PlaybackSessionHost({ error("No legacy viewer") }, MutableStateFlow(0),
+            { error("No media allocation or decoder is requested") }, ownerScope = process)
+        val firstLocal = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        var root: AndroidReceiverRuntimeRoot? = null
+        try {
+            server.start()
+            val origin = server.url("/").toString().trimEnd('/')
+            val originalEndpoint = rxEndpoint().copy(serverOrigin = origin)
+            var endpoint = originalEndpoint
+            val time = "2026-10-14T14:00:00Z"
+            fun receiver(incarnation: WireUuid) = ReceiverPresence(incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId,
+                "fixture", ReceiverPlatform.AndroidPhone, 1, "2026-10-14T14:03:00Z", PresenceState.Fresh)
+            val originalReceiver = receiver(rxId(8))
+            val replacementReceiver = receiver(rxId(18))
+            val capability = PresenceCapabilities(1, true, true, emptyList(), false, false, 60, 180, 60, 64, 64, 30, 256, time)
+            val service = ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), emptyList(), true, true, false, false, 64, 64, 15, 15)
+            val events = CopyOnWriteArrayList<Pair<String, LocalSupersession>>()
+            val registrations = CopyOnWriteArrayList<RegisterReceiver>()
+            val published = CopyOnWriteArrayList<ReceiverSnapshot>()
+            val firstEnrollment = CompletableDeferred<Unit>()
+            val replacementPublished = CompletableDeferred<Unit>()
+            val replacementSettled = java.util.concurrent.atomic.AtomicBoolean(false)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    return when {
+                        request.path == "/api/v1/companion/capabilities" -> reply(capability)
+                        request.path == "/api/v1/companion/connected/capabilities" -> reply(service)
+                        request.path == "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(originalReceiver.takeIf { registrations.isNotEmpty() })
+                        request.path == "/api/v1/companion/receivers" -> {
+                            registrations += connectedJson.decodeFromString<RegisterReceiver>(request.body.readUtf8())
+                            reply(if (registrations.size == 1) originalReceiver else replacementReceiver)
+                        }
+                        request.path?.endsWith("/enrollment") == true -> {
+                            if (request.path!!.contains(originalReceiver.incarnation.value)) reply(ReceiverEnrollment(1, originalReceiver, 90, 40, null, time))
+                            else reply(ReceiverEnrollment(1, replacementReceiver, if (replacementSettled.get()) 51 else 50,
+                                if (replacementSettled.get()) 401 else 400, null, time))
+                        }
+                        request.path?.endsWith("/local-events") == true -> {
+                            val event = connectedJson.decodeFromString<LocalSupersession>(request.body.readUtf8())
+                            events += request.path!! to event
+                            if (request.path!!.contains(originalReceiver.incarnation.value)) {
+                                firstLocal.countDown(); check(releaseFirst.await(5, TimeUnit.SECONDS)); reply(91L)
+                            } else {
+                                assertEquals(LocalSupersession(50, 401), event)
+                                replacementSettled.set(true); reply(51L)
+                            }
+                        }
+                        request.method == "PUT" && request.path?.endsWith("/state") == true -> {
+                            val snapshot = connectedJson.decodeFromString<ReceiverSnapshot>(request.body.readUtf8())
+                            published += snapshot
+                            if (snapshot.fence.incarnation == replacementReceiver.incarnation) replacementPublished.complete(Unit)
+                            reply(snapshot)
+                        }
+                        request.path?.contains("/commands?after=") == true -> reply(CommandEventPage(emptyList(), 0))
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            fun client(owner: ReceiverEndpointIdentity) = ConnectedCompanionClient(
+                CompanionHttpBinding(CompanionAuthority(origin, owner.accountId.value, "login", owner.serverAuthSessionId.value,
+                    owner.serverAuthSessionId.value, owner.deviceSessionId.value, owner.clientDeviceId.value), origin, "fixture-never-live", { endpoint == owner }),
+                OkHttpClient(), CompanionCommandJournal(directory.resolve("commands-${owner.serverAuthSessionId.value}").toFile()))
+            val originalClient = client(originalEndpoint)
+            root = AndroidReceiverRuntimeRoot(host, process, ReceiverExecutionFileStore({ directory.resolve("executions") }),
+                { endpoint }, { false }, ReceiverPlatform.AndroidPhone, { System.nanoTime() / 1_000_000 },
+                ordinaryOwner = { _, _ -> null }, resolvePreparedRoute = { null }, prepareTarget = { false }, installed = {},
+                retainEnrollment = { facts, _ -> if (facts.receiver.incarnation == originalReceiver.incarnation) firstEnrollment.complete(Unit) })
+            withContext(main) { root.bind(originalClient, null) }
+            withTimeout(5000) { firstEnrollment.await() }
+            withContext(main) { root.localMutation(1) }
+            assertTrue(withContext(Dispatchers.IO) { firstLocal.await(5, TimeUnit.SECONDS) })
+            withContext(main) {
+                endpoint = originalEndpoint.copy(serverAuthSessionId = rxId(66))
+                root.bind(client(endpoint), null)
+            }
+            withTimeout(5000) { replacementPublished.await() }
+            assertEquals(2, registrations.size)
+            assertEquals(originalReceiver.incarnation, registrations.last().expectedIncarnation)
+            assertEquals(listOf(LocalSupersession(90, 41), LocalSupersession(50, 401)), events.map { it.second })
+            assertTrue(events[0].first.contains(originalReceiver.incarnation.value))
+            assertTrue(events[1].first.contains(replacementReceiver.incarnation.value))
+            assertTrue(published.filter { it.fence.incarnation == replacementReceiver.incarnation }.all { it.fence.controlEpoch == 51L })
+            releaseFirst.countDown()
+        } finally {
+            releaseFirst.countDown(); withContext(main) { root?.close(); host.close() }; process.coroutineContext[Job]?.cancelAndJoin()
+            server.shutdown(); Dispatchers.resetMain(); main.close(); directory.toFile().deleteRecursively()
+        }
+    }
+}

@@ -318,8 +318,10 @@ internal class HomeController(
         return dispatch(b, record, recovering = false)
     }
     /** Explicit action only. Same identity/body; never startup, login, reconnect, or automatic retry. */
-    fun recover() = submit { b ->
+    fun recover(expectedOperation: String? = null) = submit { b ->
         val stored = restore(b)
+        if (expectedOperation != null && (stored as? HomeStored.Record)?.value?.command?.operation != expectedOperation)
+            return@submit HomeActionResult.Rejected("Home recovery operation changed")
         if (stored !is HomeStored.Record) HomeActionResult.RecoveryRequired("No readable recoverable command")
         else if (stored.value.state == HomeRecordState.Resolved) {
             try { store.cleanup(b.scope); restore(b); HomeActionResult.Done }

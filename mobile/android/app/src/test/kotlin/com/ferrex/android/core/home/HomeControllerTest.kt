@@ -57,6 +57,34 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     suspend fun close() { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively() }
 }
 class HomeControllerTest {
+    @Test fun phoneRecoveryReplaysOnlyTheDisplayedLostAcknowledgementCommand() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready()
+            h.mutation = { _, _ -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+            assertTrue(h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await() is HomeActionResult.RecoveryRequired)
+            val rendered = h.controller.state.value
+            val operation = requireNotNull(rendered.recovery).operation
+            var recovered: Deferred<HomeActionResult>? = null
+            val controls = requireNotNull(com.ferrex.android.ui.home.phoneHomeRecoveryBinding(rendered, { h.controller.state.value }, { true }, false) {
+                recovered = h.controller.recover(expectedOperation = it)
+            })
+            h.mutation = { _, body ->
+                h.home = h.home.copy(layout_revision = 1, suggestions = HomeSuggestions(1, HomeEnrollment.Configured))
+                homeResponse(homeLayoutResult(body.getValue("mutation_id").jsonPrimitive.content, replay = true))
+            }
+            controls.onRecover()
+            assertEquals(HomeActionResult.Done, requireNotNull(recovered).await())
+            assertEquals(operation, controls.operation)
+            assertEquals(2, h.writes.size)
+            assertEquals(h.writes[0], h.writes[1])
+            assertNull(h.controller.state.value.recovery)
+            controls.onRecover()
+            assertEquals(2, h.writes.size)
+            assertEquals(HomeActionResult.Rejected("Home recovery operation changed"), h.controller.recover(expectedOperation = operation).await())
+        } finally { h.close() }
+    }
+
     @Test fun queuedRefreshCannotUpgradeAnOldManagementSaveToTheNewHomeRevisions() = runBlocking {
         val h = HomeHarness()
         val entered = CountDownLatch(1)

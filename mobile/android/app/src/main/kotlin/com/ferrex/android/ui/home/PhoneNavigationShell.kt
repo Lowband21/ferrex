@@ -40,6 +40,10 @@ internal fun AuthenticatedPhoneShell(
     onOpenLibraryChooser: () -> Unit = {},
     connectionLabel: String = "",
     modalVisible: Boolean = false,
+    nowPlayingSelected: Boolean = false,
+    onOpenNowPlaying: (() -> Unit)? = null,
+    onNowPlayingBack: () -> Unit = {},
+    companionStrip: (@Composable () -> Unit)? = null,
     onRefreshCollections: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
     onManageHome: (() -> Unit)? = null,
@@ -56,7 +60,7 @@ internal fun AuthenticatedPhoneShell(
     }
     LaunchedEffect(modalVisible) { if (modalVisible) { drawer.close(); more = false } }
     BackHandler(drawer.isOpen && !modalVisible) { scope.launch { drawer.close() } }
-    ModernBrowseTypography(enabled = inspectionTitle != null || selectedDestination in setOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections)) {
+    ModernBrowseTypography(enabled = nowPlayingSelected || inspectionTitle != null || selectedDestination in setOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections, PhoneShellDestination.Channels)) {
         ModalNavigationDrawer(
             drawerState = drawer,
             gesturesEnabled = !modalVisible,
@@ -74,10 +78,14 @@ internal fun AuthenticatedPhoneShell(
                         Text("FERREX", fontSize = 15.sp, letterSpacing = 2.sp, color = ModernBrowseTheme.Teal, fontWeight = FontWeight.Medium)
                     }
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 16.dp)) {
-                        listOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections).forEach { destination ->
+                        listOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections, PhoneShellDestination.Channels).forEach { destination ->
                             DrawerRow(destination.shellLabel(), destination.shellIcon(), if (inspectionTitle != null) destination == PhoneShellDestination.Collections else selectedDestination == destination) { select(destination) }
                         }
-                        DrawerRow("Channels", "channels", false, enabled = false) {}
+                        onOpenNowPlaying?.let { open ->
+                            DrawerRow("Now Playing", "channels", nowPlayingSelected) {
+                                scope.launch { drawer.close() }; more = false; open()
+                            }
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     Column(Modifier.padding(12.dp)) {
@@ -96,6 +104,7 @@ internal fun AuthenticatedPhoneShell(
                 containerColor = if (LocalSelectedBackground.current) Color.Transparent else ModernBrowseTheme.Canvas,
                 contentColor = ModernBrowseTheme.Text,
                 contentWindowInsets = WindowInsets.safeDrawing,
+                bottomBar = { companionStrip?.invoke() },
                 topBar = {
                     Row(
                         Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f))
@@ -104,8 +113,9 @@ internal fun AuthenticatedPhoneShell(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
+                        if (nowPlayingSelected) ShellIconButton("back", "Back to browsing", onClick = onNowPlayingBack)
                         if (inspectionTitle != null) ShellIconButton("back", "Back to Collections", onClick = onInspectionBack)
-                        if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null) {
+                        if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && !nowPlayingSelected) {
                             Row(Modifier.weight(1f).height(48.dp).clickable(enabled = !modalVisible, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose library: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Browse", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.width(8.dp))
@@ -113,7 +123,7 @@ internal fun AuthenticatedPhoneShell(
                                 BrowseIcon("down", size = 14.dp)
 
                             }
-                        } else Text(inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        } else Text(if (nowPlayingSelected) "Now Playing" else inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         ShellIconButton("search", "Search media") { select(PhoneShellDestination.Search) }
                         Box {
                             val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
@@ -121,9 +131,9 @@ internal fun AuthenticatedPhoneShell(
                                 if (refresh) onRefreshCollections() else more = true
                             }
                             DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
-                                if (selectedDestination == PhoneShellDestination.Home && onManageHome != null)
+                                if (selectedDestination == PhoneShellDestination.Home && onManageHome != null && !nowPlayingSelected)
                                     DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
-                                if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && onSaveBrowse != null)
+                                if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && onSaveBrowse != null && !nowPlayingSelected)
                                     DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
                                 DropdownMenuItem(text = { Text("Account & Server") }, onClick = { select(PhoneShellDestination.AccountServer) })
                                 DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
@@ -157,4 +167,4 @@ private fun DrawerRow(label: String, icon: String, selected: Boolean, enabled: B
 }
 
 private fun PhoneShellDestination.shellLabel() = when (this) { PhoneShellDestination.Libraries -> "Browse"; PhoneShellDestination.AccountServer -> "Account & Server"; else -> label }
-private fun PhoneShellDestination.shellIcon() = when (this) { PhoneShellDestination.Home -> "home"; PhoneShellDestination.Libraries -> "browse"; PhoneShellDestination.Collections -> "collections"; PhoneShellDestination.Search -> "search"; PhoneShellDestination.AccountServer -> "account" }
+private fun PhoneShellDestination.shellIcon() = when (this) { PhoneShellDestination.Home -> "home"; PhoneShellDestination.Libraries -> "browse"; PhoneShellDestination.Collections -> "collections"; PhoneShellDestination.Channels -> "channels"; PhoneShellDestination.Search -> "search"; PhoneShellDestination.AccountServer -> "account" }

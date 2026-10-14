@@ -17,6 +17,14 @@ import okhttp3.OkHttpClient
 internal data class OrdinaryRootAuthority(val device: AuthenticatedDeviceIdentity, val content: ChannelBinding,
     val publication: CompanionRootPublication, val endpoint: ReceiverEndpointIdentity)
 
+/** A retained UI visit alone cannot authorize replacing a newer received native installation. */
+internal class OrdinaryLaunchOrigin(private val host: PlaybackSessionHost) {
+    private val context = host.context
+    private val generation = host.nativeGeneration
+    private val localIntent = host.localMutationSequence
+    fun current() = host.context == context && host.nativeGeneration == generation && host.localMutationSequence == localIntent
+}
+
 /** Normal Details owns the explicit intent; Runtime alone owns issued loads and watch writes. */
 internal class AndroidOrdinaryPlaybackRoot(
     private val host: PlaybackSessionHost,
@@ -32,11 +40,13 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val localSelected: () -> Boolean,
     private val leaseRemaining: () -> Long,
     private val progressCommitted: () -> Unit,
+    private val prepareAuthorized: suspend (PlaybackRouteContract) -> Boolean,
 ) {
     private data class Entry(val authority: OrdinaryRootAuthority, val owner: OrdinaryPlaybackOwner)
     private data class Pending(val entry: Entry, val route: PlaybackRouteContract, val id: WireUuid?, val issued: IssuedOrdinaryPlayback?)
-    private data class Installed(val entry: Entry, val route: PlaybackRouteContract)
+    private data class Installed(val entry: Entry, val route: PlaybackRouteContract, val context: PlaybackContext)
     private val entries = linkedMapOf<WireUuid, Installed>()
+    private val retainedEntries = linkedSetOf<Entry>()
     private var currentEntry: Entry? = null
     private var pending: Pending? = null
     private val historicalPending = mutableListOf<Pending>()
@@ -53,8 +63,46 @@ internal class AndroidOrdinaryPlaybackRoot(
         return Entry(authority, OrdinaryPlaybackOwner(host, authority.endpoint, transport, store, scope, changes,
             authorized, { endpoint, route -> nativeCurrent(authority, endpoint, route) },
             { issued, position -> prepare(authority, issued, position) }, leaseRemaining,
-            invalidated = {}, progressCommitted = progressCommitted)).also { currentEntry = it }
+            invalidated = {}, progressCommitted = progressCommitted)).also { currentEntry = it; retainedEntries += it }
     }
+
+    /** The old source keeps its original reporter; the drained successor receives the current load owner. */
+    fun receiverOwner(endpoint: ReceiverEndpointIdentity, successor: Boolean): OrdinaryPlaybackOwner? {
+        val authority = capture()?.takeIf { it.endpoint == endpoint } ?: return null
+        val source = (host.context as? com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext)?.issued
+            as? com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary
+        if (!successor && source != null) {
+            val route = host.activeRoute ?: return null
+            return entries.values.firstOrNull { installed ->
+                val candidate = installed.entry
+                val record = candidate.owner.state.value
+                installed.context == host.context && installed.route == route &&
+                record?.binding == source.binding && record.phase == OrdinaryJournalPhase.Installed &&
+                    record.pending == null && record.terminalIntent == null &&
+                    nativeCurrent(candidate.authority, endpoint, route)
+            }?.entry?.owner
+        }
+        return entry(authority).owner
+    }
+
+    /** An actual installed receiver load joins the same reporter-rebind/explicit-retry registry. */
+    fun retainReceiverInstallation(owner: OrdinaryPlaybackOwner) {
+        val context = (host.context as? com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext)?.issued
+            as? com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary ?: return
+        val route = host.activeRoute ?: return
+        val record = owner.state.value ?: return
+        val original = retainedEntries.firstOrNull { it.owner === owner } ?: return
+        if (record.phase == OrdinaryJournalPhase.Installed && record.binding == context.binding &&
+            nativeCurrent(original.authority, original.authority.endpoint, route)) entries[record.operationId] = Installed(original, route, requireNotNull(host.context))
+    }
+
+    fun ownsNativeReceiver(original: ReceiverEndpointIdentity): Boolean = entries.values.any {
+        it.context == host.context && it.route == host.activeRoute && nativeCurrent(it.entry.authority, original, it.route)
+    }
+    fun nativeAuthorityFor(route: PlaybackRouteContract): OrdinaryRootAuthority? = entries.values.firstOrNull {
+        it.context == host.context && it.route == host.activeRoute && it.route.targetMediaId == route.targetMediaId &&
+            it.route.logicalMediaId == route.logicalMediaId && it.route.mediaType == route.mediaType
+    }?.entry?.authority
 
     /** Explicit family/owner verification rebinds only reporters and stream preparation, never Begin. */
     fun publicationChanged() {
@@ -71,7 +119,9 @@ internal class AndroidOrdinaryPlaybackRoot(
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
                 callerCurrent: () -> Boolean, complete: (Boolean) -> Unit): Boolean {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
-        if (request?.isActive == true || !localSelected() || !callerCurrent() || !authorized(route)) return false
+        if (request?.isActive == true || !localSelected() || !callerCurrent() ||
+            route.mediaType !in setOf(com.ferrex.android.core.browse.BrowseMediaType.Movie, com.ferrex.android.core.browse.BrowseMediaType.Episode) ||
+            runCatching { WireUuid(route.logicalMediaId); WireUuid(route.targetMediaId) }.isFailure) return false
         val authority = capture() ?: return false
         val original = pending?.takeIf {
             if (it.entry.authority.device.loginGeneration != authority.device.loginGeneration ||
@@ -80,14 +130,31 @@ internal class AndroidOrdinaryPlaybackRoot(
             } else true
         }
         if (original != null && original.route != route) return false
+        var originating = OrdinaryLaunchOrigin(host)
         request = scope.launch {
+            if (!localSelected() || !callerCurrent() || !authority.publication.http.current() ||
+                (!authorized(route) && !prepareAuthorized(route)) || !authorized(route) ||
+                !originating.current()) {
+                if (callerCurrent()) complete(false)
+                return@launch
+            }
             val outgoing = host.context as? ChannelExecutionContext
             if (outgoing != null) {
                 host.finish() // The existing Channel owner captures the actual terminal observation.
+                // Only this intentional finish may replace the baseline, immediately before awaiting its Exit.
+                originating = OrdinaryLaunchOrigin(host)
                 channels.state.first { it.mode?.active_channel_id == null || it.failure != null || it.binding != outgoing.channel.binding }
-                if (channels.state.value.mode?.active_channel_id != null) { if (callerCurrent()) complete(false); return@launch }
+                if (channels.state.value.mode?.active_channel_id != null || !originating.current()) {
+                    if (callerCurrent()) complete(false)
+                    return@launch
+                }
             }
             if (!localSelected() || !callerCurrent() || !authority.publication.http.current()) {
+                if (callerCurrent()) complete(false)
+                return@launch
+            }
+            if (!authorized(route) || !localSelected() ||
+                !callerCurrent() || !authority.publication.http.current()) {
                 if (callerCurrent()) complete(false)
                 return@launch
             }
@@ -113,9 +180,14 @@ internal class AndroidOrdinaryPlaybackRoot(
                     val issued = result.playback
                     pending = Pending(owner, route, issued.operationId, issued)
                     if (!localSelected() || !callerCurrent() || !authorized(route)) return@launch
+                    if (!originating.current()) {
+                        // Keep this original issuance for a deliberate current Play; never close an unknown/observed viewing here.
+                        if (callerCurrent()) complete(false)
+                        return@launch
+                    }
                     val launched = owner.owner.launch(issued)
                     if (launched) {
-                        pending = null; entries[issued.operationId] = Installed(owner, route)
+                        pending = null; entries[issued.operationId] = Installed(owner, route, issued.context)
                         callerRoute = route; callerContext = issued.context; callerSurface = caller
                     }
                     if (callerCurrent()) complete(launched)

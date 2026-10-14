@@ -272,6 +272,7 @@ internal fun PhoneShellDestination.navIcon(): String = when (this) {
     PhoneShellDestination.Libraries -> "L"
     PhoneShellDestination.Search -> "S"
     PhoneShellDestination.Collections -> "C"
+    PhoneShellDestination.Channels -> "CH"
     PhoneShellDestination.AccountServer -> "A"
 }
 

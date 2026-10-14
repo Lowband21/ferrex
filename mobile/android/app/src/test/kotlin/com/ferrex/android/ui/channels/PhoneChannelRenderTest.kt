@@ -87,10 +87,17 @@ class PhoneChannelRenderTest {
         activity.pause().stop().destroy(); scope.cancel()
     }
     @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
+        captureScenes(listOf("board", "sources", "source-editor"))
+    }
+    @Test fun captureProposedTurnLengthControlsAtBothDeclaredProfiles() {
+        captureScenes(listOf("turn-count", "turn-duration", "turn-count-error"))
+    }
+    private fun captureScenes(scenes: List<String>) {
         val target = File(requireNotNull(System.getenv("FERREX_CHANNEL_CAPTURE_DIR")))
         target.mkdirs()
         for ((width, height, dpi, scale) in listOf(Profile(1080, 2400, 420, 1f), Profile(1440, 3120, 560, 1.3f))) {
-            for (scene in listOf("board", "sources", "source-editor")) {
+            for (scene in scenes) {
+                if (scene == "turn-count-error" && scale == 1f) continue
                 val selected = System.getenv("FERREX_CHANNEL_CAPTURE_CASE")
                 if (selected != null && selected != "$scene-$width") continue
                 val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
@@ -127,8 +134,11 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
     val binding = channelBinding()
     val source = personalDraft().sources.single().copy(source = PersonalSource.Collection(CH_SOURCE), independent_start = null)
     val second = source.copy(source_id = CH_OPERATION, source = PersonalSource.Series(CollectionMediaId("series", CH_MEDIA)), progress_policy = ProgressPolicy.Ordinary)
-    val draft = PersonalChannelDraft(if (longTitles) "Weeknight mix for long evenings and weekend mornings" else "Weeknight mix", SourceOrder.ShuffledRounds, TurnLength.OneItem, listOf(source, second))
-    val form = ChannelAuthoringForm(ChannelFormKey(binding, 1, 1), CH_CHANNEL, ChannelAuthoringDraft.Personal(PersonalPreviewRequest(CH_CHANNEL, 1, draft)), 1)
+    val turn = when (scene) { "turn-count", "turn-count-error" -> TurnLength.EpisodeCount(3); "turn-duration" -> TurnLength.ApproximateTime(2_700_000); else -> TurnLength.OneItem }
+    val draft = PersonalChannelDraft(if (longTitles) "Weeknight mix for long evenings and weekend mornings" else "Weeknight mix", SourceOrder.ShuffledRounds, turn, listOf(source, second))
+    val validForm = ChannelAuthoringForm(ChannelFormKey(binding, 1, 1), CH_CHANNEL, ChannelAuthoringDraft.Personal(PersonalPreviewRequest(CH_CHANNEL, 1, draft)), 1)
+    val invalidTurn = scene == "turn-count-error"
+    val form = if (invalidTurn) validForm.copy(turnLengthInput = validForm.turnLengthInput!!.copy(episodes = "")) else validForm
     val choices = ChannelAuthoringChoices(listOf(SourceOrder.Ordered, SourceOrder.ShuffledRounds), listOf("one_item"), listOf(CollectionProcessing.AfterTurn),
         listOf(ProgressPolicy.Ordinary, ProgressPolicy.Independent), listOf(IndependentStart.FromOrdinary, IndependentStart.Beginning), listOf(CaughtUp.Wait))
     val current = ChannelItemPresentation(CH_OCCURRENCE, personalTicket().ticket.media_id, "Derek", "The Good Place", "S02 E07", null, 1_320_000, 756_000, ProgressPolicy.Ordinary)
@@ -143,6 +153,14 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
             ChannelAuthoringSourceRow(source, "Favorite sitcoms", null, ChannelStartingPointState.RequiresChoice, emptyList()),
             ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())), choices, null, true, false),
             true, rememberLazyListState(), emptyList(), { null }, { null }, { null }, {}, {}, {}, {}, {}, {}, artwork, {})
+        "turn-count", "turn-duration", "turn-count-error" -> {
+            val proposed = ChannelAuthoringReadModel.Personal(form, if (invalidTurn) listOf(ChannelFormIssue("episodes", "channel_turn_count_required")) else emptyList(), listOf(
+                ChannelAuthoringSourceRow(source, "Favorite sitcoms", null, ChannelStartingPointState.Retained, emptyList()),
+                ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())),
+                choices.copy(turnLengthKinds = listOf("one_item", "episode_count", "approximate_time"), maxTurnItems = 50),
+                if (invalidTurn) null else previewResult(binding, (form.draft as ChannelAuthoringDraft.Personal).request), !invalidTurn, !invalidTurn)
+            PhoneChannelAuthoring(proposed, true, rememberLazyListState(), emptyList(), { null }, { null }, { null }, {}, {}, {}, {}, {}, {}, artwork, {})
+        }
         else -> PhoneChannelSourceEditor(if (longTitles) "Favorite sitcoms for long evenings and weekend mornings" else "Favorite sitcoms", "Collection source", choices,
             ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Independent, null, CaughtUp.Wait), false, true, false,
             rememberLazyListState(), {}, {}, {}, {}, "Save changes", {})

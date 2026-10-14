@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
@@ -23,6 +25,8 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     onBack: () -> Unit, onSave: () -> Unit, onPreview: () -> Unit, artwork: PhoneChannelArtwork,
     recovery: @Composable () -> Unit, modifier: Modifier = Modifier) {
     val form = model.form
+    val turnLengthControls = model is ChannelAuthoringReadModel.Personal &&
+        (model.choices.turnLengths.any { it != ChannelTurnLengthKind.OneItem } || form.turnLengthInput?.kind?.let { it != ChannelTurnLengthKind.OneItem } == true)
     LazyColumn(modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item("heading") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -48,7 +52,8 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text(when (val turn = draft.turn_length) { TurnLength.OneItem -> "One item per turn"; is TurnLength.EpisodeCount -> "${turn.episodes} episodes per turn"; is TurnLength.ApproximateTime -> "About ${turn.target_ms / 60_000} minutes per turn" }, color = ChannelPhoneColors.Muted)
+                    if (turnLengthControls) PhoneChannelTurnLengthControls(model, editable, onEdit)
+                    else Text(when (val turn = draft.turn_length) { TurnLength.OneItem -> "One item per turn"; is TurnLength.EpisodeCount -> "${turn.episodes} episodes per turn"; is TurnLength.ApproximateTime -> "About ${turn.target_ms / 60_000} minutes per turn" }, color = ChannelPhoneColors.Muted)
                 }
                 item("sources-heading") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -153,7 +158,10 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
         }
         item("save") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                model.issues.filter { it.field != "title" && it.code != "channel_definition_changed" }.take(1).forEach {
+                model.issues.filter { it.field != "title" && it.code != "channel_definition_changed" &&
+                    (!turnLengthControls || it.field !in setOf("turn_length", "episodes", "duration")) &&
+                    !(turnLengthControls && it.code == "channel_policy_unavailable" && model.issues.any { issue -> issue.field in setOf("turn_length", "episodes", "duration") })
+                }.take(1).forEach {
                     Text(when (it.code) { "channel_source_required" -> "Add a source."; "channel_library_unavailable" -> "Choose a library."; "channel_media_required" -> "Add a title."; else -> "Choose supported settings." }, color = MaterialTheme.colorScheme.error)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -161,6 +169,62 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                     ChannelButton(if (form.editingChannelId == null) "Save channel" else "Save changes", model.canSave, true, Modifier.weight(2f), onSave)
                 }
             }
+        }
+    }
+}
+
+/** Held candidate for the pending Sources proposal; advertised inputs use the existing form callback. */
+@Composable
+internal fun PhoneChannelTurnLengthControls(model: ChannelAuthoringReadModel.Personal, editable: Boolean, onEdit: (ChannelFormEdit) -> Unit) {
+    val draft = (model.form.draft as ChannelAuthoringDraft.Personal).request.draft
+    val input = model.form.turnLengthInput ?: channelTurnLengthInput(draft.turn_length)
+    val offered = model.choices.turnLengths
+    val available = input.kind in offered
+    val issues = model.issues.filter { it.field in setOf("turn_length", "episodes", "duration") }
+    var expanded by remember(model.form.key.binding, model.form.key.generation) { mutableStateOf(false) }
+    fun label(kind: ChannelTurnLengthKind) = when (kind) {
+        ChannelTurnLengthKind.OneItem -> "One item"
+        ChannelTurnLengthKind.EpisodeCount -> "Episode count"
+        ChannelTurnLengthKind.ApproximateTime -> "Approximate time"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Turn length", style = MaterialTheme.typography.titleMedium)
+        Box {
+            ChannelButton(label(input.kind) + "  ⌄", editable && offered.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { expanded = true }
+            DropdownMenu(expanded && editable, { expanded = false }) {
+                offered.forEach { kind -> DropdownMenuItem(text = { Text(label(kind)) }, onClick = { expanded = false; onEdit(ChannelFormEdit.TurnLengthKindEdit(kind)) }) }
+            }
+        }
+        if (available) when (input.kind) {
+            ChannelTurnLengthKind.OneItem -> Unit
+            ChannelTurnLengthKind.EpisodeCount -> {
+                OutlinedTextField(input.episodes, { onEdit(ChannelFormEdit.TurnEpisodeCountInput(it)) }, Modifier.fillMaxWidth(),
+                    enabled = editable, label = { Text("Episodes per turn") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = issues.any { it.field == "episodes" })
+                Text("Up to ${model.choices.maxTurnItems} episodes. A movie fills a turn.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+            ChannelTurnLengthKind.ApproximateTime -> {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(input.minutes, { onEdit(ChannelFormEdit.TurnMinutesInput(it)) }, Modifier.weight(1f),
+                        enabled = editable, label = { Text("Minutes") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), isError = issues.any { it.field == "duration" })
+                    OutlinedTextField(input.seconds, { onEdit(ChannelFormEdit.TurnSecondsInput(it)) }, Modifier.weight(1f),
+                        enabled = editable, label = { Text("Seconds") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = issues.any { it.field == "duration" })
+                }
+                Text("Uses whole episodes or movies.", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        issues.firstOrNull()?.let { issue ->
+            Text(when (issue.code) {
+                "channel_turn_unavailable" -> "This turn length is unavailable."
+                "channel_turn_count_required" -> "Enter an episode count."
+                "channel_turn_count_limit" -> "Choose 1–${model.choices.maxTurnItems} episodes."
+                "channel_turn_count_invalid" -> "Enter a positive whole number."
+                "channel_turn_duration_required" -> "Enter a duration."
+                "channel_turn_duration_invalid" -> "Enter a positive duration with seconds below 60."
+                else -> "Review this turn length."
+            }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
     }
 }

@@ -8,7 +8,7 @@ import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.browse.MovieFilterMode
 import com.ferrex.android.core.browse.MovieSortMode
 
-internal fun TvReturnTarget.toChild(connectionHealth: AuthConnectionHealth): TvHomeChild? = if (this == TvReturnTarget.Collections) TvHomeChild.Collections else when (
+internal fun TvReturnTarget.toChild(connectionHealth: AuthConnectionHealth): TvHomeChild? = if (this == TvReturnTarget.Channels) TvHomeChild.Channels else if (this == TvReturnTarget.Collections) TvHomeChild.Collections else when (
     AuthenticatedHomeBackPolicy.detailBackDestination(connectionHealth, toDetailBackDestination())
 ) {
     AuthenticatedDetailBackDestination.Home -> null
@@ -21,6 +21,7 @@ internal fun TvReturnTarget.toDetailBackDestination(): AuthenticatedDetailBackDe
     TvReturnTarget.Home -> AuthenticatedDetailBackDestination.Home
     TvReturnTarget.Search -> AuthenticatedDetailBackDestination.Search
     TvReturnTarget.Collections -> AuthenticatedDetailBackDestination.Home
+    TvReturnTarget.Channels -> AuthenticatedDetailBackDestination.Home
     is TvReturnTarget.Grid -> when (tab) {
         HomeLibraryTab.Movies -> AuthenticatedDetailBackDestination.MovieGrid
         HomeLibraryTab.Series -> AuthenticatedDetailBackDestination.SeriesGrid
@@ -28,6 +29,7 @@ internal fun TvReturnTarget.toDetailBackDestination(): AuthenticatedDetailBackDe
 }
 
 internal sealed interface TvHomeChild {
+    data object Channels : TvHomeChild
     data object Collections : TvHomeChild
     data object Account : TvHomeChild
     data object Search : TvHomeChild
@@ -36,6 +38,7 @@ internal sealed interface TvHomeChild {
 }
 
 internal sealed interface TvReturnTarget {
+    data object Channels : TvReturnTarget
     data object Collections : TvReturnTarget
     data object Home : TvReturnTarget
     data object Search : TvReturnTarget

@@ -41,6 +41,9 @@ internal fun TvNavigationShell(
     onRefresh: (() -> Unit)? = null,
     onDiagnostics: () -> Unit,
     onNavigationInterrupted: () -> Unit = {},
+    channelsEnabled: Boolean = false,
+    modernTypography: Boolean = false,
+    homeStageNavigation: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     if (!enabled) { content(PaddingValues(0.dp)); return }
@@ -52,9 +55,24 @@ internal fun TvNavigationShell(
     LaunchedEffect(restoreHeader, modalVisible) {
         if (restoreHeader && !modalVisible) { runCatching { headerFocus.requestFocus() }; restoreHeader = false }
     }
-    ModernBrowseTypography(enabled = destination in setOf("home", "browse", "collections")) {
+    ModernBrowseTypography(enabled = modernTypography || destination in setOf("home", "browse", "collections")) {
         Column(Modifier.fillMaxSize().browseViewportDiagnostics("tv-root").windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Spacer(Modifier.height(24.dp))
+            if (homeStageNavigation) Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 36.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Ferrex", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ModernBrowseTheme.Text)
+                Spacer(Modifier.width(14.dp))
+                listOf("home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels").forEach { (key,label) ->
+                    TvCompactButton(label, { onNavigationInterrupted(); onDestination(key) },
+                        focusRequester = if(key == "home") headerFocus else null,
+                        selected = destination == key, enabled = key != "channels" || channelsEnabled,
+                        contentDescription = "Open $label", testTag = "tv-home-nav:$key")
+                }
+                Spacer(Modifier.weight(1f))
+                TvCompactButton("Search", { onDestination("search") }, contentDescription = "Search media")
+                TvCompactButton("Account", { onDestination("account") }, contentDescription = "Account and server")
+                HeaderButton("more", "More actions") { onNavigationInterrupted(); more = true }
+            } else {
             Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 36.dp).testTag("tv-sticky-header"),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HeaderButton("menu", "Open navigation", headerFocus) { onNavigationInterrupted(); drawer = true }
@@ -62,6 +80,7 @@ internal fun TvNavigationShell(
                 Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.6).sp, color = ModernBrowseTheme.Text, modifier = Modifier.weight(1f))
                 HeaderButton("search", "Search media") { onDestination("search") }
                 HeaderButton(if (onRefresh != null) "refresh" else "more", if (onRefresh != null) "Refresh collections" else "More actions") { onNavigationInterrupted(); onRefresh?.invoke() ?: run { more = true } }
+            }
             }
             CompositionLocalProvider(LocalTvFocusAllowed provides (!modalVisible && !drawer && !more)) {
                 Box(Modifier.weight(1f)) { content(PaddingValues(start = 36.dp, top = 0.dp, end = 36.dp, bottom = 24.dp)) }
@@ -81,7 +100,7 @@ internal fun TvNavigationShell(
                             }
                             Column(Modifier.padding(12.dp)) {
                                 listOf("home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels").forEach { (key, label) ->
-                                    TvDrawerItem(key, label, destination == key, key != "channels") { close(); onDestination(key) }
+                                    TvDrawerItem(key, label, destination == key, key != "channels" || channelsEnabled) { close(); onDestination(key) }
                                 }
                             }
                             Spacer(Modifier.weight(1f))

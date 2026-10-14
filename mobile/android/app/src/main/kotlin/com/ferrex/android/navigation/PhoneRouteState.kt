@@ -117,7 +117,7 @@ internal fun rememberPhoneRouteState(
             read = { owner?.state ?: preview.value },
             change = { update -> if (owner != null) owner.dispatch(actionBinding) { owner.change(update) } else preview.value = update(preview.value).bounded() },
             activePlaybackContractState = playback,
-            readPlayback = { playbackOwner?.activeRoute },
+            readPlayback = { playbackOwner?.activeRoute.takeIf { playbackOwner?.host?.remoteControlSelected != true } },
             changePlayback = { route ->
                 if (route != null) playbackOwner?.launch(route, expectedSessionKey = session.sessionKey)
                 else launchId?.let { playbackOwner?.finish(it) }

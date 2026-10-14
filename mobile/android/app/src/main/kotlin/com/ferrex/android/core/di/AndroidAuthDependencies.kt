@@ -215,7 +215,7 @@ internal class AndroidAuthDependencies(
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         check(!closed) { "Android dependencies are closed" }
         return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, authInterceptor,
-            libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus)
+            libraryRepository, playbackSessions, streamingHttpClient, httpClient, collectionTransport, authScope, watchStateInvalidationBus, collectionOccurrenceResolver)
             .also { connectedPlaybackRoot = it }
     }
 

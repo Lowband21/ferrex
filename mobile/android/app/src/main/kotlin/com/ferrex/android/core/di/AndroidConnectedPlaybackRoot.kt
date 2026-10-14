@@ -11,6 +11,8 @@ import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.collections.CollectionTransport
+import com.ferrex.android.core.collections.CollectionAuthority
+import com.ferrex.android.core.collections.CollectionOccurrenceResolver
 import com.ferrex.android.core.companion.*
 import com.ferrex.android.core.companion.wire.PlaybackContext as WirePlaybackContext
 import com.ferrex.android.core.companion.wire.ReceiverPresence
@@ -25,6 +27,7 @@ import com.ferrex.android.core.library.LibraryRepository
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.receiver.ReceiverExecutionFileStore
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext
 import com.ferrex.android.core.playback.ordinary.OrdinaryViewingFileStore
 import com.ferrex.android.core.playback.service.PlaybackServiceConnection
 import com.ferrex.android.core.watch.WatchStateInvalidationBus
@@ -45,6 +48,7 @@ internal class AndroidConnectedPlaybackRoot(
     private val library: LibraryRepository, playback: PlaybackSessionDependencies,
     streaming: OkHttpClient, private val companionHttp: OkHttpClient, collections: CollectionTransport, parent: CoroutineScope,
     private val watchChanges: WatchStateInvalidationBus,
+    private val occurrences: CollectionOccurrenceResolver,
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.Main.immediate)
@@ -58,10 +62,17 @@ internal class AndroidConnectedPlaybackRoot(
     val channels get() = channelRuntime.controller
     val channelFeature: ChannelFeatureAdapter
     val ordinaryPlayback: AndroidOrdinaryPlaybackRoot
+    private val receiverRuntime: AndroidReceiverRuntimeRoot
     private val ordinaryStore = OrdinaryViewingFileStore(directory = {
         context.noBackupFilesDir.toPath().resolve("ferrex/ordinary-viewings/v1")
     })
     private val streams = CapturedPlaybackStreamPreparation()
+    private data class VerifiedRoute(val content: ChannelBinding, val route: PlaybackRouteContract)
+    private val verifiedRoutes = object : LinkedHashMap<String, VerifiedRoute>(128, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VerifiedRoute>?) = size > 128
+    }
+    val localPlaybackSelected get() = localChannelDestinationSelected()
+    fun monotonicNow() = now()
     private val channelLaunchRefusalMutable = MutableStateFlow<ChannelPlaybackContext?>(null)
     val channelLaunchRefusal: StateFlow<ChannelPlaybackContext?> = channelLaunchRefusalMutable.asStateFlow()
     internal data class ChannelDispatchFailure(val fence: ChannelFeatureFence, val nextTurn: Boolean)
@@ -111,6 +122,21 @@ internal class AndroidConnectedPlaybackRoot(
     private fun endpoint(device: com.ferrex.android.core.auth.AuthenticatedDeviceIdentity, content: ChannelBinding) = ReceiverEndpointIdentity(
         content.origin, WireUuid(content.route.identity.serverId), WireUuid(device.accountId), WireUuid(device.deviceSessionId),
         WireUuid(device.clientDeviceId), WireUuid(device.serverAuthSessionId), nativeOwnerId)
+    private fun currentReceiverEndpoint(): ReceiverEndpointIdentity? = synchronized(interceptor) {
+        if (closed.get()) return@synchronized null
+        val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null
+        val content = channelBinding() ?: return@synchronized null
+        endpoint(device, content)
+    }
+    private fun nativeReceiverOwned(original: ReceiverEndpointIdentity): Boolean {
+        val latestEndpoint = currentReceiverEndpoint() ?: return false
+        if (!original.sameNativePlaybackOwner(latestEndpoint)) return false
+        return when (val context = host.context) {
+            is ChannelExecutionContext -> current(context.channel.binding)
+            is ServiceIssuedPlaybackContext -> ordinaryPlayback.ownsNativeReceiver(original)
+            else -> false
+        }
+    }
     private fun ordinaryAuthority(): OrdinaryRootAuthority? = synchronized(interceptor) {
         if (closed.get()) return@synchronized null
         val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null
@@ -125,6 +151,16 @@ internal class AndroidConnectedPlaybackRoot(
         val source = MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute) ?: return false
         val owner = source.libraryId ?: return false
         if (source.mediaType != route.mediaType || source.mediaId != route.logicalMediaId || owner !in content.route.permittedLibraries) return false
+        verifiedRoutes["${route.mediaType.routeValue}:${route.logicalMediaId}"]?.let { verified ->
+            if (verified.content == content && verified.route.targetMediaId == route.targetMediaId &&
+                MediaRoutePersistence.decodeRouteString(verified.route.sourceDetailRoute)?.libraryId == owner) return true
+        }
+        ordinaryPlayback.nativeAuthorityFor(route)?.let { proof ->
+            val device = auth.authenticatedDeviceIdentity()
+            if (device != null && device.loginGeneration == proof.device.loginGeneration &&
+                proof.endpoint.sameNativePlaybackOwner(endpoint(device, content)) &&
+                proof.content.policyRevision == content.policyRevision && proof.content.corpusRevision == content.corpusRevision) return true
+        }
         val state = library.state.value
         val cache = state.scope ?: return false
         if (!ContentAccessAuthority.isCurrent(cache) || !LibraryIndexBinding(content.route, content.policyRevision, content.corpusRevision).matchesCache(cache)) return false
@@ -134,6 +170,44 @@ internal class AndroidConnectedPlaybackRoot(
             else -> null
         } ?: return false
         return actual.targetMediaId == route.targetMediaId && ContentAccessAuthority.permits(cache, owner)
+    }
+    /** Caller supplies a current authorized cached/authoritative Details result, never a requested UUID alone. */
+    private fun retainAuthorizedDetail(detail: DetailLoadResult): Boolean {
+        val content = channelBinding() ?: return false
+        val route = (when (detail) {
+            is DetailLoadResult.Movie -> DetailRouteContracts.movieStartOver(detail.detail, detail.route.copy(libraryId = detail.detail.libraryId))
+            is DetailLoadResult.Episode -> DetailRouteContracts.episodeStartOver(detail.detail, detail.route.copy(libraryId = detail.detail.libraryId))
+            else -> return false
+        }) ?: return false
+        val owner = MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute)?.libraryId ?: return false
+        if (owner !in content.route.permittedLibraries || runCatching { channelUuid(route.targetMediaId); channelUuid(route.logicalMediaId) }.isFailure) return false
+        verifiedRoutes["${route.mediaType.routeValue}:${route.logicalMediaId}"] = VerifiedRoute(content, route)
+        return true
+    }
+    private suspend fun prepareOrdinaryTarget(media: com.ferrex.android.core.companion.wire.MediaId): Boolean {
+        if (preparedOrdinaryRoute(media) != null) return true
+        val captured = ordinaryAuthority() ?: return false
+        val content = captured.content
+        val authority = CollectionAuthority(content.origin, content.route.identity.accountId,
+            content.route.sessionKey, content.route.grantKey, content.route.epoch)
+        val result = occurrences.resolve(authority, CollectionMediaId(media.kind.name.lowercase(), media.id.value))
+        if (!captured.publication.http.current() || currentReceiverEndpoint() != captured.endpoint || channelBinding() != content || result !is ApiResult.Success) return false
+        if (result.data.route.mediaId != media.id.value || result.data.route.mediaType.routeValue != media.kind.name.lowercase()) return false
+        return retainAuthorizedDetail(result.data) && preparedOrdinaryRoute(media) != null
+    }
+    private fun preparedOrdinaryRoute(media: com.ferrex.android.core.companion.wire.MediaId): PlaybackRouteContract? {
+        val content = channelBinding() ?: return null
+        verifiedRoutes["${media.kind.name.lowercase()}:${media.id.value}"]?.takeIf { it.content == content }
+            ?.route?.takeIf(::authorizedOrdinaryRoute)?.let { return it }
+        val cached = library.state.value
+        if (!LibraryIndexBinding(content.route, content.policyRevision, content.corpusRevision).matchesCache(cached.scope)) return null
+        val source = MediaRouteArgs(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value, null, BrowseSourceSurface.LibraryGrid)
+        val route = when (val detail = DetailCache.resolve(cached, source)) {
+            is DetailLoadResult.Movie -> DetailRouteContracts.movieStartOver(detail.detail, source.copy(libraryId = detail.detail.libraryId))
+            is DetailLoadResult.Episode -> DetailRouteContracts.episodeStartOver(detail.detail, source.copy(libraryId = detail.detail.libraryId))
+            else -> null
+        } ?: return null
+        return route.takeIf(::authorizedOrdinaryRoute)
     }
     private fun ordinaryNativeCurrent(original: OrdinaryRootAuthority, captured: ReceiverEndpointIdentity, route: PlaybackRouteContract): Boolean {
         if (closed.get()) return false
@@ -277,24 +351,29 @@ internal class AndroidConnectedPlaybackRoot(
         channelFeature = ChannelFeatureAdapter(channels,
             ReadOnlyChannelSources(collections, { library.state.value }, ::current),
             object : ChannelRuntimeFeaturePort {
-                override val changes: Flow<*> = merge(host.updates.map { Unit }, host.state.map { Unit },
+                override val changes: Flow<*> = merge(channelRuntime.changes.map { Unit },
                     companion.state.map { Unit }, channelLaunchRefusalMutable.map { Unit },
                     localReceiverMutable.map { Unit }, this@AndroidConnectedPlaybackRoot.changes)
                 override fun readState(): ChannelRuntimeReadState {
                     check(Looper.myLooper() == Looper.getMainLooper())
-                    val owned = (host.context as? ChannelExecutionContext)?.channel?.takeIf { current(it.binding) }
-                    return ChannelRuntimeReadState(localChannelDestinationSelected(), owned,
-                        capturedSwitchAvailable = false, refusedLaunchContext = channelLaunchRefusalMutable.value)
+                    val actual = channelRuntime.readState()
+                    val local = localChannelDestinationSelected() && actual.localDestinationSelected
+                    return actual.copy(localDestinationSelected = local,
+                        capturedSwitchAvailable = local && actual.capturedSwitchAvailable)
                 }
                 override suspend fun nextTurn(expected: ChannelPlaybackContext): ApiResult<Unit> {
                     check(Looper.myLooper() == Looper.getMainLooper())
                     if (closed.get() || !localChannelDestinationSelected() || !current(expected.binding) ||
                         (host.context as? ChannelExecutionContext)?.channel != expected)
                         return ApiResult.HttpError(409, "Channel player ownership changed")
-                    return channelRuntime.skipCurrent()
+                    return channelRuntime.nextTurn(expected)
                 }
-                override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget) =
-                    ApiResult.HttpError(409, "Captured channel switch is unavailable")
+                override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit> {
+                    check(Looper.myLooper() == Looper.getMainLooper())
+                    if (closed.get() || !localChannelDestinationSelected() || !current(expected.binding))
+                        return ApiResult.HttpError(409, "Channel player ownership changed")
+                    return channelRuntime.switchChannel(expected, target)
+                }
                 override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = retryRefusedChannelLaunch(expected)
             }, ChannelMediaIdentityResolver(::channelIdentity), scope)
         ordinaryPlayback = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, ordinaryStore, companionHttp,
@@ -309,16 +388,43 @@ internal class AndroidConnectedPlaybackRoot(
                         position ?: issued.route.initialStartPositionMs, credentials)
             }, localSelected = ::localChannelDestinationSelected,
             leaseRemaining = { ContentAccessAuthority.state.value.remainingValidityMillis() },
-            progressCommitted = { watchChanges.notifyWatchStateChanged("ordinary viewing acknowledgement") })
+            progressCommitted = { watchChanges.notifyWatchStateChanged("ordinary viewing acknowledgement") },
+            prepareAuthorized = { requested ->
+                val kind = when (requested.mediaType) {
+                    BrowseMediaType.Movie -> com.ferrex.android.core.companion.wire.MediaId.Kind.Movie
+                    BrowseMediaType.Episode -> com.ferrex.android.core.companion.wire.MediaId.Kind.Episode
+                    else -> null
+                }
+                kind != null && prepareOrdinaryTarget(com.ferrex.android.core.companion.wire.MediaId(kind, WireUuid(requested.logicalMediaId))) && authorizedOrdinaryRoute(requested)
+            })
+        receiverRuntime = AndroidReceiverRuntimeRoot(host, scope, receiverExecutionStore,
+            ::currentReceiverEndpoint, ::nativeReceiverOwned,
+            if (com.ferrex.android.BuildConfig.FLAVOR == "tv") ReceiverPlatform.AndroidTv else ReceiverPlatform.AndroidPhone,
+            now, ordinaryOwner = ordinaryPlayback::receiverOwner, resolvePreparedRoute = ::preparedOrdinaryRoute,
+            prepareTarget = ::prepareOrdinaryTarget,
+            installed = ordinaryPlayback::retainReceiverInstallation,
+            retainEnrollment = { value, serviceClock ->
+                val fence = companion.readFence()
+                val received = now()
+                val serverTime = serviceClock.instant(received)
+                if (fence != null && retainOwnReceiverPresence(fence, value.receiver, serverTime, received)) {
+                    ownEnrollmentMutable.value = value
+                    enrollmentClockMutable.value = EnrollmentClockReceipt(serverTime, received)
+                }
+            })
+        host.onLocalMutation = { _, sequence -> receiverRuntime.localMutation(sequence) }
         host.bindCompanion(companion, now) { it == localReceiverMutable.value }
+        companionGateway.startUpdates()
         scope.launch {
             while (isActive && !closed.get()) {
                 // A real authority expiry is a null publication. Later equal-key renewal can then
                 // bind afresh; an uninterrupted equal lease renewal retains the publication.
                 if (companionClientMutable.value?.isCurrent() == false) {
                     companionPublications.publish(null)
+                    companionActions.closeChoices()
                     clearCompanionFacts()
                     companionGateway.bind(null)
+                    receiverRuntime.bind(null, null)
                     companionClientMutable.value = null
                 }
                 companionGateway.tick()
@@ -340,10 +446,12 @@ internal class AndroidConnectedPlaybackRoot(
                         contentCurrent = ::channelBinding)
                 }
                 if (!companionPublications.publish(captured)) return@collect
+                companionActions.closeChoices()
                 clearCompanionFacts()
                 val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal) }
                 companionClientMutable.value = client
                 companionGateway.bind(client)
+                receiverRuntime.bind(client, captured?.content)
                 ordinaryPlayback.publicationChanged()
                 // Read-only discovery never selects a target or restores a playback permit.
                 if (client != null) scope.launch { companionGateway.refresh() }
@@ -396,6 +504,8 @@ internal class AndroidConnectedPlaybackRoot(
             companionPublications.publish(null)
             companionActions.closeChoices()
             companionGateway.close()
+            receiverRuntime.close()
+            host.onLocalMutation = { _, _ -> }
             companionClientMutable.value = null
             scope.cancel()
         }
