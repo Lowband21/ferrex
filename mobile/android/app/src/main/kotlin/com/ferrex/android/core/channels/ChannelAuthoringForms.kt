@@ -16,14 +16,57 @@ internal data class ChannelAuthoringForm(
     val stagedFormRevision: Long? = null,
     val saveOperationId: String? = null,
     val visible: Boolean = true,
+    val turnLengthInput: ChannelTurnLengthInput? = (draft as? ChannelAuthoringDraft.Personal)?.request?.draft?.turn_length?.let(::channelTurnLengthInput),
 )
 internal data class ChannelFormIssue(val field: String, val code: String)
+internal enum class ChannelTurnLengthKind(val wireKind: String) {
+    OneItem("one_item"), EpisodeCount("episode_count"), ApproximateTime("approximate_time");
+}
+/** Retained text belongs to the form, including incomplete input. Wire milliseconds remain exact. */
+internal data class ChannelTurnLengthInput(val kind: ChannelTurnLengthKind, val episodes: String = "", val minutes: String = "", val seconds: String = "")
+internal fun channelTurnLengthInput(length: TurnLength): ChannelTurnLengthInput = when (length) {
+    TurnLength.OneItem -> ChannelTurnLengthInput(ChannelTurnLengthKind.OneItem)
+    is TurnLength.EpisodeCount -> ChannelTurnLengthInput(ChannelTurnLengthKind.EpisodeCount, episodes = length.episodes.toString())
+    is TurnLength.ApproximateTime -> {
+        val remainder = length.target_ms % 60_000
+        val fraction = (remainder % 1000).toString().padStart(3, '0').trimEnd('0')
+        ChannelTurnLengthInput(ChannelTurnLengthKind.ApproximateTime, minutes = (length.target_ms / 60_000).toString(),
+            seconds = (remainder / 1000).toString() + if (fraction.isEmpty()) "" else ".$fraction")
+    }
+}
+private data class ChannelTurnLengthParse(val value: TurnLength? = null, val issue: ChannelFormIssue? = null)
+private fun parseChannelTurnLength(input: ChannelTurnLengthInput): ChannelTurnLengthParse {
+    fun issue(field: String, code: String) = ChannelTurnLengthParse(issue = ChannelFormIssue(field, code))
+    return when (input.kind) {
+        ChannelTurnLengthKind.OneItem -> ChannelTurnLengthParse(TurnLength.OneItem)
+        ChannelTurnLengthKind.EpisodeCount -> {
+            if (input.episodes.isEmpty()) return issue("episodes", "channel_turn_count_required")
+            val value = input.episodes.takeIf { it.length <= 19 && it.all { digit -> digit in '0'..'9' } }?.toIntOrNull()
+            if (value == null || value < 1) issue("episodes", "channel_turn_count_invalid") else ChannelTurnLengthParse(TurnLength.EpisodeCount(value))
+        }
+        ChannelTurnLengthKind.ApproximateTime -> {
+            if (input.minutes.isEmpty() && input.seconds.isEmpty()) return issue("duration", "channel_turn_duration_required")
+            val minutes = if (input.minutes.isEmpty()) 0L else input.minutes.takeIf { it.length <= 19 && it.all { digit -> digit in '0'..'9' } }?.toLongOrNull()
+            if (minutes == null || !input.seconds.matches(Regex("([0-9]{1,2}(\\.[0-9]{1,3})?)?"))) return issue("duration", "channel_turn_duration_invalid")
+            val parts = input.seconds.ifEmpty { "0" }.split('.')
+            val wholeSeconds = parts[0].toLong()
+            if (wholeSeconds >= 60) return issue("duration", "channel_turn_duration_invalid")
+            val milliseconds = parts.getOrNull(1)?.padEnd(3, '0')?.toLong() ?: 0L
+            val target = runCatching { Math.addExact(Math.multiplyExact(minutes, 60_000L), wholeSeconds * 1000 + milliseconds) }.getOrNull()
+            if (target == null || target < 1) issue("duration", "channel_turn_duration_invalid") else ChannelTurnLengthParse(TurnLength.ApproximateTime(target))
+        }
+    }
+}
 internal data class ChannelSourceSettings(val processing: CollectionProcessing, val progress: ProgressPolicy,
     val startingPoint: IndependentStart?, val caughtUp: CaughtUp)
 internal sealed interface ChannelFormEdit {
     data class Title(val value: String) : ChannelFormEdit
     data class SourceOrderEdit(val value: SourceOrder) : ChannelFormEdit
     data class TurnLengthEdit(val value: TurnLength) : ChannelFormEdit
+    data class TurnLengthKindEdit(val value: ChannelTurnLengthKind) : ChannelFormEdit
+    data class TurnEpisodeCountInput(val value: String) : ChannelFormEdit
+    data class TurnMinutesInput(val value: String) : ChannelFormEdit
+    data class TurnSecondsInput(val value: String) : ChannelFormEdit
     data class AddSource(val reference: PersonalSource, val settings: ChannelSourceSettings) : ChannelFormEdit
     data class SourceSettings(val sourceId: String, val value: ChannelSourceSettings) : ChannelFormEdit
     data class RemoveSource(val sourceId: String) : ChannelFormEdit
@@ -63,6 +106,8 @@ internal fun applyChannelFormEdit(draft: ChannelAuthoringDraft, edit: ChannelFor
         }
         is ChannelFormEdit.SourceOrderEdit -> (draft as ChannelAuthoringDraft.Personal).let { it.copy(request = it.request.copy(draft = it.request.draft.copy(source_order = edit.value))) }
         is ChannelFormEdit.TurnLengthEdit -> (draft as ChannelAuthoringDraft.Personal).let { it.copy(request = it.request.copy(draft = it.request.draft.copy(turn_length = edit.value))) }
+        is ChannelFormEdit.TurnLengthKindEdit, is ChannelFormEdit.TurnEpisodeCountInput,
+        is ChannelFormEdit.TurnMinutesInput, is ChannelFormEdit.TurnSecondsInput -> error("Text input requires its retained form")
         is ChannelFormEdit.AddSource -> (draft as ChannelAuthoringDraft.Personal).let {
             val id = newSourceId(); channelUuid(id); require(it.request.draft.sources.none { source -> source.source_id == id })
             val setting = edit.settings
@@ -101,6 +146,22 @@ internal fun applyChannelFormEdit(draft: ChannelAuthoringDraft, edit: ChannelFor
     }
 }.getOrNull()
 
+internal fun applyChannelAuthoringFormEdit(form: ChannelAuthoringForm, edit: ChannelFormEdit): ChannelAuthoringForm? {
+    val personal = form.draft as? ChannelAuthoringDraft.Personal
+    val current = personal?.let { form.turnLengthInput ?: channelTurnLengthInput(it.request.draft.turn_length) }
+    val input = when (edit) {
+        is ChannelFormEdit.TurnLengthKindEdit -> current?.copy(kind = edit.value) ?: return null
+        is ChannelFormEdit.TurnEpisodeCountInput -> current?.copy(episodes = edit.value) ?: return null
+        is ChannelFormEdit.TurnMinutesInput -> current?.copy(minutes = edit.value) ?: return null
+        is ChannelFormEdit.TurnSecondsInput -> current?.copy(seconds = edit.value) ?: return null
+        is ChannelFormEdit.TurnLengthEdit -> if (personal != null) channelTurnLengthInput(edit.value) else return null
+        else -> return applyChannelFormEdit(form.draft, edit)?.let { form.copy(draft = it) }
+    }
+    val parsed = parseChannelTurnLength(input)
+    val changed = parsed.value?.let { applyChannelFormEdit(form.draft, ChannelFormEdit.TurnLengthEdit(it)) } ?: form.draft
+    return form.copy(draft = changed, turnLengthInput = input)
+}
+
 internal fun channelFormIssues(binding: ChannelBinding, draft: ChannelAuthoringDraft, capabilities: ChannelCapabilities?): List<ChannelFormIssue> {
     val issues = mutableListOf<ChannelFormIssue>(); val title = draft.title()
     if (title.isBlank()) issues += ChannelFormIssue("title", "channel_title_required")
@@ -125,6 +186,16 @@ internal fun channelFormIssues(binding: ChannelBinding, draft: ChannelAuthoringD
 /** A retained local edit never silently adopts a later saved definition revision. */
 internal fun channelAuthoringIssues(state: ChannelFeatureState, form: ChannelAuthoringForm): List<ChannelFormIssue> {
     val issues = channelFormIssues(form.key.binding, form.draft, state.capabilities).toMutableList()
+    (form.draft as? ChannelAuthoringDraft.Personal)?.let { personal ->
+        val input = form.turnLengthInput ?: channelTurnLengthInput(personal.request.draft.turn_length)
+        val parsed = parseChannelTurnLength(input)
+        parsed.issue?.let(issues::add)
+        val capability = state.capabilities?.personal_channels
+        if (capability != null && input.kind.wireKind !in capability.turn_lengths) issues += ChannelFormIssue("turn_length", "channel_turn_unavailable")
+        if (parsed.value is TurnLength.EpisodeCount && capability != null && parsed.value.episodes > capability.max_turn_items)
+            issues += ChannelFormIssue("episodes", "channel_turn_count_limit")
+        if (parsed.value != null && parsed.value != personal.request.draft.turn_length) issues += ChannelFormIssue("turn_length", "channel_turn_input_changed")
+    }
     val id = form.editingChannelId
     if (id != null) {
         val expected = form.expectedDefinitionRevision

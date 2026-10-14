@@ -24,7 +24,10 @@ internal enum class ChannelStartingPointState { NotApplicable, Unresolved, Requi
 internal data class ChannelAuthoringSourceRow(val source: ChannelSourceEntry, val title: String?, val posterId: String?,
     val startingPointState: ChannelStartingPointState, val initialization: List<CursorInitialization>)
 internal data class ChannelAuthoringChoices(val sourceOrders: List<SourceOrder>, val turnLengthKinds: List<String>,
-    val processing: List<CollectionProcessing>, val progress: List<ProgressPolicy>, val startingPoints: List<IndependentStart>, val caughtUp: List<CaughtUp>)
+    val processing: List<CollectionProcessing>, val progress: List<ProgressPolicy>, val startingPoints: List<IndependentStart>, val caughtUp: List<CaughtUp>,
+    val maxTurnItems: Int = 0) {
+    val turnLengths get() = ChannelTurnLengthKind.entries.filter { it.wireKind in turnLengthKinds }
+}
 internal sealed interface ChannelAuthoringReadModel {
     val form: ChannelAuthoringForm
     val issues: List<ChannelFormIssue>
@@ -89,7 +92,7 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                     ChannelAuthoringSourceRow(source, name?.title, name?.posterId, start, initialization)
                 }
                 ChannelAuthoringReadModel.Personal(it, issues, sources, ChannelAuthoringChoices(capability?.source_orders.orEmpty(), capability?.turn_lengths.orEmpty(),
-                    capability?.collection_processing.orEmpty(), capability?.progress_policies.orEmpty(), capability?.independent_start.orEmpty(), capability?.caught_up.orEmpty()),
+                    capability?.collection_processing.orEmpty(), capability?.progress_policies.orEmpty(), capability?.independent_start.orEmpty(), capability?.caught_up.orEmpty(), capability?.max_turn_items ?: 0),
                     preview, canPreview, canPreview && ready && fresh && preview != null && preview.initialization.none { entry -> entry.disposition == InitializationDisposition.RequiresChoice })
             }
             is ChannelAuthoringDraft.Finite -> ChannelAuthoringReadModel.Finite(it, issues, draft.request.source,

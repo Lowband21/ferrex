@@ -113,8 +113,8 @@ internal class ChannelFeatureAdapter(
         val active = form.value ?: return false; val state = controller.admittedState()
         if (active.key.binding != expected.binding || active.key.generation != expected.generation || state.binding != expected.binding ||
             !active.visible || state.pending != null || state.sending || saveCapture != null) return false
-        val changed = applyChannelFormEdit(active.draft, edit) ?: return false
-        form.value = active.copy(key = active.key.copy(revision = Math.addExact(active.key.revision, 1)), draft = changed, stagedFormRevision = null); true
+        val changed = applyChannelAuthoringFormEdit(active, edit) ?: return false
+        form.value = changed.copy(key = active.key.copy(revision = Math.addExact(active.key.revision, 1)), stagedFormRevision = null); true
     }
     fun hideEditor(expected: ChannelFormKey, discard: Boolean = false): Boolean = synchronized(lock) {
         val active = form.value ?: return false

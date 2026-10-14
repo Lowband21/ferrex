@@ -81,6 +81,91 @@ private class FeatureRig(val scope: CoroutineScope) {
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun episodeInputBlocksOldPreviewAndOnlySavesTheFreshAdvertisedCount() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        rig.transport.capability = channelCapabilities().let { it.copy(personal_channels = it.personal_channels!!.copy(turn_lengths = listOf("one_item", "episode_count"), max_turn_items = 5)) }
+        val requests = mutableListOf<PersonalPreviewRequest>()
+        rig.transport.previewAnswer = { requests += it; ChannelResult.Success(featurePreview(rig.active, it)) }
+        rig.bind(); runCurrent(); assertTrue(rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))))
+        assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent(); assertTrue(rig.adapter.snapshot().authoring!!.canSave)
+        val typingKey = rig.key()
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnLengthKindEdit(ChannelTurnLengthKind.EpisodeCount)))
+        assertTrue(rig.adapter.snapshot().authoring!!.issues.any { it.code == "channel_turn_count_required" })
+        assertFalse(rig.adapter.previewCurrent(rig.key())); assertFalse(rig.adapter.saveCurrent(rig.key()))
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnEpisodeCountInput("6")))
+        assertTrue(rig.adapter.snapshot().authoring!!.issues.any { it.code == "channel_turn_count_limit" })
+        assertFalse(rig.adapter.previewCurrent(rig.key())); assertEquals(1, requests.size)
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnEpisodeCountInput("3")))
+        assertFalse(rig.adapter.saveCurrent(rig.key()))
+        assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        assertEquals(TurnLength.EpisodeCount(3), requests.last().draft.turn_length); assertTrue(rig.adapter.snapshot().authoring!!.canSave)
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnEpisodeCountInput("-")))
+        assertEquals("-", rig.adapter.snapshot().authoring!!.form.turnLengthInput!!.episodes)
+        assertFalse(rig.adapter.saveCurrent(rig.key())); assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnEpisodeCountInput("2")))
+        assertFalse(rig.adapter.saveCurrent(rig.key())); assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        val savedDraft = requests.last().draft
+        rig.transport.answer = { ChannelResult.Success(ChannelMutationValue.Definition(ChannelDocument.Personal(personalDefinition().copy(turn_length = savedDraft.turn_length)))) }
+        assertTrue(rig.adapter.saveCurrent(rig.key())); runCurrent()
+        assertEquals(TurnLength.EpisodeCount(2), savedDraft.turn_length)
+        assertEquals(1, rig.transport.mutations.size); assertEquals(ChannelMutationKind.SavePersonal, rig.transport.mutations.single().kind)
+        assertEquals(TurnLength.EpisodeCount(2), (rig.events.single().definition as ChannelDocument.Personal).definition.turn_length)
+    }
+    @Test fun durationInputIsExactRetainedAndCannotReuseAnEditedOrOldAuthorityPreview() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        rig.transport.capability = channelCapabilities().let { it.copy(personal_channels = it.personal_channels!!.copy(turn_lengths = listOf("one_item", "approximate_time"), max_turn_items = 5)) }
+        val requests = mutableListOf<PersonalPreviewRequest>(); val gate = CompletableDeferred<Unit>()
+        rig.transport.previewAnswer = { requests += it; withContext(NonCancellable) { gate.await() }; ChannelResult.Success(featurePreview(rig.active, it)) }
+        rig.bind(); runCurrent(); assertTrue(rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))))
+        val typingKey = rig.key()
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnLengthKindEdit(ChannelTurnLengthKind.ApproximateTime)))
+        assertFalse(rig.adapter.previewCurrent(rig.key()))
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnMinutesInput("9999999999999999999")))
+        assertFalse(rig.adapter.previewCurrent(rig.key()))
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnMinutesInput("30")))
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnSecondsInput("2.005")))
+        assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        assertEquals(TurnLength.ApproximateTime(1_802_005), requests.single().draft.turn_length)
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnSecondsInput("2.")))
+        gate.complete(Unit); runCurrent()
+        assertFalse(rig.adapter.snapshot().authoring!!.canSave); assertFalse(rig.adapter.saveCurrent(rig.key()))
+        val hidden = rig.key(); assertTrue(rig.adapter.hideEditor(hidden)); runCurrent()
+        assertEquals("2.", rig.adapter.retainedForm()!!.turnLengthInput!!.seconds)
+        assertTrue(rig.adapter.resumeAuthoring(rig.fence(), hidden))
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnSecondsInput("60"))); assertFalse(rig.adapter.previewCurrent(rig.key()))
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnSecondsInput("2.005")))
+        assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent(); assertTrue(rig.adapter.snapshot().authoring!!.canSave)
+        // Reopening a stored wire duration retains every millisecond, including the largest signed value.
+        assertTrue(rig.adapter.edit(typingKey, ChannelFormEdit.TurnLengthEdit(TurnLength.ApproximateTime(Long.MAX_VALUE))))
+        assertTrue(rig.adapter.snapshot().authoring!!.issues.isEmpty())
+        assertEquals(ChannelTurnLengthInput(ChannelTurnLengthKind.ApproximateTime, minutes = "153722867280912", seconds = "55.807"), rig.adapter.snapshot().authoring!!.form.turnLengthInput)
+        val old = rig.key(); rig.active = rig.active.copy(route = rig.active.route.copy(epoch = 4)); rig.bind(); runCurrent()
+        assertNull(rig.adapter.snapshot().authoring); assertNull(rig.adapter.retainedForm())
+        assertFalse(rig.adapter.edit(old, ChannelFormEdit.TurnMinutesInput("1"))); assertFalse(rig.adapter.saveCurrent(old))
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+    @Test fun oneItemSeedRefusesPreparedUnsupportedTurnInputsWithoutDispatch() = runTest {
+        val rig = FeatureRig(backgroundScope); var previews = 0
+        rig.transport.previewAnswer = { previews++; ChannelResult.Success(featurePreview(rig.active, it)) }
+        rig.bind(); runCurrent(); assertTrue(rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))))
+        val seed = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        assertEquals(listOf(ChannelTurnLengthKind.OneItem), seed.choices.turnLengths); assertEquals(1, seed.choices.maxTurnItems)
+        assertEquals(ChannelTurnLengthKind.OneItem, seed.form.turnLengthInput!!.kind)
+        val key = rig.key()
+        assertTrue(rig.adapter.edit(key, ChannelFormEdit.TurnLengthKindEdit(ChannelTurnLengthKind.EpisodeCount)))
+        assertTrue(rig.adapter.edit(key, ChannelFormEdit.TurnEpisodeCountInput("1")))
+        assertTrue(rig.adapter.snapshot().authoring!!.issues.any { it.code == "channel_turn_unavailable" })
+        assertFalse(rig.adapter.previewCurrent(rig.key())); assertFalse(rig.adapter.saveCurrent(rig.key()))
+        assertTrue(rig.adapter.edit(key, ChannelFormEdit.TurnLengthKindEdit(ChannelTurnLengthKind.ApproximateTime)))
+        assertTrue(rig.adapter.edit(key, ChannelFormEdit.TurnMinutesInput("30")))
+        assertFalse(rig.adapter.previewCurrent(rig.key())); assertFalse(rig.adapter.saveCurrent(rig.key())); assertEquals(0, previews)
+        assertTrue(rig.adapter.edit(key, ChannelFormEdit.TurnLengthKindEdit(ChannelTurnLengthKind.OneItem)))
+        assertEquals("1", rig.adapter.snapshot().authoring!!.form.turnLengthInput!!.episodes)
+        assertEquals("30", rig.adapter.snapshot().authoring!!.form.turnLengthInput!!.minutes)
+        assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        assertEquals(1, previews); assertEquals(TurnLength.OneItem, (rig.adapter.snapshot().authoring!!.form.draft as ChannelAuthoringDraft.Personal).request.draft.turn_length)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
     @Test fun incompleteAndOversizeUtf8FormsRemainEditableWithoutARequestOrJournal() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         assertTrue(rig.new(emptyPersonalDraft(SourceOrder.ShuffledRounds, TurnLength.OneItem)))
