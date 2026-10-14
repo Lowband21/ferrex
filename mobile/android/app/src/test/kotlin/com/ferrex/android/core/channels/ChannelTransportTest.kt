@@ -1,0 +1,140 @@
+package com.ferrex.android.core.channels
+
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.navigation.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.*
+import kotlinx.serialization.json.*
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal const val CH_CHANNEL = "10000000-0000-0000-0000-000000000001"
+internal const val CH_DEVICE = "20000000-0000-0000-0000-000000000001"
+internal const val CH_SESSION = "30000000-0000-0000-0000-000000000001"
+internal const val CH_MEDIA = "40000000-0000-0000-0000-000000000001"
+internal const val CH_OPERATION = "50000000-0000-0000-0000-000000000001"
+internal const val CH_SOURCE = "60000000-0000-0000-0000-000000000001"
+internal const val CH_VIEWING = "70000000-0000-0000-0000-000000000001"
+internal const val CH_TURN = "80000000-0000-0000-0000-000000000001"
+internal const val CH_OCCURRENCE = "90000000-0000-0000-0000-000000000001"
+internal fun channelBinding(origin: String = "http://localhost:8080", login: String = "login") = ChannelBinding(
+    RouteRestoreBinding(RouteRestoreIdentity(origin.trimEnd('/'), CH_CHANNEL, login, CH_SESSION), login, "grant", 1, setOf(CH_CHANNEL)), 1, 2, CH_DEVICE)
+internal fun finiteTicket() = FinitePlaybackTicket(CH_OPERATION, CH_CHANNEL, CH_SESSION, CH_OCCURRENCE, 3, null, CollectionMediaId("episode", CH_MEDIA), 700)
+internal fun personalTicket() = PersonalPlaybackTicket(finiteTicket(), ChannelViewingBinding(1, CH_TURN, CH_SOURCE, CH_VIEWING,
+    CanonicalMediaKey.Episode("tmdb", 999, 2, 4), ProgressPolicy.Independent, CH_VIEWING, 0))
+internal fun personalSkip() = ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_OPERATION, 3, 2, 1, CH_DEVICE,
+    PersonalCommand.SkipTurn(personalTicket(), PersonalObservation(personalTicket(), 1, 8, 950, 1000))), ChannelNegotiation(true, true))
+internal fun channelCapabilities(personal: Boolean = true) = ChannelCapabilities(1, 50, "selected_channel_only_v1", listOf("stop"), true, false, false,
+    CollectionChannelCapability(1, true, 10000, 100000, 50, 5, "inactive_start_ack_v1"), if (personal) PersonalChannelCapability(1, 2, 2,
+        listOf(SourceOrder.Ordered, SourceOrder.ShuffledRounds), listOf("one_item"), listOf(CollectionProcessing.AfterTurn),
+        listOf(ProgressPolicy.Ordinary, ProgressPolicy.Independent), listOf(IndependentStart.FromOrdinary, IndependentStart.Beginning), listOf(CaughtUp.Wait),
+        max_sources = 50, max_turn_items = 1, max_forecast_items = 50) else null)
+internal inline fun <reified T> channelResponse(value: T) = MockResponse().setBody("""{"status":"success","data":${channelJson.encodeToString(value)}}""")
+
+class ChannelTransportTest {
+    @Test fun personalWrapperCannotDecodeFiniteTicketAndSkipRetainsBinding() {
+        val ticket = personalTicket(); val raw = channelJson.encodeToString(ticket)
+        assertTrue(raw.contains("\"viewing_binding\"")); assertFalse(raw.contains("\"ticket\""))
+        assertEquals(ticket, channelJson.decodeFromString<PersonalPlaybackTicket>(raw))
+        assertThrows(Exception::class.java) { channelJson.decodeFromString<PersonalPlaybackTicket>(channelJson.encodeToString(ticket.ticket)) }
+        val command = personalSkip(); command.validate(CH_DEVICE)
+        val body = channelJson.parseToJsonElement(command.body).jsonObject
+        assertEquals("skip_turn", body.getValue("command").jsonObject.getValue("kind").jsonPrimitive.content)
+        assertEquals("independent", body.getValue("command").jsonObject.getValue("ticket").jsonObject.getValue("viewing_binding").jsonObject.getValue("progress_policy").jsonPrimitive.content)
+        assertThrows(Exception::class.java) { command.validate(CH_SESSION) }
+    }
+    @Test fun unknownCapabilityIsNotInterpretedAndMissingCapabilityRetainsFinite() {
+        val raw = channelJson.encodeToString(channelCapabilities())
+        val obj = channelJson.parseToJsonElement(raw).jsonObject
+        val future = JsonObject(obj + ("personal_channels" to buildJsonObject { put("version", 99); put("progress_policies", buildJsonObject {}) }))
+        val decoded = channelJson.decodeFromJsonElement<ChannelCapabilities>(future)
+        assertFalse(decoded.personalSupported); assertTrue(decoded.finiteSupported)
+        assertFalse(channelCapabilities(false).personalSupported)
+    }
+    @Test fun endpointsNegotiateAndMutationHasOneExactRequestWithoutOrdinaryReporter() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = channelBinding(server.url("/ferrex/").toString())
+            val transport = OkHttpChannelTransport({ ChannelCredentials("frozen") { true } })
+            server.enqueue(channelResponse(channelCapabilities()))
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":[]}"""))
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"channel_preview_stale","delivery":"rejected"}}"""))
+            assertTrue(transport.capabilities(binding) is ChannelResult.Success)
+            assertTrue(transport.list(binding, ChannelNegotiation(true, true)) is ChannelResult.Success)
+            val result = transport.mutate(binding, personalSkip()) as ChannelResult.Failure
+            assertEquals(ChannelDelivery.Rejected, result.error.delivery); assertEquals("channel_preview_stale", result.error.code)
+            assertEquals(CH_OPERATION, result.error.operationId)
+            assertEquals("/ferrex/api/v1/channels/capabilities", server.takeRequest().path)
+            assertEquals("/ferrex/api/v1/channels?personal_channels_version=1&collection_source_version=1", server.takeRequest().path)
+            val request = server.takeRequest(); assertEquals("POST", request.method)
+            assertEquals("/ferrex/api/v1/channel-mode/commands?personal_channels_version=1&collection_source_version=1", request.path)
+            assertEquals(personalSkip().body, request.body.readUtf8()); assertEquals("Bearer frozen", request.getHeader("Authorization"))
+            assertEquals(3, server.requestCount)
+        } finally { server.shutdown() }
+    }
+    @Test fun absentAuthorityDoesNotDispatchAndRedirectsAndLostResponsesAreUncertain() = runBlocking {
+        val server = MockWebServer(); val other = MockWebServer(); server.start(); other.start()
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val absent = OkHttpChannelTransport({ null })
+            assertEquals(ChannelDelivery.NotDispatched, (absent.mutate(binding, personalSkip()) as ChannelResult.Failure).error.delivery)
+            assertEquals(0, server.requestCount)
+            val transport = OkHttpChannelTransport({ ChannelCredentials("secret") { true } })
+            server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/")))
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{}}"""))
+            repeat(3) { assertEquals(ChannelDelivery.Uncertain, (transport.mutate(binding, personalSkip()) as ChannelResult.Failure).error.delivery) }
+            assertEquals(0, other.requestCount); assertEquals(3, server.requestCount)
+            repeat(3) { assertEquals(personalSkip().body, server.takeRequest().body.readUtf8()) }
+        } finally { server.shutdown(); other.shutdown() }
+    }
+    @Test fun lateResponseCannotEnterReplacementAuthorityOrInvalidateItsLogin() = runBlocking {
+        val server = MockWebServer(); server.start(); val current = AtomicBoolean(true)
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val transport = OkHttpChannelTransport({ ChannelCredentials("old") { current.get() } })
+            server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"code":"channel_authentication_required","delivery":"rejected"}}""").setBodyDelay(250, TimeUnit.MILLISECONDS))
+            val pending = async(Dispatchers.Default) { transport.mutate(binding, personalSkip()) }
+            assertNotNull(withContext(Dispatchers.IO) { server.takeRequest(2, TimeUnit.SECONDS) }); current.set(false)
+            val failure = (pending.await() as ChannelResult.Failure).error
+            assertEquals("channel_authority_changed", failure.code); assertEquals(ChannelDelivery.Uncertain, failure.delivery)
+        } finally { server.shutdown() }
+    }
+    @Test fun finiteArchiveWithPersonalOnlyNegotiationDecodesActualLegacyDefinition() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val transport = OkHttpChannelTransport({ ChannelCredentials("token") { true } })
+            val definition = FiniteChannelDefinition(CH_CHANNEL, 1, 2,
+                FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash",
+                    FinitePreviewRequest("Saved lineup", CH_CHANNEL, source = FiniteSource.Manual(emptyList())), emptyList(), emptyList()), true)
+            server.enqueue(channelResponse(definition))
+            val mutation = ChannelMutation.archive(CH_CHANNEL, ChannelArchiveRequest(1, true), ChannelNegotiation(true, false), ChannelArchiveTarget.Finite)
+            val result = transport.mutate(binding, mutation) as ChannelResult.Success
+            assertEquals(definition, (result.value as ChannelMutationValue.LegacyArchive).value)
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/api/v1/channels/$CH_CHANNEL/archive?personal_channels_version=1", request.path)
+            assertEquals("""{"expected_revision":1,"archived":true}""", request.body.readUtf8())
+            assertFalse(mutation.canRetryIdentically)
+            val unsupported = ChannelMutation.archive(CH_CHANNEL, ChannelArchiveRequest(1, true), ChannelNegotiation(false, false), ChannelArchiveTarget.Personal)
+            assertEquals(ChannelDelivery.NotDispatched, (transport.mutate(binding, unsupported) as ChannelResult.Failure).error.delivery)
+            assertEquals(1, server.requestCount)
+        } finally { server.shutdown() }
+    }
+    @Test fun statusAloneDoesNotSettleMutationAndReadFailuresStayReadOnly() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = channelBinding(server.url("/").toString()); val transport = OkHttpChannelTransport({ ChannelCredentials("token") { true } })
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":"watch_state_initialization_required"}"""))
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"watch_state_initialization_required","delivery":"rejected"}}"""))
+            server.enqueue(MockResponse().setResponseCode(503).setBody("bad"))
+            assertEquals(ChannelDelivery.Uncertain, (transport.mutate(binding, personalSkip()) as ChannelResult.Failure).error.delivery)
+            assertEquals(ChannelDelivery.Rejected, (transport.mutate(binding, personalSkip()) as ChannelResult.Failure).error.delivery)
+            assertEquals(ChannelDelivery.ReadOnly, (transport.list(binding, ChannelNegotiation(false, false)) as ChannelResult.Failure).error.delivery)
+        } finally { server.shutdown() }
+    }
+}

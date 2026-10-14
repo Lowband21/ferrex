@@ -1,0 +1,96 @@
+package com.ferrex.android.core.channels
+
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.navigation.RouteRestoreBinding
+
+/** Created only by foundation from a VERIFIED current grant and registered device. */
+internal data class ChannelBinding(val route: RouteRestoreBinding, val policyRevision: Long, val corpusRevision: Long, val deviceId: String) {
+    val origin get() = route.identity.serverUrl
+    fun validate() {
+        require(route.identity.valid() && route.sessionKey.isNotBlank() && route.grantKey.isNotBlank())
+        channelUuid(route.identity.serverId); channelUuid(route.identity.accountId); channelUuid(deviceId)
+        require(route.epoch >= 0 && policyRevision >= 0 && corpusRevision >= 0)
+    }
+}
+/** Ephemeral. Never journal, log or save bearer credentials in presentation state. */
+internal class ChannelCredentials(val bearer: String, val stillCurrent: () -> Boolean)
+internal enum class ChannelDelivery { NotDispatched, Rejected, Uncertain, ReadOnly }
+internal data class ChannelFailure(val code: String?, val httpStatus: Int?, val delivery: ChannelDelivery, val operationId: String? = null) {
+    val displayMessage get() = when (code) {
+        "watch_state_initialization_required" -> "Watch state setup is required before using this channel. Reload after setup."
+        "channel_personal_upgrade_required", "channel_source_upgrade_required", "channel_capability_unavailable" -> "This server does not support this channel action."
+        "channel_preview_stale" -> "The sources changed. Review a fresh forecast before saving."
+        "command_id_reused" -> "This action needs reconciliation with the server."
+        "channel_authentication_required" -> "Sign in again to continue."
+        "channel_access_denied", "channel_target_unavailable" -> "This channel is no longer available."
+        else -> if (delivery == ChannelDelivery.Uncertain) "The result is unconfirmed. Keep this action for recovery." else "The channel action could not be completed."
+    }
+}
+internal sealed interface ChannelResult<out T> {
+    data class Success<T>(val value: T) : ChannelResult<T>
+    data class Failure(val error: ChannelFailure) : ChannelResult<Nothing>
+}
+internal fun channelLocalFailure(code: String, mutation: ChannelMutation? = null) = ChannelResult.Failure(
+    ChannelFailure(code, null, ChannelDelivery.NotDispatched, mutation?.operationId))
+internal sealed interface ChannelMutationValue {
+    data class Definition(val value: ChannelDocument) : ChannelMutationValue
+    data class Command(val value: ChannelCommandResponse) : ChannelMutationValue
+    data class Archive(val value: ChannelArchiveReceipt) : ChannelMutationValue
+    /** Unqualified finite archive returns the actual definition, not a command receipt. */
+    data class LegacyArchive(val value: FiniteChannelDefinition) : ChannelMutationValue
+}
+internal interface ChannelTransport {
+    suspend fun capabilities(binding: ChannelBinding): ChannelResult<ChannelCapabilities>
+    suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>>
+    suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelDocument>
+    suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse>
+    suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelSessionDocument>
+    suspend fun forecast(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation, limit: Int): ChannelResult<ChannelForecast>
+    suspend fun finitePreview(binding: ChannelBinding, request: FinitePreviewRequest): ChannelResult<FiniteChannelPreview>
+    suspend fun collectionPreview(binding: ChannelBinding, request: CollectionPreviewRequest): ChannelResult<FiniteChannelPreview>
+    suspend fun personalPreview(binding: ChannelBinding, request: PersonalPreviewRequest, negotiation: ChannelNegotiation): ChannelResult<PersonalChannelPreview>
+    suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue>
+}
+/** The runtime must retain the wrapper through load, observations, Exit and recovery. */
+internal sealed interface ChannelPlaybackContext {
+    val binding: ChannelBinding
+    val modeRevision: Long
+    val sessionRevision: Long
+    data class Finite(override val binding: ChannelBinding, override val modeRevision: Long, override val sessionRevision: Long,
+        val ticket: FinitePlaybackTicket) : ChannelPlaybackContext
+    data class Personal(override val binding: ChannelBinding, override val modeRevision: Long, override val sessionRevision: Long,
+        val ticket: PersonalPlaybackTicket) : ChannelPlaybackContext
+}
+/** No engine effects on reads. Invoked only for an acknowledged, current, unconsumed directive. */
+internal interface ChannelEffects {
+    fun onPlayback(context: ChannelPlaybackContext)
+    fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue)
+    fun onAuthFailure(binding: ChannelBinding)
+}
+/** Supplied by foundation from authorized cached catalog summaries, never per-row Details IO. */
+internal fun interface ChannelMediaIdentityResolver {
+    fun resolve(binding: ChannelBinding, media: CollectionMediaId, series: CanonicalSeriesKey?): ChannelMediaIdentity?
+}
+internal data class ChannelMediaIdentity(val seriesTitle: String?, val seasonNumber: Int?, val episodeNumber: Int?, val posterId: String?)
+internal data class ChannelItemPresentation(
+    val key: String, val mediaId: CollectionMediaId, val title: String, val seriesTitle: String?,
+    val episodeLabel: String?, val posterId: String?, val durationMs: Long?, val positionMs: Long,
+    val progressPolicy: ProgressPolicy,
+)
+internal fun channelItemPresentation(binding: ChannelBinding, key: String, media: CollectionMediaId, title: String,
+    canonical: CanonicalMediaKey?, series: CanonicalSeriesKey?, duration: Long?, position: Long, policy: ProgressPolicy,
+    resolver: ChannelMediaIdentityResolver): ChannelItemPresentation {
+    val identity = resolver.resolve(binding, media, series)
+    val episode = canonical as? CanonicalMediaKey.Episode
+    val season = episode?.season_number ?: identity?.seasonNumber
+    val number = episode?.episode_number ?: identity?.episodeNumber
+    return ChannelItemPresentation(key, media, title, identity?.seriesTitle,
+        if (season != null && number != null) "S${season.toString().padStart(2, '0')} E${number.toString().padStart(2, '0')}" else null,
+        identity?.posterId, duration, position, policy)
+}
+internal data class ChannelTurnPresentation(val key: String, val sourceId: String?, val policy: ProgressPolicy, val items: List<ChannelItemPresentation>, val partial: Boolean)
+internal data class ChannelBoardPresentation(
+    val channelId: String, val title: String, val current: ChannelTurnPresentation?, val future: List<ChannelTurnPresentation>,
+    val notices: List<SourceNotice>, val forecastStale: Boolean, val hasMore: Boolean,
+    val canPlay: Boolean, val canSkip: Boolean, val canEdit: Boolean,
+)

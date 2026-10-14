@@ -1,0 +1,153 @@
+package com.ferrex.android.core.channels
+
+import kotlinx.coroutines.*
+import kotlinx.serialization.*
+import kotlinx.serialization.json.*
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
+
+/** Dedicated client: no application authenticator, redirects, cache or implicit retry. */
+internal class OkHttpChannelTransport(
+    private val capture: (ChannelBinding) -> ChannelCredentials?,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : ChannelTransport {
+    private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
+    override suspend fun capabilities(binding: ChannelBinding) = execute<ChannelCapabilities>(binding, "/api/v1/channels/capabilities")
+    override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> =
+        if (negotiation.personal) execute(binding, negotiated("/api/v1/channels", negotiation))
+        else execute<List<FiniteChannelDefinition>>(binding, negotiated("/api/v1/channels", negotiation)).map { it.map(ChannelDocument::Finite) }
+    override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelDocument> {
+        if (!validId(channelId)) return channelLocalFailure("channel_request_invalid")
+        val path = negotiated("/api/v1/channels/$channelId", negotiation)
+        return if (negotiation.personal) execute(binding, path) else execute<FiniteChannelDefinition>(binding, path).map(ChannelDocument::Finite)
+    }
+    override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse> {
+        val path = negotiated("/api/v1/channel-mode", negotiation)
+        return if (negotiation.personal) execute(binding, path)
+        else execute<FiniteModeWire>(binding, path).map { ChannelModeResponse(it.mode, it.sessions.map(ChannelSessionDocument::Finite)) }
+    }
+    override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelSessionDocument> {
+        if (!validId(channelId)) return channelLocalFailure("channel_request_invalid")
+        val path = negotiated("/api/v1/channels/$channelId/session", negotiation)
+        return if (negotiation.personal) execute(binding, path) else execute<FiniteChannelSession>(binding, path).map(ChannelSessionDocument::Finite)
+    }
+    override suspend fun forecast(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation, limit: Int): ChannelResult<ChannelForecast> {
+        if (!negotiation.personal || limit !in 1..50 || !validId(channelId)) return channelLocalFailure("channel_capability_unavailable")
+        return execute(binding, negotiated("/api/v1/channels/$channelId/forecast?limit=$limit", negotiation))
+    }
+    override suspend fun finitePreview(binding: ChannelBinding, request: FinitePreviewRequest) = execute<FiniteChannelPreview>(binding,
+        "/api/v1/channels/preview", "POST", channelRequestJson.encodeToString(request))
+    override suspend fun collectionPreview(binding: ChannelBinding, request: CollectionPreviewRequest) = execute<FiniteChannelPreview>(binding,
+        "/api/v1/channels/collection-preview?collection_source_version=1", "POST", channelRequestJson.encodeToString(request))
+    override suspend fun personalPreview(binding: ChannelBinding, request: PersonalPreviewRequest, negotiation: ChannelNegotiation): ChannelResult<PersonalChannelPreview> {
+        if (!negotiation.personal) return channelLocalFailure("channel_capability_unavailable")
+        return execute(binding, negotiated("/api/v1/channels/personal-preview", negotiation), "POST", channelRequestJson.encodeToString(request))
+    }
+    override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
+        try { mutation.validate(binding.deviceId) } catch (_: Exception) { return channelLocalFailure("channel_request_invalid", mutation) }
+        val path = negotiated(mutation.endpoint, mutation.negotiation)
+        return when (mutation.kind) {
+            ChannelMutationKind.SaveFinite, ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal ->
+                if (mutation.personalNegotiated) execute<ChannelDocument>(binding, path, mutation.method, mutation.body, mutation).map(ChannelMutationValue::Definition)
+                else execute<FiniteChannelDefinition>(binding, path, mutation.method, mutation.body, mutation).map { ChannelMutationValue.Definition(ChannelDocument.Finite(it)) }
+            ChannelMutationKind.FiniteCommand, ChannelMutationKind.PersonalCommand ->
+                if (mutation.personalNegotiated) execute<ChannelCommandResponse>(binding, path, mutation.method, mutation.body, mutation).map(ChannelMutationValue::Command)
+                else execute<FiniteCommandWire>(binding, path, mutation.method, mutation.body, mutation).map {
+                    ChannelMutationValue.Command(ChannelCommandResponse(it.mode, it.session?.let(ChannelSessionDocument::Finite), it.directive?.let(ChannelDirective::Finite)))
+                }
+            ChannelMutationKind.Archive -> {
+                if (mutation.archiveTarget == ChannelArchiveTarget.Personal || mutation.collectionNegotiated)
+                    execute<ChannelArchiveReceipt>(binding, path, mutation.method, mutation.body, mutation).map(ChannelMutationValue::Archive)
+                else execute<FiniteChannelDefinition>(binding, path, mutation.method, mutation.body, mutation).map(ChannelMutationValue::LegacyArchive)
+            }
+        }
+    }
+    private suspend inline fun <reified T> execute(binding: ChannelBinding, path: String, method: String = "GET", body: String? = null, mutation: ChannelMutation? = null): ChannelResult<T> {
+        val credentials = try { binding.validate(); capture(binding)?.takeIf { it.bearer.isNotBlank() && it.stillCurrent() } }
+            catch (_: Exception) { null } ?: return channelLocalFailure("channel_authority_changed", mutation)
+        val dispatched = AtomicBoolean(false)
+        return withContext(io) {
+            try {
+                val origin = binding.origin.toHttpUrl()
+                val boundClient = client.newBuilder().eventListener(object : EventListener() {
+                    override fun requestHeadersStart(call: Call) { dispatched.set(true) }
+                }).addNetworkInterceptor { chain ->
+                    val target = chain.request().url
+                    if (!credentials.stillCurrent() || target.scheme != origin.scheme || target.host != origin.host || target.port != origin.port ||
+                        !target.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Channel authority changed")
+                    chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
+                }.build()
+                val request = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
+                    .method(method, body?.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+                val call = boundClient.newCall(request)
+                suspendCancellableCoroutine<ChannelResult<T>> { continuation ->
+                    continuation.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) { continuation.resume(channelFailure(mutation, dispatched, "channel_transport_unavailable")) }
+                        override fun onResponse(call: Call, response: Response) {
+                            val result: ChannelResult<T> = response.use { r ->
+                                try {
+                                    val text = readBounded(r.body, if (r.isSuccessful) 2_097_152 else 8192)
+                                    if (!credentials.stillCurrent()) channelFailure(mutation, dispatched, "channel_authority_changed", r.code)
+                                    else {
+                                        checkJsonDepth(text)
+                                        val envelope = channelJson.parseToJsonElement(text).jsonObject
+                                        if (!r.isSuccessful) {
+                                            val error = envelope["error"] as? JsonObject
+                                            val code = (error?.get("code") as? JsonPrimitive)?.contentOrNull
+                                                ?.takeIf { it.matches(Regex("[a-z0-9_]{1,96}")) }
+                                            val rejection = code != null && r.code in 400..499 && error?.get("delivery")?.jsonPrimitive?.contentOrNull == "rejected"
+                                            channelFailure(mutation, dispatched, code, r.code, rejection)
+                                        } else {
+                                            require(envelope["status"]?.jsonPrimitive?.content == "success")
+                                            val data = envelope["data"]?.takeIf { it != JsonNull } ?: error("Missing channel data")
+                                            ChannelResult.Success(channelJson.decodeFromJsonElement<T>(data))
+                                        }
+                                    }
+                                } catch (_: Exception) { channelFailure(mutation, dispatched, "channel_response_invalid", r.code) }
+                            }
+                            continuation.resume(result)
+                        }
+                    })
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { channelFailure(mutation, dispatched, "channel_transport_unavailable") }
+        }
+    }
+}
+private fun channelFailure(mutation: ChannelMutation?, dispatched: AtomicBoolean, code: String?, status: Int? = null, rejected: Boolean = false) =
+    ChannelResult.Failure(ChannelFailure(code, status, if (mutation == null) ChannelDelivery.ReadOnly else if (rejected) ChannelDelivery.Rejected
+        else if (dispatched.get()) ChannelDelivery.Uncertain else ChannelDelivery.NotDispatched, mutation?.operationId))
+private fun negotiated(path: String, negotiation: ChannelNegotiation) = path + if (negotiation.query.isEmpty()) "" else (if ('?' in path) "&" else "?") + negotiation.query
+private fun validId(value: String) = runCatching { channelUuid(value) }.isSuccess
+private inline fun <T, R> ChannelResult<T>.map(block: (T) -> R): ChannelResult<R> = when (this) {
+    is ChannelResult.Success -> ChannelResult.Success(block(value)); is ChannelResult.Failure -> this
+}
+private fun readBounded(body: ResponseBody?, limit: Int): String {
+    requireNotNull(body)
+    val bytes = body.byteStream().use { input ->
+        val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
+        while (true) { val count = input.read(buffer); if (count < 0) break; require(out.size() + count <= limit); out.write(buffer, 0, count) }
+        out.toByteArray()
+    }
+    return Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+}
+private fun checkJsonDepth(text: String) {
+    var depth = 0; var quoted = false; var escaped = false
+    text.forEach { c ->
+        if (quoted) { if (escaped) escaped = false else if (c == '\\') escaped = true else if (c == '"') quoted = false }
+        else when (c) { '"' -> quoted = true; '{', '[' -> { depth++; require(depth <= 48) }; '}', ']' -> { depth--; require(depth >= 0) } }
+    }
+    require(!quoted && depth == 0)
+}
+@Serializable private data class FiniteModeWire(val mode: ChannelMode, val sessions: List<FiniteChannelSession>)
+@Serializable private data class FiniteCommandWire(val mode: ChannelMode, val session: FiniteChannelSession? = null, val directive: FinitePlaybackTicket? = null)
