@@ -251,18 +251,28 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
         SessionGeneration,
     };
 
-    for initial_row in [None, Some(0)] {
+    for remote_start in [false, true] {
         let (mut state, begin, mut issued) = Box::pin(fixture()).await;
-        if initial_row.is_some() {
+        if remote_start {
             issued.revision = 9;
         }
         assert_eq!(connected_inputs(&state), (None, None));
-        if let Some(initial_viewing_revision) = initial_row {
+        if remote_start {
+            let initial_viewing_revision = issued.revision;
             // Reuse the existing fixture at the released consumer boundary. These
             // are the original Started fields and one queue installed by the
             // producer contract; this is not a fabricated native drain/start proof.
-            let mut reporter = issued.clone();
-            reporter.revision = initial_viewing_revision;
+            // A new canonical issuance starts from its actual current row9.
+            // The queue retains binding9 while only its independent row advances.
+            let reporter = issued.clone();
+            assert!(
+                OrdinaryObservationQueue::with_viewing_revision(
+                    reporter.clone(),
+                    0
+                )
+                .is_none(),
+                "the real lower constructor refuses malformed issuance9/row0"
+            );
             let player = &mut state.domains.player.state;
             player.current_media_id = Some(issued.media_id);
             player.identified_playback =
@@ -272,8 +282,19 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
                 .insert(issued.delivery_id);
             player.ordinary_observations.insert(
                 issued.delivery_id,
-                OrdinaryObservationQueue::new(reporter),
+                OrdinaryObservationQueue::with_viewing_revision(
+                    reporter,
+                    initial_viewing_revision,
+                )
+                .expect("canonical issued9/row9"),
             );
+            assert!(!accept_connected_start(
+                &mut state,
+                crate::domains::companion_receiver::runtime::StartedOrdinary {
+                    binding: issued.clone(), initial_viewing_revision: 0,
+                },
+            ), "issuance9 with malformed initial row0 is refused by adoption, not by the serializer");
+            assert!(state.ordinary_playback.connected_issued.is_none());
             assert!(accept_connected_start(
                 &mut state,
                 crate::domains::companion_receiver::runtime::StartedOrdinary {
@@ -289,6 +310,31 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
         } else {
             let command = begin.request.command_id;
             state.ordinary_playback.begin = Some(begin);
+            let mut invalid_generation = issued.clone();
+            invalid_generation.server_generation = i64::MAX as u64 + 1;
+            let mut invalid_revision = issued.clone();
+            invalid_revision.revision = i64::MAX as u64 + 1;
+            for invalid_binding in [invalid_generation, invalid_revision] {
+                drop(update(
+                    &mut state,
+                    Message::Began(command, Ok(invalid_binding)),
+                ));
+                assert!(
+                    state.domains.player.state.identified_playback.is_none(),
+                    "normal Begin must refuse ledger counters outside signed range"
+                );
+                assert!(state.ordinary_playback.connected_issued.is_none());
+                assert_eq!(
+                    state
+                        .ordinary_playback
+                        .begin
+                        .as_ref()
+                        .unwrap()
+                        .request
+                        .command_id,
+                    command
+                );
+            }
             // Keep the original normal Begin case. Its returned source-resolution
             // task is deliberately not polled.
             let _ =
@@ -343,9 +389,23 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
             )
         );
 
-        if initial_row.is_some() {
-            assert_eq!(request.binding.revision, 0);
-            assert_eq!(request.expected_viewing_revision, 0);
+        if remote_start {
+            let packet: serde_json::Value =
+                serde_json::from_slice(&original_bytes).unwrap();
+            assert_eq!(packet["binding"]["revision"], 9);
+            assert_eq!(packet["expected_viewing_revision"], 9);
+            assert_eq!(
+                state.ordinary_playback.writes[&issued.delivery_id]
+                    .prepared
+                    .command_id(),
+                request.command_id
+            );
+            eprintln!(
+                "ordinary-ledger-packet-before-ack: {}",
+                String::from_utf8(original_bytes.clone()).unwrap()
+            );
+            assert_eq!(request.binding.revision, 9);
+            assert_eq!(request.expected_viewing_revision, 9);
             assert_eq!(
                 serde_json::to_vec(
                     &state.ordinary_playback.writes[&issued.delivery_id]
@@ -354,33 +414,69 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
                 .unwrap(),
                 original_bytes
             );
+            let prepared_command = state.ordinary_playback.writes
+                [&issued.delivery_id]
+                .prepared
+                .command_id();
+            drop(update(
+                &mut state,
+                Message::Observed(
+                    issued.delivery_id,
+                    Err(invalid(PersonalDelivery::Uncertain)),
+                ),
+            ));
+            drop(update(&mut state, Message::Retry));
+            assert_eq!(
+                serde_json::to_vec(
+                    &state.ordinary_playback.writes[&issued.delivery_id]
+                        .request
+                )
+                .unwrap(),
+                original_bytes
+            );
+            assert_eq!(
+                state.ordinary_playback.writes[&issued.delivery_id]
+                    .prepared
+                    .command_id(),
+                prepared_command
+            );
+            assert_eq!(
+                state.domains.player.state.ordinary_observations
+                    [&issued.delivery_id]
+                    .pending(),
+                Some(&request)
+            );
             let receipt = OrdinaryViewingReceipt {
                 command_id: request.command_id,
                 viewing_id: issued.viewing_id,
                 accepted_event_sequence: request.event_sequence,
-                viewing_revision: 1,
+                viewing_revision: 10,
                 ordinary_watch_revision: 1,
                 global_watch_revision: 1,
                 completion_applied: false,
                 playback_closed: false,
             };
             // The actual original acknowledgement passes through the existing
-            // adapter and Player reducer, replacing current from its one queue.
+            // adapter and Player reducer, advancing its one queue's row only.
             drop(update(
                 &mut state,
                 Message::Observed(issued.delivery_id, Ok(receipt)),
             ));
             assert!(matches!(&state.domains.player.state.identified_playback,
-            Some(IdentifiedPlaybackBinding::Ordinary(binding)) if binding.revision == 1));
+            Some(IdentifiedPlaybackBinding::Ordinary(binding)) if binding == &issued));
             assert_eq!(
                 connected_inputs(&state),
                 (context.clone(), None),
-                "row1 below issuance9 does not erase the original context"
+                "acknowledged row10 keeps immutable issuance9 and its original context"
             );
             assert_eq!(
                 state.ordinary_playback.connected_issued.as_ref(),
                 Some(&issued)
             );
+            let queue = &state.domains.player.state.ordinary_observations
+                [&issued.delivery_id];
+            assert_eq!(queue.binding(), &issued);
+            assert_eq!(queue.viewing_revision(), 10);
             event = event.next().unwrap();
             state
                 .domains
@@ -405,10 +501,24 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
                 terminal: OrdinaryViewingTerminal::Heartbeat,
             }));
             request = queue.dispatch().unwrap();
-            assert_eq!(request.binding.revision, 1);
-            assert_eq!(request.expected_viewing_revision, 1);
+            assert_eq!(request.binding.revision, 9);
+            assert_eq!(request.expected_viewing_revision, 10);
             original_bytes = serde_json::to_vec(&request).unwrap();
             drop(update(&mut state, Message::Observe(request.clone())));
+            let packet: serde_json::Value =
+                serde_json::from_slice(&original_bytes).unwrap();
+            assert_eq!(packet["binding"]["revision"], 9);
+            assert_eq!(packet["expected_viewing_revision"], 10);
+            assert_eq!(
+                state.ordinary_playback.writes[&issued.delivery_id]
+                    .prepared
+                    .command_id(),
+                request.command_id
+            );
+            eprintln!(
+                "ordinary-ledger-packet-after-ack: {}",
+                String::from_utf8(original_bytes.clone()).unwrap()
+            );
             assert_eq!(
                 connected_inputs(&state),
                 (
@@ -417,13 +527,15 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
                         request: request.clone()
                     })
                 ),
-                "the next original reporter remains linked with its actual row1"
+                "the next original packet keeps binding9 and uses actual row10"
             );
         }
 
-        // Advancing watch rows or the current delivery receipt does not rewrite
-        // the original issuance fence or the outstanding reporter's bytes.
+        // Global watch projections do not replace delivery identity or row CAS.
         state.ordinary_playback.watch_revision = 999;
+        assert_eq!(connected_inputs(&state).0, context);
+        let original_binding =
+            state.domains.player.state.identified_playback.clone();
         if let Some(IdentifiedPlaybackBinding::Ordinary(current)) =
             state.domains.player.state.identified_playback.as_mut()
         {
@@ -431,7 +543,12 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
         } else {
             panic!("acknowledged ordinary delivery missing");
         }
-        assert_eq!(connected_inputs(&state).0, context);
+        assert_eq!(
+            connected_inputs(&state),
+            (None, None),
+            "changed immutable issuance is refused, never normalized as a row update"
+        );
+        state.domains.player.state.identified_playback = original_binding;
         assert_eq!(
             connected_inputs(&state).1,
             Some(IdentifiedObservation::Ordinary {
@@ -468,6 +585,13 @@ async fn ordinary_connected_projection_keeps_issued_delivery_and_original_report
             .last_position_sequence = Some(event);
 
         let current = state.domains.player.state.identified_playback.clone();
+        let media = state.domains.player.state.current_media_id.take();
+        assert_eq!(
+            connected_inputs(&state),
+            (None, None),
+            "a stale identified binding cannot stand in for the current player"
+        );
+        state.domains.player.state.current_media_id = media;
         state.domains.player.state.pending_identified_playback =
             current.clone();
         assert_eq!(connected_inputs(&state), (None, None));

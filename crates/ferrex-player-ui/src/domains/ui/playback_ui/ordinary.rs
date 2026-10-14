@@ -748,6 +748,12 @@ pub(crate) fn refresh_projection(state: &mut State) -> Task<DomainMessage> {
     state.ordinary_playback.watch_read = None;
     refresh_watch(state)
 }
+fn valid_ledger_range(binding: &OrdinaryViewingBinding) -> bool {
+    binding.revision > 0
+        && binding.revision <= i64::MAX as u64
+        && binding.server_generation > 0
+        && binding.server_generation <= i64::MAX as u64
+}
 fn valid_binding(begin: &Begin, binding: &OrdinaryViewingBinding) -> bool {
     binding.version == 1
         && binding.media_id == begin.request.media_id
@@ -755,8 +761,7 @@ fn valid_binding(begin: &Begin, binding: &OrdinaryViewingBinding) -> bool {
         && Some(binding.device_id) == begin.device
         && !binding.viewing_id.is_nil()
         && !binding.delivery_id.is_nil()
-        && binding.server_generation > 0
-        && binding.revision > 0
+        && valid_ledger_range(binding)
         && binding.progress_policy == ChannelProgressPolicy::Ordinary
         && begin
             .request
@@ -887,16 +892,15 @@ pub(crate) fn connected_inputs(
         return (None, None);
     };
     if !scope.is_current(state)
+        || player.current_media_id != Some(issued.media_id)
         || player.pending_identified_playback.is_some()
         || player.channel_suspended
     {
         return (None, None);
     }
-    let mut identity = current.clone();
-    // The reporter's row revision can start below the immutable issuance
-    // revision. Compare their full identity without ordering those counters.
-    identity.revision = issued.revision;
-    if identity != *issued {
+    // Ledger binding.revision is the immutable delivery revision. The reporter
+    // keeps its independent row CAS in expected_viewing_revision only.
+    if current != issued {
         return (None, None);
     }
     let progress = state
@@ -906,9 +910,7 @@ pub(crate) fn connected_inputs(
         .and_then(|write| {
             let sample = player.playback_snapshot()?;
             let request = &write.request;
-            let mut request_identity = request.binding.clone();
-            request_identity.revision = issued.revision;
-            (request_identity == *issued
+            (request.binding == *issued
                 && request.terminal == OrdinaryViewingTerminal::Heartbeat
                 && request.local_engine_generation == sample.generation.get()
                 && sample
@@ -938,7 +940,10 @@ pub(crate) fn accept_connected_start(
     else {
         return false;
     };
-    if current != &start.binding
+    if !valid_ledger_range(&start.binding)
+        || start.initial_viewing_revision < start.binding.revision
+        || start.initial_viewing_revision > i64::MAX as u64
+        || current != &start.binding
         || state.domains.player.state.current_media_id
             != Some(start.binding.media_id)
         || state
@@ -954,7 +959,9 @@ pub(crate) fn accept_connected_start(
             .ordinary_observations
             .get(&start.binding.delivery_id)
             .is_none_or(|queue| {
-                queue.binding().revision != start.initial_viewing_revision
+                queue.binding() != &start.binding
+                    || queue.viewing_revision()
+                        != start.initial_viewing_revision
             })
         || state.ordinary_playback.begin.is_some()
         || state.ordinary_playback.deferred.is_some()
