@@ -14,14 +14,32 @@ pub use visual::{
     Context as PresentationContext, duration, order_label, progress_label,
     turn_label,
 };
+#[path = "personal_watch.rs"]
+mod watch;
+pub use watch::watch_control;
+#[path = "personal/activity.rs"]
+pub mod activity;
+#[path = "personal_home.rs"]
+pub mod home;
+#[cfg(test)]
+#[path = "personal_m2_tests.rs"]
+mod m2_tests;
+#[path = "personal/selection.rs"]
+pub mod selection;
 #[path = "source_picker.rs"]
 mod source_picker;
 #[path = "sources.rs"]
 mod sources;
+#[path = "personal_standard.rs"]
+pub mod standard;
+#[cfg(test)]
+#[path = "personal_standard_tests.rs"]
+mod standard_tests;
 #[path = "turn_board.rs"]
 mod turn_board;
 #[path = "personal_view.rs"]
 mod visual;
+pub use visual::{activity_label, activity_subtitle, selection_label};
 
 use ferrex_model::{MediaID, SeriesID};
 use ferrex_player_api::channels::{PersonalChannelError, PersonalResult};
@@ -40,6 +58,19 @@ pub enum ReadRequest {
         source_titles: HashMap<Uuid, String>,
     },
     Preview(Draft),
+    SelectionPreview {
+        draft: Draft,
+        edits: Vec<ferrex_player_api::channels::IndependentSelectionEditV1>,
+        review: bool,
+    },
+    Selections {
+        channel_id: Uuid,
+        cursor: Option<String>,
+    },
+    Activity {
+        channel_id: Uuid,
+        cursor: Option<String>,
+    },
     Picker {
         tab: PickerTab,
         query: String,
@@ -54,18 +85,40 @@ pub enum ReadResponse {
         limits: Option<Limits>,
         channels: Vec<ChannelRow>,
     },
+    DirectoryStandard {
+        limits: Option<Limits>,
+        channels: Vec<ChannelRow>,
+        standard: Option<
+            ferrex_player_api::channels::StandardDesktopChannelsCapabilityV1,
+        >,
+        following_channel: Option<Uuid>,
+    },
     Board(Board),
     Forecast {
         channel_id: Uuid,
         forecast: ForecastView,
     },
     Preview(Preview),
+    SelectionPreview {
+        preview: Preview,
+        selections: Option<
+            Vec<ferrex_player_api::channels::QualifiedIndependentSelectionV1>,
+        >,
+        review: bool,
+    },
+    SelectionUnavailable(DraftId),
+    Selections(Option<ferrex_player_api::channels::IndependentSelectionsV1>),
+    Activity(Option<ferrex_player_api::channels::ChannelActivityPageV1>),
     Picker {
         items: Vec<PickerItem>,
         next_cursor: Option<String>,
         append: bool,
     },
     Watch(Vec<GlobalItem>),
+    WatchContext {
+        limits: Option<Limits>,
+        items: Vec<GlobalItem>,
+    },
     Following {
         limits: Option<Limits>,
         members: Vec<FollowMembership>,
@@ -85,6 +138,7 @@ pub enum WritePayload {
     },
     Manual {
         media_id: MediaID,
+        canonical_key: String,
         expected_revision: u64,
         action: ManualAction,
     },
@@ -155,6 +209,9 @@ pub enum Message {
     Visible(bool),
     Load,
     New,
+    NewPreset(ferrex_player_api::channels::ChannelPresetV1),
+    Selection(selection::Message),
+    Activity(activity::Message),
     Open(Uuid),
     Edit(Uuid),
     EditSource {
@@ -195,6 +252,8 @@ pub enum Message {
         result: PersonalResult<ReadResponse>,
     },
     Save,
+    PreviewMyChanges,
+    UseSavedSettings,
     RetryWrite(Uuid),
     WriteCompleted {
         authority: Authority,
@@ -218,6 +277,10 @@ pub enum Message {
         result: PersonalResult<Board>,
     },
     Watch(MediaID),
+    /// The detail owner supplies its authorized Movie/Episode on entry and
+    /// clears it on exit. This never navigates or starts playback.
+    WatchContext(Option<MediaID>),
+    RefreshWatch(MediaID),
     Mark(MediaID, bool),
     Undo(MediaID),
     Follow(SeriesID),
@@ -237,10 +300,19 @@ pub struct PersonalState {
     pub presentation: Presentation,
     pub limits: Option<Limits>,
     pub capability_checked: bool,
+    pub standard: Option<
+        ferrex_player_api::channels::StandardDesktopChannelsCapabilityV1,
+    >,
+    pub following_channel: Option<Uuid>,
+    pub preset_seed: Option<ferrex_player_api::channels::PresetDescriptorV1>,
+    pub preset_follow: Option<(DraftId, Uuid, SeriesID)>,
+    pub selection: selection::State,
+    pub activity: activity::State,
     pub channels: Vec<ChannelRow>,
     pub boards: HashMap<Uuid, Board>,
     pub draft: Option<Draft>,
     pub preview: Option<Preview>,
+    pub definition_review: Option<DefinitionReview>,
     pub series_picker: PickerPage,
     pub collections_picker: PickerPage,
     pub reads: ReadGate,
@@ -250,6 +322,8 @@ pub struct PersonalState {
     pub playback_was_uncertain: bool,
     pub global: GlobalCache,
     pub manual_receipts: HashMap<MediaID, Uuid>,
+    pub watch_context: Option<MediaID>,
+    pub watch_error: Option<String>,
     pub following: FollowingCache,
     pub follow_context: Option<FollowContext>,
     pub error: Option<String>,
@@ -368,6 +442,15 @@ impl PersonalState {
         }) {
             return Some("Resolve the pending save before saving again.");
         }
+        if self
+            .definition_review
+            .as_ref()
+            .is_some_and(|review| review.draft_id == draft.id)
+        {
+            return Some(
+                "Review the saved settings before saving your changes.",
+            );
+        }
         let Some(preview) = &self.preview else {
             return Some(
                 if self.reads.in_flight(&ReadTarget::Preview(draft.id)) {
@@ -377,6 +460,9 @@ impl PersonalState {
                 },
             );
         };
+        if let Some(reason) = selection::save_blocked(self, draft, preview) {
+            return Some(reason);
+        }
         if preview.can_save(draft, now_ms()) {
             return None;
         }
@@ -438,6 +524,94 @@ impl PersonalState {
                 self.following.canonical_for(*other) == Some(key)
             })
     }
+    pub fn manual_attempt_matches(
+        &self,
+        attempt: &WriteAttempt<WritePayload>,
+        media: MediaID,
+    ) -> bool {
+        let WritePayload::Manual {
+            media_id,
+            canonical_key,
+            ..
+        } = &attempt.payload
+        else {
+            return false;
+        };
+        *media_id == media
+            || self
+                .global
+                .get(&media)
+                .is_some_and(|item| item.canonical_key == *canonical_key)
+    }
+    pub fn pending_manual(
+        &self,
+        media: MediaID,
+    ) -> Option<&WriteAttempt<WritePayload>> {
+        self.writes.values().find(|attempt| {
+            attempt.unresolved() && self.manual_attempt_matches(attempt, media)
+        })
+    }
+    /// Undo targets the exact acknowledged action's original media copy. A
+    /// different authorized copy can expose that same canonical action.
+    pub fn manual_receipt(&self, media: MediaID) -> Option<(MediaID, Uuid)> {
+        let key = &self.global.get(&media)?.canonical_key;
+        self.manual_receipts.iter().find_map(|(other, action)| {
+            self.global
+                .get(other)
+                .filter(|item| item.canonical_key == *key)
+                .map(|_| (*other, *action))
+        })
+    }
+    /// A known stale-revision rejection needs a fresh record before a new
+    /// action can reuse this target. The failed payload is never rewritten.
+    pub fn manual_needs_refresh(&self, media: MediaID) -> bool {
+        let Some(item) = self.global.get(&media) else {
+            return false;
+        };
+        self.writes.values().any(|attempt| {
+            attempt.phase == WritePhase::Rejected
+                && self.manual_attempt_matches(attempt, media)
+                && matches!(&attempt.payload, WritePayload::Manual { expected_revision, .. }
+                    if *expected_revision == item.revision)
+                && matches!(&attempt.failure,
+                    Some(PersonalChannelError { code: ferrex_player_api::channels::PersonalChannelCode::OtherServer(code), .. })
+                    if code == "watch_revision_changed")
+        })
+    }
+    fn refresh_watch(&mut self, media: MediaID) -> Vec<Effect> {
+        self.request(ReadTarget::Watch(media), ReadRequest::Watch(media))
+    }
+    pub fn unresolved_save(&self, draft: DraftId) -> bool {
+        self.writes.values().any(|attempt| attempt.unresolved()
+            && matches!(&attempt.payload, WritePayload::Save { draft: saved, .. } if saved.id == draft))
+    }
+    fn begin_definition_review(&mut self, draft_id: DraftId) -> Vec<Effect> {
+        let Some(draft) =
+            self.draft.as_ref().filter(|draft| draft.id == draft_id)
+        else {
+            return Vec::new();
+        };
+        self.preview = None;
+        let Some((channel_id, base_revision)) = draft.editing else {
+            return self.preview();
+        };
+        self.definition_review = Some(DefinitionReview {
+            draft_id,
+            channel_id,
+            base_revision,
+            latest: None,
+        });
+        self.request(
+            ReadTarget::Session(channel_id),
+            ReadRequest::Session(channel_id),
+        )
+    }
+    fn discard_rejected_saves(&mut self, draft_id: DraftId) {
+        self.writes.retain(|_, attempt| {
+            !(attempt.phase == WritePhase::Rejected
+                && matches!(&attempt.payload, WritePayload::Save { draft, .. } if draft.id == draft_id))
+        });
+    }
     fn navigate(
         &mut self,
         route: Route,
@@ -481,6 +655,7 @@ impl PersonalState {
         if !self.visible
             && !(target == ReadTarget::Following
                 && self.follow_context.is_some())
+            && !matches!(target, ReadTarget::Watch(id) if self.watch_context == Some(id))
         {
             return Vec::new();
         }
@@ -494,16 +669,51 @@ impl PersonalState {
             .unwrap_or_default()
     }
     fn preview(&mut self) -> Vec<Effect> {
+        if let Some(review) = &self.definition_review {
+            if self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.id == review.draft_id)
+            {
+                return if review.latest.is_none() {
+                    self.request(
+                        ReadTarget::Session(review.channel_id),
+                        ReadRequest::Session(review.channel_id),
+                    )
+                } else {
+                    Vec::new()
+                };
+            }
+        }
         let (Some(draft), Some(limits)) = (&self.draft, &self.limits) else {
             return Vec::new();
         };
         if draft.validate(limits).is_err() {
             return Vec::new();
         }
-        self.request(
-            ReadTarget::Preview(draft.id),
-            ReadRequest::Preview(draft.clone()),
-        )
+        let draft = draft.clone();
+        self.selection.bind_draft(draft.id);
+        let edits = self.selection.edits(draft.id);
+        let review = self
+            .selection
+            .working
+            .as_ref()
+            .is_some_and(|working| working.review_requested);
+        let request = if selection::enabled(self) {
+            ReadRequest::SelectionPreview {
+                draft: draft.clone(),
+                edits: if review { vec![] } else { edits },
+                review,
+            }
+        } else if !edits.is_empty() {
+            self.forecast_error = Some(
+                "Episode selection isn’t available on this server.".into(),
+            );
+            return Vec::new();
+        } else {
+            ReadRequest::Preview(draft.clone())
+        };
+        self.request(ReadTarget::Preview(draft.id), request)
     }
     fn picker(&mut self, append: bool) -> Vec<Effect> {
         let Some(draft) = &self.draft else {
@@ -523,6 +733,11 @@ impl PersonalState {
         )
     }
     fn refresh(&mut self) -> Vec<Effect> {
+        if !self.visible {
+            if let Some(media) = self.watch_context {
+                return self.refresh_watch(media);
+            }
+        }
         match self.presentation.route {
             Route::Board(id) => self.request(
                 ReadTarget::Forecast(id),
@@ -557,7 +772,10 @@ impl PersonalState {
         }
     }
     fn refresh_following(&mut self) -> Vec<Effect> {
-        if self.follow_context.is_none() {
+        if self.follow_context.is_none()
+            && self.preset_follow.is_none()
+            && !standard::following_entry(self)
+        {
             return Vec::new();
         }
         self.request(ReadTarget::Following, ReadRequest::Following)
@@ -607,6 +825,8 @@ impl PersonalState {
 pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
     match message {
         Message::Noop => Vec::new(),
+        Message::Selection(message) => selection::update(state, message),
+        Message::Activity(message) => activity::update(state, message),
         Message::Bind(authority) => {
             if state.authority.as_ref() != Some(&authority) {
                 *state = PersonalState {
@@ -643,8 +863,12 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             let id = draft.id;
             state.draft = Some(draft);
             state.preview = None;
+            state.definition_review = None;
+            state.preset_seed = None;
+            state.preset_follow = None;
             state.navigate(Route::Sources(id), FocusKey::Name(id), true)
         }
+        Message::NewPreset(preset) => standard::begin(state, preset),
         Message::Open(id) => {
             if state.channels.iter().any(|c| c.id == id && !c.personal) {
                 return vec![Effect::OpenFinite(id)];
@@ -669,6 +893,9 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             {
                 state.draft = Some(board.edit());
                 state.preview = None;
+                state.definition_review = None;
+                state.preset_seed = None;
+                state.preset_follow = None;
             }
             let draft_id = state.draft.as_ref().expect("draft").id;
             state.presentation.focus = Some(FocusKey::Sources(id));
@@ -709,8 +936,14 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             update(state, Message::Back)
         }
         Message::CancelEditing => {
+            if let Some(draft) = &state.draft {
+                state.selection.discard(draft.id);
+            }
             state.draft = None;
             state.preview = None;
+            state.definition_review = None;
+            state.preset_seed = None;
+            state.preset_follow = None;
             state.settings_snapshot = None;
             update(state, Message::Back)
         }
@@ -853,11 +1086,21 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             effects
         }
         Message::PickerTab(tab) => {
+            if tab == PickerTab::Collections && standard::following_entry(state)
+            {
+                return Vec::new();
+            }
             state.presentation.picker_tab = tab;
             state.scene = Uuid::new_v4();
             state.reads.leave_scene();
             let mut effects = vec![Effect::Focus(FocusKey::PickerTab(tab))];
             effects.extend(state.picker(false));
+            if standard::following_entry(state) && !state.following.loaded {
+                effects.extend(
+                    state
+                        .request(ReadTarget::Following, ReadRequest::Following),
+                );
+            }
             effects
         }
         Message::PickerQuery(value) => {
@@ -873,6 +1116,12 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         Message::PickerSearch => state.picker(false),
         Message::PickerMore => state.picker(true),
         Message::Choose(item) => {
+            if standard::following_entry(state) {
+                return standard::choose_following(state, item);
+            }
+            if !standard::seed_supported(state) {
+                return Vec::new();
+            }
             let Some(draft) = &mut state.draft else {
                 return Vec::new();
             };
@@ -889,11 +1138,31 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
                     }
                 }
             }
+            if let (Some(seed), Some(source)) =
+                (&state.preset_seed, draft.source_mut(id))
+            {
+                source.progress = Progress::Independent;
+                source.start = None;
+                source.caught_up = match seed.source_defaults.caught_up {
+                    ferrex_core::api::types::channels::CaughtUpBehavior::Repeat => CaughtUp::Repeat,
+                    _ => CaughtUp::Wait,
+                };
+            }
             state.presentation.focus =
                 Some(FocusKey::PickerTarget(item.target));
             Vec::new()
         }
         Message::Refresh => {
+            if let Some(review) = state.definition_review.as_ref().filter(|review| {
+                matches!(state.presentation.route,
+                    Route::Sources(id) | Route::SourceSettings(id, _) | Route::TurnSettings(id)
+                    if id == review.draft_id)
+            }) {
+                return state.request(
+                    ReadTarget::Session(review.channel_id),
+                    ReadRequest::Session(review.channel_id),
+                );
+            }
             let mut effects = state.refresh();
             if let Route::Board(id) = state.presentation.route {
                 effects.extend(state.request(
@@ -920,10 +1189,57 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
                 state.error = Some("Refresh the preview and resolve required starting points before saving.".into());
                 return Vec::new();
             }
-            state.write(WritePayload::Save {
+            let payload = WritePayload::Save {
                 draft: state.draft.clone().expect("validated draft"),
                 preview: state.preview.clone().expect("validated preview"),
-            })
+            };
+            let effects = state.write(payload.clone());
+            if let [Effect::Write { command_id, .. }] = effects.as_slice() {
+                selection::capture_save(state, *command_id, &payload);
+            }
+            effects
+        }
+        Message::PreviewMyChanges | Message::UseSavedSettings => {
+            let use_saved = matches!(message, Message::UseSavedSettings);
+            let Some(review) = state.definition_review.clone() else {
+                return Vec::new();
+            };
+            let Some(latest) = review.latest else {
+                return Vec::new();
+            };
+            if !matches!(state.presentation.route, Route::Sources(id) if id == review.draft_id)
+                || !state
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.id == review.draft_id)
+                || state.unresolved_save(review.draft_id)
+            {
+                return Vec::new();
+            }
+            if state.boards.get(&review.channel_id).is_some_and(|board| {
+                board.definition_revision > latest.definition_revision
+            }) {
+                return state.begin_definition_review(review.draft_id);
+            }
+            if use_saved {
+                state.selection.discard(review.draft_id);
+                let mut saved = latest.edit();
+                saved.id = review.draft_id;
+                state.draft = Some(saved);
+                state.presentation.selected_source = None;
+                state.preset_seed = None;
+            } else if let Some(draft) = &mut state.draft {
+                draft.editing =
+                    Some((review.channel_id, latest.definition_revision));
+                draft.changed();
+            }
+            state.definition_review = None;
+            state.settings_snapshot = None;
+            state.preview = None;
+            state.forecast_error = None;
+            state.error = None;
+            state.discard_rejected_saves(review.draft_id);
+            state.preview()
         }
         Message::RetryWrite(id) => {
             let Some(attempt) = state.writes.get_mut(&id) else {
@@ -932,6 +1248,21 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             if state.authority.as_ref() != Some(&attempt.authority)
                 || attempt.phase == WritePhase::Committed
                 || attempt.phase == WritePhase::Pending
+            {
+                return Vec::new();
+            }
+            if !attempt.unresolved()
+                && !state.limits.as_ref().is_some_and(|limits| {
+                    match &attempt.payload {
+                        WritePayload::Save { .. } => true,
+                        WritePayload::Follow { .. } => limits.follow,
+                        WritePayload::Manual {
+                            action: ManualAction::Undo { .. },
+                            ..
+                        } => limits.manual_watch && limits.undo,
+                        WritePayload::Manual { .. } => limits.manual_watch,
+                    }
+                })
             {
                 return Vec::new();
             }
@@ -1007,6 +1338,10 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             }
         }
         Message::Watch(id) => {
+            if !matches!(id, MediaID::Movie(_) | MediaID::Episode(_)) {
+                return Vec::new();
+            }
+            state.watch_error = None;
             let mut effects = state.navigate(
                 Route::WatchRecord(id),
                 FocusKey::Watch(id),
@@ -1017,13 +1352,46 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             );
             effects
         }
+        Message::WatchContext(context) => {
+            let context = context.filter(|id| {
+                matches!(id, MediaID::Movie(_) | MediaID::Episode(_))
+            });
+            if state.watch_context == context {
+                return Vec::new();
+            }
+            if let Some(old) = state.watch_context {
+                state.reads.leave_target(&ReadTarget::Watch(old));
+            }
+            state.watch_context = context;
+            state.watch_error = None;
+            context.map_or_else(Vec::new, |media| state.refresh_watch(media))
+        }
+        Message::RefreshWatch(id) => {
+            if state.watch_context == Some(id)
+                || matches!(state.presentation.route, Route::WatchRecord(media) if media == id)
+            {
+                state.refresh_watch(id)
+            } else {
+                Vec::new()
+            }
+        }
         Message::Mark(id, watched) => {
-            if state.writes.values().any(|a| a.unresolved() && matches!(&a.payload, WritePayload::Manual { media_id, .. } if *media_id == id)) { return Vec::new(); }
+            if !state
+                .limits
+                .as_ref()
+                .is_some_and(|limits| limits.manual_watch)
+                || !matches!(id, MediaID::Movie(_) | MediaID::Episode(_))
+                || state.pending_manual(id).is_some()
+                || state.manual_needs_refresh(id)
+            {
+                return Vec::new();
+            }
             let Some(item) = state.global.get(&id) else {
                 return Vec::new();
             };
             state.write(WritePayload::Manual {
                 media_id: id,
+                canonical_key: item.canonical_key.clone(),
                 expected_revision: item.revision,
                 action: if watched {
                     ManualAction::Watched
@@ -1033,22 +1401,33 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             })
         }
         Message::Undo(id) => {
-            if state.writes.values().any(|a| a.unresolved() && matches!(&a.payload, WritePayload::Manual { media_id, .. } if *media_id == id)) { return Vec::new(); }
+            if !state
+                .limits
+                .as_ref()
+                .is_some_and(|limits| limits.manual_watch && limits.undo)
+                || state.pending_manual(id).is_some()
+                || state.manual_needs_refresh(id)
+            {
+                return Vec::new();
+            }
 
-            let (Some(action_id), Some(item)) =
-                (state.manual_receipts.get(&id), state.global.get(&id))
+            let (Some((original_media, action_id)), Some(item)) =
+                (state.manual_receipt(id), state.global.get(&id))
             else {
                 return Vec::new();
             };
             state.write(WritePayload::Manual {
-                media_id: id,
+                media_id: original_media,
+                canonical_key: item.canonical_key.clone(),
                 expected_revision: item.revision,
-                action: ManualAction::Undo {
-                    action_id: *action_id,
-                },
+                action: ManualAction::Undo { action_id },
             })
         }
         Message::Follow(id) => {
+            if !state.following.loaded {
+                return state
+                    .request(ReadTarget::Following, ReadRequest::Following);
+            }
             if state.following.get(id).is_some()
                 || !state.limits.as_ref().is_some_and(|l| l.follow)
                 || state.pending_follow(id).is_some()
@@ -1067,7 +1446,10 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
                 }
             }
             state.follow_context = context;
-            if state.follow_context.is_none() {
+            if state.follow_context.is_none()
+                && state.preset_follow.is_none()
+                && !standard::following_entry(state)
+            {
                 state.reads.leave_target(&ReadTarget::Following);
                 Vec::new()
             } else {
@@ -1111,11 +1493,22 @@ fn edit_draft(
     state.error = None;
     state.preview()
 }
+fn definition_changed(error: &PersonalChannelError) -> bool {
+    use ferrex_player_api::channels::PersonalChannelCode;
+    error.code == PersonalChannelCode::PreviewStale
+        || matches!(&error.code, PersonalChannelCode::OtherServer(code) if code == "channel_definition_changed")
+}
 fn read_completed(
     state: &mut PersonalState,
     key: ReadKey,
     result: PersonalResult<ReadResponse>,
 ) -> Vec<Effect> {
+    if state.selection.page.pending.as_ref() == Some(&key) {
+        return selection::read_completed(state, key, result);
+    }
+    if state.activity.pending.as_ref() == Some(&key) {
+        return activity::read_completed(state, key, result);
+    }
     let Some(auth) = state.authority.as_ref() else {
         return Vec::new();
     };
@@ -1134,12 +1527,63 @@ fn read_completed(
                 state.limits = limits;
                 state.channels = channels;
                 state.capability_checked = true;
+                state.standard = None;
+                state.following_channel = None;
+                state.error = None;
+            }
+            Ok(ReadResponse::DirectoryStandard {
+                limits,
+                channels,
+                standard,
+                following_channel,
+            }) if key.target == ReadTarget::Directory => {
+                state.limits = limits;
+                state.channels = channels;
+                state.standard = standard;
+                state.selection.missing_route = false;
+                state.following_channel = following_channel;
+                state.capability_checked = true;
                 state.error = None;
             }
             Ok(ReadResponse::Board(board))
                 if key.target == ReadTarget::Session(board.channel_id) =>
             {
+                let mut saved = board.clone();
                 install_board(state, board);
+                if let Some(newer) =
+                    state.boards.get(&saved.channel_id).filter(|board| {
+                        board.definition_revision > saved.definition_revision
+                    })
+                {
+                    saved = newer.clone();
+                }
+                if state.definition_review.as_ref().is_some_and(|review| {
+                    review.channel_id == saved.channel_id
+                        && state
+                            .draft
+                            .as_ref()
+                            .is_some_and(|draft| draft.id == review.draft_id)
+                }) {
+                    let review = state
+                        .definition_review
+                        .as_mut()
+                        .expect("matching review");
+                    if saved.definition_revision < review.base_revision {
+                        state.error = Some("Couldn’t confirm the saved settings. Reload before continuing.".into());
+                    } else if saved.definition_revision == review.base_revision
+                    {
+                        let draft_id = review.draft_id;
+                        state.definition_review = None;
+                        state.error = None;
+                        state.forecast_error = None;
+                        state.discard_rejected_saves(draft_id);
+                        effects.extend(state.preview());
+                    } else {
+                        review.latest = Some(saved);
+                        state.error = None;
+                        state.forecast_error = None;
+                    }
+                }
             }
             Ok(ReadResponse::Forecast {
                 channel_id,
@@ -1163,12 +1607,41 @@ fn read_completed(
                     ));
                 }
             }
+            Ok(ReadResponse::SelectionPreview {
+                preview,
+                selections,
+                review,
+            }) if key.target == ReadTarget::Preview(preview.draft_id) => {
+                if selection::install_preview(
+                    state, &key, &preview, selections, review,
+                ) {
+                    if !review {
+                        state.preview = Some(preview);
+                    }
+                    state.forecast_error = None;
+                } else {
+                    state.forecast_error = Some(
+                        "Couldn’t confirm the episode selection preview."
+                            .into(),
+                    );
+                }
+            }
+            Ok(ReadResponse::SelectionUnavailable(id))
+                if key.target == ReadTarget::Preview(id) =>
+            {
+                state.selection.missing_route = true;
+                state.forecast_error = Some(
+                    "Episode selection isn’t available on this server.".into(),
+                );
+            }
             Ok(ReadResponse::Preview(preview))
                 if key.target == ReadTarget::Preview(preview.draft_id)
                     && preview.generation == generation =>
             {
-                state.preview = Some(preview);
-                state.forecast_error = None;
+                if state.definition_review.is_none() {
+                    state.preview = Some(preview);
+                    state.forecast_error = None;
+                }
             }
             Ok(ReadResponse::Picker {
                 items,
@@ -1194,13 +1667,26 @@ fn read_completed(
                 for item in items {
                     state.global.observe(item);
                 }
+                state.watch_error = None;
+            }
+            Ok(ReadResponse::WatchContext { limits, items })
+                if matches!(key.target, ReadTarget::Watch(_)) =>
+            {
+                state.limits = limits;
+                state.capability_checked = true;
+                for item in items {
+                    state.global.observe(item);
+                }
+                state.watch_error = None;
             }
             Ok(ReadResponse::Following { limits, members })
                 if key.target == ReadTarget::Following =>
             {
                 state.limits = limits;
                 state.capability_checked = true;
-                if !state.following.replace(members) {
+                if state.following.replace(members) {
+                    effects.extend(standard::settle_following(state));
+                } else {
                     state.following.error =
                         Some("Couldn’t confirm followed series.".into());
                 }
@@ -1211,6 +1697,10 @@ fn read_completed(
                 );
             }
             Err(error) => match key.target {
+                ReadTarget::Preview(id) if definition_changed(&error) => {
+                    state.forecast_error = Some(error.to_string());
+                    effects.extend(state.begin_definition_review(id));
+                }
                 ReadTarget::Forecast(_) | ReadTarget::Preview(_) => {
                     state.forecast_error = Some(error.to_string())
                 }
@@ -1220,6 +1710,9 @@ fn read_completed(
                 ReadTarget::Following => {
                     state.following.error = Some(error.to_string())
                 }
+                ReadTarget::Watch(_) => {
+                    state.watch_error = Some(error.to_string())
+                }
                 _ => state.error = Some(error.to_string()),
             },
         }
@@ -1227,6 +1720,7 @@ fn read_completed(
     if follow_up {
         effects.extend(match key.target {
             ReadTarget::Following => state.refresh_following(),
+            ReadTarget::Watch(media) => state.refresh_watch(media),
             ReadTarget::Session(id) => {
                 state.request(ReadTarget::Session(id), ReadRequest::Session(id))
             }
@@ -1280,7 +1774,10 @@ fn response_matches(payload: &WritePayload, response: &WriteResponse) -> bool {
         }
         (
             WritePayload::Manual {
-                media_id, action, ..
+                media_id,
+                canonical_key,
+                action,
+                ..
             },
             WriteResponse::Manual {
                 media_id: received,
@@ -1291,7 +1788,9 @@ fn response_matches(payload: &WritePayload, response: &WriteResponse) -> bool {
         ) => {
             media_id == received
                 && !action_id.is_nil()
-                && items.iter().any(|i| i.media_id == *media_id)
+                && items.iter().any(|i| {
+                    i.media_id == *media_id && i.canonical_key == *canonical_key
+                })
                 && *undoable == !matches!(action, ManualAction::Undo { .. })
         }
         (
@@ -1332,8 +1831,24 @@ fn write_completed(
     let response = match result {
         Ok(response) => response,
         Err(error) => {
+            let stale_draft = if definition_changed(&error) {
+                match &attempt.payload {
+                    WritePayload::Save { draft, .. } => Some(draft.id),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             attempt.failed(error);
-            return Vec::new();
+            if attempt.phase == WritePhase::Rejected
+                && matches!(attempt.payload, WritePayload::Follow { .. })
+            {
+                state.following.invalidate();
+                return state
+                    .request(ReadTarget::Following, ReadRequest::Following);
+            }
+            return stale_draft
+                .map_or_else(Vec::new, |id| state.begin_definition_review(id));
         }
     };
     if !response_matches(&attempt.payload, &response) {
@@ -1349,6 +1864,7 @@ fn write_completed(
     match (payload, response) {
         (WritePayload::Save { draft, .. }, WriteResponse::Saved { board }) => {
             let channel_id = board.channel_id;
+            selection::saved(state, id, channel_id);
             install_definition(state, board);
             state.following.invalidate();
             // A matching write settles off-scene without resurrecting its editor.
@@ -1359,6 +1875,9 @@ fn write_completed(
             {
                 state.draft = None;
                 state.preview = None;
+                state.definition_review = None;
+                state.preset_seed = None;
+                state.preset_follow = None;
                 // The editor consumed its Board caller by completing Save.
                 // Keep deeper directory/player-origin return context intact.
                 if state.parents.last().is_some_and(|parent| {
@@ -1395,10 +1914,17 @@ fn write_completed(
             for item in items {
                 state.global.observe(item);
             }
+            let canonical_key = state
+                .global
+                .get(&media_id)
+                .map(|item| item.canonical_key.clone());
+            state.manual_receipts.retain(|old_media, _| {
+                state.global.get(old_media).is_none_or(|item| {
+                    Some(&item.canonical_key) != canonical_key.as_ref()
+                })
+            });
             if undoable {
                 state.manual_receipts.insert(media_id, action_id);
-            } else {
-                state.manual_receipts.remove(&media_id);
             }
             let mut effects = vec![Effect::InvalidateGlobal(vec![media_id])];
             effects.extend(state.refresh());
@@ -1414,15 +1940,14 @@ fn write_completed(
                 definition_revision: _,
             },
         ) => {
-            state.following.confirmed(
-                series_id,
-                FollowMembership {
-                    canonical_series_key,
-                    channel_id,
-                    source_id,
-                },
-            );
-            let mut effects = state.refresh_following();
+            // This is a factual receipt, possibly replayed after removal. Bind
+            // its authorized alias, then read current membership before showing
+            // Following or completing a preset enrollment.
+            let _ = (channel_id, source_id);
+            state.following.bind_alias(series_id, canonical_series_key);
+            state.following.invalidate();
+            let mut effects =
+                state.request(ReadTarget::Following, ReadRequest::Following);
             effects.extend(state.refresh());
             effects
         }
@@ -1486,7 +2011,7 @@ pub fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use ferrex_player_api::channels::{PersonalChannelCode, PersonalDelivery};
-    fn ready() -> PersonalState {
+    pub(super) fn ready() -> PersonalState {
         PersonalState {
             authority: Some(Authority {
                 epoch: Uuid::new_v4(),
@@ -1512,7 +2037,7 @@ mod tests {
             ..Default::default()
         }
     }
-    fn board(id: Uuid, revision: u64) -> Board {
+    pub(super) fn board(id: Uuid, revision: u64) -> Board {
         Board {
             channel_id: id,
             definition_revision: revision,
@@ -1773,7 +2298,7 @@ mod tests {
         }
     }
     #[test]
-    fn personal_follow_stale_membership_read_cannot_erase_acknowledged_enrollment()
+    fn personal_follow_stale_membership_read_requires_a_current_projection_after_receipt()
      {
         let mut state = ready();
         state.visible = false;
@@ -1783,6 +2308,21 @@ mod tests {
             update(&mut state, Message::FollowContext(Some(context.clone())));
         let [Effect::Read { key, .. }] = read.as_slice() else {
             panic!("membership read");
+        };
+        let limits = state.limits.clone();
+        update(
+            &mut state,
+            Message::ReadCompleted {
+                key: key.clone(),
+                result: Ok(ReadResponse::Following {
+                    limits,
+                    members: Vec::new(),
+                }),
+            },
+        );
+        let effects = update(&mut state, Message::RefreshFollowing);
+        let [Effect::Read { key, .. }] = effects.as_slice() else {
+            panic!("refresh membership");
         };
         let key = key.clone();
         update(&mut state, Message::Follow(series));
@@ -1813,7 +2353,8 @@ mod tests {
                 }),
             },
         );
-        assert!(state.following.get(series).is_some());
+        assert!(state.following.get(series).is_none());
+        assert!(!state.following.loaded);
         assert!(
             matches!(effects.as_slice(), [Effect::Read { key, .. }] if key.target == ReadTarget::Following)
         );
@@ -1851,6 +2392,7 @@ mod tests {
         let canonical = follow_context(first).canonical_series_key.unwrap();
         state.following.bind_alias(first, canonical);
         state.following.bind_alias(other, canonical);
+        assert!(state.following.replace(Vec::new()));
         assert_eq!(update(&mut state, Message::Follow(first)).len(), 1);
         assert!(update(&mut state, Message::Follow(other)).is_empty());
         assert_eq!(

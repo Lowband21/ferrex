@@ -315,6 +315,13 @@ async fn read(
             };
             let ready =
                 capabilities.personal_channels.as_ref().and_then(limits);
+            let standard = if ready.is_some() {
+                api.standard_desktop_capabilities().await.unwrap_or(None)
+            } else {
+                None
+            };
+            let mut following_channel = None;
+            let mut ambiguous_following = false;
             let channels = if ready.is_some() {
                 api.list()
                     .await?
@@ -326,12 +333,23 @@ async fn read(
                             personal: false,
                             archived: d.archived,
                         },
-                        wire::ChannelDocument::Personal(d) => ChannelRow {
-                            id: d.id,
-                            title: d.title,
-                            personal: true,
-                            archived: d.archived,
-                        },
+                        wire::ChannelDocument::Personal(d) => {
+                            if !d.archived
+                                && d.follow_role
+                                    == Some(
+                                        wire::ChannelFollowRole::NormalPersonal,
+                                    )
+                            {
+                                ambiguous_following |=
+                                    following_channel.replace(d.id).is_some();
+                            }
+                            ChannelRow {
+                                id: d.id,
+                                title: d.title,
+                                personal: true,
+                                archived: d.archived,
+                            }
+                        }
                     })
                     .collect()
             } else {
@@ -348,10 +366,15 @@ async fn read(
                     })
                     .collect()
             };
+            if ambiguous_following {
+                return Err(protocol(false));
+            }
             api.check_current()?;
-            Ok(ReadResponse::Directory {
+            Ok(ReadResponse::DirectoryStandard {
                 limits: ready,
                 channels,
+                standard,
+                following_channel,
             })
         }
         ReadRequest::Session(id) => {
@@ -380,63 +403,51 @@ async fn read(
             })
         }
         ReadRequest::Preview(draft) => {
-            let request = draft_request(&draft)?;
-            let value = api.preview(&request).await?;
-            if value.schema_version != 2
-                || value.draft != request.draft
-                || value.channel_id != request.channel_id
-                || value.expected_definition_revision
-                    != request.expected_definition_revision
-                || value.preview_id.is_nil()
-                || value.content_hash.is_empty()
-            {
-                return Err(protocol(false));
-            }
-            let mut initialization = HashMap::new();
-            for row in &value.initialization {
-                if !draft.sources.iter().any(|s| s.id == row.source_id) {
-                    return Err(protocol(false));
-                }
-                let next = match row.disposition {
-                    wire::InitializationDisposition::RequiresChoice => {
-                        InitializationHint::RequiresChoice
-                    }
-                    wire::InitializationDisposition::RetainExisting => {
-                        InitializationHint::RetainExisting
-                    }
-                    wire::InitializationDisposition::Initialize => {
-                        InitializationHint::Initialize
-                    }
-                };
-                initialization
-                    .entry(row.source_id)
-                    .and_modify(|old| {
-                        *old = if *old == InitializationHint::RequiresChoice
-                            || next == InitializationHint::RequiresChoice
-                        {
-                            InitializationHint::RequiresChoice
-                        } else if *old != next {
-                            InitializationHint::Mixed
-                        } else {
-                            next
-                        };
+            let value = api.preview(&draft_request(&draft)?).await?;
+            Ok(ReadResponse::Preview(adapt_preview(&draft, value)?))
+        }
+        ReadRequest::SelectionPreview {
+            draft,
+            edits,
+            review,
+        } => {
+            let request = ferrex_player_api::channels::SelectionAwarePersonalPreviewRequestV1 {
+                version: 1, preview: draft_request(&draft)?, edits,
+            };
+            match api.selection_preview(&request).await? {
+                Some(value) => Ok(ReadResponse::SelectionPreview {
+                    preview: adapt_preview(&draft, value.preview)?,
+                    selections: Some(value.selections),
+                    review,
+                }),
+                None if request.edits.is_empty() && !review => {
+                    Ok(ReadResponse::SelectionPreview {
+                        preview: adapt_preview(
+                            &draft,
+                            api.preview(&request.preview).await?,
+                        )?,
+                        selections: None,
+                        review: false,
                     })
-                    .or_insert(next);
+                }
+                None => Ok(ReadResponse::SelectionUnavailable(draft.id)),
             }
-            let names = draft
-                .sources
-                .iter()
-                .map(|s| (s.id, s.title.clone()))
-                .collect();
-            Ok(ReadResponse::Preview(Preview {
-                id: value.preview_id,
-                expires_at: value.expires_at,
-                content_hash: value.content_hash,
-                draft_id: draft.id,
-                generation: draft.generation,
-                initialization,
-                forecast: forecast(&value.forecast, &names),
-            }))
+        }
+        ReadRequest::Selections { channel_id, cursor } => {
+            Ok(ReadResponse::Selections(
+                api.independent_selections(
+                    channel_id,
+                    Some(50),
+                    cursor.as_deref(),
+                )
+                .await?,
+            ))
+        }
+        ReadRequest::Activity { channel_id, cursor } => {
+            Ok(ReadResponse::Activity(
+                api.channel_activity(channel_id, Some(20), cursor.as_deref())
+                    .await?,
+            ))
         }
         ReadRequest::Picker { tab, query, cursor } => {
             let append = cursor.is_some();
@@ -510,18 +521,23 @@ async fn read(
             }
         }
         ReadRequest::Watch(media) => {
+            let capabilities = api.capabilities().await?;
+            let ready =
+                capabilities.personal_channels.as_ref().and_then(limits);
             let value = api.global_watch(vec![media]).await?;
             if value.version != 2
                 || value
                     .items
                     .iter()
                     .any(|i| !i.canonical_media_key.is_valid())
+                || !value.items.iter().any(|item| item.media_id == media)
             {
                 return Err(protocol(false));
             }
-            Ok(ReadResponse::Watch(
-                value.items.into_iter().map(global).collect(),
-            ))
+            Ok(ReadResponse::WatchContext {
+                limits: ready,
+                items: value.items.into_iter().map(global).collect(),
+            })
         }
         ReadRequest::Following => {
             let capabilities = match api.capabilities().await {
@@ -722,6 +738,68 @@ async fn source_labels(
     api.check_current()?;
     Ok(labels)
 }
+fn adapt_preview(
+    draft: &Draft,
+    value: wire::PersonalChannelPreviewV2,
+) -> PersonalResult<Preview> {
+    let request = draft_request(draft)?;
+    if value.schema_version != 2
+        || value.draft != request.draft
+        || value.channel_id != request.channel_id
+        || value.expected_definition_revision
+            != request.expected_definition_revision
+        || value.preview_id.is_nil()
+        || value.content_hash.is_empty()
+    {
+        return Err(protocol(false));
+    }
+    let mut initialization = HashMap::new();
+    for row in &value.initialization {
+        if !draft.sources.iter().any(|s| s.id == row.source_id) {
+            return Err(protocol(false));
+        }
+        let next = match row.disposition {
+            wire::InitializationDisposition::RequiresChoice => {
+                InitializationHint::RequiresChoice
+            }
+            wire::InitializationDisposition::RetainExisting => {
+                InitializationHint::RetainExisting
+            }
+            wire::InitializationDisposition::Initialize => {
+                InitializationHint::Initialize
+            }
+        };
+        initialization
+            .entry(row.source_id)
+            .and_modify(|old| {
+                *old = if *old == InitializationHint::RequiresChoice
+                    || next == InitializationHint::RequiresChoice
+                {
+                    InitializationHint::RequiresChoice
+                } else if *old != next {
+                    InitializationHint::Mixed
+                } else {
+                    next
+                };
+            })
+            .or_insert(next);
+    }
+    let names = draft
+        .sources
+        .iter()
+        .map(|s| (s.id, s.title.clone()))
+        .collect();
+    Ok(Preview {
+        id: value.preview_id,
+        expires_at: value.expires_at,
+        content_hash: value.content_hash,
+        draft_id: draft.id,
+        generation: draft.generation,
+        initialization,
+        forecast: forecast(&value.forecast, &names),
+    })
+}
+
 fn prepare(
     api: &PersonalChannelApi,
     id: Uuid,
@@ -757,6 +835,7 @@ fn prepare(
             media_id,
             expected_revision,
             action,
+            ..
         } => api
             .prepare_watch(&watch::WatchCommandRequest {
                 version: 1,
@@ -823,7 +902,10 @@ async fn write(
         }
         (
             WritePayload::Manual {
-                media_id, action, ..
+                media_id,
+                canonical_key,
+                action,
+                ..
             },
             PreparedWrite::Manual(prepared),
         ) => {
@@ -835,7 +917,10 @@ async fn write(
                     .items
                     .iter()
                     .any(|i| !i.canonical_media_key.is_valid())
-                || !response.items.iter().any(|i| i.media_id == media_id)
+                || !response.items.iter().any(|i| {
+                    i.media_id == media_id
+                        && i.canonical_media_key.storage_key() == canonical_key
+                })
                 || match action {
                     ManualAction::Undo { action_id } => {
                         response.undone_action_id != Some(action_id)

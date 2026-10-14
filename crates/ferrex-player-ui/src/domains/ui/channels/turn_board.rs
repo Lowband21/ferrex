@@ -121,7 +121,10 @@ pub(super) fn view<'a>(
                 }),
         );
     } else {
-        let explanation = if board.status == PlaybackStatus::Waiting {
+        let empty = board.sources.is_empty();
+        let explanation = if empty {
+            "This channel has no sources. Its settings and saved progress are kept."
+        } else if board.status == PlaybackStatus::Waiting {
             "All caught up. Your sources are waiting for new episodes."
         } else {
             "Your first turn starts when you press Play."
@@ -131,12 +134,16 @@ pub(super) fn view<'a>(
                 column![
                     c.label("Current turn", 18.0),
                     c.muted(explanation, 15.0),
-                    c.action(
-                        "Play",
-                        Message::Play(id),
-                        idle && board.status != PlaybackStatus::Waiting,
-                        true
-                    )
+                    if empty {
+                        c.action("Add source", Message::Edit(id), true, true)
+                    } else {
+                        c.action(
+                            "Play",
+                            Message::Play(id),
+                            idle && board.status != PlaybackStatus::Waiting,
+                            true,
+                        )
+                    }
                 ]
                 .spacing(c.scale(16.0)),
             )
@@ -189,6 +196,31 @@ fn directory<'a>(
         .align_y(iced::Alignment::Center)
     ]
     .spacing(c.scale(18.0));
+    let mut presets = row![].spacing(c.scale(12.0));
+    let mut has_presets = false;
+    for (preset, title) in [
+        (
+            ferrex_player_api::channels::ChannelPresetV1::Following,
+            "Following",
+        ),
+        (
+            ferrex_player_api::channels::ChannelPresetV1::FavoriteReruns,
+            "Favorite reruns",
+        ),
+    ] {
+        if super::standard::descriptor(state, preset).is_some() {
+            has_presets = true;
+            presets = presets.push(c.action(
+                title,
+                Message::NewPreset(preset),
+                super::standard::available(state, preset),
+                false,
+            ));
+        }
+    }
+    if has_presets {
+        content = content.push(presets.wrap());
+    }
     if state.capability_checked && state.limits.is_none() {
         content = content.push(
             c.muted("Personal channels aren’t available on this server.", 15.0),

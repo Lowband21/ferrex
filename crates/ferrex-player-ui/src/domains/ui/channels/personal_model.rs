@@ -112,6 +112,16 @@ pub struct Draft {
     pub imported_time: Option<(String, u64)>,
 }
 
+#[derive(Debug, Clone)]
+pub struct DefinitionReview {
+    pub draft_id: DraftId,
+    pub channel_id: Uuid,
+    pub base_revision: u64,
+    /// Filled only by an authority/scene-fenced session read. Loading saved
+    /// settings never replaces the user's draft or proves a write committed.
+    pub latest: Option<Board>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftIssue {
     Name,
@@ -257,7 +267,7 @@ impl Draft {
         if self.title.trim().is_empty() {
             return Err(DraftIssue::Name);
         }
-        if self.sources.is_empty() {
+        if self.sources.is_empty() && self.editing.is_none() {
             return Err(DraftIssue::Sources);
         }
         if self.sources.len() > limits.max_sources {

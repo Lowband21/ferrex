@@ -1,0 +1,543 @@
+use super::{
+    tests::{board, ready},
+    *,
+};
+use ferrex_core::api::types::{channels as wire, collections::CollectionId};
+use ferrex_model::channels::{CanonicalProvider, CanonicalSeriesKey};
+use ferrex_player_api::channels::{
+    ChannelPresetV1, PersonalChannelCode, PersonalDelivery, PresetDescriptorV1,
+    PresetSourceDefaultsV1, StandardDesktopChannelsCapabilityV1,
+};
+
+fn descriptor(preset: ChannelPresetV1) -> PresetDescriptorV1 {
+    let following = preset == ChannelPresetV1::Following;
+    PresetDescriptorV1 {
+        preset,
+        source_order: wire::SourceOrder::ShuffledRounds,
+        turn_length: wire::TurnLength::OneItem,
+        source_defaults: PresetSourceDefaultsV1 {
+            progress_policy: if following {
+                wire::ChannelProgressPolicy::Ordinary
+            } else {
+                wire::ChannelProgressPolicy::Independent
+            },
+            independent_start: (!following)
+                .then_some(wire::IndependentStart::Beginning),
+            caught_up: if following {
+                wire::CaughtUpBehavior::Wait
+            } else {
+                wire::CaughtUpBehavior::Repeat
+            },
+            collection_processing: if following {
+                wire::CollectionProcessing::AfterEpisode
+            } else {
+                wire::CollectionProcessing::AfterTurn
+            },
+        },
+    }
+}
+fn standard_ready() -> PersonalState {
+    let mut state = ready();
+    let limits = state.limits.as_mut().unwrap();
+    limits.processing.push(Processing::AfterEpisode);
+    limits.caught_up.push(CaughtUp::Repeat);
+    limits.source_orders.push(SourceOrder::Ordered);
+    state.capability_checked = true;
+    state.standard = Some(StandardDesktopChannelsCapabilityV1 {
+        version: 1,
+        presets: vec![
+            descriptor(ChannelPresetV1::Following),
+            descriptor(ChannelPresetV1::FavoriteReruns),
+        ],
+        home_summaries_version: Some(1),
+        independent_selection_version: None,
+        recent_activity_version: None,
+    });
+    state
+}
+fn series() -> SeriesID {
+    SeriesID(Uuid::new_v4())
+}
+fn item(series: SeriesID) -> PickerItem {
+    PickerItem {
+        target: SourceTarget::Series(series),
+        title: "A chosen series".into(),
+        subtitle: None,
+    }
+}
+fn read_key(effects: &[Effect], target: ReadTarget) -> ReadKey {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::Read { key, .. } if key.target == target => {
+                Some(key.clone())
+            }
+            _ => None,
+        })
+        .expect("matching read")
+}
+fn membership(
+    state: &mut PersonalState,
+    key: ReadKey,
+    members: Vec<FollowMembership>,
+) -> Vec<Effect> {
+    let limits = state.limits.clone();
+    update(
+        state,
+        Message::ReadCompleted {
+            key,
+            result: Ok(ReadResponse::Following { limits, members }),
+        },
+    )
+}
+fn write(effects: &[Effect]) -> Uuid {
+    let [Effect::Write { command_id, .. }] = effects else {
+        panic!("one original write");
+    };
+    *command_id
+}
+fn preview(state: &PersonalState, hint: InitializationHint) -> Preview {
+    let draft = state.draft.as_ref().unwrap();
+    Preview {
+        id: Uuid::new_v4(),
+        expires_at: i64::MAX,
+        content_hash: "server-reviewed".into(),
+        draft_id: draft.id,
+        generation: draft.generation,
+        initialization: draft
+            .sources
+            .iter()
+            .map(|source| (source.id, hint))
+            .collect(),
+        forecast: ForecastView::default(),
+    }
+}
+fn begin_follow() -> (PersonalState, SeriesID, Uuid) {
+    let mut state = standard_ready();
+    let effects =
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Following));
+    let key = read_key(&effects, ReadTarget::Following);
+    membership(&mut state, key, vec![]);
+    let series = series();
+    let effects = update(&mut state, Message::Choose(item(series)));
+    let id = write(&effects);
+    (state, series, id)
+}
+fn acknowledge(
+    state: &mut PersonalState,
+    series: SeriesID,
+    command: Uuid,
+    channel: Uuid,
+) -> Vec<Effect> {
+    update(
+        state,
+        Message::WriteCompleted {
+            authority: state.authority.clone().unwrap(),
+            command_id: command,
+            result: Ok(WriteResponse::Followed {
+                series_id: series,
+                canonical_series_key: CanonicalSeriesKey {
+                    provider: CanonicalProvider::Tmdb,
+                    series_id: 42,
+                },
+                channel_id: channel,
+                source_id: Uuid::new_v4(),
+                definition_revision: 1,
+            }),
+        },
+    )
+}
+#[test]
+fn standard_channel_presets_require_known_descriptor_and_actual_primary_capabilities()
+ {
+    let mut state = ready();
+    assert!(
+        update(
+            &mut state,
+            Message::NewPreset(ChannelPresetV1::FavoriteReruns)
+        )
+        .is_empty()
+    );
+    assert!(state.draft.is_none());
+    state = standard_ready();
+    state.limits.as_mut().unwrap().follow = false;
+    assert!(!standard::available(&state, ChannelPresetV1::Following));
+    assert!(
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Following))
+            .is_empty()
+    );
+    state
+        .limits
+        .as_mut()
+        .unwrap()
+        .caught_up
+        .retain(|v| *v != CaughtUp::Repeat);
+    assert!(!standard::available(
+        &state,
+        ChannelPresetV1::FavoriteReruns
+    ));
+    assert!(
+        update(
+            &mut state,
+            Message::NewPreset(ChannelPresetV1::FavoriteReruns)
+        )
+        .is_empty()
+    );
+    assert!(state.draft.is_none());
+    state = standard_ready();
+    state.standard.as_mut().unwrap().version = 2;
+    assert!(
+        update(
+            &mut state,
+            Message::NewPreset(ChannelPresetV1::FavoriteReruns)
+        )
+        .is_empty()
+    );
+    assert!(!standard::home_summaries_available(&state));
+    state.standard.as_mut().unwrap().version = 1;
+    state.standard.as_mut().unwrap().home_summaries_version = Some(2);
+    assert!(!standard::home_summaries_available(&state));
+    assert!(
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Unknown))
+            .is_empty()
+    );
+}
+#[test]
+fn standard_channel_reruns_recommendation_requires_an_explicit_first_start() {
+    let mut state = standard_ready();
+    let effects = update(
+        &mut state,
+        Message::NewPreset(ChannelPresetV1::FavoriteReruns),
+    );
+    assert!(
+        effects
+            .iter()
+            .all(|effect| matches!(effect, Effect::Focus(_)))
+    );
+    update(&mut state, Message::Choose(item(series())));
+    let source = state.draft.as_ref().unwrap().sources[0].clone();
+    assert_eq!(source.progress, Progress::Independent);
+    assert_eq!(source.caught_up, CaughtUp::Repeat);
+    assert_eq!(source.processing, Processing::AfterTurn);
+    assert_eq!(source.start, None);
+    state.preview = Some(preview(&state, InitializationHint::RequiresChoice));
+    assert!(!state.save_enabled());
+    assert!(update(&mut state, Message::Save).is_empty());
+    let effects = update(
+        &mut state,
+        Message::SetStart(source.id, StartAt::FromOrdinary),
+    );
+    let draft_id = state.draft.as_ref().unwrap().id;
+    let key = read_key(&effects, ReadTarget::Preview(draft_id));
+    let accepted = preview(&state, InitializationHint::Initialize);
+    update(
+        &mut state,
+        Message::ReadCompleted {
+            key,
+            result: Ok(ReadResponse::Preview(accepted)),
+        },
+    );
+    let effects = update(&mut state, Message::Save);
+    let [
+        Effect::Write {
+            payload: WritePayload::Save { draft, .. },
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("reviewed create");
+    };
+    assert_eq!(draft.sources[0].start, Some(StartAt::FromOrdinary));
+    assert!(state.playback_pending.is_none());
+}
+#[test]
+fn standard_channel_reruns_retain_existing_cursor_and_keep_user_edits_during_capability_reads()
+ {
+    let mut state = standard_ready();
+    update(
+        &mut state,
+        Message::NewPreset(ChannelPresetV1::FavoriteReruns),
+    );
+    let collection = CollectionId(Uuid::new_v4());
+    update(
+        &mut state,
+        Message::Choose(PickerItem {
+            target: SourceTarget::Collection(collection),
+            title: "Chosen collection".into(),
+            subtitle: None,
+        }),
+    );
+    let source_id = state.draft.as_ref().unwrap().sources[0].id;
+    update(&mut state, Message::NameChanged("My evening reruns".into()));
+    update(&mut state, Message::SetOrder(SourceOrder::Ordered));
+    update(&mut state, Message::SetCaughtUp(source_id, CaughtUp::Wait));
+    let retained = state.draft.clone().unwrap();
+    let effects = state.request(ReadTarget::Directory, ReadRequest::Directory);
+    let key = read_key(&effects, ReadTarget::Directory);
+    let limits = state.limits.clone();
+    let standard = state.standard.clone();
+    update(
+        &mut state,
+        Message::ReadCompleted {
+            key,
+            result: Ok(ReadResponse::DirectoryStandard {
+                limits,
+                channels: vec![],
+                standard,
+                following_channel: None,
+            }),
+        },
+    );
+    assert_eq!(state.draft.as_ref().unwrap().id, retained.id);
+    assert_eq!(
+        state.draft.as_ref().unwrap().generation,
+        retained.generation
+    );
+    assert_eq!(state.draft.as_ref().unwrap().title, retained.title);
+    assert_eq!(
+        state.draft.as_ref().unwrap().source_order,
+        SourceOrder::Ordered
+    );
+    assert_eq!(
+        state.draft.as_ref().unwrap().sources[0].caught_up,
+        CaughtUp::Wait
+    );
+    assert!(
+        update(
+            &mut state,
+            Message::NewPreset(ChannelPresetV1::FavoriteReruns)
+        )
+        .is_empty()
+    );
+    assert_eq!(state.draft.as_ref().unwrap().id, retained.id);
+    state.preview = Some(preview(&state, InitializationHint::RetainExisting));
+    assert!(state.save_enabled());
+    let effects = update(&mut state, Message::Save);
+    let [
+        Effect::Write {
+            payload: WritePayload::Save { draft, .. },
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("retained cursor create");
+    };
+    assert_eq!(draft.sources[0].start, None);
+    assert_eq!(
+        draft.sources[0].target,
+        SourceTarget::Collection(collection)
+    );
+}
+#[test]
+fn standard_channel_following_opens_the_empty_designated_role_and_preserves_settings()
+ {
+    let mut state = standard_ready();
+    let role = Uuid::new_v4();
+    state.following_channel = Some(role);
+    state.channels.push(ChannelRow {
+        id: role,
+        title: "Renamed without any members".into(),
+        personal: true,
+        archived: false,
+    });
+    let mut existing = board(role, 8);
+    existing.title = "Renamed without any members".into();
+    existing.sources.clear();
+    existing.turn_size = TurnSize::EpisodeCount(7);
+    state.boards.insert(role, existing);
+    assert!(state.following.replace(vec![]));
+    let effects =
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Following));
+    assert!(
+        matches!(effects.as_slice(), [Effect::OpenPersonal(id)] if *id == role)
+    );
+    assert!(state.draft.is_none());
+    assert_eq!(state.boards[&role].turn_size, TurnSize::EpisodeCount(7));
+    assert!(state.boards[&role].sources.is_empty());
+    assert!(state.writes.is_empty());
+}
+#[test]
+fn standard_channel_following_uses_explicit_series_enrollment_and_original_uncertain_retry()
+ {
+    let mut state = standard_ready();
+    let effects =
+        update(&mut state, Message::NewPreset(ChannelPresetV1::Following));
+    assert!(state.draft.as_ref().unwrap().sources.is_empty());
+    assert!(update(&mut state, Message::Choose(item(series()))).is_empty());
+    assert!(
+        update(&mut state, Message::PickerTab(PickerTab::Collections))
+            .is_empty()
+    );
+    let failed_key = read_key(&effects, ReadTarget::Following);
+    update(
+        &mut state,
+        Message::ReadCompleted {
+            key: failed_key,
+            result: Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            )),
+        },
+    );
+    assert!(state.following.error.is_some());
+    let retry_read = update(&mut state, Message::RefreshFollowing);
+    read_key(&retry_read, ReadTarget::Following); // Initial enrollment has no write marker yet.
+    // A shared detail binder clearing None must not cancel the preset read.
+    update(&mut state, Message::FollowContext(None));
+    assert!(state.reads.in_flight(&ReadTarget::Following));
+    // Re-selecting Series also keeps a current membership read, with a new scene.
+    let current = update(&mut state, Message::PickerTab(PickerTab::Series));
+    assert_ne!(
+        read_key(&current, ReadTarget::Following).scene,
+        read_key(&effects, ReadTarget::Following).scene
+    );
+    membership(
+        &mut state,
+        read_key(&current, ReadTarget::Following),
+        vec![],
+    );
+    assert!(
+        update(
+            &mut state,
+            Message::Choose(PickerItem {
+                target: SourceTarget::Collection(CollectionId(Uuid::new_v4())),
+                title: "Not a Follow source".into(),
+                subtitle: None
+            })
+        )
+        .is_empty()
+    );
+    let series = series();
+    let effects = update(&mut state, Message::Choose(item(series)));
+    let command = write(&effects);
+    let original = state.writes[&command].payload.clone();
+    assert!(
+        matches!(original, WritePayload::Follow { series_id, expected_channel_revision: None } if series_id == series)
+    );
+    let authority = state.authority.clone().unwrap();
+    update(
+        &mut state,
+        Message::WriteCompleted {
+            authority: authority.clone(),
+            command_id: command,
+            result: Err(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            )),
+        },
+    );
+    let retry = update(&mut state, Message::RetryWrite(command));
+    assert_eq!(write(&retry), command);
+    assert!(
+        matches!(&state.writes[&command].payload, WritePayload::Follow { series_id, .. } if *series_id == series)
+    );
+    update(
+        &mut state,
+        Message::WriteCompleted {
+            authority,
+            command_id: command,
+            result: Err(PersonalChannelError {
+                code: PersonalChannelCode::UpgradeRequired,
+                delivery: PersonalDelivery::Rejected,
+                status: Some(409),
+            }),
+        },
+    );
+    assert_eq!(state.writes[&command].phase, WritePhase::Uncertain);
+    assert!(
+        update(&mut state, Message::Choose(item(SeriesID(Uuid::new_v4()))))
+            .is_empty()
+    );
+    assert_eq!(state.writes.len(), 1);
+    assert!(state.draft.as_ref().unwrap().sources.is_empty());
+}
+#[test]
+fn standard_channel_late_follow_receipt_cannot_reenroll_a_removed_source() {
+    let (mut state, series, command) = begin_follow();
+    let old = state.request(ReadTarget::Following, ReadRequest::Following);
+    let effects = acknowledge(&mut state, series, command, Uuid::new_v4());
+    assert!(effects.iter().all(|effect| !matches!(
+        effect,
+        Effect::Playback { .. } | Effect::Write { .. }
+    )));
+    assert!(state.following.get(series).is_none());
+    let effects =
+        membership(&mut state, read_key(&old, ReadTarget::Following), vec![]);
+    assert!(!state.following.loaded); // Pre-receipt response cannot settle the preset.
+    let current = read_key(&effects, ReadTarget::Following);
+    let effects = membership(&mut state, current, vec![]);
+    assert!(state.following.loaded);
+    assert!(state.following.get(series).is_none());
+    assert!(state.preset_follow.is_none());
+    assert!(
+        state
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("not currently enrolled")
+    );
+    assert!(effects.is_empty());
+    assert!(matches!(state.presentation.route, Route::Picker(_)));
+    assert_eq!(state.writes[&command].phase, WritePhase::Committed);
+    let new = update(&mut state, Message::Choose(item(series)));
+    assert_ne!(write(&new), command); // Only another explicit selection enrolls again.
+}
+#[test]
+fn standard_channel_following_success_waits_for_current_projection_then_only_opens_board()
+ {
+    let (mut state, series, command) = begin_follow();
+    let channel = Uuid::new_v4();
+    let effects = acknowledge(&mut state, series, command, channel);
+    assert!(matches!(state.presentation.route, Route::Picker(_)));
+    assert!(state.draft.is_some());
+    let member = FollowMembership {
+        canonical_series_key: CanonicalSeriesKey {
+            provider: CanonicalProvider::Tmdb,
+            series_id: 42,
+        },
+        channel_id: channel,
+        source_id: Uuid::new_v4(),
+    };
+    let effects = membership(
+        &mut state,
+        read_key(&effects, ReadTarget::Following),
+        vec![member],
+    );
+    assert_eq!(state.presentation.route, Route::Board(channel));
+    assert!(state.draft.is_none() && state.preset_seed.is_none());
+    assert_eq!(state.following_channel, Some(channel));
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::Read { request: ReadRequest::Session(id), .. } if *id == channel)));
+    assert!(effects.iter().all(|effect| matches!(
+        effect,
+        Effect::Read { .. } | Effect::Focus(_)
+    )));
+    assert!(state.playback_pending.is_none());
+}
+#[test]
+fn standard_channel_canceled_following_draft_keeps_uncertain_write_without_late_navigation()
+ {
+    let (mut state, series, command) = begin_follow();
+    let authority = state.authority.clone().unwrap();
+    update(
+        &mut state,
+        Message::WriteCompleted {
+            authority,
+            command_id: command,
+            result: Err(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            )),
+        },
+    );
+    update(&mut state, Message::CancelEditing);
+    assert!(state.draft.is_none() && state.preset_follow.is_none());
+    state.limits.as_mut().unwrap().follow = false;
+    assert_eq!(
+        write(&update(&mut state, Message::RetryWrite(command))),
+        command
+    );
+    let effects = acknowledge(&mut state, series, command, Uuid::new_v4());
+    let key = read_key(&effects, ReadTarget::Following);
+    let effects = membership(&mut state, key, vec![]);
+    assert_eq!(state.presentation.route, Route::Directory);
+    assert!(effects.is_empty());
+    assert!(state.draft.is_none());
+    assert_eq!(state.writes[&command].phase, WritePhase::Committed);
+}

@@ -3,6 +3,7 @@ use super::{
     model::*,
     turn_board,
     visual::{self, Context},
+    watch,
 };
 use iced::{
     Element, Length,
@@ -115,7 +116,9 @@ fn sources<'a>(
     }
     if draft.sources.is_empty() {
         list = list.push(c.muted(
-            "Add saved collections and series to make your channel.",
+            if draft.editing.is_some() {
+                "Removing all sources keeps this channel, its settings and saved progress after Save. The current turn stays unchanged."
+            } else { "Add saved collections and series to make your channel." },
             15.0,
         ));
     }
@@ -184,6 +187,83 @@ fn preview<'a>(
         return column![].into();
     };
     let mut content = column![c.label("Forecast", 18.0)].spacing(c.scale(14.0));
+    if let Some(review) = state
+        .definition_review
+        .as_ref()
+        .filter(|review| review.draft_id == draft.id)
+    {
+        content = content.push(c.label("Review saved settings", 18.0))
+            .push(c.muted("Your changes are kept. Review the current saved settings before replacing them.", 15.0));
+        if let Some(saved) = &review.latest {
+            content = content.push(c.label(&saved.title, 18.0)).push(c.muted(
+                format!(
+                    "{} · {}",
+                    visual::order_label(saved.source_order),
+                    visual::turn_label(saved.turn_size)
+                ),
+                15.0,
+            ));
+            for source in &saved.sources {
+                content = content.push(c.muted(
+                    format!(
+                        "{} · {} · {} · {}",
+                        source.title,
+                        visual::progress_label(source.progress),
+                        match source.processing {
+                            Processing::AfterEpisode => "After each episode",
+                            Processing::AfterTurn => "After each turn",
+                            Processing::AfterSeries =>
+                                "After finishing the series",
+                        },
+                        match source.caught_up {
+                            CaughtUp::Wait => "Wait for new episodes",
+                            CaughtUp::Repeat => "Repeat",
+                        }
+                    ),
+                    12.0,
+                ));
+            }
+            if saved.sources.is_empty() {
+                content = content
+                    .push(c.muted("The saved channel has no sources.", 15.0));
+            }
+            if matches!(state.presentation.route, Route::Sources(_)) {
+                let enabled = !state.unresolved_save(draft.id);
+                content = content
+                    .push(c.action(
+                        "Preview my changes",
+                        Message::PreviewMyChanges,
+                        enabled,
+                        true,
+                    ))
+                    .push(c.action(
+                        "Use saved settings",
+                        Message::UseSavedSettings,
+                        enabled,
+                        false,
+                    ));
+                if !enabled {
+                    content = content.push(c.muted("Resolve the original save before changing its request.", 15.0));
+                }
+            } else {
+                content = content.push(c.action(
+                    "Back to sources to review",
+                    Message::SettingsDone,
+                    true,
+                    false,
+                ));
+            }
+        } else {
+            content = content.push(c.muted("Loading saved settings…", 15.0));
+        }
+        content = content.push(c.action(
+            "Reload saved settings",
+            Message::Refresh,
+            true,
+            false,
+        ));
+        return scrollable(content).height(Length::Fill).into();
+    }
     if state.reads.in_flight(&ReadTarget::Preview(draft.id)) {
         content = content.push(c.muted("Updating preview…", 15.0));
     }
@@ -224,6 +304,8 @@ fn preview<'a>(
         }
         content =
             content.push(turn_board::forecast(state, c, &preview.forecast));
+    } else if draft.sources.is_empty() && draft.editing.is_some() {
+        content = content.push(c.muted("No future turns until sources are added. The current committed turn stays unchanged.", 15.0));
     } else if draft.title.trim().is_empty() || draft.sources.is_empty() {
         content = content.push(c.muted(
             "Name your channel and add sources to preview its turns.",
@@ -262,6 +344,9 @@ fn source_settings<'a>(
     ]
     .spacing(c.scale(12.0));
     if source.progress == Progress::Independent {
+        if source.start.is_none() && state.preset_seed.as_ref().is_some_and(|seed| seed.preset == ferrex_player_api::channels::ChannelPresetV1::FavoriteReruns) {
+            settings = settings.push(c.muted("Beginning is suggested for reruns. Choose it or your current viewing position explicitly; existing channel progress is kept.", 15.0));
+        }
         if state
             .preview
             .as_ref()
@@ -449,54 +534,7 @@ pub(super) fn watch_record<'a>(
     let p = c.palette;
     let mut content = column![visual::header(c, "Watch record", false)]
         .spacing(c.scale(20.0));
-    if let Some(item) = state.global.get(&id) {
-        content = content
-            .push(c.label(
-                if item.watched { "Watched" } else { "Unwatched" },
-                22.0,
-            ))
-            .push(c.label(
-                format!("{} completed viewings", item.completion_count),
-                18.0,
-            ));
-        let pending = state.writes.values().any(|a| {
-            a.unresolved()
-                && matches!(&a.payload,
-            super::WritePayload::Manual { media_id, .. } if *media_id == id)
-        });
-        let supported = state.limits.as_ref().is_some_and(|l| l.manual_watch);
-        content = content.push(
-            row![
-                c.action(
-                    "Mark watched",
-                    Message::Mark(id, true),
-                    supported && !pending,
-                    true
-                ),
-                c.action(
-                    "Mark unwatched",
-                    Message::Mark(id, false),
-                    supported && !pending,
-                    false
-                )
-            ]
-            .spacing(c.scale(12.0))
-            .wrap(),
-        );
-        if state.manual_receipts.contains_key(&id)
-            && state.limits.as_ref().is_some_and(|l| l.undo)
-        {
-            content = content.push(c.action(
-                "Undo last action",
-                Message::Undo(id),
-                !pending,
-                false,
-            ));
-        }
-    } else {
-        content = content.push(c.muted("Loading watch record…", 15.0));
-    }
-    content = content.push(visual::errors(state, c)).push(c.action(
+    content = content.push(watch::controls(state, c, id)).push(c.action(
         "Back to watching",
         Message::Back,
         true,

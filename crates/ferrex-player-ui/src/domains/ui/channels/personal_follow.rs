@@ -7,11 +7,11 @@ use iced::{
     widget::{column, row},
 };
 
-pub fn follow_control<'a>(
-    state: &'a PersonalState,
-    root: &'a crate::state::State,
+pub fn follow_control(
+    state: &PersonalState,
+    root: &crate::state::State,
     series: SeriesID,
-) -> Element<'a, Message> {
+) -> Element<'static, Message> {
     let c = Context::new(root);
     if let Some(attempt) = state.pending_follow(series) {
         return match attempt.phase {
@@ -31,7 +31,7 @@ pub fn follow_control<'a>(
     }
     if let Some(error) = &state.following.error {
         return column![
-            c.muted(error, 12.0),
+            c.muted(error.clone(), 12.0),
             c.action(
                 "Check Follow status",
                 Message::RefreshFollowing,

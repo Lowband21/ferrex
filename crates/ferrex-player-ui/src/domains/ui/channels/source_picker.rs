@@ -24,6 +24,13 @@ pub(super) fn view<'a>(
     let page = state.picker_page();
     let target = ReadTarget::Picker(draft.id, tab);
     let busy = state.reads.in_flight(&target);
+    let following = super::standard::following_entry(state);
+    let following_busy = state.preset_follow.is_some_and(|(_, command, _)| {
+        state
+            .writes
+            .get(&command)
+            .is_some_and(|attempt| attempt.unresolved())
+    });
     let mut results = column![].spacing(c.scale(8.0));
     for item in &page.items {
         let added = draft
@@ -47,9 +54,17 @@ pub(super) fn view<'a>(
             .spacing(c.scale(16.0));
         }
         result = result.push(c.action(
-            if added { "Added" } else { "Add source" },
+            if following {
+                "Follow"
+            } else if added {
+                "Added"
+            } else {
+                "Add source"
+            },
             Message::Choose(item.clone()),
             !added
+                && super::standard::seed_supported(state)
+                && (!following || (state.following.loaded && !following_busy))
                 && draft.sources.len()
                     < state.limits.as_ref().map_or(0, |l| l.max_sources),
             !added,
@@ -59,6 +74,36 @@ pub(super) fn view<'a>(
                 .padding(c.scale(12.0))
                 .style(move |_| p.panel(p.panel)),
         );
+    }
+    if following {
+        if let Some(error) = &state.following.error {
+            results =
+                results.push(c.muted(error.clone(), 15.0)).push(c.action(
+                    "Check Follow status",
+                    Message::RefreshFollowing,
+                    true,
+                    false,
+                ));
+        }
+        if let Some((_, command, _)) = state.preset_follow {
+            if let Some(attempt) = state.writes.get(&command) {
+                if attempt.unresolved() {
+                    results = results
+                        .push(c.muted("Following isn’t confirmed yet.", 15.0));
+                    if attempt.phase != WritePhase::Pending {
+                        results = results.push(c.action(
+                            "Retry original Follow",
+                            Message::RetryWrite(command),
+                            true,
+                            true,
+                        ));
+                    }
+                } else if let Some(error) = &attempt.failure {
+                    results = results.push(c.muted(error.to_string(), 15.0));
+                }
+            }
+        }
+        results = results.push(visual::errors(state, c));
     }
     if let Some(error) = &page.error {
         results = results.push(
@@ -102,7 +147,15 @@ pub(super) fn view<'a>(
     }
     container(
         column![
-            visual::header(c, "Add sources", true),
+            visual::header(
+                c,
+                if following {
+                    "Choose a series to follow"
+                } else {
+                    "Add sources"
+                },
+                true
+            ),
             row![
                 c.choice(
                     "Series",
@@ -114,7 +167,7 @@ pub(super) fn view<'a>(
                     "Collections",
                     tab == PickerTab::Collections,
                     Message::PickerTab(PickerTab::Collections),
-                    true
+                    !following
                 ),
             ]
             .spacing(c.scale(8.0)),
@@ -141,7 +194,16 @@ pub(super) fn view<'a>(
                 )))
                 .on_scroll(|v| Message::PickerScrolled(v.absolute_offset().y))
                 .height(Length::Fill),
-            c.action("Done", Message::PickerDone, true, true),
+            c.action(
+                if following { "Cancel" } else { "Done" },
+                if following {
+                    Message::CancelEditing
+                } else {
+                    Message::PickerDone
+                },
+                true,
+                true
+            ),
         ]
         .spacing(c.scale(18.0)),
     )

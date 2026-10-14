@@ -1,0 +1,198 @@
+//! Version-aware editable preset entry over the existing authoring/Follow ports.
+use super::{Effect, Message, PersonalState, ReadRequest, model::*, update};
+use ferrex_player_api::channels::{ChannelPresetV1, PresetDescriptorV1};
+
+pub fn descriptor(
+    state: &PersonalState,
+    preset: ChannelPresetV1,
+) -> Option<&PresetDescriptorV1> {
+    state
+        .standard
+        .as_ref()
+        .filter(|capability| capability.version == 1)?
+        .presets
+        .iter()
+        .find(|descriptor| descriptor.preset == preset)
+}
+pub fn supported(
+    state: &PersonalState,
+    descriptor: &PresetDescriptorV1,
+) -> bool {
+    use ferrex_core::api::types::channels as wire;
+    let Some(limits) = &state.limits else {
+        return false;
+    };
+    if descriptor.source_order != wire::SourceOrder::ShuffledRounds
+        || descriptor.turn_length != wire::TurnLength::OneItem
+        || !limits.source_orders.contains(&SourceOrder::ShuffledRounds)
+        || !limits.turn_kinds.contains(&TurnKind::OneItem)
+    {
+        return false;
+    }
+    let defaults = &descriptor.source_defaults;
+    match descriptor.preset {
+        ChannelPresetV1::Following => {
+            limits.follow
+                && defaults.progress_policy
+                    == wire::ChannelProgressPolicy::Ordinary
+                && defaults.independent_start.is_none()
+                && defaults.caught_up == wire::CaughtUpBehavior::Wait
+                && defaults.collection_processing
+                    == wire::CollectionProcessing::AfterEpisode
+                && limits.processing.contains(&Processing::AfterEpisode)
+                && limits.caught_up.contains(&CaughtUp::Wait)
+        }
+        ChannelPresetV1::FavoriteReruns => {
+            defaults.progress_policy == wire::ChannelProgressPolicy::Independent
+                && defaults.independent_start
+                    == Some(wire::IndependentStart::Beginning)
+                && defaults.caught_up == wire::CaughtUpBehavior::Repeat
+                && defaults.collection_processing
+                    == wire::CollectionProcessing::AfterTurn
+                && limits.processing.contains(&Processing::AfterTurn)
+                && limits.caught_up.contains(&CaughtUp::Repeat)
+        }
+        ChannelPresetV1::Unknown => false,
+    }
+}
+pub fn available(state: &PersonalState, preset: ChannelPresetV1) -> bool {
+    descriptor(state, preset)
+        .is_some_and(|descriptor| supported(state, descriptor))
+}
+pub(super) fn following_entry(state: &PersonalState) -> bool {
+    state
+        .preset_seed
+        .as_ref()
+        .is_some_and(|seed| seed.preset == ChannelPresetV1::Following)
+}
+pub(super) fn seed_supported(state: &PersonalState) -> bool {
+    state
+        .preset_seed
+        .as_ref()
+        .is_none_or(|seed| supported(state, seed))
+}
+pub fn home_summaries_available(state: &PersonalState) -> bool {
+    state.limits.is_some()
+        && state.standard.as_ref().is_some_and(|capability| {
+            capability.version == 1
+                && capability.home_summaries_version == Some(1)
+        })
+}
+pub(super) fn begin(
+    state: &mut PersonalState,
+    preset: ChannelPresetV1,
+) -> Vec<Effect> {
+    let Some(seed) = descriptor(state, preset)
+        .filter(|descriptor| supported(state, descriptor))
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    if preset == ChannelPresetV1::Following {
+        if let Some(channel) = state.following_channel {
+            return vec![Effect::OpenPersonal(channel)];
+        }
+    }
+    if state.draft.is_some() {
+        state.error = Some("Continue or cancel your retained channel draft before starting another.".into());
+        return Vec::new();
+    }
+    let mut draft = Draft::new();
+    draft.title = match preset {
+        ChannelPresetV1::Following => "Following",
+        _ => "Favorite reruns",
+    }
+    .into();
+    let id = draft.id;
+    state.draft = Some(draft);
+    state.preview = None;
+    state.definition_review = None;
+    state.preset_seed = Some(seed);
+    state.preset_follow = None;
+    if preset == ChannelPresetV1::Following {
+        state.presentation.picker_tab = PickerTab::Series;
+        let mut effects = state.navigate(
+            Route::Picker(id),
+            FocusKey::PickerTab(PickerTab::Series),
+            true,
+        );
+        effects.extend(state.picker(false));
+        effects.extend(
+            state.request(ReadTarget::Following, ReadRequest::Following),
+        );
+        effects
+    } else {
+        state.navigate(Route::Sources(id), FocusKey::Name(id), true)
+    }
+}
+pub(super) fn choose_following(
+    state: &mut PersonalState,
+    item: PickerItem,
+) -> Vec<Effect> {
+    let SourceTarget::Series(series) = item.target else {
+        return Vec::new();
+    };
+    if state.preset_follow.is_some_and(|(_, command, _)| {
+        state
+            .writes
+            .get(&command)
+            .is_some_and(|attempt| attempt.unresolved())
+    }) || !available(state, ChannelPresetV1::Following)
+        || !state.following.loaded
+    {
+        return Vec::new();
+    }
+    let Some(draft) = state.draft.as_ref() else {
+        return Vec::new();
+    };
+    let draft_id = draft.id;
+    if let Some(member) = state.following.get(series) {
+        let channel = member.channel_id;
+        state.draft = None;
+        state.preset_seed = None;
+        return vec![Effect::OpenPersonal(channel)];
+    }
+    let effects = update(state, Message::Follow(series));
+    if let [Effect::Write { command_id, .. }] = effects.as_slice() {
+        state.preset_follow = Some((draft_id, *command_id, series));
+    }
+    effects
+}
+pub(super) fn settle_following(state: &mut PersonalState) -> Vec<Effect> {
+    let Some((draft_id, command, series)) = state.preset_follow else {
+        return Vec::new();
+    };
+    if !state
+        .writes
+        .get(&command)
+        .is_some_and(|attempt| attempt.phase == WritePhase::Committed)
+    {
+        return Vec::new();
+    }
+    state.preset_follow = None;
+    if !matches!(state.presentation.route, Route::Picker(id) if id == draft_id)
+        || !state
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.id == draft_id)
+    {
+        return Vec::new();
+    }
+    let Some(member) = state.following.get(series) else {
+        state.error = Some("That earlier Follow action is settled, but the series is not currently enrolled. Follow again to add it.".into());
+        return Vec::new();
+    };
+    let channel = member.channel_id;
+    state.following_channel = Some(channel);
+    state.draft = None;
+    state.preset_seed = None;
+    let mut effects =
+        state.navigate(Route::Board(channel), FocusKey::Play(channel), false);
+    effects.extend(
+        state.request(
+            ReadTarget::Session(channel),
+            ReadRequest::Session(channel),
+        ),
+    );
+    effects
+}

@@ -57,30 +57,30 @@ impl<'a> Context<'a> {
     pub fn scale(self, value: f32) -> f32 {
         self.root.domains.ui.state.size_provider.scale(value)
     }
-    pub fn label(
+    pub fn label<'text>(
         self,
-        value: impl text::IntoFragment<'a>,
+        value: impl text::IntoFragment<'text>,
         size: f32,
-    ) -> widget::Text<'a> {
+    ) -> widget::Text<'text> {
         text(value)
             .font(Font::DEFAULT)
             .size(self.root.domains.ui.state.size_provider.scale_font(size))
             .color(self.palette.ink)
     }
-    pub fn muted(
+    pub fn muted<'text>(
         self,
-        value: impl text::IntoFragment<'a>,
+        value: impl text::IntoFragment<'text>,
         size: f32,
-    ) -> widget::Text<'a> {
+    ) -> widget::Text<'text> {
         self.label(value, size).color(self.palette.muted)
     }
-    pub fn action(
+    pub fn action<'text>(
         self,
-        title: impl text::IntoFragment<'a>,
+        title: impl text::IntoFragment<'text>,
         message: Message,
         enabled: bool,
         primary: bool,
-    ) -> Element<'a, Message> {
+    ) -> Element<'text, Message> {
         let p = self.palette;
         let event = message.clone();
         let action_id = super::action_id(&event);
@@ -136,13 +136,13 @@ impl<'a> Context<'a> {
             control.into()
         }
     }
-    pub fn choice(
+    pub fn choice<'text>(
         self,
-        title: impl text::IntoFragment<'a>,
+        title: impl text::IntoFragment<'text>,
         selected: bool,
         message: Message,
         enabled: bool,
-    ) -> Element<'a, Message> {
+    ) -> Element<'text, Message> {
         let p = self.palette;
         let event = message.clone();
         let action_id = super::action_id(&event);
@@ -182,13 +182,20 @@ impl<'a> Context<'a> {
     /// Canonical episode numbers and the server's episode title stay intact
     /// when either reference is absent; source labels never name an episode.
     pub fn item_subtitle(self, item: &ItemView) -> Option<String> {
-        let series_title = self.episode_series_title(item.media_id);
-        match (series_title, &item.subtitle) {
+        self.media_subtitle(item.media_id, item.subtitle.as_deref())
+    }
+    pub fn media_subtitle(
+        self,
+        media: MediaID,
+        numbers: Option<&str>,
+    ) -> Option<String> {
+        let series_title = self.episode_series_title(media);
+        match (series_title, numbers) {
             (Some(series), Some(numbers)) => {
                 Some(format!("{series} · {numbers}"))
             }
             (Some(series), None) => Some(series),
-            (None, subtitle) => subtitle.clone(),
+            (None, subtitle) => subtitle.map(str::to_owned),
         }
     }
     fn episode_series_title(self, media: MediaID) -> Option<String> {
@@ -354,12 +361,22 @@ pub fn errors<'a>(
             super::WritePayload::Save { draft, .. } => {
                 state.draft.as_ref().is_some_and(|d| d.id == draft.id)
             }
-            super::WritePayload::Manual { media_id, .. } => {
-                matches!(state.presentation.route, Route::WatchRecord(id) if id == *media_id)
+            super::WritePayload::Manual { .. } => {
+                matches!(state.presentation.route, Route::WatchRecord(id) if state.manual_attempt_matches(attempt, id))
             }
             super::WritePayload::Follow { .. } => false,
         };
         if !relevant || attempt.phase == WritePhase::Committed {
+            continue;
+        }
+        if attempt.phase == WritePhase::Rejected
+            && matches!(&attempt.payload, super::WritePayload::Save { draft, .. }
+                if state.definition_review.as_ref().is_some_and(|review| review.draft_id == draft.id))
+        {
+            content = content.push(c.muted(
+                "Saved settings changed. Review them before saving again.",
+                15.0,
+            ));
             continue;
         }
         let status: Element<'a, Message> = match attempt.phase {
@@ -373,4 +390,49 @@ pub fn errors<'a>(
         content = content.push(status);
     }
     content.into()
+}
+
+/// Native consumers can use these labels after the focused control proposal is
+/// approved. They do not derive settings or activity from absent support.
+pub fn selection_label(
+    value: &ferrex_player_api::channels::IndependentSeriesSelectionV1,
+) -> String {
+    use ferrex_player_api::channels::IndependentSeriesSelectionV1;
+    match value {
+        IndependentSeriesSelectionV1::All => "All episodes".into(),
+        IndependentSeriesSelectionV1::Only { windows }
+            if windows.is_empty() =>
+        {
+            "No episodes selected".into()
+        }
+        IndependentSeriesSelectionV1::Only { windows } => windows
+            .iter()
+            .map(|window| match (window.first_episode, window.last_episode) {
+                (Some(first), Some(last)) => format!(
+                    "S{:02} · E{first:02}–E{last:02}",
+                    window.season_number
+                ),
+                _ => format!("Season {}", window.season_number),
+            })
+            .collect::<Vec<_>>()
+            .join(" · "),
+    }
+}
+pub fn activity_label(
+    item: &ferrex_player_api::channels::ChannelActivityItemV1,
+) -> &'static str {
+    match item.kind {
+        ferrex_player_api::channels::ChannelActivityKindV1::Played => "Played",
+        ferrex_player_api::channels::ChannelActivityKindV1::Skipped => {
+            "Skipped"
+        }
+    }
+}
+pub fn activity_subtitle(
+    root: &State,
+    item: &ferrex_player_api::channels::ChannelActivityItemV1,
+) -> Option<String> {
+    item.item
+        .as_ref()
+        .and_then(|item| super::home::item_subtitle(root, item))
 }

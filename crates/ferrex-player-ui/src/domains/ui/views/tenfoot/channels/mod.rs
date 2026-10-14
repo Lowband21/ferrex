@@ -7,6 +7,7 @@ mod watch;
 
 pub use crate::domains::ui::shell_ui::tenfoot::EditorTarget;
 pub use follow::follow_control;
+pub use watch::watch_control;
 
 use crate::{
     common::messages::DomainMessage,
