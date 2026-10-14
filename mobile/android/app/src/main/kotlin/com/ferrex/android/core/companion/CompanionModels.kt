@@ -27,6 +27,7 @@ data class CompanionTarget(
     /** Monotonic deadline calculated by the reviewed transport, never a local guess at presence. */
     val eligibleUntilMillis: Long,
     val capabilities: Set<CompanionCapability> = emptySet(),
+    val channelRecovery: CompanionChannelRecoveryOrigin? = null,
 )
 
 data class CompanionSelection(
@@ -88,7 +89,8 @@ sealed interface CompanionCommand {
     data class AudioTrack(val id: String) : CompanionCommand
     data class SubtitleTrack(val id: String?) : CompanionCommand
     /** Reference is obtained from the current authorized media owner; never a title/URL surrogate. */
-    data class PlayItem(val target: CompanionStartTarget, val placement: Placement) : CompanionCommand
+    data class PlayItem(val target: CompanionStartTarget, val placement: Placement,
+        val recovery: CompanionChannelRecoveryOrigin? = null) : CompanionCommand
     data class RemoveOneOff(val id: String) : CompanionCommand
     data class MoveOneOff(val id: String, val beforeId: String?) : CompanionCommand
     /** Source can be any explicitly selected eligible receiver, including TV -> Iced. */
@@ -98,6 +100,7 @@ sealed interface CompanionCommand {
         val sourceObservation: CompanionObservation? = null,
         val destinationBusy: Boolean = false,
         val replaceBusyDestination: Boolean = false,
+        val frame: CompanionTransferFrame? = null,
     ) : CompanionCommand
 }
 enum class Placement { Now, Next }
@@ -164,7 +167,7 @@ data class CompanionActionFence private constructor(
             observation.contextReference != contextReference || observation.contextKind != contextKind) return false
         return when (command) {
             is CompanionCommand.RemoveOneOff, is CompanionCommand.MoveOneOff -> observation.queueRevision == queueRevision
-            is CompanionCommand.PlayItem -> command.placement != Placement.Next || observation.queueRevision == queueRevision
+            is CompanionCommand.PlayItem -> command.placement != Placement.Next && command.recovery == null || observation.queueRevision == queueRevision
             is CompanionCommand.Transfer -> false // Explicit pair has its separately captured choice fence.
             else -> true
         }

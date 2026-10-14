@@ -31,7 +31,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     imageResolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader?,
     onPlay: (ChannelFeatureFence) -> Unit, onNextTurn: (ChannelFeatureFence) -> Unit,
     onImageDemand: (ChannelBinding, Set<ImageRequestKey>) -> Unit, onLibraryRequested: (String) -> Unit,
-    modifier: Modifier = Modifier) {
+    modifier: Modifier = Modifier,
+    displayedRemotePlay: (ChannelFeatureFence, ChannelBoardReadModel) -> ChannelDisplayedRemotePlay? = { _, _ -> null }) {
     var model by remember(feature) { mutableStateOf(feature.snapshot()) }
     LaunchedEffect(feature) { feature.changes.collect { model = feature.snapshot() } }
     val binding = model.fence?.binding
@@ -189,7 +190,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     }, onBack = ::back, onSave = { feature.saveCurrent(authoring.form.key) }, onPreview = { feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery)
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, { fence?.let(feature::editSelected) },
-                        { fence?.let(onPlay) }, { fence?.let(onNextTurn) }, { feature.controller.refreshForecast() }, artwork, recovery)
+                        { fence?.let(onPlay) }, { fence?.let(onNextTurn) }, { feature.controller.refreshForecast() }, artwork, recovery,
+                        currentFence = fence, displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) })
                 }
                 else -> {
                     val directory = model.directory

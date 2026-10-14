@@ -294,6 +294,37 @@ internal class AndroidAuthDependencies(
         },
     )
 
+    private fun globalWatchBinding() = homeBinding()?.let {
+        com.ferrex.android.core.watch.GlobalWatchBinding(it.route, it.policyRevision, it.corpusRevision)
+    }
+    private val globalWatchTransport = com.ferrex.android.core.watch.OkHttpGlobalWatchTransport(httpClient) { binding ->
+        synchronized(authInterceptor) {
+            if (globalWatchBinding() != binding) null else runCatching {
+                val credential = authInterceptor.bindAuthRequest(binding.scope.origin)
+                credential.bearer?.let { bearer -> com.ferrex.android.core.watch.GlobalWatchCredentials(bearer) {
+                    globalWatchBinding() == binding && authInterceptor.isCurrent(credential)
+                } }
+            }.getOrNull()
+        }
+    }
+    private val globalWatchOwner = com.ferrex.android.core.watch.GlobalWatchOwner(
+        globalWatchTransport,
+        com.ferrex.android.core.watch.FileManualWatchStore({
+            context.noBackupFilesDir.toPath().toRealPath().resolve("ferrex/manual-watch/v1")
+        }),
+        authScope, ::globalWatchBinding,
+        features = { binding ->
+            val actual = connectedPlaybackRoot?.channels?.admittedState()
+            val channelBinding = actual?.binding
+            val capability = actual?.capabilities?.personal_channels?.takeIf { it.version == 1 }
+            if (channelBinding?.route == binding.route && channelBinding.policyRevision == binding.policyRevision &&
+                channelBinding.corpusRevision == binding.corpusRevision && capability != null)
+                com.ferrex.android.core.watch.GlobalWatchFeatures(capability.manual_watch_commands, capability.undo)
+            else com.ferrex.android.core.watch.GlobalWatchFeatures()
+        },
+        committed = watchRepository::globalWatchCommitted,
+    ).also(watchRepository::installGlobalWatch)
+
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private val reconnectNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -334,12 +365,20 @@ internal class AndroidAuthDependencies(
         started = true
         (context as? Application)?.registerActivityLifecycleCallbacks(leaseLifecycle)
         contentAccessMonitor.start(authScope)
-        authScope.launch(Dispatchers.Main.immediate) { if (!closed) connectedPlayback() }
-        authScope.launch {
+        authScope.launch(Dispatchers.Main.immediate) {
+            if (!closed) connectedPlayback().channels.state.collect { globalWatchOwner.capabilitiesChanged() }
+        }
+        authScope.launch(Dispatchers.Main.immediate) {
+            watchStateInvalidationBus.events.collect { event ->
+                if (!event.reason.startsWith("identified watch command:")) globalWatchOwner.invalidateFacts()
+            }
+        }
+        authScope.launch(Dispatchers.Main.immediate) {
             combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ -> homeBinding() }
                 .distinctUntilChanged().collectLatest { binding ->
                     layoutPreferences.bind(binding?.route)
                     homeController.bind(binding)
+                    globalWatchOwner.bind(globalWatchBinding())
                     if (binding != null) {
                         while (homeBinding() == binding) {
                             val remaining = ContentAccessAuthority.state.value.remainingValidityMillis()
@@ -348,6 +387,7 @@ internal class AndroidAuthDependencies(
                         }
                         layoutPreferences.bind(homeBinding()?.route)
                         homeController.bind(homeBinding())
+                        globalWatchOwner.bind(globalWatchBinding())
                     }
                 }
         }
@@ -384,6 +424,7 @@ internal class AndroidAuthDependencies(
             com.ferrex.android.core.playback.service.PlaybackServiceConnection.close()
             collectionAuthoringController.close()
             homeController.close()
+            globalWatchOwner.close()
             layoutPreferences.close()
             authDurability.close()
             authScope.cancel()

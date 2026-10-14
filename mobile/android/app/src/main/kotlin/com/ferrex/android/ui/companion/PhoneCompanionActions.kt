@@ -9,7 +9,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 data class PhonePlayChoice(val target: CompanionStartTarget, val destination: String, val currentTitle: String?,
     val nowAvailable: Boolean, val nextAvailable: Boolean, internal val fence: CompanionReadFence,
-    internal val source: CompanionObservation, val title: String? = null, internal val actionFence: CompanionActionFence? = null)
+    internal val source: CompanionObservation, val title: String? = null, internal val actionFence: CompanionActionFence? = null,
+    internal val recovery: CompanionChannelRecoveryOrigin? = null)
 data class PhoneTransferChoice(val from: CompanionPairEndpoint, val to: CompanionPairEndpoint,
     val replacesPlayback: Boolean, internal val fence: CompanionReadFence)
 data class PhoneTransferDraft(val from: ReceiverKey? = null, val to: ReceiverKey? = null)
@@ -37,19 +38,29 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         val displayed = CompanionActionFence.capture(gateway.controller.state.value) ?: return false
         return stageDisplayedPlay(target, displayed, title)
     }
+    /** Composition-safe eligibility for the original displayed target/frame; reads cached state only. */
+    fun canStageDisplayedPlay(target: CompanionStartTarget, displayed: CompanionActionFence): Boolean =
+        gateway.displayedPlayAvailability(target, displayed).available
     /** Board/Details Play carries the destination frame rendered beside that Play entry. */
     fun stageDisplayedPlay(target: CompanionStartTarget, displayed: CompanionActionFence, title: String? = null): Boolean {
+        return stageDisplayedPlay(target, displayed, title, null)
+    }
+    /** Explicit recovery reuses the approved placement sheet; channels remain Now only. */
+    fun stageDisplayedChannelRecovery(origin: CompanionChannelRecoveryOrigin, displayed: CompanionActionFence, title: String? = null): Boolean =
+        stageDisplayedPlay(origin.target, displayed, title, origin)
+    private fun stageDisplayedPlay(target: CompanionStartTarget, displayed: CompanionActionFence, title: String?, recovery: CompanionChannelRecoveryOrigin?): Boolean {
         gateway.tick()
         val state = gateway.controller.state.value
-        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now)
+        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery)
         if (!displayed.matches(state, nowCommand)) return false
         val fence = displayed.readFence
-        val now = CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Now), nowMillis())
-        val next = CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())
+        val availability = gateway.displayedPlayAvailability(target, displayed, recovery)
+        val now = availability.now
+        val next = availability.next
         if (!now && !next) return false
         mutablePlay.value = PhonePlayChoice(target, state.destination?.label ?: return false,
             state.observation?.takeIf { it.sessionId != null }?.let { listOfNotNull(it.subtitle, it.title).joinToString(" · ") },
-            now, next, fence, state.observation ?: return false, title, displayed)
+            now, next, fence, state.observation ?: return false, title, displayed, recovery)
         return true
     }
     fun choosePlacement(placement: Placement): CompletableFuture<CompanionReceipt>? {
@@ -59,17 +70,19 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
     fun choosePlacement(choice: PhonePlayChoice, placement: Placement): CompletableFuture<CompanionReceipt>? {
         if (mutablePlay.value !== choice) return null
         if (!current(choice)) { mutablePlay.value = null; return null }
-        val command = CompanionCommand.PlayItem(choice.target, placement)
-        if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return null
+        val command = CompanionCommand.PlayItem(choice.target, placement, choice.recovery)
+        if (!placementAvailable(placement)) return null
         val result = gateway.request(CompanionDisplayedCommand(command, choice.actionFence ?: return null), choice.fence) { mutablePlay.value === choice }
         mutablePlay.compareAndSet(choice, null)
         return result
     }
     fun placementAvailable(placement: Placement): Boolean {
         val choice = playChoice.value ?: return false
-        val command = CompanionCommand.PlayItem(choice.target, placement)
-        return current(choice) && choice.actionFence?.matches(gateway.controller.state.value, command) == true &&
-            CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())
+        val command = CompanionCommand.PlayItem(choice.target, placement, choice.recovery)
+        val frame = choice.actionFence ?: return false
+        val available = gateway.displayedPlayAvailability(choice.target, frame, choice.recovery)
+        return current(choice) && frame.matches(gateway.controller.state.value, command) &&
+            if (placement == Placement.Now) available.now else available.next
     }
     private fun current(choice: PhonePlayChoice): Boolean {
         val current = gateway.controller.state.value.observation
@@ -91,14 +104,19 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
             val destination = gateway.acquirePairEndpoint(to) ?: return false
             if (!current()) return false
             val busy = destination.observation.sessionId != null
-            val command = CompanionCommand.Transfer(destination.selection, source.selection, source.observation, busy, busy)
+            if (busy || destination.observation.oneOffs.isNotEmpty() || destination.observation.continuation != null) {
+                mutableTransferProblem.value = "Choose an idle device with an empty queue."
+                return false
+            }
+            val command = capturedTransferCommand(source, destination, busy)
             if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return false
             mutableTransfer.value = PhoneTransferChoice(source, destination, busy, fence)
             return true
         } finally {
             if (transferGeneration.get() == generation) {
                 mutablePreparing.value = false
-                if (mutableTransfer.value == null && current()) mutableTransferProblem.value = "These destinations are unavailable. Check devices."
+                if (mutableTransfer.value == null && current() && mutableTransferProblem.value == null)
+                    mutableTransferProblem.value = "These destinations are unavailable. Check devices."
             }
         }
     }
@@ -115,8 +133,7 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         if (mutableTransfer.value !== choice) return null
         if (choice.fence != gateway.controller.readFence()) { mutableTransfer.value = null; return null }
         if (choice.replacesPlayback && !replaceBusyDestination) return null
-        val command = CompanionCommand.Transfer(choice.to.selection, choice.from.selection, choice.from.observation,
-            choice.replacesPlayback, replaceBusyDestination)
+        val command = capturedTransferCommand(choice.from, choice.to, replaceBusyDestination)
         if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return null
         val result = gateway.request(command, choice.fence) { mutableTransfer.value === choice }
         mutableTransfer.compareAndSet(choice, null)

@@ -26,7 +26,20 @@ class ConnectedOperationTransport(
             complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
         }
         serviceScope.launch {
-            val prepared = client.prepare(request)
+            val origin = (operation.command as? CompanionCommand.PlayItem)?.recovery
+            if (origin != null) {
+                val intent = SubmitChannelRecovery(request, origin.operationId, origin.sequence, operation.expectedQueueRevision ?: run {
+                    complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch
+                })
+                val preparedRecovery = client.prepareChannelRecovery(intent, origin, operation.selection.target.key)
+                val result = when (preparedRecovery) {
+                    is CompanionHttpResult.Success -> client.submitChannelRecovery(preparedRecovery.value)
+                    is CompanionHttpResult.Failure -> preparedRecovery
+                }
+                deliver(operation.id, result, complete, readback = false)
+                return@launch
+            }
+            val prepared = client.prepare(request, operation.selection.target.key)
             if (prepared !is CompanionHttpResult.Success) {
                 complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch
             }
@@ -102,7 +115,7 @@ fun captureConnectedCommand(operation: CompanionOperation, expected: ExpectedPla
         }
         is CompanionCommand.RemoveOneOff -> Action.QueueRemove(WireUuid(command.id), operation.expectedQueueRevision ?: return null)
         is CompanionCommand.MoveOneOff -> Action.QueueMove(WireUuid(command.id), command.beforeId?.let(::WireUuid), operation.expectedQueueRevision ?: return null)
-        is CompanionCommand.Transfer -> return null // No released transfer wire/body/hook; never invent one.
+        is CompanionCommand.Transfer -> return null // Exact paired SubmitTransfer goes through the separate admitted adapter.
     }
     return SubmitCommand(1, WireUuid(operation.id), issuedAt, expiresAt, WireUuid(operation.selection.grantId), operation.selection.grantRevision, expected, action)
 }

@@ -291,6 +291,14 @@ internal object PhonePlaybackRecoveryPresenter {
     )
 }
 
+/** TV supplies rendering only; this overlay retains attachment, input, pickers and effects. */
+typealias TvPlayerControlsContent = @Composable (
+    positionMs: Long, durationMs: Long, isPlaying: Boolean, audioSummary: String, subtitleSummary: String,
+    safeFocus: FocusRequester, onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit,
+    onSeekForward: () -> Unit, onAudio: () -> Unit, onSubtitle: () -> Unit,
+    guardedAction: (() -> Unit) -> Unit,
+) -> Unit
+
 @Composable
 fun PlayerScreen(
     session: PlaybackSessionViewModel,
@@ -299,6 +307,7 @@ fun PlayerScreen(
     onSignOut: () -> Unit,
     chrome: PlayerChrome = PlayerChrome.Phone,
     onOpenDiagnostics: (() -> Unit)? = null,
+    tvControlsContent: TvPlayerControlsContent? = null,
 ) {
     val route = session.activeRoute ?: return
     val launchId = session.launchId
@@ -353,6 +362,7 @@ fun PlayerScreen(
                 phoneOrientationLocked = phoneOrientationLocked,
                 onPhoneOrientationLockChange = { phoneOrientationLocked = it },
                 onBack = { attachedAction(onBack) },
+                tvControlsContent = tvControlsContent,
             )
             is PlaybackPlayerState.Error -> PlaybackErrorPanel(
                 failure = state.failure,
@@ -759,6 +769,7 @@ private fun PlayerContent(
     phoneOrientationLocked: Boolean,
     onPhoneOrientationLockChange: (Boolean) -> Unit,
     onBack: () -> Unit,
+    tvControlsContent: TvPlayerControlsContent? = null,
 ) {
     val exoPlayer = session.player ?: return
     var aspectRatioMode by remember { mutableStateOf(AspectRatioMode.Fit) }
@@ -798,6 +809,7 @@ private fun PlayerContent(
                 attached = { attachment?.let(session::attached) == true },
                 player = exoPlayer,
                 onBack = onBack,
+                tvControlsContent = tvControlsContent,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -885,6 +897,7 @@ private fun TvPlayerOverlay(
     attached: () -> Boolean,
     player: Player,
     onBack: () -> Unit,
+    tvControlsContent: TvPlayerControlsContent? = null,
     modifier: Modifier = Modifier,
 ) {
     var overlayState by remember(player) {
@@ -1033,7 +1046,7 @@ private fun TvPlayerOverlay(
     ) {
         val controlsVisible = overlayState.controlsVisible && overlayState.picker == null
         AnimatedVisibility(
-            visible = overlayState.controlsVisible,
+            visible = overlayState.controlsVisible && tvControlsContent == null,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {
@@ -1053,7 +1066,7 @@ private fun TvPlayerOverlay(
         }
 
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible && tvControlsContent == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopStart),
@@ -1077,6 +1090,17 @@ private fun TvPlayerOverlay(
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
+            if (tvControlsContent != null) {
+                tvControlsContent(position, duration, overlayState.isPlaying, selectedAudioSummary, selectedSubtitleSummary,
+                    safeControlFocusRequester,
+                    { dispatch(TvPlaybackOverlayEvent.Back) },
+                    { applyEffect(TvPlaybackOverlayEffect.SeekBackward); interactionTick += 1 },
+                    { applyEffect(TvPlaybackOverlayEffect.TogglePlayPause); interactionTick += 1 },
+                    { applyEffect(TvPlaybackOverlayEffect.SeekForward); interactionTick += 1 },
+                    { dispatch(TvPlaybackOverlayEvent.OpenAudioPicker) },
+                    { dispatch(TvPlaybackOverlayEvent.OpenSubtitlePicker) },
+                    { action -> if (attached()) { action(); interactionTick += 1 } })
+            } else {
             Column(
                 modifier = Modifier.padding(
                     bottom = FerrexDesignTokens.Tv.PlayerChromeBottomPadding,
@@ -1160,6 +1184,7 @@ private fun TvPlayerOverlay(
                         )
                     }
                 }
+            }
             }
         }
 

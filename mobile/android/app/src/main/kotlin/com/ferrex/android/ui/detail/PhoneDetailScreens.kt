@@ -39,6 +39,10 @@ import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
 import com.ferrex.android.core.theaterplate.TheaterPlateViewport
 import com.ferrex.android.core.watch.WatchRepositoryState
+import com.ferrex.android.core.watch.GlobalWatchPresentation
+import com.ferrex.android.core.watch.ManualWatchOutcome
+import com.ferrex.android.core.watch.ManualWatchPhase
+import kotlinx.coroutines.Deferred
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.TheaterPlateText
@@ -53,7 +57,7 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 
 @Composable
-fun PhoneDetailScreen(
+internal fun PhoneDetailScreen(
     detailResult: DetailLoadResult,
     watchState: WatchRepositoryState,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
@@ -82,11 +86,14 @@ fun PhoneDetailScreen(
     onOpenDetail: (MediaRouteArgs) -> Unit = {},
     onSave: (() -> Unit)? = null,
     callerLabel: String? = null,
+    manualWatch: GlobalWatchPresentation? = null,
+    onManualWatch: ((() -> Deferred<ManualWatchOutcome>) -> Unit)? = null,
+    seriesFollow: PhoneDetailFollow? = null,
 ) {
     val surfacedFreshness = remember(libraryFreshness) {
         libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
     }
-    val page = remember(
+    val ordinaryPage = remember(
         detailResult,
         watchState,
         imageResolutions,
@@ -103,6 +110,26 @@ fun PhoneDetailScreen(
             networkActionMessage = connectionStatus.networkActionMessage,
         )
     }
+    val manual = remember(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null) {
+        phoneDetailManualWatch(ordinaryPage, manualWatch, connectionStatus.networkActionsEnabled, onManualWatch != null)
+    }
+    val page = remember(ordinaryPage, manual) { ordinaryPage.copy(actions = ordinaryPage.actions.filterNot {
+        it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched)
+    } + listOfNotNull(manual?.action)) }
+    val manualRecovery = remember(manualWatch, onManualWatch != null, onRetryWatch) {
+        when (manualWatch?.operation?.phase) {
+            ManualWatchPhase.Sending -> PhoneDetailRecovery("Saving watch change…")
+            ManualWatchPhase.RecoveryRequired -> PhoneDetailRecovery("Watch change result unknown", "Retry watch change",
+                onManualWatch != null && manualWatch?.recover != null,
+                manualWatch?.recover?.let { original -> { onManualWatch?.invoke(original) } })
+            ManualWatchPhase.StorageBlocked -> PhoneDetailRecovery(manualWatch?.operation?.message ?: "Watch recovery storage unavailable")
+            ManualWatchPhase.Rejected -> PhoneDetailRecovery(manualWatch?.operation?.message ?: "Watch changed; reload")
+            else -> manualWatch?.error?.takeIf { it.isNotBlank() }?.let { PhoneDetailRecovery(it, "Retry watch state", connectionStatus.networkActionsEnabled, onRetryWatch) }
+        }
+    }
+    val followActions = remember(seriesFollow) { seriesFollow?.let {
+        listOf(PhoneDetailSecondaryAction(it.label, it.canFollow, it.onFollow, "phone-detail-follow"))
+    }.orEmpty() }
     val effectiveImageLoader = imageLoader.takeIf { imageLoaderAvailable }
     val episodeUnavailable = detailResult.episodeUnavailableNotice()
     val stageAnalyzer = remember { TheaterPlateAnalyzer() }
@@ -145,14 +172,13 @@ fun PhoneDetailScreen(
                             onResetConnection = onResetConnection,
                             onRetryWatch = onRetryWatch,
                             onClearProgress = onClearProgress,
-                            onMarkMovieWatched = onMarkMovieWatched,
-                            onMarkEpisodeWatched = onMarkEpisodeWatched,
-                            onMarkSeriesWatched = onMarkSeriesWatched,
+                            manualWatch = manual, onManualWatch = onManualWatch,
                             onPlaybackContract = onPlaybackContract,
                             onOpenDiagnostics = onOpenDiagnostics,
                         )
                     },
                     onPlaybackContract = onPlaybackContract,
+                    secondaryActions = followActions,
                     onRailItemActivated = { rail, item ->
                         handleRailActivation(
                             rail = rail,
@@ -177,7 +203,10 @@ fun PhoneDetailScreen(
                         if (connectionStatus.visible) add(PhoneDetailRecovery(connectionStatus.title, "Retry", connectionStatus.retryEnabled, onRetryConnection))
                         if (episodeUnavailable != null) add(PhoneDetailRecovery("Episodes unavailable", "Retry", connectionStatus.networkActionsEnabled, onRetryEpisodes))
                         if (actionNotice != null) add(PhoneDetailRecovery("Action unavailable"))
+                        manualRecovery?.let(::add)
+                        seriesFollow?.recovery?.let(::add)
                     },
+                    secondaryActions = followActions,
                     technicalDetails = {
                         PhoneDetailChrome(preparedPlaybackContract, connectionStatus, actionNotice, episodeUnavailable, interactionMode, onRetryConnection, onRetryEpisodes)
                     },
@@ -221,6 +250,8 @@ fun PhoneDetailScreen(
                                     enabled = connectionStatus.networkActionsEnabled, onClick = save,
                                     testTag = "detail-save", modifier = Modifier.padding(horizontal = 12.dp))
                             }
+                            manualRecovery?.let { PhoneDetailRecoveryNotice(it) }
+                            seriesFollow?.recovery?.let { PhoneDetailRecoveryNotice(it) }
                             PhoneDetailChrome(
                                 preparedPlaybackContract = preparedPlaybackContract,
                                 connectionStatus = connectionStatus,
@@ -381,12 +412,12 @@ private fun DetailPageAction.dispatchPhoneDetailAction(
     onResetConnection: () -> Unit,
     onRetryWatch: () -> Unit,
     onClearProgress: (String) -> Unit,
-    onMarkMovieWatched: (String, Boolean) -> Unit,
-    onMarkEpisodeWatched: (String, Boolean) -> Unit,
-    onMarkSeriesWatched: (Long, Boolean) -> Unit,
+    manualWatch: PhoneDetailManualWatch?,
+    onManualWatch: ((() -> Deferred<ManualWatchOutcome>) -> Unit)?,
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
+    if (!enabled) return
     playbackContract?.let {
         onPlaybackContract(it)
         return
@@ -402,32 +433,11 @@ private fun DetailPageAction.dispatchPhoneDetailAction(
         DetailPageActionKind.RetryWatch -> onRetryWatch()
         DetailPageActionKind.ClearProgress -> targetId?.let(onClearProgress)
         DetailPageActionKind.MarkWatched,
-        DetailPageActionKind.MarkUnwatched -> dispatchWatchMutation(
-            page = page,
-            onMarkMovieWatched = onMarkMovieWatched,
-            onMarkEpisodeWatched = onMarkEpisodeWatched,
-            onMarkSeriesWatched = onMarkSeriesWatched,
-        )
+        DetailPageActionKind.MarkUnwatched -> if (this == manualWatch?.action)
+            manualWatch.dispatch?.let { onManualWatch?.invoke(it) }
         DetailPageActionKind.Resume,
         DetailPageActionKind.Play,
         DetailPageActionKind.StartOver -> Unit
-    }
-}
-
-private fun DetailPageAction.dispatchWatchMutation(
-    page: DetailPageModel,
-    onMarkMovieWatched: (String, Boolean) -> Unit,
-    onMarkEpisodeWatched: (String, Boolean) -> Unit,
-    onMarkSeriesWatched: (Long, Boolean) -> Unit,
-) {
-    val id = targetId ?: return
-    val watched = targetWatched ?: (kind == DetailPageActionKind.MarkWatched)
-    when (page.kind) {
-        DetailPageKind.Movie -> onMarkMovieWatched(id, watched)
-        DetailPageKind.Episode -> onMarkEpisodeWatched(id, watched)
-        DetailPageKind.Series,
-        DetailPageKind.Season -> id.toLongOrNull()?.let { onMarkSeriesWatched(it, watched) }
-        DetailPageKind.MissingDetail -> Unit
     }
 }
 

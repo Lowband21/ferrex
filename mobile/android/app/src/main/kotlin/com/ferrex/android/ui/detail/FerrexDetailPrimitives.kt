@@ -847,6 +847,7 @@ class DetailPrimitiveCallbacks(
     val onAction: (DetailPageAction) -> Unit = {},
     val onPlaybackContract: (PlaybackRouteContract) -> Unit = {},
     val onRailItemActivated: (DetailRail, DetailRailItem) -> Unit = { _, _ -> },
+    val secondaryActions: List<PhoneDetailSecondaryAction> = emptyList(),
 )
 
 private fun DetailSurfaceInteractionMode.usesSystemBackForPhoneDetail(): Boolean = this == DetailSurfaceInteractionMode.PhoneTouch ||
@@ -914,13 +915,14 @@ fun FerrexDetailStage(
                 )
             }
         }
-        if (visiblePageActions.isNotEmpty()) {
+        if (visiblePageActions.isNotEmpty() || callbacks.secondaryActions.isNotEmpty()) {
             item(key = "actions") {
                 FerrexDetailActionShelf(
                     actions = visiblePageActions,
                     presentation = presentation.actionShelf,
                     interactionMode = interactionMode,
                     callbacks = callbacks,
+                    additionalActions = callbacks.secondaryActions,
                 )
             }
         }
@@ -1126,6 +1128,7 @@ fun FerrexDetailActionShelf(
     interactionMode: DetailSurfaceInteractionMode,
     callbacks: DetailPrimitiveCallbacks,
     modifier: Modifier = Modifier,
+    additionalActions: List<PhoneDetailSecondaryAction> = emptyList(),
 ) {
     FerrexStageSurface(
         variant = FerrexStageSurfaceVariant.ControlShelf,
@@ -1154,6 +1157,11 @@ fun FerrexDetailActionShelf(
                         contentDescription = actionPresentation.contentDescription,
                         modifier = Modifier.widthIn(min = interactionMode.actionMinWidth),
                     )
+                }
+                additionalActions.forEach { action ->
+                    FerrexActionButton(label = action.label, role = FerrexActionRole.Secondary, enabled = action.enabled,
+                        onClick = action.onAction, testTag = action.testTag, contentDescription = action.label,
+                        modifier = Modifier.widthIn(min = interactionMode.actionMinWidth))
                 }
             }
             disabledReasons.forEach { reason ->

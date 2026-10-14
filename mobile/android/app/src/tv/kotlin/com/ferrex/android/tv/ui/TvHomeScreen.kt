@@ -170,6 +170,7 @@ internal fun TvHomeScreen(
     val collectionLayouts = remember(collectionAuthority) { CollectionLayoutRetention<TvCollectionLayoutState>(collectionAuthority) }
     val detailFocus = remember { mutableMapOf<String,TvFocusRestorer>() }
     val detailScroll = remember { mutableMapOf<String,ScrollState>() }
+    val detailRailStates = remember(scope) { mutableMapOf<String, MutableMap<String, androidx.compose.foundation.lazy.LazyListState>>() }
     val directoryFocus = rememberTvFocusRestorer("collection-directory")
     val routePersistenceScope = remember(state.serverUrl, state.user.id) {
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id)
@@ -662,6 +663,17 @@ internal fun TvHomeScreen(
 
 
 
+    val channelPlayerContext = playbackSession?.host?.context as? com.ferrex.android.core.playback.ChannelExecutionContext
+    val channelPlayerLaunchId = playbackLaunchId
+    val channelPlayerPresentation = channelFeature?.let { feature ->
+        val context = channelPlayerContext ?: return@let null
+        val launchId = channelPlayerLaunchId ?: return@let null
+        com.ferrex.android.tv.ui.channels.tvChannelPlayerPresentation(
+            com.ferrex.android.tv.ui.channels.tvChannelPresentation(feature) {
+                com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
+                    playbackSession?.host?.acceptsExecution(launchId, context) == true
+            }, context.channel)
+    }
     val showingPlayback = TvHomePlaybackHost(
             playbackContract = activePlaybackContract,
             playbackSession = playbackSession,
@@ -680,6 +692,7 @@ internal fun TvHomeScreen(
                 onSignOut()
             },
             onOpenDiagnostics = onOpenDiagnostics,
+            channelNext = channelPlayerPresentation,
         )
     // Keep the remaining composition conditional; an early return from key can
     // leave a NON_LOCAL_RETURN compiler marker that D8 cannot encode.
@@ -1027,6 +1040,7 @@ internal fun TvHomeScreen(
             onSave = if (collectionSaveController != null && CollectionMediaId.saveTarget(screen.route) != null) { { saveDetail(screen) } } else null,
             retainedFocusRestorer = currentDetailFocus,
             retainedScrollState = currentDetailScroll,
+            retainedRailStates = detailRailStates.getOrPut(screen.focusScope) { mutableMapOf() },
             watchState = watchState,
             libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == screen.route.libraryId }?.freshness ?: LibraryFreshness.Empty,
             imageResolutions = imageResolutions,

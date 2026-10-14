@@ -50,6 +50,109 @@ class QueueBoundaryClientTest {
         server.enqueue(reply(cap())); assertTrue(client.capabilities() is CompanionHttpResult.Success); server.takeRequest(1, TimeUnit.SECONDS)
     }
 
+    private suspend fun issued(server: MockWebServer, client: ConnectedCompanionClient, n: Int): Pair<RecoveredCompanionBoundary, QueueBoundaryPermit> {
+        val original = boundary(n)
+        val choice = QueueBoundaryChoice.StartEntry(QueueEntry(wireId(40), wireId(41), StartTarget.OrdinaryMedia(ordinary().binding.mediaId, StartIntent.Resume)))
+        val captured = (client.prepareQueueBoundary(receiver(), original) as CompanionHttpResult.Success).value
+        server.enqueue(reply<QueueBoundaryReply>(QueueBoundaryReply.AwaitRuntime(receipt(original, choice))))
+        val decision = ((client.submitQueueBoundary(captured) as CompanionHttpResult.Success).value as QueueBoundaryDecisionResult.AwaitRuntime).decision
+        server.takeRequest(1, TimeUnit.SECONDS); assertNotNull(decision.takeForRuntime { true })
+        val packet = PrepareQueueBoundary(1, id(30 + n), at, runtime())
+        val permit = QueueBoundaryPermit(wireId(50 + n), original.operationId, until, packet.runtime.expected(), PreparedPlayback.Ordinary(ordinary().binding, 13, 1000))
+        server.enqueue(reply<QueueBoundaryReply>(QueueBoundaryReply.Prepare(receipt(original, choice).copy(sequence = 2,
+            queueRevision = 3, state = QueueBoundaryState.LoadAuthorized, executionId = permit.executionId), permit)))
+        assertTrue((client.prepareQueueBoundaryRuntime(decision, connectedJson.encodeToString(packet)) as CompanionHttpResult.Success).value is QueueBoundaryPreparationResult.Prepared)
+        server.takeRequest(1, TimeUnit.SECONDS)
+        return (client.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single { it.operationId == original.operationId } to permit
+    }
+
+    @Test fun targetNoDispatchRemainsSeparateFromAcceptedEofAcrossFailureRefreshAndColdRetiredFacts() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val root = temporary.newFolder(); val active = client(server, root); negotiate(server, active)
+            val (original, permit) = issued(server, active, 8)
+            val unknown = original.lastReceipt!!.copy(sequence = 3, state = QueueBoundaryState.LoadUnknown)
+            val unknownBody = " \n" + connectedJson.encodeToString(ReportFailure(permit.executionId, FailureKind.Unknown))
+            server.enqueue(reply(unknown))
+            assertEquals(unknown, (active.reportQueueBoundaryFailure(original, permit, unknownBody) as CompanionHttpResult.Success).value)
+            val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("/api/v1/companion/connected/queue-boundaries/${original.operationId.value}/failed", sent.path)
+            assertEquals(unknownBody, sent.body.readUtf8())
+            val positive = unknown.copy(sequence = 4, state = QueueBoundaryState.LoadFailedBeforeEffect,
+                targetFailedBeforeEffect = ReplacementTargetBeforeEffect(permit.executionId, permit.expected.fence))
+            val positiveBody = connectedJson.encodeToString(ReportFailure(permit.executionId, FailureKind.BeforeEffect))
+            server.enqueue(reply(positive)); assertEquals(positive, (active.reportQueueBoundaryFailure(original, permit, positiveBody) as CompanionHttpResult.Success).value)
+            assertEquals(positiveBody, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+            assertTrue(positive.eofAccepted); assertNull(positive.observed)
+            val refreshed = client(server, root, session = wireId(99))
+            val oldQueue = QueueSnapshot(1, 3, listOf((positive.choice as QueueBoundaryChoice.StartEntry).entry), emptyList(), ContextKind.FiniteChannel, false)
+            // A later aggregate packet cannot erase the separately admitted positive target fact.
+            val retiredReceipt = positive.copy(sequence = 5, state = QueueBoundaryState.Superseded, targetFailedBeforeEffect = null)
+            server.enqueue(reply(RetiredQueueBoundaryFacts(1, wireId(90), true, true, retiredReceipt, oldQueue, true)))
+            val facts = (refreshed.retiredQueueBoundaryFacts(original) as CompanionHttpResult.Success).value
+            assertFalse(facts.loadEffectUnknown); assertEquals(positive.targetFailedBeforeEffect, facts.lastReceipt.targetFailedBeforeEffect)
+            val get = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("GET", get.method)
+            assertEquals("/api/v1/companion/connected/queue-boundaries/${original.operationId.value}/retired?original_auth_session_id=${wireId(90).value}", get.path)
+            val cold = (client(server, root, session = wireId(99)).recoverQueueBoundaries() as CompanionHttpResult.Success).value.single()
+            assertEquals(facts, cold.retiredFacts); assertEquals(CompanionJournalPhase.Retired, cold.phase)
+            assertEquals(oldQueue.entries, cold.retiredFacts!!.queue.entries)
+            val before = server.requestCount
+            assertTrue(refreshed.queueBoundaryFacts(cold) is CompanionHttpResult.Failure)
+            assertTrue(active.retiredQueueBoundaryFacts(original) is CompanionHttpResult.Failure)
+            assertEquals(before, server.requestCount)
+            server.enqueue(reply(facts.copy(lastReceipt = facts.lastReceipt.copy(sequence = 6, eofAccepted = false))))
+            assertEquals(CompanionHttpFailure.InvalidResponse, (refreshed.retiredQueueBoundaryFacts(original) as CompanionHttpResult.Failure).reason)
+            server.takeRequest(1, TimeUnit.SECONDS)
+            assertEquals(facts, (refreshed.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single().retiredFacts)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun targetRetirementRejectsSourceProofWhileUnissuedBoundaryRetainsQueueWithoutInventedExecution() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val root = temporary.newFolder(); val active = client(server, root); negotiate(server, active)
+            val (original, permit) = issued(server, active, 9)
+            val refreshed = client(server, root, session = wireId(99))
+            val source = original.original.closedExecutor!!
+            val actual = RetiredExecutorQuiescence(id(89), wireId(88), 7, 7)
+            val packet = RetireQueueBoundary(1, id(90), at, wireId(90), permit.executionId, permit.expected.fence, actual)
+            val before = server.requestCount
+            for (proof in listOf(actual.copy(witnessId = source.witnessId), actual.copy(executorInstanceId = source.executorInstanceId), actual.copy(drainedThrough = 6)))
+                assertEquals(CompanionHttpFailure.InvalidRequest, (refreshed.retireQueueBoundary(original, permit,
+                    connectedJson.encodeToString(packet.copy(quiescence = proof))) as CompanionHttpResult.Failure).reason)
+            assertEquals(before, server.requestCount)
+            val oldQueue = QueueSnapshot(1, 3, listOf((original.lastReceipt!!.choice as QueueBoundaryChoice.StartEntry).entry), emptyList(), ContextKind.PersonalChannel, false)
+            val facts = RetiredQueueBoundaryFacts(1, wireId(90), true, true, original.lastReceipt.copy(sequence = 3, state = QueueBoundaryState.Superseded),
+                oldQueue, true, packet.requestId, actual.witnessId)
+            val bytes = " \n" + connectedJson.encodeToString(packet) + "\n "
+            server.enqueue(reply(facts)); assertEquals(facts, (refreshed.retireQueueBoundary(original, permit, bytes) as CompanionHttpResult.Success).value)
+            val posted = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("/api/v1/companion/connected/queue-boundaries/${original.operationId.value}/retire", posted.path); assertEquals(bytes, posted.body.readUtf8())
+
+            val noTarget = boundary(10)
+            val captured = (active.prepareQueueBoundary(receiver(), noTarget) as CompanionHttpResult.Success).value
+            val choice = original.lastReceipt.choice
+            server.enqueue(reply<QueueBoundaryReply>(QueueBoundaryReply.AwaitRuntime(receipt(noTarget, choice))))
+            assertTrue((active.submitQueueBoundary(captured) as CompanionHttpResult.Success).value is QueueBoundaryDecisionResult.AwaitRuntime)
+            server.takeRequest(1, TimeUnit.SECONDS)
+            val cold = (active.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single { it.operationId == noTarget.operationId }
+            val noExecution = packet.copy(requestId = id(91), executionId = null, expected = noTarget.snapshot.fence, quiescence = noTarget.closedExecutor!!)
+            val noTargetFacts = RetiredQueueBoundaryFacts(1, wireId(90), true, true, cold.lastReceipt!!.copy(sequence = 2, state = QueueBoundaryState.Superseded),
+                oldQueue, false, noExecution.requestId, noExecution.quiescence.witnessId)
+            val beforeNoTarget = server.requestCount
+            assertTrue(refreshed.retireQueueBoundary(cold, permit, connectedJson.encodeToString(noExecution.copy(executionId = permit.executionId))) is CompanionHttpResult.Failure)
+            assertEquals(beforeNoTarget, server.requestCount)
+            server.enqueue(reply(noTargetFacts))
+            assertEquals(noTargetFacts, (refreshed.retireQueueBoundary(cold, null, connectedJson.encodeToString(noExecution)) as CompanionHttpResult.Success).value)
+            server.takeRequest(1, TimeUnit.SECONDS)
+            val saved = (refreshed.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single { it.operationId == noTarget.operationId }
+            assertNull(saved.retiredFacts!!.lastReceipt.executionId); assertFalse(saved.retiredFacts.loadEffectUnknown)
+            assertEquals(oldQueue, saved.retiredFacts.queue); assertTrue(saved.retiredFacts.lastReceipt.eofAccepted)
+            assertTrue(root.walkTopDown().filter { it.extension == "json" }.none { it.readText().contains("\"permit\"") })
+        } finally { server.shutdown() }
+    }
+
     @Test fun canonicalEofAndFirstPreparedLoadPreserveExactBodiesOriginalExpectationAndActualStartedWhileColdFactsNeverLoad() = runBlocking {
         val server = MockWebServer(); server.start()
         try {

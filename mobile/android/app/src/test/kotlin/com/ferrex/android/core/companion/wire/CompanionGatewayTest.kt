@@ -33,6 +33,164 @@ class CompanionGatewayTest {
         wireId(session).value, wireId(91).value, wireId(92).value)
     private suspend fun eventually(predicate: () -> Boolean) = withTimeout(5000) { while (!predicate()) delay(10) }
 
+    @Test fun displayedChannelPlayEligibilityIsPureAndUsesActualContextCapabilitiesAndIdleStateBeforeStaging() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val actual = java.util.concurrent.atomic.AtomicReference(snapshot().copy(context = null, state = RuntimeState.Idle, position = null,
+            capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected))))
+        try {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
+                    "/api/v1/companion/connected/capabilities" -> reply(service().copy(contexts = ContextKind.entries, actions = listOf(ActionKind.PlaySelected)))
+                    "/api/v1/companion/targets" -> reply(listOf(target()))
+                    "/api/v1/companion/grants" -> reply(selected())
+                    "/api/v1/companion/connected/grants" -> reply(connected().copy(actions = listOf(ActionKind.PlaySelected)))
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(actual.get())
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val root = temporary.newFolder()
+            val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 90), server.url("/").toString(), "fixture", { true }), OkHttpClient(), CompanionCommandJournal(root))
+            val gateway = CompanionGateway(scope, { 1000 }); gateway.bind(client)
+            assertTrue(gateway.refresh()); assertTrue(gateway.chooseDestination(ReceiverKey(wireId(60).value, wireId(22).value)))
+            eventually { gateway.controller.state.value.observation?.sequence == 5L }
+            val actions = com.ferrex.android.ui.companion.PhoneCompanionActions(gateway, { 1000 })
+            val finite = CompanionStartTarget.FiniteChannel(wireId(101).value)
+            val personal = CompanionStartTarget.PersonalChannel(wireId(102).value)
+            val displayed = CompanionActionFence.capture(gateway.controller.state.value)!!
+            val before = server.requestCount; val unchanged = gateway.controller.state.value
+            assertFalse(actions.canStageDisplayedPlay(finite, displayed)); assertFalse(actions.canStageDisplayedPlay(personal, displayed))
+            assertEquals(before, server.requestCount); assertEquals(unchanged, gateway.controller.state.value); assertNull(actions.playChoice.value)
+            assertFalse(actions.stageDisplayedPlay(finite, displayed)); assertEquals(before, server.requestCount)
+            actual.set(actual.get().copy(sequence = 6, capabilities = ReceiverCapabilities(ContextKind.entries, listOf(ActionKind.PlaySelected))))
+            assertTrue(gateway.refresh())
+            val currentFrame = CompanionActionFence.capture(gateway.controller.state.value)!!
+            val readyCount = server.requestCount; val readyState = gateway.controller.state.value
+            assertTrue(actions.canStageDisplayedPlay(finite, currentFrame)); assertTrue(actions.canStageDisplayedPlay(personal, currentFrame))
+            assertEquals(readyCount, server.requestCount); assertEquals(readyState, gateway.controller.state.value); assertNull(actions.playChoice.value)
+            assertEquals(CompanionPlayAvailability(true, false), gateway.displayedPlayAvailability(finite, currentFrame))
+            assertTrue(actions.stageDisplayedPlay(personal, currentFrame)); assertTrue(actions.playChoice.value!!.nowAvailable); assertFalse(actions.playChoice.value!!.nextAvailable)
+            actions.closeChoices()
+            actual.set(actual.get().copy(sequence = 7, context = ordinary(), state = RuntimeState.Playing, position = snapshot().position))
+            assertTrue(gateway.refresh())
+            val busyCount = server.requestCount
+            assertFalse(actions.canStageDisplayedPlay(finite, currentFrame)); assertFalse(actions.stageDisplayedPlay(finite, currentFrame))
+            val busyFrame = CompanionActionFence.capture(gateway.controller.state.value)!!
+            assertFalse(actions.canStageDisplayedPlay(finite, busyFrame)); assertFalse(actions.stageDisplayedPlay(finite, busyFrame))
+            assertTrue(actions.canStageDisplayedPlay(CompanionStartTarget.Movie(wireId(10).value, CompanionStartIntent.Resume), busyFrame))
+            assertEquals(busyCount, server.requestCount); assertTrue(gateway.controller.state.value.operationJournal.isEmpty())
+            assertTrue((client.recover() as CompanionHttpResult.Success).value.isEmpty())
+            gateway.close()
+        } finally { scope.cancel(); server.shutdown() }
+    }
+
+    @Test fun pairedTransferCapturesOriginalQueuesRejectsChangedSourceAndFollowsOnlyConfirmedDestinationUntilNewExplicitChoice() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val sourceGeneration = AtomicLong(4); val destinationStarted = AtomicBoolean()
+        val firstFollowFailed = AtomicBoolean(); val followGets = AtomicInteger()
+        val mutations = CopyOnWriteArrayList<SubmitTransfer>()
+        val receipt = java.util.concurrent.atomic.AtomicReference<TransferReceipt?>()
+        val sourceKey = ReceiverKey(wireId(60).value, wireId(22).value)
+        val destinationKey = ReceiverKey(wireId(62).value, wireId(23).value)
+        val transferred = ordinary().copy(binding = ordinary().binding.copy(deviceId = wireId(63), deliveryId = wireId(94), serverGeneration = 6, revision = 7))
+        val allActions = listOf(ActionKind.Transfer)
+        val sourcePresence = target()
+        val destinationPresence = target().copy(incarnation = wireId(23), deviceSessionId = wireId(62), clientDeviceId = wireId(63), deviceName = "Desktop")
+        val sourceGrant = connected().copy(actions = allActions)
+        val destinationGrant = ConnectedGrant(wireId(73), 1, wireId(72), wireId(23), base.plusSeconds(300).toString(), allActions)
+        val queued = QueueEntry(wireId(100), wireId(101), StartTarget.OrdinaryMedia(ordinary().binding.mediaId, StartIntent.Resume))
+        try {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                    "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
+                    "/api/v1/companion/connected/capabilities" -> reply(service().copy(actions = allActions, queue = true, transfer = true))
+                    "/api/v1/companion/targets" -> reply(listOf(sourcePresence, destinationPresence))
+                    "/api/v1/companion/grants" -> {
+                        val input = connectedJson.decodeFromString<SelectTarget>(request.body.readUtf8())
+                        reply(if (input.expectedIncarnation == wireId(23)) selected().copy(grantId = wireId(72), target = destinationPresence) else selected())
+                    }
+                    "/api/v1/companion/connected/grants" -> {
+                        val input = connectedJson.decodeFromString<ConnectSelection>(request.body.readUtf8())
+                        reply(if (input.selectionGrantId == wireId(72)) destinationGrant else sourceGrant)
+                    }
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot().copy(
+                        fence = snapshot().fence.copy(localGeneration = sourceGeneration.get()), sequence = sourceGeneration.get() + 1,
+                        capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), allActions)))
+                    "/api/v1/companion/connected/grants/${wireId(73).value}/state" -> if (destinationStarted.get() && followGets.incrementAndGet() == 1) {
+                        firstFollowFailed.set(true); MockResponse().setResponseCode(503)
+                    } else reply(snapshot().copy(fence = ReceiverFence(wireId(23), 3, if (destinationStarted.get()) 5 else 4),
+                        sequence = if (destinationStarted.get()) 7 else 5, context = if (destinationStarted.get()) transferred else null,
+                        state = if (destinationStarted.get()) RuntimeState.Paused else RuntimeState.Idle, position = null,
+                        capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), allActions)))
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> reply(QueueSnapshot(1, 2, listOf(queued), emptyList(), ContextKind.FiniteChannel, false))
+                    "/api/v1/companion/connected/grants/${wireId(73).value}/queue" -> reply(QueueSnapshot(1, if (destinationStarted.get()) 2 else 1,
+                        if (destinationStarted.get()) listOf(queued) else emptyList(), emptyList(), if (destinationStarted.get()) ContextKind.FiniteChannel else null, false))
+                    "/api/v1/companion/connected/transfers" -> {
+                        val original = connectedJson.decodeFromString<SubmitTransfer>(request.body.readUtf8()); mutations += original
+                        val accepted = TransferReceipt(1, original.operationId, wireId(31), 1, original.issuedAt, original.expiresAt,
+                            wireId(22), wireId(23), 2, 1, TransferState.Accepted, false, false, null, null, null, null, null, null)
+                        receipt.set(accepted); reply(accepted)
+                    }
+                    else -> if (request.path?.startsWith("/api/v1/companion/connected/transfers/") == true) reply(receipt.get()!!)
+                        else MockResponse().setResponseCode(404)
+                }
+            }
+            val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 90), server.url("/").toString(), "fixture", { true }),
+                OkHttpClient(), CompanionCommandJournal(temporary.newFolder()))
+            lateinit var gateway: CompanionGateway
+            gateway = CompanionGateway(scope, { 1000 }, queueFactory = { ConnectedQueuePort(it) }, transferFactory = {
+                ConnectedTransferTransport(scope, it, { operation -> gateway.captureTransfer(operation) },
+                    { operation, fact -> gateway.publishTransferCompletion(operation, fact) }, gateway::isTransferFollowCurrent)
+            })
+            gateway.bind(client); assertTrue(gateway.refresh()); assertTrue(gateway.chooseDestination(sourceKey))
+            eventually { gateway.controller.state.value.observation?.queueRevision == 2L }
+            val actions = com.ferrex.android.ui.companion.PhoneCompanionActions(gateway, { 1000 })
+            assertTrue(actions.stageTransfer(sourceKey, destinationKey)); val old = actions.transferChoice.value!!
+            assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
+            sourceGeneration.set(5); assertTrue(gateway.refresh())
+            val rejected = actions.confirmTransfer(old, false)!!
+            assertEquals(CompanionOperationStatus.Rejected, withContext(Dispatchers.IO) { rejected.get(5, TimeUnit.SECONDS) }.status)
+            assertTrue(mutations.isEmpty())
+            assertTrue(actions.stageTransfer(sourceKey, destinationKey)); val choice = actions.transferChoice.value!!
+            val submitted = actions.confirmTransfer(choice, false)!!
+            assertEquals(CompanionOperationStatus.Accepted, withContext(Dispatchers.IO) { submitted.get(5, TimeUnit.SECONDS) }.status)
+            assertEquals(1, mutations.size); val wire = mutations.single()
+            assertEquals(2L, wire.source.expectedQueueRevision); assertEquals(1L, wire.destination.expectedQueueRevision)
+            assertEquals(5L, wire.source.expected.fence.localGeneration); assertEquals(4L, wire.destination.expected.fence.localGeneration)
+            assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
+            val operation = gateway.controller.state.value.operationJournal.single { it.operation.id == wire.operationId.value }.operation
+            val committed = receipt.get()!!.copy(sequence = 4, state = TransferState.DestinationStartAuthorized, ownershipCommitted = true,
+                sourceExecutionId = wireId(50), destinationExecutionId = wireId(51), sourceQueueRevision = 3, destinationQueueRevision = 2)
+            receipt.set(committed); assertTrue(gateway.checkStatus(operation.id))
+            eventually { gateway.controller.state.value.operationJournal.single { it.operation.id == operation.id }.status == CompanionOperationStatus.Accepted }
+            assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
+            val done = committed.copy(sequence = 5, state = TransferState.DestinationStarted, observed = ObservedEffect.Started(transferred, null))
+            receipt.set(done); destinationStarted.set(true); assertTrue(gateway.startUpdates(1000))
+            eventually { firstFollowFailed.get() }
+            assertEquals(CompanionOperationStatus.Observed, gateway.controller.state.value.operationJournal.single { it.operation.id == operation.id }.status)
+            assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
+            val originalChoiceSequence = gateway.controller.state.value.selectionSequence
+            eventually { gateway.controller.state.value.destination?.key == destinationKey }
+            gateway.stopUpdates()
+            assertEquals(originalChoiceSequence + 1, gateway.controller.state.value.selectionSequence)
+            assertEquals(1, mutations.size); assertTrue(followGets.get() >= 2)
+            assertEquals(CompanionPlaybackStatus.Paused, gateway.controller.state.value.observation!!.status)
+            assertNull(gateway.controller.state.value.observation!!.positionMillis)
+            assertTrue(gateway.refresh()) // The existing retained owner now reads the ACTUAL captured destination grant.
+            assertEquals(destinationKey, gateway.controller.state.value.observation!!.receiver)
+            assertEquals(2L, gateway.controller.state.value.observation!!.queueRevision)
+            assertTrue(gateway.chooseDestination(sourceKey))
+            eventually { gateway.controller.state.value.selection?.target?.key == sourceKey &&
+                gateway.controller.state.value.observation?.receiver == sourceKey && gateway.controller.state.value.observation?.queueRevision == 2L }
+            val beforeOldCompletion = server.requestCount
+            assertFalse(gateway.publishTransferCompletion(operation, done))
+            assertEquals(beforeOldCompletion, server.requestCount); assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
+            gateway.close()
+        } finally { scope.cancel(); server.shutdown() }
+    }
+
     @Test fun initialQueueReadAndRefreshAreOrderedBeforeDisplayLookupAndSameRevisionAvailabilityCannotRegress() = runBlocking {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

@@ -231,6 +231,7 @@ internal fun PhoneHomeScreen(
     onOpenDiagnostics: () -> Unit = {},
     onCollectionNavigationObserved: (String) -> Unit = {},
     onOpenTvAuthorization: (() -> Unit)? = null,
+    globalWatchPort: com.ferrex.android.core.watch.GlobalWatchPresentationPort? = watchRepository?.globalWatch,
 ) {
     val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
     val scope = remember(state.serverUrl, state.user.id, indexAuthority.snapshot?.cacheKey, indexAuthority.epoch) { ServerCacheScope.from(state.serverUrl, state.user.id) }
@@ -776,6 +777,13 @@ internal fun PhoneHomeScreen(
         hydratedDetail = if (result is com.ferrex.android.core.api.ApiResult.Success) result.data.withSourceSurface(route.sourceSurface)
             else DetailLoadResult.Missing(route, "Details unavailable", "Couldn't load this media. Retry details or check the connection.", route.libraryId)
     }
+    val watchDetailVisit = routes.selectedDetailVisit
+    val watchDetailCaller = routes.captureDetailCaller()
+    val typedDetailWatch = com.ferrex.android.ui.detail.rememberPhoneDetailGlobalWatch(globalWatchPort,
+        com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult), watchDetailVisit,
+        selectedDetailRoute != null && activePlaybackContract == null) {
+            watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+        }
     LaunchedEffect(detailResult, watchRepository) {
         when (val detail = detailResult) {
             is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
@@ -786,7 +794,7 @@ internal fun PhoneHomeScreen(
             null -> Unit
         }
     }
-    LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult) {
+    LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit, globalWatchPort) {
         watchStateInvalidationBus?.events?.collect {
             when (val detail = detailResult) {
                 is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
@@ -795,6 +803,9 @@ internal fun PhoneHomeScreen(
                 is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
                 is DetailLoadResult.Missing,
                 null -> Unit
+            }
+            refreshPhoneGlobalWatchAfterInvalidation(globalWatchPort, com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult)) {
+                watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
             }
         }
     }
@@ -899,7 +910,11 @@ internal fun PhoneHomeScreen(
         ) {
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
-                if (connectedPlayback != null && !connectedPlayback.localPlaybackSelected) {
+                if (!companionRoot.playbackDestinationCurrent()) {
+                    playbackNotice = "The playback destination changed. Press Play again."
+                    return
+                }
+                if (!companionRoot.playbackDestination.local) {
                     val intent = if (decision.route.startOver) com.ferrex.android.core.companion.CompanionStartIntent.ReplayFromBeginning
                         else com.ferrex.android.core.companion.CompanionStartIntent.Resume
                     val target = when (decision.route.mediaType) {
@@ -907,7 +922,7 @@ internal fun PhoneHomeScreen(
                         BrowseMediaType.Episode -> com.ferrex.android.core.companion.CompanionStartTarget.Episode(decision.route.logicalMediaId, intent)
                         else -> null
                     }
-                    if (target == null || !connectedPlayback.companionActions.stagePlay(target, detailResult?.let { DetailPageMapper.toPage(it).title }))
+                    if (target == null || companionRoot.stagePlay?.invoke(target, detailResult?.let { DetailPageMapper.toPage(it).title }) != true)
                         playbackNotice = "The chosen destination is unavailable. Open Now Playing to check devices."
                     return
                 }
@@ -918,6 +933,7 @@ internal fun PhoneHomeScreen(
                     val detailCurrent = routes.captureDetailCaller()
                     val inspection = collectionSaveController?.state?.value?.inspection?.navigationId
                     val current = { detailCurrent() && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
+                        companionRoot.playbackDestinationCurrent() &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false }
                     if (!ordinaryPlayback.request(decision.route, callerCurrent = current) { launched ->
                             if (current()) {
@@ -1314,12 +1330,26 @@ internal fun PhoneHomeScreen(
                 onClearAllCache = { libraryRepository?.clearAllCache(scope) },
                 onChangeServer = onChangeServer,
                 onResetConnection = onResetConnection,
-                onRetryWatch = { retryDetailWatch(detailResult) },
+                onRetryWatch = { if (watchDetailCaller()) {
+                    retryDetailWatch(detailResult)
+                    com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult)?.let { globalWatchPort?.refresh(listOf(it)) }
+                } },
                 onRetryEpisodes = { retryDetailCacheSync(selectedDetailRoute) },
                 onClearProgress = { mediaId -> runNetworkAction { watchRepository?.clearProgress(mediaId) } },
-                onMarkMovieWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markMovieWatched(mediaId, watched) } },
-                onMarkEpisodeWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markEpisodeWatched(mediaId, watched) } },
-                onMarkSeriesWatched = { tmdbId, watched -> runNetworkAction { watchRepository?.markSeriesWatched(tmdbId, watched) } },
+                // Legacy named parameters remain compatibility-only; manual actions consume this immutable typed subject.
+                onMarkMovieWatched = { _, _ -> }, onMarkEpisodeWatched = { _, _ -> }, onMarkSeriesWatched = { _, _ -> },
+                manualWatch = typedDetailWatch,
+                onManualWatch = { original -> coroutineScope.launch {
+                    if (watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false) {
+                        val outcome = original().await()
+                        if (watchDetailCaller()) playbackNotice = when (outcome) {
+                            is com.ferrex.android.core.watch.ManualWatchOutcome.Committed -> null
+                            is com.ferrex.android.core.watch.ManualWatchOutcome.Rejected -> outcome.message
+                            is com.ferrex.android.core.watch.ManualWatchOutcome.RecoveryRequired -> outcome.message
+                            is com.ferrex.android.core.watch.ManualWatchOutcome.Unavailable -> outcome.message
+                        }
+                    }
+                } },
                 onPlaybackContract = { launchPlayback(it) },
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
@@ -1418,7 +1448,10 @@ internal fun PhoneHomeScreen(
                                         if (info.kind == LibraryKind.Movies) libraryRepository?.syncMovieLibrary(scope, info, browseLibraries)
                                         else if (info.kind == LibraryKind.Series) libraryRepository?.syncSeriesLibrary(scope, info, browseLibraries)
                                     }
-                                }, modifier = Modifier.padding(contentPadding))
+                                }, modifier = Modifier.padding(contentPadding),
+                                displayedRemotePlay = { shownFence, shownBoard ->
+                                    companionRoot.displayedChannelPlay(shownFence, shownBoard) { channelCallerCurrent(shownFence) }
+                                })
                         } else Text("Channels unavailable.", modifier = Modifier.padding(contentPadding).padding(20.dp))
                     }
                     PhoneShellDestination.Home -> HomeDestinationContent(

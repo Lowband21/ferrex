@@ -23,6 +23,7 @@ internal fun TvHomePlaybackHost(
     onChangeServer: () -> Unit,
     onSignOut: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    channelNext: com.ferrex.android.tv.ui.channels.TvChannelPlayerPresentation? = null,
 ): Boolean {
     if (
         playbackContract == null || playbackSession == null ||
@@ -40,6 +41,12 @@ internal fun TvHomePlaybackHost(
         onChangeServer = onChangeServer,
         onSignOut = onSignOut,
         onOpenDiagnostics = onOpenDiagnostics,
+        tvControlsContent = { position, duration, playing, audio, subtitle, safeFocus,
+            back, seekBack, toggle, seekForward, openAudio, openSubtitle, guarded ->
+            TvCompactPlayerControls(position, duration, playing, audio, subtitle, safeFocus,
+                back, seekBack, toggle, seekForward, openAudio, openSubtitle,
+                channelNext = channelNext?.let { next -> next.copy(next = { guarded(next.next) }) })
+        },
     )
     return true
 }

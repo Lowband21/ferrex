@@ -18,7 +18,8 @@ import kotlinx.serialization.json.*
             receipt.expected.fence.incarnation == expected.incarnation && receipt.expected.fence.controlEpoch == expected.controlEpoch &&
             receipt.expected.fence.localGeneration < expected.localGeneration)
         val action = receipt.action as? Action.PlaySelected
-        require(action?.placement == Placement.Now && action.target is StartTarget.OrdinaryMedia && receipt.expected.context is PlaybackContext.Ordinary)
+        require(action?.placement == Placement.Now && (action.channelStartContext() != null ||
+            action.target is StartTarget.OrdinaryMedia && receipt.expected.context is PlaybackContext.Ordinary))
     }
 }
 @Serializable sealed class OrdinaryReplacementReply {

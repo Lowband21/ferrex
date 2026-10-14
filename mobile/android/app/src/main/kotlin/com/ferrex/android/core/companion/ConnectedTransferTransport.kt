@@ -1,0 +1,89 @@
+package com.ferrex.android.core.companion
+
+import com.ferrex.android.core.companion.wire.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/** Factual confirmation only, driven by the Gateway's existing retained service update loop. */
+interface CompanionTransferCompletionPort { fun reconcileDestinationFollow() }
+
+/** The exact transfer adapter for the existing controller/router. No second controller or journal. */
+class ConnectedTransferTransport(private val scope: CoroutineScope, private val client: ConnectedCompanionClient,
+    private val capture: (CompanionOperation) -> SubmitTransfer?,
+    private val confirmed: suspend (CompanionOperation, TransferReceipt) -> Boolean,
+    private val followCurrent: (CompanionOperation) -> Boolean) : CompanionOperationTransport, CompanionTransferCompletionPort {
+    private val readbackActive = AtomicBoolean()
+    private data class PendingFollow(val operation: CompanionOperation, val receipt: TransferReceipt)
+    private val pendingFollow = AtomicReference<PendingFollow?>()
+    override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+        val request = runCatching { capture(operation) }.getOrNull()
+        if (operation.command !is CompanionCommand.Transfer || operation.authority != client.authority || request?.operationId?.value != operation.id) {
+            complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
+        }
+        scope.launch {
+            val prepared = client.prepareTransfer(requireNotNull(request))
+            val result = when (prepared) {
+                is CompanionHttpResult.Success -> client.submitTransfer(prepared.value)
+                is CompanionHttpResult.Failure -> prepared
+            }
+            deliver(operation, result, complete, false)
+        }.invokeOnCompletion { if (it != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) }
+    }
+    override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+        if (operation.command !is CompanionCommand.Transfer || operation.authority.recoveryScope != client.authority.recoveryScope) {
+            complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return
+        }
+        if (!readbackActive.compareAndSet(false, true)) return
+        scope.launch {
+            val original = (client.recoverTransfers() as? CompanionHttpResult.Success)?.value?.singleOrNull { it.operationId.value == operation.id }
+            if (original == null) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return@launch }
+            val result = if (original.originalAuthSessionId.value == client.authority.serverAuthSessionId) client.transferFacts(original)
+                else when (val facts = client.retiredTransferFacts(original)) {
+                    is CompanionHttpResult.Success -> CompanionHttpResult.Success(facts.value.receipt)
+                    is CompanionHttpResult.Failure -> facts
+                }
+            deliver(operation, result, complete, true)
+        }.invokeOnCompletion {
+            readbackActive.set(false)
+            if (it != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown))
+        }
+    }
+    private suspend fun deliver(operation: CompanionOperation, result: CompanionHttpResult<TransferReceipt>,
+        complete: (CompanionReceipt) -> Unit, readback: Boolean) {
+        val status = when (result) {
+            is CompanionHttpResult.Success -> when (result.value.state) {
+                TransferState.Accepted, TransferState.SourcePauseAuthorized, TransferState.SourcePausedObserved,
+                TransferState.DestinationStartAuthorized -> CompanionOperationStatus.Accepted
+                TransferState.SourcePauseUnknown, TransferState.DestinationStartUnknown -> CompanionOperationStatus.Unknown
+                TransferState.DestinationStarted -> CompanionOperationStatus.Observed
+                TransferState.Cancelled -> CompanionOperationStatus.Rejected
+                TransferState.Superseded -> CompanionOperationStatus.Superseded
+                TransferState.Expired -> if (result.value.sourceExecutionId == null) CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
+            }
+            is CompanionHttpResult.Failure -> if (!readback && result.delivery in setOf(CompanionDelivery.NotDispatched, CompanionDelivery.Rejected))
+                CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
+        }
+        complete(CompanionReceipt(operation.id, status))
+        if (result is CompanionHttpResult.Success && result.value.state == TransferState.DestinationStarted && followsCurrent(operation)) {
+            val pending = PendingFollow(operation, result.value)
+            pendingFollow.set(pending)
+            confirmFollow(pending)
+        }
+    }
+    private fun followsCurrent(operation: CompanionOperation): Boolean = client.isCurrent() && runCatching { followCurrent(operation) }.getOrDefault(false)
+    private suspend fun confirmFollow(pending: PendingFollow) {
+        if (pendingFollow.get() !== pending) return
+        if (!followsCurrent(pending.operation)) { pendingFollow.compareAndSet(pending, null); return }
+        // A transient failed destination GET preserves canonical Observed and retries only this fact.
+        val followed = confirmed(pending.operation, pending.receipt)
+        if (followed || !followsCurrent(pending.operation)) pendingFollow.compareAndSet(pending, null)
+    }
+    override fun reconcileDestinationFollow() {
+        val pending = pendingFollow.get() ?: return
+        if (!followsCurrent(pending.operation)) { pendingFollow.compareAndSet(pending, null); return }
+        if (!readbackActive.compareAndSet(false, true)) return
+        scope.launch { confirmFollow(pending) }.invokeOnCompletion { readbackActive.set(false) }
+    }
+}

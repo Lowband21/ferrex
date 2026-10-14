@@ -165,6 +165,119 @@ class PhoneRouteStateTest {
         }
     }
 
+    @Test fun renderedDestinationCannotBecomeLocalOrSurviveChoiceAbaDuringBegin() = runBlocking {
+        val main = UnconfinedTestDispatcher()
+        Dispatchers.setMain(main)
+        try {
+            for (scenario in listOf("remote-local", "local-remote", "local-aba", "remote-aba", "begin-remote", "begin-aba", "current")) {
+                val process = CoroutineScope(SupervisorJob() + main)
+                val directory = Files.createTempDirectory("phone-destination-begin-")
+                val server = MockWebServer()
+                val entered = CountDownLatch(1); val release = CountDownLatch(1)
+                val changes = MutableStateFlow(0)
+                var preparations = 0
+                val host = PlaybackSessionHost({ error("No legacy viewing") }, changes, {
+                    object : SessionPlayer {
+                        override val media3: androidx.media3.common.Player? = null
+                        override val positionMs = 0L
+                        override val durationMs = 1000L
+                        override val playing = false
+                        override fun prepare(playback: com.ferrex.android.core.playback.PreparedPlayback) { preparations++ }
+                        override fun listen(events: SessionPlayer.Events) {}
+                        override fun release() {}
+                    }
+                }, ownerScope = process)
+                try {
+                    server.start()
+                    val origin = server.url("/").toString().trimEnd('/')
+                    val content = channelBinding(origin)
+                    val endpoint = rxEndpoint().copy(serverOrigin = origin, serverId = WireUuid(content.route.identity.serverId),
+                        accountId = WireUuid(content.route.identity.accountId), clientDeviceId = WireUuid(content.deviceId))
+                    val issued = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(deviceId = endpoint.clientDeviceId)
+                    val begins = AtomicInteger()
+                    server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                        override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                            check(request.path == "/api/v1/watch/viewings")
+                            begins.incrementAndGet(); entered.countDown(); check(release.await(5, TimeUnit.SECONDS))
+                            return MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(issued)}}""")
+                        }
+                    }
+                    val authority = CompanionAuthority(origin, endpoint.accountId.value, "login", "pub", endpoint.serverAuthSessionId.value,
+                        endpoint.deviceSessionId.value, endpoint.clientDeviceId.value)
+                    val controller = com.ferrex.android.core.companion.CompanionController(object : com.ferrex.android.core.companion.CompanionOperationTransport {
+                        override fun submit(operation: com.ferrex.android.core.companion.CompanionOperation, complete: (com.ferrex.android.core.companion.CompanionReceipt) -> Unit) = error("No remote dispatch")
+                        override fun readback(operation: com.ferrex.android.core.companion.CompanionOperation, complete: (com.ferrex.android.core.companion.CompanionReceipt) -> Unit) = error("No readback")
+                    }, { 100 })
+                    val local = com.ferrex.android.core.companion.ReceiverKey(endpoint.deviceSessionId.value, rxId(230).value)
+                    val remote = com.ferrex.android.core.companion.ReceiverKey(rxId(231).value, rxId(232).value)
+                    val targets = listOf(local, remote).map { com.ferrex.android.core.companion.CompanionTarget(it, it.deviceSessionId,
+                        com.ferrex.android.core.companion.CompanionPlatform.AndroidPhone, 60000) }
+                    controller.bindAuthority(authority); assertTrue(controller.publishTargets(controller.readFence()!!, targets))
+                    fun choose(key: com.ferrex.android.core.companion.ReceiverKey) { assertNotNull(controller.chooseDestination(key)) }
+                    fun localSelected() = controller.state.value.destination?.key == local
+                    choose(if (scenario.startsWith("remote")) remote else local)
+                    val displayed = com.ferrex.android.ui.home.PhonePlaybackDestination.capture(controller.state.value, localSelected())
+                    fun current() = displayed.isCurrent(controller.state.value, localSelected())
+                    val transport = FakeChannelTransport().apply { binding = content }
+                    val channels = ChannelController(transport, MemoryChannelStore(), process, { true }, RecordingChannelEffects())
+                    channels.bind(content)
+                    withTimeout(5000) { channels.state.first { it.recoveryRestored && it.mode != null } }
+                    val publication = CompanionRootPublication(CompanionHttpBinding(authority, origin, "fixture-never-live", { true }), content)
+                    val device = AuthenticatedDeviceIdentity(origin, endpoint.accountId.value, "login", content.route.sessionKey,
+                        endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value)
+                    val captured = OrdinaryRootAuthority(device, content, publication, endpoint)
+                    val route = PlaybackRouteContract(rxId(233).value, issued.mediaId.id.value, BrowseMediaType.Movie, 0.0, false,
+                        MediaRouteArgs(BrowseMediaType.Movie, issued.mediaId.id.value, CH_CHANNEL, BrowseSourceSurface.LibraryGrid).toRouteString())
+                    val root = AndroidOrdinaryPlaybackRoot(host, channels, process, changes,
+                        OrdinaryViewingFileStore({ directory }, Dispatchers.Unconfined), OkHttpClient(), { captured }, { true },
+                        { _, _, _ -> true }, { _, playback, _ -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(playback.route, "https://example.test/stream", 0, 60)) },
+                        ::localSelected, { 60000 }, {}, { true })
+                    when (scenario) {
+                        "remote-local" -> choose(local)
+                        "local-remote" -> choose(remote)
+                        "local-aba" -> { choose(remote); choose(local) }
+                        "remote-aba" -> { choose(local); choose(remote) }
+                    }
+                    if (!scenario.startsWith("begin") && scenario != "current") {
+                        assertFalse(current())
+                        assertFalse(root.request(route, callerCurrent = ::current) { error("Obsolete entry cannot complete") })
+                        assertEquals(0, begins.get()); assertEquals(0, preparations); assertNull(host.context)
+                    } else {
+                        val completed = CompletableDeferred<Boolean>()
+                        assertTrue(root.request(route, callerCurrent = ::current) { completed.complete(it) })
+                        assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
+                        if (scenario != "current") {
+                            choose(remote); if (scenario == "begin-aba") choose(local)
+                            assertFalse(current())
+                        }
+                        release.countDown()
+                        if (scenario == "current") {
+                            assertTrue(withTimeout(5000) { completed.await() })
+                            withTimeout(5000) { host.state.first { it is PlaybackPlayerState.Ready } }; assertEquals(1, preparations)
+                        } else {
+                            // A current explicit Play settles the retained original issuance only after the old launch exits.
+                            choose(local)
+                            val fresh = com.ferrex.android.ui.home.PhonePlaybackDestination.capture(controller.state.value, localSelected())
+                            val recovered = CompletableDeferred<Boolean>()
+                            withTimeout(5000) {
+                                while (!root.request(route, callerCurrent = { fresh.isCurrent(controller.state.value, localSelected()) }) {
+                                        recovered.complete(it)
+                                    }) delay(10)
+                            }
+                            assertTrue(withTimeout(5000) { recovered.await() })
+                            withTimeout(5000) { host.state.first { it is PlaybackPlayerState.Ready } }
+                            assertFalse(completed.isCompleted); assertEquals(1, preparations)
+                        }
+                        assertEquals(1, begins.get())
+                    }
+                } finally {
+                    release.countDown(); host.close(); process.coroutineContext[Job]?.cancelAndJoin()
+                    server.shutdown(); directory.toFile().deleteRecursively()
+                }
+            }
+        } finally { Dispatchers.resetMain() }
+    }
+
     @Test fun ordinaryAfterOwnedChannelExitAcceptsOnlyItsImmediateFinishBaseline() = runBlocking {
         val main = UnconfinedTestDispatcher()
         Dispatchers.setMain(main)

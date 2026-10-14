@@ -38,7 +38,7 @@ import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 
-/** Explicit phone-only presentation. No membership/playback authority is stored here. */
+/** Explicit phone-only presentation. No membership/playback/watch authority is stored here. */
 class PhoneDetailComposition(
     val callerLabel: String?,
     val genres: List<String>,
@@ -47,7 +47,9 @@ class PhoneDetailComposition(
     val saveEnabled: Boolean,
     val recovery: List<PhoneDetailRecovery>,
     val technicalDetails: @Composable () -> Unit,
+    val secondaryActions: List<PhoneDetailSecondaryAction> = emptyList(),
 )
+class PhoneDetailSecondaryAction(val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
 class PhoneDetailRecovery(val label: String, val actionLabel: String? = null, val enabled: Boolean = true, val onAction: (() -> Unit)? = null)
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -66,6 +68,7 @@ internal fun PhoneCompactDetail(
     val playback = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume }
         ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play }
     val secondary = page.actions.filter { it.kind !in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume, DetailPageActionKind.RetryWatch, DetailPageActionKind.Back) }
+    // The Detail consumer supplies an immutable global-watch action; Series bulk inference is absent.
     val watchAction = secondary.firstOrNull { it.enabled && it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
         ?: secondary.firstOrNull { it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
     val overflowActions = secondary.filterNot { it === watchAction }
@@ -120,13 +123,13 @@ internal fun PhoneCompactDetail(
         }
         item(key = "recovery") {
             Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                composition.recovery.forEach { notice -> CompactRecovery(notice) }
+                composition.recovery.forEach { notice -> PhoneDetailRecoveryNotice(notice) }
                 page.actions.firstOrNull { it.kind == DetailPageActionKind.RetryWatch }?.let { action ->
-                    CompactRecovery(PhoneDetailRecovery("Progress unavailable", "Retry", action.enabled) { callbacks.onAction(action) })
+                    PhoneDetailRecoveryNotice(PhoneDetailRecovery("Progress unavailable", "Retry", action.enabled) { callbacks.onAction(action) })
                 }
                 page.recovery.freshness?.takeIf { it.kind != DetailFreshnessKind.Fresh }?.let { freshness ->
                     val retry = page.recovery.actions.firstOrNull { it.kind == DetailPageActionKind.RetryCache }
-                    CompactRecovery(PhoneDetailRecovery(when (freshness.kind) {
+                    PhoneDetailRecoveryNotice(PhoneDetailRecovery(when (freshness.kind) {
                         DetailFreshnessKind.Syncing -> freshness.title
                         DetailFreshnessKind.Empty -> "Details unavailable"
                         DetailFreshnessKind.StaleOffline -> "Offline details"
@@ -153,7 +156,7 @@ internal fun PhoneCompactDetail(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CompactRecovery(notice: PhoneDetailRecovery) {
+internal fun PhoneDetailRecoveryNotice(notice: PhoneDetailRecovery) {
     FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(notice.label, modifier = Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodyMedium)
         if (notice.actionLabel != null && notice.onAction != null) TextButton(onClick = notice.onAction, enabled = notice.enabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(notice.actionLabel) }
@@ -193,10 +196,14 @@ private fun PhoneDetailActions(
                     color = if (action.enabled) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted)
             }
         }
-        if (overflow.isNotEmpty()) Box {
+        if (overflow.isNotEmpty() || composition.secondaryActions.isNotEmpty()) Box {
             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp).testTag("phone-detail-more")
                 .semantics { contentDescription = "More detail actions" }) { BrowseIcon("more") }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                composition.secondaryActions.forEach { action ->
+                    DropdownMenuItem(text = { Text(action.label) }, enabled = action.enabled,
+                        onClick = { menuOpen = false; action.onAction() }, modifier = Modifier.testTag(action.testTag))
+                }
                 overflow.forEach { action ->
                     DropdownMenuItem(text = { Text(action.label) }, enabled = action.enabled,
                         onClick = { menuOpen = false; callbacks.onAction(action) },

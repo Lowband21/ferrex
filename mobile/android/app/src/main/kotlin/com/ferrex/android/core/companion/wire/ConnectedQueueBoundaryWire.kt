@@ -103,6 +103,27 @@ internal fun PreparedPlayback.boundaryContext(): PlaybackContext = when (this) {
 @Serializable data class QueueBoundaryPermit(@SerialName("execution_id") val executionId: WireUuid,
     @SerialName("operation_id") val operationId: WireUuid, @SerialName("expires_at") val expiresAt: String,
     val expected: ExpectedPlayback, val prepared: PreparedPlayback)
+/** Released b5 boundary recovery facts. They never contain renewed execution authority. */
+@Serializable data class RetiredQueueBoundaryFacts(val version: Int,
+    @SerialName("original_auth_session_id") val originalAuthSessionId: WireUuid,
+    @SerialName("authority_retired") val authorityRetired: Boolean,
+    @SerialName("requires_fresh_selection") val requiresFreshSelection: Boolean,
+    @SerialName("last_receipt") val lastReceipt: QueueBoundaryReceipt, val queue: QueueSnapshot,
+    @SerialName("load_effect_unknown") val loadEffectUnknown: Boolean,
+    @SerialName("retirement_request_id") val retirementRequestId: WireUuid? = null,
+    @SerialName("witness_id") val witnessId: WireUuid? = null) {
+    fun validateFor(original: SubmitQueueBoundary) {
+        require(version == 1 && authorityRetired && requiresFreshSelection)
+        lastReceipt.validateFor(original); queue.validate(64)
+        require(loadEffectUnknown == (lastReceipt.executionId != null && lastReceipt.observed == null && lastReceipt.targetFailedBeforeEffect == null))
+        require((retirementRequestId == null) == (witnessId == null))
+    }
+}
+@Serializable data class RetireQueueBoundary(val version: Int,
+    @SerialName("request_id") val requestId: WireUuid, @SerialName("issued_at") val issuedAt: String,
+    @SerialName("original_auth_session_id") val originalAuthSessionId: WireUuid,
+    @SerialName("execution_id") val executionId: WireUuid?, val expected: ReceiverFence,
+    val quiescence: RetiredExecutorQuiescence)
 @Serializable sealed class QueueBoundaryReply {
     @Serializable @SerialName("await_runtime") data class AwaitRuntime(val receipt: QueueBoundaryReceipt) : QueueBoundaryReply()
     @Serializable @SerialName("prepare") data class Prepare(val receipt: QueueBoundaryReceipt, val permit: QueueBoundaryPermit) : QueueBoundaryReply()

@@ -189,9 +189,23 @@ class WatchRepository(
 ) {
     private val _state = MutableStateFlow(WatchRepositoryState())
     val state: StateFlow<WatchRepositoryState> = _state.asStateFlow()
+    private var globalOwner: GlobalWatchOwner? = null
+    internal val globalWatch: GlobalWatchPresentationPort? get() = globalOwner
+    internal fun installGlobalWatch(owner: GlobalWatchOwner) {
+        check(globalOwner == null || globalOwner === owner) { "WatchRepository already owns global/manual watch state" }
+        globalOwner = owner
+    }
+    internal fun globalWatchCommitted(receipt: ManualWatchReceipt) {
+        // Re-read ordinary facts after the server's manual/compensation transaction; global count never fabricates Resume.
+        authorityEpoch.incrementAndGet()
+        _state.value = WatchRepositoryState()
+        invalidationBus.notifyWatchStateChanged("identified watch command:${receipt.commandId.value}")
+    }
 
     private val authorityEpoch = java.util.concurrent.atomic.AtomicLong()
-    fun clearResidentAuthority() { authorityEpoch.incrementAndGet(); _state.value = WatchRepositoryState() }
+    fun clearResidentAuthority() {
+        authorityEpoch.incrementAndGet(); _state.value = WatchRepositoryState(); globalOwner?.invalidateResident()
+    }
 
     suspend fun refreshMediaProgress(mediaId: String): WatchRepositoryState = withContext(ioDispatcher) {
         val epoch = authorityEpoch.get()

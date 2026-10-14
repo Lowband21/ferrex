@@ -132,7 +132,7 @@ class CompanionController(
             (expectedChoice != null && !current(expectedChoice)) || !runCatching(stillChosen).getOrDefault(false))
             return@synchronized failedFuture(IllegalStateException("Displayed companion context changed"))
         val selected = (command as? CompanionCommand.Transfer)?.source ?: s.selection
-        if (selected == null || s.operationJournal.count { it.status in unsettled } >= 64 || !canRequest(s, command, nowMillis()) || s.operation?.status in unsettled) {
+        if (selected == null || s.operationJournal.count { it.status in unsettled } >= 64 || !canRequest(s, command, nowMillis())) {
             return@synchronized failedFuture(IllegalStateException("Companion command unavailable"))
         }
         val observation = (command as? CompanionCommand.Transfer)?.sourceObservation ?: s.observation
@@ -266,10 +266,17 @@ class CompanionController(
 
         fun canRequest(s: CompanionState, command: CompanionCommand, now: Long): Boolean {
             val selection = (command as? CompanionCommand.Transfer)?.source ?: s.selection ?: return false
+            val recovery = (command as? CompanionCommand.PlayItem)?.recovery
+            fun originalOnly(p: CompanionPendingOperation) = recovery != null && p.status == CompanionOperationStatus.Unknown &&
+                p.operation.id == recovery.operationId.value && p.operation.selection.target.key.deviceSessionId == recovery.receiverDeviceSessionId.value
             if (selection.validUntilMillis <= now || s.authority == null || selection.authority != s.authority ||
-                s.targets.none { it.key == selection.target.key && it.eligibleUntilMillis > now } || s.operation?.status in unsettled ||
-                s.operationJournal.any { it.operation.selection.target.key == selection.target.key && it.status in unsettled }) return false
+                s.targets.none { it.key == selection.target.key && it.eligibleUntilMillis > now } ||
+                s.operation?.let { it.status in unsettled && !originalOnly(it) } == true ||
+                s.operationJournal.any { it.operation.selection.target.key == selection.target.key && it.status in unsettled && !originalOnly(it) }) return false
             val currentTarget = s.targets.singleOrNull { it.key == selection.target.key && it.eligibleUntilMillis > now } ?: return false
+            val offered = currentTarget.channelRecovery
+            if (offered != null && (recovery == null || offered.operationId != recovery.operationId || offered.sequence != recovery.sequence ||
+                    offered.targetFailure != recovery.targetFailure || offered.target != recovery.target)) return false
             val candidate = (command as? CompanionCommand.Transfer)?.sourceObservation ?: s.observation
             val observation = candidate?.takeIf { it.receiver == selection.target.key && it.freshUntilMillis > now &&
                 ((command is CompanionCommand.Transfer && command.sourceObservation != null) || s.observationFresh) }
@@ -302,7 +309,10 @@ class CompanionController(
                 }
                 is CompanionCommand.AudioTrack -> observation?.audioTracks?.any { it.id == command.id } == true
                 is CompanionCommand.SubtitleTrack -> command.id == null || observation?.subtitleTracks?.any { it.id == command.id } == true
-                is CompanionCommand.PlayItem -> when (val target = command.target) {
+                is CompanionCommand.PlayItem -> (command.recovery == null || command.placement == Placement.Now && command.target == command.recovery.target &&
+                    command.recovery.scope == s.authority?.recoveryScope && command.recovery.receiverDeviceSessionId.value == selection.target.key.deviceSessionId &&
+                    observation.sessionId == null && observation.status == CompanionPlaybackStatus.Idle && observation.queueRevision > 0 &&
+                    observation.continuation == null && !observation.queueBoundaryPending) && when (val target = command.target) {
                     is CompanionStartTarget.Movie -> target.mediaId.isNotBlank()
                     is CompanionStartTarget.Episode -> target.mediaId.isNotBlank()
                     is CompanionStartTarget.FiniteChannel -> command.placement == Placement.Now && target.channelId.isNotBlank()

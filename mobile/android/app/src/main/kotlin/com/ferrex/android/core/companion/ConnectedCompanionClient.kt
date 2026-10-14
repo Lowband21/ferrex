@@ -335,6 +335,8 @@ class ConnectedCompanionClient(
         return post("$CONNECTED/commands/${permit.operationId.value}/failure", connectedJson.encodeToString(ReportFailure(permit.executionId, kind))) {
             matchesDelivery(delivery, it) && it.executionId == permit.executionId &&
                 (it.execution == (if (kind == FailureKind.BeforeEffect) Execution.FailedBeforeEffect else Execution.Unknown) ||
+                    kind == FailureKind.BeforeEffect && permit.prepared is PreparedPlayback.FiniteChannel && permit.action.channelStartContext() != null && it.execution == Execution.Unknown ||
+                    kind == FailureKind.BeforeEffect && permit.prepared is PreparedPlayback.PersonalChannel && permit.action.channelStartContext() != null && it.execution == Execution.Unknown ||
                     kind == FailureKind.BeforeEffect && permit.prepared is PreparedPlayback.Ordinary &&
                     it.execution == Execution.Unknown && it.reason == "replacement_source_closed_load_failed_before_effect")
         }
@@ -406,6 +408,309 @@ class ConnectedCompanionClient(
 
     private fun boundaryAllowed() = capabilities?.let { it.commandLifecycle && it.queue && ContextKind.Ordinary in it.contexts &&
         setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all { action -> action in it.actions } } == true
+    private fun transferAllowed() = capabilities?.let { it.commandLifecycle && it.queue && it.transfer && ActionKind.Transfer in it.actions } == true
+    suspend fun prepareTransfer(original: SubmitTransfer): CompanionHttpResult<PreparedConnectedTransfer> = withContext(io) {
+        if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!transferAllowed()) return@withContext failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        if (runCatching { original.validate() }.isFailure || authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
+            return@withContext failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        try {
+            val body = connectedJson.encodeToString(original); require(body.toByteArray(Charsets.UTF_8).size <= 65_536)
+            journal.prepareTransfer(authority, original, body)
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+            else CompanionHttpResult.Success(PreparedConnectedTransfer.captured(authority, original, body))
+        } catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+    }
+    suspend fun submitTransfer(prepared: PreparedConnectedTransfer): CompanionHttpResult<TransferReceipt> {
+        if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!transferAllowed()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
+        try {
+            withContext(io) { journal.transferTransition(authority, prepared.original.operationId, CompanionJournalPhase.DispatchIntent) }
+            val result = post<TransferReceipt>("$CONNECTED/transfers", prepared.body) { runCatching { it.validateFor(prepared.original) }.isSuccess }
+            val known = withContext(io) { journal.transferTransition(authority, prepared.original.operationId, CompanionJournalPhase.Uncertain,
+                (result as? CompanionHttpResult.Success)?.value) }
+            if (result is CompanionHttpResult.Failure) return result
+            if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+            return CompanionHttpResult.Success(requireNotNull(known))
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable + io) { runCatching { journal.transferTransition(authority, prepared.original.operationId, CompanionJournalPhase.Uncertain) } }
+            throw cancelled
+        } catch (_: CompanionJournalConflict) { return failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.Uncertain) }
+        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.Uncertain) }
+    }
+    suspend fun recoverTransfers(): CompanionHttpResult<List<RecoveredCompanionTransfer>> = withContext(io) {
+        if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        try { CompanionHttpResult.Success(journal.recoverTransfers(authority)) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.ReadOnly) }
+    }
+    private fun originalTransferScope(original: RecoveredCompanionTransfer) = binding.current() && original.authority.recoveryScope == authority.recoveryScope &&
+        original.originalDeviceSessionId.value == authority.controllerDeviceSessionId && original.originalClientDeviceId.value == authority.controllerClientDeviceId
+    suspend fun transferFacts(original: RecoveredCompanionTransfer): CompanionHttpResult<TransferReceipt> {
+        if (!originalTransferScope(original) || original.originalAuthSessionId.value != authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        val result = get<TransferReceipt>("$CONNECTED/transfers/${original.operationId.value}") { runCatching { it.validateFor(original.original) }.isSuccess }
+        if (result is CompanionHttpResult.Failure) return result
+        return try {
+            val known = withContext(io) { journal.transferTransition(authority, original.operationId, CompanionJournalPhase.Uncertain, (result as CompanionHttpResult.Success).value) }
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly) else CompanionHttpResult.Success(requireNotNull(known))
+        } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.ReadOnly) }
+    }
+    suspend fun retiredTransferFacts(original: RecoveredCompanionTransfer): CompanionHttpResult<RetiredTransferFacts> {
+        if (!originalTransferScope(original) || authority.serverAuthSessionId == null || original.originalAuthSessionId.value == authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        val result = retiredTransferEndpointFacts(original.authority.serverOrigin, original.originalAuthSessionId, original.original, TransferEndpointRole.Controller)
+        if (result is CompanionHttpResult.Failure) return result
+        return try {
+            val facts = withContext(io) { journal.retireTransfer(authority, original, (result as CompanionHttpResult.Success).value) }
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly) else CompanionHttpResult.Success(facts)
+        } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.ReadOnly) }
+    }
+    suspend fun retiredTransferEndpointFacts(originalOrigin: String, originalSession: WireUuid, original: SubmitTransfer,
+        role: TransferEndpointRole): CompanionHttpResult<RetiredTransferFacts> {
+        if (originalOrigin.trimEnd('/') != authority.serverOrigin.trimEnd('/') || authority.serverAuthSessionId == null || originalSession.value == authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        return get("$CONNECTED/transfers/${original.operationId.value}/recovery?original_auth_session_id=${originalSession.value}") {
+            runCatching { it.validateFor(original); require(it.originalAuthSessionId == originalSession && it.endpoint == role) }.isSuccess
+        }
+    }
+    private fun transferDeliveryValid(receiver: ReceiverKey, delivery: TransferDelivery, destination: Boolean): Boolean = ownBoundary(receiver) && runCatching {
+        val expected = if (destination) delivery.request.destination.expected else delivery.request.source.expected
+        require(expected.fence.incarnation.value == receiver.incarnation)
+        delivery.validateFor(expected.fence, destination)
+    }.isSuccess
+    private fun transferReceiptMatches(delivery: TransferDelivery, receipt: TransferReceipt): Boolean = runCatching {
+        receipt.validateFor(delivery.request)
+        require(receipt.destinationOperationId == delivery.receipt.destinationOperationId && receipt.sequence >= delivery.receipt.sequence)
+    }.isSuccess
+    /** Runtime's original delivered pair GET, without a sender journal or renewed execution authority. */
+    suspend fun receiverTransferFacts(originalOrigin: String, originalSession: WireUuid,
+        original: TransferDelivery): CompanionHttpResult<TransferReceipt> {
+        if (originalOrigin.trimEnd('/') != authority.serverOrigin.trimEnd('/') || originalSession.value != authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        if (runCatching { original.request.validate(); original.receipt.validateFor(original.request) }.isFailure)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        return get("$CONNECTED/transfers/${original.request.operationId.value}") { transferReceiptMatches(original, it) }
+    }
+    suspend fun transferEvents(receiver: ReceiverKey, after: Long): CompanionHttpResult<TransferEventPage> {
+        if (!ownBoundary(receiver) || after < 0) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        return get("$CONNECTED/receivers/${receiver.incarnation}/transfers?after=$after") { page ->
+            page.nextSequence >= after && page.events.size <= (capabilities?.maxEventPage ?: 64) &&
+                page.events.map { it.sequence }.distinct().size == page.events.size &&
+                page.events.zipWithNext().all { (a, b) -> a.sequence < b.sequence } && page.events.all { event ->
+                    event.sequence > after && event.sequence <= page.nextSequence &&
+                        transferDeliveryValid(receiver, event.delivery, event.delivery.endpointOperationId == event.delivery.receipt.destinationOperationId)
+                }
+        }
+    }
+    suspend fun acknowledgeTransferDelivery(receiver: ReceiverKey, delivery: TransferDelivery): CompanionHttpResult<TransferReceipt> {
+        val destination = delivery.endpointOperationId == delivery.receipt.destinationOperationId
+        if (!transferDeliveryValid(receiver, delivery, destination)) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.endpointOperationId.value}/delivered", connectedJson.encodeToString(AcknowledgeDelivery(delivery.payloadDigest))) {
+            transferReceiptMatches(delivery, it)
+        }
+    }
+    /** Caller persisted this exact authorizer packet. Only first Quiesce can reach the native executor. */
+    suspend fun authorizeTransferSource(receiver: ReceiverKey, delivery: TransferDelivery,
+                                        capturedBody: String): CompanionHttpResult<TransferSourceAuthorizationResult> {
+        if (!transferAllowed()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        val packet = runCatching { connectedJson.decodeFromString<AuthorizeTransferSource>(capturedBody) }.getOrNull()
+        val valid = runCatching {
+            require(packet != null && capturedBody.toByteArray(Charsets.UTF_8).size <= 65_536 && transferDeliveryValid(receiver, delivery, false) &&
+                boundaryIdentityValid(packet.requestId, packet.issuedAt))
+            packet.snapshot.validate()
+            require(packet.snapshot.fence == delivery.request.source.expected.fence && transferContextCompatible(delivery.request.source.expected.context, packet.snapshot.context) &&
+                packet.snapshot.sequence >= delivery.request.source.expected.snapshotSequence && packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
+                ActionKind.Transfer in packet.snapshot.capabilities.actions)
+        }.isSuccess
+        if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val result = post<TransferReply>("$CONNECTED/transfers/${delivery.request.operationId.value}/authorize-source", capturedBody) {
+            runCatching {
+                require(transferReceiptMatches(delivery, it.receipt()))
+                when (it) {
+                    is TransferReply.Quiesce -> require(!it.receipt.ownershipCommitted && it.receipt.state == TransferState.SourcePauseAuthorized &&
+                        it.permit.operationId == delivery.request.operationId && it.permit.executionId == it.receipt.sourceExecutionId &&
+                        it.permit.expected == packet.snapshot.expected() && Instant.parse(it.permit.expiresAt) > Instant.parse(packet.issuedAt) &&
+                        Instant.parse(it.permit.expiresAt) <= Instant.parse(delivery.request.expiresAt))
+                    is TransferReply.Facts -> Unit
+                    is TransferReply.Prepare -> error("Source cannot load a destination")
+                }
+            }.isSuccess
+        }
+        if (result is CompanionHttpResult.Failure) return result
+        if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+        return CompanionHttpResult.Success(when (val reply = (result as CompanionHttpResult.Success).value) {
+            is TransferReply.Quiesce -> TransferSourceAuthorizationResult.Quiesce(reply.receipt,
+                FreshTransferSourceAuthorization.captured(authority, receiver, delivery, capturedBody, reply.permit, reply.receipt, binding::current))
+            else -> TransferSourceAuthorizationResult.Facts(reply.receipt())
+        })
+    }
+    suspend fun quiesceTransferSource(receiver: ReceiverKey, delivery: TransferDelivery, permit: TransferQuiescePermit,
+                                     capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        val packet = runCatching { connectedJson.decodeFromString<QuiescedTransferSource>(capturedBody) }.getOrNull()
+        val valid = runCatching {
+            require(packet != null && capturedBody.toByteArray(Charsets.UTF_8).size <= 65_536 && transferDeliveryValid(receiver, delivery, false) &&
+                boundaryIdentityValid(packet.requestId, packet.issuedAt) && permit.operationId == delivery.request.operationId && packet.executionId == permit.executionId)
+            packet.snapshot.validate()
+            require(packet.sourceQueueRevision == delivery.request.source.expectedQueueRevision && packet.snapshot.fence == permit.expected.fence &&
+                transferContextCompatible(permit.expected.context, packet.snapshot.context) && packet.snapshot.sequence > permit.expected.snapshotSequence && packet.snapshot.state == RuntimeState.Paused &&
+                packet.closedExecutor.dispatchBarrier >= 0 && packet.closedExecutor.dispatchBarrier == packet.closedExecutor.drainedThrough &&
+                java.util.UUID.fromString(packet.closedExecutor.witnessId.value).version() == 7 && packet.validHeartbeat())
+        }.isSuccess
+        if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/source-quiesced", capturedBody) {
+            transferReceiptMatches(delivery, it) && it.sourceExecutionId == permit.executionId &&
+                it.state == TransferState.SourcePausedObserved && !it.ownershipCommitted
+        }
+    }
+    suspend fun prepareTransferDestination(receiver: ReceiverKey, delivery: TransferDelivery,
+                                           capturedBody: String): CompanionHttpResult<TransferDestinationAuthorizationResult> {
+        if (!transferAllowed()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        val packet = runCatching { connectedJson.decodeFromString<PrepareTransferDestination>(capturedBody) }.getOrNull()
+        val valid = runCatching {
+            require(packet != null && capturedBody.toByteArray(Charsets.UTF_8).size <= 65_536 && transferDeliveryValid(receiver, delivery, true) &&
+                boundaryIdentityValid(packet.requestId, packet.issuedAt))
+            packet.runtime.validate()
+            val original = delivery.request.destination.expected
+            require(packet.runtime.state == RuntimeState.Idle && packet.runtime.context == null && packet.runtime.position == null &&
+                packet.runtime.fence.incarnation == original.fence.incarnation && packet.runtime.fence.controlEpoch == original.fence.controlEpoch &&
+                packet.runtime.fence.localGeneration > original.fence.localGeneration && packet.runtime.sequence > original.snapshotSequence &&
+                ActionKind.Transfer in packet.runtime.capabilities.actions)
+        }.isSuccess
+        if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val result = post<TransferReply>("$CONNECTED/transfers/${delivery.request.operationId.value}/prepare-destination", capturedBody) {
+            runCatching {
+                require(transferReceiptMatches(delivery, it.receipt()))
+                when (it) {
+                    is TransferReply.Prepare -> {
+                        require(it.receipt.ownershipCommitted && it.receipt.state == TransferState.DestinationStartAuthorized &&
+                            it.permit.operationId == delivery.request.operationId && it.permit.destinationOperationId == delivery.receipt.destinationOperationId &&
+                            it.permit.executionId == it.receipt.destinationExecutionId && it.permit.expected == packet.runtime.expected() &&
+                            Instant.parse(it.permit.expiresAt) > Instant.parse(packet.issuedAt) && Instant.parse(it.permit.expiresAt) <= Instant.parse(delivery.request.expiresAt))
+                        require(it.permit.prepared.validForTransfer(delivery.request.source.expected.context, authority.controllerClientDeviceId) &&
+                            it.permit.prepared.boundaryContext().contextKind() in packet.runtime.capabilities.contexts)
+                    }
+                    is TransferReply.Facts -> Unit
+                    is TransferReply.Quiesce -> error("Destination cannot quiesce the source")
+                }
+            }.isSuccess
+        }
+        if (result is CompanionHttpResult.Failure) return result
+        if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+        return CompanionHttpResult.Success(when (val reply = (result as CompanionHttpResult.Success).value) {
+            is TransferReply.Prepare -> TransferDestinationAuthorizationResult.Prepared(reply.receipt,
+                FreshTransferDestinationAuthorization.captured(authority, receiver, delivery, capturedBody, reply.permit, reply.receipt, binding::current))
+            else -> TransferDestinationAuthorizationResult.Facts(reply.receipt())
+        })
+    }
+    suspend fun observeTransferDestination(receiver: ReceiverKey, delivery: TransferDelivery, permit: TransferDestinationPermit,
+                                           capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        val packet = runCatching { connectedJson.decodeFromString<ObservedCommand>(capturedBody) }.getOrNull()
+        val valid = runCatching {
+            require(packet != null && capturedBody.toByteArray(Charsets.UTF_8).size <= 65_536 && transferDeliveryValid(receiver, delivery, true) &&
+                permit.operationId == delivery.request.operationId && permit.destinationOperationId == delivery.receipt.destinationOperationId && packet.executionId == permit.executionId)
+            packet.snapshot.validate()
+            val context = permit.prepared.boundaryContext(); val started = packet.effect as? ObservedEffect.Started ?: error("Actual Started required")
+            require(packet.snapshot.fence == permit.expected.fence && packet.snapshot.sequence > permit.expected.snapshotSequence &&
+                packet.snapshot.context == context && started.context == context && started.firstPosition == packet.snapshot.position &&
+                packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
+            if (context !is PlaybackContext.Ordinary) require(packet.progress == null)
+        }.isSuccess
+        if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/observed", capturedBody) {
+            transferReceiptMatches(delivery, it) && it.ownershipCommitted && it.state == TransferState.DestinationStarted &&
+                it.destinationExecutionId == permit.executionId && it.observed == packet.effect
+        }
+    }
+    suspend fun reportTransferSourceFailure(receiver: ReceiverKey, delivery: TransferDelivery, permit: TransferQuiescePermit,
+        capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        if (permit.operationId != delivery.request.operationId) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return reportTransferFailure(receiver, delivery, false, permit.executionId, permit.expected.fence, capturedBody)
+    }
+    suspend fun reportTransferDestinationFailure(receiver: ReceiverKey, delivery: TransferDelivery, permit: TransferDestinationPermit,
+        capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        if (permit.operationId != delivery.request.operationId || permit.destinationOperationId != delivery.receipt.destinationOperationId)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return reportTransferFailure(receiver, delivery, true, permit.executionId, permit.expected.fence, capturedBody)
+    }
+    private suspend fun reportTransferFailure(receiver: ReceiverKey, delivery: TransferDelivery, destination: Boolean,
+        execution: WireUuid, expected: ReceiverFence, capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        val packet = runCatching { connectedJson.decodeFromString<ReportFailure>(capturedBody) }.getOrNull()
+        if (packet == null || capturedBody.toByteArray(Charsets.UTF_8).size > 65_536 || packet.executionId != execution || !transferDeliveryValid(receiver, delivery, destination))
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val path = if (destination) "destination-failed" else "source-failed"
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/$path", capturedBody) {
+            runCatching {
+                require(transferReceiptMatches(delivery, it) && it.observed == null)
+                val fact = if (destination) it.targetFailedBeforeEffect else it.sourceFailedBeforeEffect
+                require((if (destination) it.destinationExecutionId else it.sourceExecutionId) == execution)
+                if (packet.kind == FailureKind.BeforeEffect) require(fact == ReplacementTargetBeforeEffect(execution, expected))
+                if (destination) require(it.ownershipCommitted && it.state == TransferState.DestinationStartUnknown)
+                else require(!it.ownershipCommitted && it.state in if (packet.kind == FailureKind.BeforeEffect)
+                    setOf(TransferState.Cancelled, TransferState.Superseded) else setOf(TransferState.SourcePauseUnknown))
+            }.isSuccess
+        }
+    }
+    suspend fun cancelTransfer(original: RecoveredCompanionTransfer, capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        if (!originalTransferScope(original) || original.originalAuthSessionId.value != authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        val packet = runCatching { connectedJson.decodeFromString<CancelCommand>(capturedBody) }.getOrNull()
+        val prior = original.lastReceipt
+        if (packet == null || capturedBody.toByteArray(Charsets.UTF_8).size > 65_536 || prior == null || packet.expectedSequence != prior.sequence || prior.ownershipCommitted ||
+            prior.sourceExecutionId != null && prior.sourceFailedBeforeEffect == null && prior.state != TransferState.SourcePausedObserved)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val result = post<TransferReceipt>("$CONNECTED/transfers/${original.operationId.value}/cancel", capturedBody) {
+            runCatching { it.validateFor(original.original); require(!it.ownershipCommitted && it.state in setOf(TransferState.Cancelled, TransferState.Superseded)) }.isSuccess
+        }
+        if (result is CompanionHttpResult.Failure) return result
+        return try {
+            val known = withContext(io) { journal.transferTransition(authority, original.operationId, CompanionJournalPhase.Uncertain, (result as CompanionHttpResult.Success).value) }
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain) else CompanionHttpResult.Success(requireNotNull(known))
+        } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.Uncertain) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.Uncertain) }
+    }
+    /** Runtime owns exact packet/actual join. Receiver Full-family role is immutable on read and POST. */
+    suspend fun retireTransferEndpoint(originalOrigin: String, originalSession: WireUuid, delivery: TransferDelivery,
+        role: TransferEndpointRole, originalSourcePermit: TransferQuiescePermit?, originalDestinationPermit: TransferDestinationPermit?,
+        sourceClosure: RetiredExecutorQuiescence?, capturedBody: String): CompanionHttpResult<RetiredTransferFacts> {
+        if (originalOrigin.trimEnd('/') != authority.serverOrigin.trimEnd('/') || authority.serverAuthSessionId == null || originalSession.value == authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        val packet = runCatching { connectedJson.decodeFromString<RetireTransferEndpoint>(capturedBody) }.getOrNull()
+        val destination = role == TransferEndpointRole.Destination
+        val valid = runCatching {
+            require(role != TransferEndpointRole.Controller && packet != null && packet.version == 1 && capturedBody.toByteArray(Charsets.UTF_8).size <= 65_536 &&
+                packet.originalAuthSessionId == originalSession && boundaryIdentityValid(packet.requestId, packet.issuedAt))
+            delivery.request.validate(); delivery.receipt.validateFor(delivery.request)
+            val expectedExecution = if (destination) delivery.receipt.destinationExecutionId else delivery.receipt.sourceExecutionId
+            val expected = if (destination) {
+                originalDestinationPermit?.let { require(it.operationId == delivery.request.operationId && it.destinationOperationId == delivery.receipt.destinationOperationId && it.executionId == expectedExecution) }
+                originalDestinationPermit?.expected?.fence ?: delivery.request.destination.expected.fence
+            } else {
+                originalSourcePermit?.let { require(it.operationId == delivery.request.operationId && it.executionId == expectedExecution) }
+                originalSourcePermit?.expected?.fence ?: delivery.request.source.expected.fence
+            }
+            require(packet.executionId == expectedExecution && packet.expected == expected)
+            if (expectedExecution != null) require(if (destination) originalDestinationPermit != null else originalSourcePermit != null)
+            packet.expected.validate()
+            require(java.util.UUID.fromString(packet.quiescence.witnessId.value).version() == 7 &&
+                packet.quiescence.dispatchBarrier >= 0 && packet.quiescence.drainedThrough == packet.quiescence.dispatchBarrier)
+            if (destination && sourceClosure != null) require(packet.quiescence.witnessId != sourceClosure.witnessId &&
+                packet.quiescence.executorInstanceId != sourceClosure.executorInstanceId)
+            if (destination && !delivery.receipt.ownershipCommitted && delivery.receipt.sourceExecutionId != null &&
+                delivery.receipt.sourceFailedBeforeEffect == null && delivery.receipt.state != TransferState.SourcePausedObserved)
+                error("Destination closure cannot release an unresolved source pause")
+        }.isSuccess
+        if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/retire", capturedBody) {
+            runCatching {
+                it.validateFor(delivery.request)
+                require(it.originalAuthSessionId == originalSession && it.endpoint == role && it.receipt.destinationOperationId == delivery.receipt.destinationOperationId &&
+                    (if (destination) it.destinationRetirementWitnessId else it.sourceRetirementWitnessId) == packet.quiescence.witnessId)
+            }.isSuccess
+        }
+    }
     private fun ownBoundary(receiver: ReceiverKey): Boolean = authority.serverAuthSessionId != null &&
         authority.controllerClientDeviceId != null && receiver.deviceSessionId == authority.controllerDeviceSessionId &&
         runCatching { WireUuid(receiver.deviceSessionId); WireUuid(receiver.incarnation) }.isSuccess
@@ -532,6 +837,89 @@ class ConnectedCompanionClient(
         } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly) }
         catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.ReadOnly) }
     }
+    private fun matchesBoundaryPermit(original: RecoveredCompanionBoundary, permit: QueueBoundaryPermit): Boolean =
+        original.preparation?.runtime?.expected() == permit.expected && permit.operationId == original.operationId &&
+            original.lastReceipt?.executionId == permit.executionId
+
+    /** The positive no-dispatch or Unknown packet was captured by Runtime in its sole journal. */
+    suspend fun reportQueueBoundaryFailure(original: RecoveredCompanionBoundary, permit: QueueBoundaryPermit,
+                                          capturedBody: String): CompanionHttpResult<QueueBoundaryReceipt> {
+        if (!currentBoundary(original)) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        val packet = runCatching { connectedJson.decodeFromString<ReportFailure>(capturedBody) }.getOrNull()
+        if (packet == null || capturedBody.toByteArray(Charsets.UTF_8).size > 65_536 ||
+            !matchesBoundaryPermit(original, permit) || packet.executionId != permit.executionId)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val result = post<QueueBoundaryReceipt>("$CONNECTED/queue-boundaries/${original.operationId.value}/failed", capturedBody) {
+            runCatching {
+                it.validateFor(original.original)
+                require(it.eofAccepted && it.executionId == permit.executionId && it.observed == null)
+                if (packet.kind == FailureKind.BeforeEffect) require(it.state == QueueBoundaryState.LoadFailedBeforeEffect &&
+                    it.targetFailedBeforeEffect == ReplacementTargetBeforeEffect(permit.executionId, permit.expected.fence))
+                else require(it.state == QueueBoundaryState.LoadUnknown && it.targetFailedBeforeEffect == null)
+            }.isSuccess
+        }
+        if (result is CompanionHttpResult.Failure) return result
+        return try {
+            val admitted = withContext(io) { journal.boundaryTransition(authority, original.operationId, CompanionJournalPhase.Uncertain,
+                (result as CompanionHttpResult.Success).value) }
+            if (!currentBoundary(original)) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+            else CompanionHttpResult.Success(requireNotNull(admitted))
+        } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.Uncertain) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.Uncertain) }
+    }
+    private fun retiredBoundaryScope(original: RecoveredCompanionBoundary): Boolean = binding.current() &&
+        original.authority.recoveryScope == authority.recoveryScope && authority.serverAuthSessionId != null &&
+        original.originalAuthSessionId.value != authority.serverAuthSessionId &&
+        original.receiver.deviceSessionId == authority.controllerDeviceSessionId &&
+        original.originalClientDeviceId.value == authority.controllerClientDeviceId
+
+    /** Strict Full-family historical GET; no queue migration, renewed permit or native action. */
+    suspend fun retiredQueueBoundaryFacts(original: RecoveredCompanionBoundary): CompanionHttpResult<RetiredQueueBoundaryFacts> {
+        if (!retiredBoundaryScope(original)) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        val result = get<RetiredQueueBoundaryFacts>("$CONNECTED/queue-boundaries/${original.operationId.value}/retired?original_auth_session_id=${original.originalAuthSessionId.value}") {
+            runCatching { it.validateFor(original.original); require(it.originalAuthSessionId == original.originalAuthSessionId) }.isSuccess
+        }
+        return admitRetiredBoundary(original, result, CompanionDelivery.ReadOnly)
+    }
+    /** Exact persisted positive closure. After target allocation the old source closure is insufficient. */
+    suspend fun retireQueueBoundary(original: RecoveredCompanionBoundary, permit: QueueBoundaryPermit?,
+                                    capturedBody: String): CompanionHttpResult<RetiredQueueBoundaryFacts> {
+        if (!retiredBoundaryScope(original)) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        val request = runCatching { connectedJson.decodeFromString<RetireQueueBoundary>(capturedBody) }.getOrNull()
+        val valid = runCatching {
+            require(request != null && capturedBody.toByteArray(Charsets.UTF_8).size <= 65_536 && request.version == 1 &&
+                request.originalAuthSessionId == original.originalAuthSessionId && boundaryIdentityValid(request.requestId, request.issuedAt))
+            val expected = original.preparation?.runtime?.fence ?: original.original.snapshot.fence
+            request.expected.validate()
+            require(request.expected == expected && request.executionId == original.lastReceipt?.executionId)
+            if (request.executionId != null) {
+                require(permit != null && matchesBoundaryPermit(original, permit) && permit.executionId == request.executionId)
+                val source = requireNotNull(original.original.closedExecutor)
+                require(request.quiescence.witnessId != source.witnessId && request.quiescence.executorInstanceId != source.executorInstanceId)
+            } else require(permit == null && original.lastReceipt != null)
+            require(java.util.UUID.fromString(request.quiescence.witnessId.value).version() == 7 &&
+                request.quiescence.dispatchBarrier >= 0 && request.quiescence.drainedThrough == request.quiescence.dispatchBarrier)
+        }.isSuccess
+        if (!valid || request == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val result = post<RetiredQueueBoundaryFacts>("$CONNECTED/queue-boundaries/${original.operationId.value}/retire", capturedBody) {
+            runCatching {
+                it.validateFor(original.original)
+                require(it.originalAuthSessionId == original.originalAuthSessionId && it.retirementRequestId == request.requestId &&
+                    it.witnessId == request.quiescence.witnessId && it.lastReceipt.executionId == request.executionId)
+            }.isSuccess
+        }
+        return admitRetiredBoundary(original, result, CompanionDelivery.Uncertain)
+    }
+    private suspend fun admitRetiredBoundary(original: RecoveredCompanionBoundary,
+        result: CompanionHttpResult<RetiredQueueBoundaryFacts>, delivery: CompanionDelivery): CompanionHttpResult<RetiredQueueBoundaryFacts> {
+        if (result is CompanionHttpResult.Failure) return result
+        return try {
+            val admitted = withContext(io) { journal.retireBoundary(authority, original, (result as CompanionHttpResult.Success).value) }
+            if (!retiredBoundaryScope(original)) failure(CompanionHttpFailure.BindingChanged, delivery) else CompanionHttpResult.Success(admitted)
+        } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, delivery) }
+        catch (_: IllegalArgumentException) { failure(CompanionHttpFailure.InvalidResponse, delivery) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, delivery) }
+    }
     /** Runtime's persisted actual Started packet, unchanged. No requested resume value becomes observation. */
     suspend fun observeQueueBoundary(original: RecoveredCompanionBoundary, permit: QueueBoundaryPermit, capturedBody: String): CompanionHttpResult<QueueBoundaryReceipt> {
         if (!currentBoundary(original)) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
@@ -629,7 +1017,7 @@ class ConnectedCompanionClient(
     }
 
     /** Serialize once and durably record before any effect dispatch; no network or implicit target selection. */
-    suspend fun prepare(request: SubmitCommand): CompanionHttpResult<PreparedConnectedCommand> = withContext(io) {
+    suspend fun prepare(request: SubmitCommand, receiver: ReceiverKey? = null): CompanionHttpResult<PreparedConnectedCommand> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         if (authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
             return@withContext failure(CompanionHttpFailure.MissingIdentity, CompanionDelivery.NotDispatched)
@@ -638,7 +1026,7 @@ class ConnectedCompanionClient(
             validateRequest(request)
             val body = connectedJson.encodeToString(request)
             require(body.toByteArray().size <= 65_536)
-            journal.prepare(binding.authority, body, request)
+            journal.prepare(binding.authority, body, request, receiver = receiver)
             if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
             CompanionHttpResult.Success(PreparedConnectedCommand.create(binding.authority, request, body))
         } catch (_: DateTimeException) { failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched) }
@@ -648,6 +1036,41 @@ class ConnectedCompanionClient(
     }
 
     /** Current service advertises command_lifecycle=false/actions=[]; this refuses before HTTP. */
+    suspend fun prepareChannelRecovery(intent: SubmitChannelRecovery, origin: CompanionChannelRecoveryOrigin,
+        receiver: ReceiverKey): CompanionHttpResult<PreparedChannelRecovery> = withContext(io) {
+        if (!binding.current() || origin.scope != authority.recoveryScope) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!intent.validFor(origin) || receiver.deviceSessionId != origin.receiverDeviceSessionId.value ||
+            receiver.incarnation != intent.command.expected.fence.incarnation.value || authority.serverAuthSessionId == null ||
+            authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
+            return@withContext failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        if (capabilities?.commandLifecycle != true || intent.command.action.channelStartContext() !in (capabilities?.contexts ?: emptyList()) ||
+            ActionKind.PlaySelected !in (capabilities?.actions ?: emptyList())) return@withContext failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        try {
+            validateRequest(intent.command)
+            require(boundaryIdentityValid(intent.command.operationId, intent.command.issuedAt))
+            val bytes = connectedJson.encodeToString(intent); require(bytes.toByteArray(Charsets.UTF_8).size <= 65_536)
+            journal.prepareChannelRecovery(authority, intent, bytes, receiver)
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+            else CompanionHttpResult.Success(PreparedChannelRecovery.captured(authority, intent, bytes))
+        } catch (_: IOException) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+        catch (_: IllegalStateException) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+        catch (_: IllegalArgumentException) { failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched) }
+    }
+    suspend fun submitChannelRecovery(prepared: PreparedChannelRecovery): CompanionHttpResult<CommandReceipt> {
+        if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (capabilities?.commandLifecycle != true || ActionKind.PlaySelected !in (capabilities?.actions ?: emptyList()))
+            return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
+        try { withContext(io) { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.DispatchIntent) } }
+        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+        val result = try {
+            post<CommandReceipt>("$CONNECTED/channel-recoveries", prepared.body) { matches(prepared.original.command, it) }
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable + io) { runCatching { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.Uncertain) } }
+            throw cancelled
+        }
+        return record(prepared.original.command.operationId, result)
+    }
     suspend fun submit(prepared: PreparedConnectedCommand): CompanionHttpResult<CommandReceipt> {
         if (!binding.current() || prepared.authority != binding.authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         val advertised = capabilities
@@ -685,10 +1108,12 @@ class ConnectedCompanionClient(
             val result = get<ChannelStartReply>("$CONNECTED/commands/${original.operationId.value}/channel-start") {
                 it is ChannelStartReply.Facts && it.validFor(original.operationId, original.expected, original.action)
             }
-            return record(original.operationId, when (result) {
-                is CompanionHttpResult.Success -> CompanionHttpResult.Success((result.value as ChannelStartReply.Facts).receipt)
-                is CompanionHttpResult.Failure -> result
-            })
+            if (result is CompanionHttpResult.Failure) return record(original.operationId, result)
+            return try {
+                val known = withContext(io) { journal.recordChannelFacts(binding.authority, original, (result as CompanionHttpResult.Success).value as ChannelStartReply.Facts) }
+                if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly) else CompanionHttpResult.Success(known)
+            } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly) }
+            catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.ReadOnly) }
         }
         return record(original.operationId, get("$CONNECTED/commands/${original.operationId.value}") { matches(original, it) })
     }

@@ -7,6 +7,7 @@ import com.ferrex.android.core.companion.wire.Placement as WirePlacement
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.PlaybackSessionHost
 import com.ferrex.android.core.playback.ordinary.OrdinaryPlaybackOwner
+import com.ferrex.android.core.playback.ordinary.OrdinaryReceiverEofBroker
 import com.ferrex.android.core.playback.receiver.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -27,6 +28,7 @@ internal class AndroidReceiverRuntimeRoot(
     private val prepareTarget: suspend (MediaId) -> Boolean,
     private val installed: (OrdinaryPlaybackOwner) -> Unit,
     private val retainEnrollment: (ReceiverEnrollment, CompanionServiceClock) -> Unit,
+    private val channels: com.ferrex.android.core.playback.ChannelRuntimeControllerBinding? = null,
 ) {
     private class Native(val execution: ReceiverExecutionScope, val client: ConnectedCompanionClient,
         val content: ChannelBinding?, val session: ServiceReceiverSession,
@@ -52,8 +54,12 @@ internal class AndroidReceiverRuntimeRoot(
     private val retiredLocal = mutableListOf<PendingLocal>()
     private val attempted = mutableSetOf<WireUuid>()
     private val unissuedReplacementFacts = mutableMapOf<WireUuid, OrdinaryReplacementResult.Facts>()
+    private val unissuedChannelFacts = mutableMapOf<WireUuid, ChannelStartReply.Facts>()
     private val retirementBodies = mutableMapOf<Pair<ReceiverExecutionScope, WireUuid>, String>()
-    private val supervisor = ReceiverAuthoritySupervisor(scope,
+    private data class EofOwner(val endpoint: ReceiverEndpointIdentity, val context: ServiceIssuedPlaybackContext,
+        val owner: OrdinaryPlaybackOwner, val broker: OrdinaryReceiverEofBroker)
+    private val eofOwners = linkedMapOf<Pair<ReceiverEndpointIdentity, WireUuid>, EofOwner>()
+    private val supervisor: ReceiverAuthoritySupervisor = ReceiverAuthoritySupervisor(scope,
         preserveOrReleaseLocal = { same -> native?.execution?.endpoint?.let { original ->
             if (!same && !nativeOwned(original)) host.finish(authorized = false)
         } }, localPlaybackOwnedBy = nativeOwned,
@@ -66,8 +72,16 @@ internal class AndroidReceiverRuntimeRoot(
                 authorityCurrent = { current(captured, execution.endpoint) && content == capturedContent && receiverLeaseCurrent(execution) &&
                     confirmedFacts?.let { it.receiver.incarnation == execution.incarnation && it.controlEpoch == execution.controlEpoch } == true },
                 nowMillis = now, ordinary = owner, resolvePreparedRoute = resolvePreparedRoute,
-                idleOrdinaryStartAvailable = { ordinarySupported() },
-                predecessor = execution.predecessorClosureWitness?.let(predecessors::get))
+                idleOrdinaryStartAvailable = {
+                    ordinarySupported() && (host.context == null || owner?.state?.value?.let { record ->
+                        record.phase == com.ferrex.android.core.playback.ordinary.OrdinaryJournalPhase.Installed &&
+                            (host.context as? ServiceIssuedPlaybackContext)?.issued == record.binding?.let(PlaybackContext::Ordinary)
+                    } == true)
+                },
+                predecessor = execution.predecessorClosureWitness?.let(predecessors::get),
+                channels = channels, idleChannelStartAvailable = ::channelSupported,
+                endedPredecessor = supervisor.endedSourcePredecessor(execution),
+                eofBoundaryAvailable = { eofSupported() && eofOwners.values.any { it.endpoint == execution.endpoint && it.context == host.context && it.broker.current() } })
             val created = Native(execution, captured, capturedContent, session, owner)
             actors[execution] = created
             native = created
@@ -85,6 +99,36 @@ internal class AndroidReceiverRuntimeRoot(
     private fun ordinarySupported() = service?.let {
         it.commandLifecycle && ContextKind.Ordinary in it.contexts && ActionKind.PlaySelected in it.actions
     } == true
+
+    private fun channelSupported(kind: ContextKind): Boolean {
+        if (kind !in setOf(ContextKind.FiniteChannel, ContextKind.PersonalChannel) ||
+            service?.let { it.commandLifecycle && kind in it.contexts && ActionKind.PlaySelected in it.actions } != true) return false
+        val state = channels?.controller?.admittedState() ?: return false
+        if (state.binding != content || !state.recoveryRestored || state.pending != null || state.sending || state.failure != null) return false
+        return state.capabilities?.let { if (kind == ContextKind.PersonalChannel) it.personalSupported else it.finiteSupported } == true
+    }
+
+    private fun eofSupported() = service?.let { it.commandLifecycle && it.queue && ContextKind.Ordinary in it.contexts &&
+        setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all(it.actions::contains) } == true
+
+    /** Original installed ordinary journal/context only; before first stream preparation can report EOF. */
+    fun installOrdinaryEof(owner: OrdinaryPlaybackOwner, operationId: WireUuid, context: ServiceIssuedPlaybackContext): Boolean {
+        val active = native ?: return false
+        val capturedClock = clock ?: return false
+        val ordinary = context.issued as? PlaybackContext.Ordinary ?: return false
+        if (!eofSupported() || !current(active.client, active.execution.endpoint) || !receiverLeaseCurrent(active.execution) ||
+            !active.executor.acceptsFreshScope(active.execution)) return false
+        val key = active.execution.endpoint to ordinary.binding.viewingId
+        val retained = eofOwners[key]
+        if (retained != null) return retained.owner === owner && retained.context == context && retained.broker.current()
+        if (eofOwners.size >= 256) return false
+        val broker = OrdinaryReceiverEofBroker(active.execution.endpoint, active.client, supervisor,
+            currentSession = { native?.takeIf { current(it.client, it.execution.endpoint) && supervisor.currentExecutor() === it.executor }?.session },
+            clock = capturedClock, nowMillis = now)
+        if (!owner.installServiceEofOwner(operationId, context, broker)) return false
+        eofOwners[key] = EofOwner(active.execution.endpoint, context, owner, broker)
+        return true
+    }
 
     /** Exact publication replacement fences before IO, independently of continuing local ownership. */
     fun bind(next: ConnectedCompanionClient?, nextContent: ChannelBinding?) {
@@ -201,6 +245,13 @@ internal class AndroidReceiverRuntimeRoot(
             val enrolled = supervisor.state.value as? ReceiverAuthorityState.Enrolled
             if (active != null && active.client === captured && enrolled?.facts?.controlEpoch == active.execution.controlEpoch &&
                 enrolled.facts.receiver.incarnation == active.execution.incarnation && receiverLeaseCurrent(active.execution)) {
+                active.ordinary?.let { owner ->
+                    installed(owner)
+                    val actual = host.context as? ServiceIssuedPlaybackContext
+                    val record = owner.state.value
+                    if (actual != null && record != null && (actual.issued as? PlaybackContext.Ordinary)?.binding == record.binding)
+                        installOrdinaryEof(owner, record.operationId, actual)
+                }
                 active.session.refreshPosition()
                 val snapshot = active.session.publicationSnapshot()
                 if (snapshot != null && (lastPublished?.first != active.execution || snapshot.sequence > (lastPublished?.second ?: 0))) {
@@ -216,6 +267,20 @@ internal class AndroidReceiverRuntimeRoot(
                         processDelivery(active, delivery)
                     }
                     after = page.nextSequence
+                }
+            }
+            val awaiting = supervisor.state.value as? ReceiverAuthorityState.EnrollmentRequired
+            val closedSource = awaiting?.retirement?.takeIf { it.scope.endpoint == endpoint }
+            if (closedSource != null && bootstrap?.isActive != true && pendingLocal == null && localWork?.isActive != true &&
+                latestIntent == settledIntent && actors.size < 64) {
+                val successorScope = closedSource.scope.copy(predecessorClosureWitness = closedSource.witnessId)
+                val actualPredecessor = supervisor.endedSourcePredecessor(successorScope) != null || predecessors.containsKey(closedSource.witnessId)
+                if (actualPredecessor) {
+                    val own = readEnrollment(captured, endpoint, closedSource.scope.incarnation)
+                    if (own != null) {
+                        acceptEnrollment(own.first, own.second, own.third)
+                        supervisor.enroll(own.first) // Actual own facts and original drain only; no playback/permit recovery.
+                    }
                 }
             }
             if (now() >= historyAt) {
@@ -237,6 +302,8 @@ internal class AndroidReceiverRuntimeRoot(
         if (captured.acknowledgeReceiverDelivery(delivery) !is CompanionHttpResult.Success) return
         val action = delivery.receipt.action
         val ordinaryNow = action is Action.PlaySelected && action.placement == WirePlacement.Now && action.target is StartTarget.OrdinaryMedia
+        val channelKind = action.channelStartContext()
+        val channelNow = channelKind != null && delivery.receipt.expected.context == null && channelSupported(channelKind)
         if (ordinaryNow) {
             val target = (action as Action.PlaySelected).target as StartTarget.OrdinaryMedia
             val localIntent = host.localMutationSequence
@@ -245,14 +312,32 @@ internal class AndroidReceiverRuntimeRoot(
             active.session.refreshPosition()
         }
         var allocated: ReceiverAuthorizationSnapshot? = null
-        if (ordinaryNow && delivery.receipt.expected.context == null) {
+        if ((ordinaryNow || channelNow) && delivery.receipt.expected.context == null) {
             val allocation = active.session.allocateIdle(delivery) ?: return
             allocated = active.session.authorizationSnapshot()?.takeIf { it.snapshot == allocation } ?: return
         }
         val actual = allocated ?: active.session.authorizationSnapshot() ?: return
-        val response = if (ordinaryNow) captured.authorizeOrdinaryPlayNow(delivery, actual.snapshot) else captured.authorizeReceiver(delivery, actual.snapshot)
-        val fresh = (response as? CompanionHttpResult.Success)?.value
+        val fresh = if (channelNow) {
+            when (val reply = (captured.authorizeChannelStart(delivery, actual.snapshot) as? CompanionHttpResult.Success)?.value) {
+                is ChannelStartResult.Prepared -> reply.authorization
+                is ChannelStartResult.Facts -> { unissuedChannelFacts[delivery.receipt.operationId] = reply.reply; null }
+                null -> null
+            }
+        } else {
+            val response = if (ordinaryNow) captured.authorizeOrdinaryPlayNow(delivery, actual.snapshot) else captured.authorizeReceiver(delivery, actual.snapshot)
+            (response as? CompanionHttpResult.Success)?.value
+        }
         if (fresh == null) { allocated?.let { releaseAllocation(active, it) }; return }
+        if (channelNow) {
+            val media = when (val prepared = fresh.permit.prepared) {
+                is PreparedPlayback.FiniteChannel -> prepared.ticket.mediaId
+                is PreparedPlayback.PersonalChannel -> prepared.ticket.mediaId
+                else -> return
+            }
+            if (!prepareTarget(media) || !current(captured, active.execution.endpoint) ||
+                supervisor.currentExecutor() !== active.executor || host.localMutationSequence != actual.localMutationSequence ||
+                active.session.authorizationSnapshot()?.snapshot?.fence != actual.snapshot.fence) return
+        }
         val deadline = runCatching { requireNotNull(clock).deadline(fresh.permit.expiresAt) }.getOrNull() ?: return
         val record = active.session.enqueueFresh(fresh, actual, deadline).await() ?: return
         if (fresh.purpose == ReceiverAuthorizationPurpose.OrdinarySourceQuiesce && record.sourceClosureJson != null) {
@@ -316,6 +401,18 @@ internal class AndroidReceiverRuntimeRoot(
         val records = store.read(actor.execution).records
         for (record in records) {
             val expected = record.originalExpected ?: continue
+            if (record.authorizationKind == ReceiverAuthorizationKind.QueueBoundary) {
+                if (captured.authority.serverAuthSessionId == actor.execution.endpoint.serverAuthSessionId.value) {
+                    val originals = (captured.recoverQueueBoundaries() as? CompanionHttpResult.Success)?.value.orEmpty()
+                    val original = originals.singleOrNull { it.operationId == record.operationId &&
+                        record.boundaryRequest?.original() == it.original }
+                    if (original != null) {
+                        val facts = captured.queueBoundaryFacts(original)
+                        if (facts is CompanionHttpResult.Success) actor.executor.mergeFactualBoundaryReceipt(record.executionId, facts.value)
+                    }
+                }
+                continue // Queue-boundary retired repair remains separately typed; never decode it as a command permit.
+            }
             val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
             if (captured.authority.serverAuthSessionId == actor.execution.endpoint.serverAuthSessionId.value) {
                 val facts = captured.receiverReceipt(actor.execution.endpoint.serverOrigin, actor.execution.endpoint.serverAuthSessionId, expected, permit)
@@ -332,7 +429,7 @@ internal class AndroidReceiverRuntimeRoot(
         reconcileFacts(captured, actor)
         if (captured.authority.serverAuthSessionId == closed.scope.endpoint.serverAuthSessionId.value) return
         for (record in closed.records) {
-            if (record.originalExpected == null) continue
+            if (record.originalExpected == null || record.authorizationKind == ReceiverAuthorizationKind.QueueBoundary) continue
             val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
             val key = closed.scope to record.executionId
             val body = retirementBodies.getOrPut(key) {

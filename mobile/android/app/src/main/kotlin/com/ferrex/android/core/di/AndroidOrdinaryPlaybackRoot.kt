@@ -41,6 +41,7 @@ internal class AndroidOrdinaryPlaybackRoot(
     private val leaseRemaining: () -> Long,
     private val progressCommitted: () -> Unit,
     private val prepareAuthorized: suspend (PlaybackRouteContract) -> Boolean,
+    private val installEof: (OrdinaryPlaybackOwner, IssuedOrdinaryPlayback) -> Unit = { _, _ -> },
 ) {
     private data class Entry(val authority: OrdinaryRootAuthority, val owner: OrdinaryPlaybackOwner)
     private data class Pending(val entry: Entry, val route: PlaybackRouteContract, val id: WireUuid?, val issued: IssuedOrdinaryPlayback?)
@@ -62,8 +63,16 @@ internal class AndroidOrdinaryPlaybackRoot(
         val transport = OrdinaryViewingHttpTransport(authority.endpoint, authority.publication.http, http)
         return Entry(authority, OrdinaryPlaybackOwner(host, authority.endpoint, transport, store, scope, changes,
             authorized, { endpoint, route -> nativeCurrent(authority, endpoint, route) },
-            { issued, position -> prepare(authority, issued, position) }, leaseRemaining,
+            { issued, position -> prepareOwned(authority, issued, position) }, leaseRemaining,
             invalidated = {}, progressCommitted = progressCommitted)).also { currentEntry = it; retainedEntries += it }
+    }
+
+    private suspend fun prepareOwned(authority: OrdinaryRootAuthority, issued: IssuedOrdinaryPlayback, position: Long?): ApiResult<PreparedPlayback> {
+        val owner = issued.owner as? OrdinaryPlaybackOwner
+            ?: return ApiResult.HttpError(409, "Original ordinary owner unavailable")
+        // Native context and original journal are installed before stream IO; bind EOF before any player prepare/END.
+        installEof(owner, issued)
+        return prepare(authority, issued, position)
     }
 
     /** The old source keeps its original reporter; the drained successor receives the current load owner. */
@@ -110,7 +119,7 @@ internal class AndroidOrdinaryPlaybackRoot(
         val transport = OrdinaryViewingHttpTransport(replacement.endpoint, replacement.publication.http, http)
         entries.forEach { (id, original) ->
             if (nativeCurrent(original.entry.authority, replacement.endpoint, original.route)) {
-                original.entry.owner.rebindReporter(id, transport) { issued, position -> prepare(replacement, issued, position) }
+                original.entry.owner.rebindReporter(id, transport) { issued, position -> prepareOwned(replacement, issued, position) }
             }
         }
     }

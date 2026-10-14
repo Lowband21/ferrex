@@ -13,6 +13,11 @@ import kotlinx.serialization.Serializable
     @Serializable @SerialName("facts") data class Facts(val receipt: CommandReceipt, val outcome: ChannelStartOutcome?,
         @SerialName("target_failed_before_effect") val targetFailedBeforeEffect: ReplacementTargetBeforeEffect? = null) : ChannelStartReply()
 }
+/** Services337 separate explicit recovery, using a fresh ordinary command row and original known fact. */
+@Serializable data class SubmitChannelRecovery(val command: SubmitCommand,
+    @SerialName("origin_operation_id") val originOperationId: WireUuid,
+    @SerialName("expected_origin_sequence") val expectedOriginSequence: Long,
+    @SerialName("expected_queue_revision") val expectedQueueRevision: Long)
 internal fun Action.channelStartContext(): ContextKind? = when (val target = (this as? Action.PlaySelected)?.takeIf { it.placement == Placement.Now }?.target) {
     is StartTarget.FiniteChannel -> ContextKind.FiniteChannel
     is StartTarget.PersonalChannel -> ContextKind.PersonalChannel

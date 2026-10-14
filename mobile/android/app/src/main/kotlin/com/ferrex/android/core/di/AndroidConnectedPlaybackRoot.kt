@@ -241,12 +241,15 @@ internal class AndroidConnectedPlaybackRoot(
         }
     }
     private fun companionDisplay(context: WirePlaybackContext): CompanionDisplay? {
-        val binding = channelBinding() ?: return null
         val media = when (context) {
             is WirePlaybackContext.Ordinary -> context.binding.mediaId
             is WirePlaybackContext.FiniteChannel -> context.ticket.mediaId
             is WirePlaybackContext.PersonalChannel -> context.ticket.mediaId
         }
+        return companionMediaDisplay(media)
+    }
+    private fun companionMediaDisplay(media: com.ferrex.android.core.companion.wire.MediaId): CompanionDisplay? {
+        val binding = channelBinding() ?: return null
         val state = library.state.value
         val cache = state.scope ?: return null
         if (!ContentAccessAuthority.isCurrent(cache) || !LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(cache)) return null
@@ -277,6 +280,10 @@ internal class AndroidConnectedPlaybackRoot(
             is ChannelPlaybackContext.Finite -> context.ticket
             is ChannelPlaybackContext.Personal -> context.ticket.ticket
         }
+        verifiedRoutes["${ticket.media_id.kind}:${ticket.media_id.id}"]?.takeIf { it.content == context.binding }
+            ?.route?.takeIf(::authorizedOrdinaryRoute)?.let { verified ->
+                return verified.copy(startOver = false, startPositionSeconds = ticket.resume_position_ms / 1000.0)
+            }
         val state = library.state.value
         val cacheScope = state.scope ?: return null
         if (!ContentAccessAuthority.isCurrent(cacheScope) || cacheScope.canonicalServerUrl != context.binding.origin ||
@@ -323,7 +330,15 @@ internal class AndroidConnectedPlaybackRoot(
     internal data class EnrollmentClockReceipt(val serverTimeAtReceiptUpperBound: Instant, val receivedAtMillis: Long)
     private val enrollmentClockMutable = MutableStateFlow<EnrollmentClockReceipt?>(null)
     val enrollmentClock: StateFlow<EnrollmentClockReceipt?> = enrollmentClockMutable.asStateFlow()
-    val companionGateway = CompanionGateway(scope, now, CompanionDisplayCache(::companionDisplay))
+    val companionGateway: CompanionGateway = CompanionGateway(scope, now, CompanionDisplayCache(::companionDisplay),
+        queueFactory = { client -> ConnectedQueuePort(client, CompanionQueueDisplayCache { target ->
+            val media = (target as? com.ferrex.android.core.companion.wire.StartTarget.OrdinaryMedia)?.mediaId
+            media?.let(::companionMediaDisplay)?.let { listOfNotNull(it.subtitle, it.title).joinToString(" · ") }
+        }) },
+        transferFactory = { client -> ConnectedTransferTransport(scope, client,
+            { operation -> companionGateway.captureTransfer(operation) },
+            { operation, receipt -> companionGateway.publishTransferCompletion(operation, receipt) },
+            { operation -> companionGateway.isTransferFollowCurrent(operation) }) })
     val companion get() = companionGateway.controller
     val companionActions = PhoneCompanionActions(companionGateway, now)
     private val companionPublications = CompanionRootPublications(companion)
@@ -396,6 +411,9 @@ internal class AndroidConnectedPlaybackRoot(
                     else -> null
                 }
                 kind != null && prepareOrdinaryTarget(com.ferrex.android.core.companion.wire.MediaId(kind, WireUuid(requested.logicalMediaId))) && authorizedOrdinaryRoute(requested)
+            }, installEof = { owner, issued ->
+                ordinaryPlayback.retainReceiverInstallation(owner)
+                receiverRuntime.installOrdinaryEof(owner, issued.operationId, issued.context)
             })
         receiverRuntime = AndroidReceiverRuntimeRoot(host, scope, receiverExecutionStore,
             ::currentReceiverEndpoint, ::nativeReceiverOwned,
@@ -411,7 +429,7 @@ internal class AndroidConnectedPlaybackRoot(
                     ownEnrollmentMutable.value = value
                     enrollmentClockMutable.value = EnrollmentClockReceipt(serverTime, received)
                 }
-            })
+            }, channels = channelRuntime)
         host.onLocalMutation = { _, sequence -> receiverRuntime.localMutation(sequence) }
         host.bindCompanion(companion, now) { it == localReceiverMutable.value }
         companionGateway.startUpdates()

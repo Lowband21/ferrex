@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import com.ferrex.android.core.companion.*
+import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.di.AndroidConnectedPlaybackRoot
 import com.ferrex.android.ui.companion.*
 import kotlinx.coroutines.delay
@@ -16,6 +17,10 @@ internal class PhoneCompanionRootBinding(
     val nowPlaying: Boolean,
     val modalVisible: Boolean,
     val openNowPlaying: (() -> Unit)?,
+    val stagePlay: ((CompanionStartTarget, String?) -> Boolean)?,
+    val playbackDestination: PhonePlaybackDestination,
+    val playbackDestinationCurrent: () -> Boolean,
+    val displayedChannelPlay: (ChannelFeatureFence, ChannelBoardReadModel, () -> Boolean) -> ChannelDisplayedRemotePlay?,
     val back: () -> Unit,
     val close: () -> Unit,
     val strip: (@Composable () -> Unit)?,
@@ -83,6 +88,24 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     LaunchedEffect(play) { if (play != null && current()) open(CompanionSheetKind.Play) }
     val presentation = PhoneCompanionPresentation.from(observed, now)
     val openNow: (() -> Unit)? = if (root == null) null else ({ if (current()) nowPlayingVisit = UUID.randomUUID().toString() })
+    val displayedDestination = CompanionActionFence.capture(observed)
+    val playbackDestination = PhonePlaybackDestination.capture(observed, root?.localPlaybackSelected ?: true)
+    val playbackDestinationCurrent = {
+        (root == null || authority != null && root.companionClient.value?.isCurrent() == true) && playbackDestination.isCurrent(
+            root?.companion?.state?.value ?: observed, root?.localPlaybackSelected ?: true)
+    }
+    val stagePlay: ((CompanionStartTarget, String?) -> Boolean)? = displayedDestination?.let { original ->
+        { target, title -> current() && actions?.stageDisplayedPlay(target, original, title) == true }
+    }
+    val displayedChannelPlay: (ChannelFeatureFence, ChannelBoardReadModel, () -> Boolean) -> ChannelDisplayedRemotePlay? = {
+        shownFence, shownBoard, boardCurrent ->
+        displayedDestination?.takeIf { root != null }?.let { original ->
+            phoneChannelRemotePlay(shownFence, shownBoard, original, { root!!.channelFeature.snapshot() },
+                { current() && playbackDestinationCurrent() && !playbackDestination.local && boardCurrent() },
+                { target, frame -> actions?.canStageDisplayedPlay(target, frame) == true },
+                { target, frame, title -> actions?.stageDisplayedPlay(target, frame, title) == true })
+        }
+    }
     val strip: (@Composable () -> Unit)? = if (root == null || observed.destination == null) null else ({
         PhoneCompanionStrip(presentation, { open(CompanionSheetKind.Destination) }, { openNow?.invoke() }, ::command)
     })
@@ -103,7 +126,10 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
                 renderedSheet.kind == CompanionSheetKind.Subtitle, { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet)
             CompanionSheetKind.Play -> PhonePlayChoiceSheet(play, observed.operation,
                 actions?.placementAvailable(Placement.Now) == true, actions?.placementAvailable(Placement.Next) == true,
-                onPlace = { choice, placement -> if (sheetCurrent()) actions?.choosePlacement(choice, placement) },
+                onPlace = { choice, placement ->
+                    val channel = choice.target is CompanionStartTarget.FiniteChannel || choice.target is CompanionStartTarget.PersonalChannel
+                    if (sheetCurrent() && (!channel || placement == Placement.Now)) actions?.choosePlacement(choice, placement)
+                },
                 onCheckStatus = ::check, onDismiss = ::dismissSheet)
             CompanionSheetKind.Transfer -> PhoneTransferSheet(observed, transferDraft, transfer, preparing, problem, now,
                 onDraftChange = { draft -> if (sheetCurrent()) actions?.setTransferDraft(draft) },
@@ -113,7 +139,8 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
             null -> Unit
         }
     }
-    return PhoneCompanionRootBinding(nowPlayingVisit != null, sheet != null, openNow, {
+    return PhoneCompanionRootBinding(nowPlayingVisit != null, sheet != null, openNow, stagePlay,
+        playbackDestination, playbackDestinationCurrent, displayedChannelPlay, {
         if (current() && nowPlayingVisit == renderedNowPlaying) nowPlayingVisit = null
     }, ::close, strip, content, sheets)
 }
