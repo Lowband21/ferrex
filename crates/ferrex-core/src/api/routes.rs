@@ -12,6 +12,11 @@ pub mod v1 {
         pub const PERSONAL_PREVIEW: &str =
             v1_path!("/channels/personal-preview");
         pub const FORECAST: &str = v1_path!("/channels/{id}/forecast");
+        pub const INDEPENDENT_SELECTIONS: &str =
+            v1_path!("/channels/{id}/independent-selections");
+        pub const SELECTION_PREVIEW: &str =
+            v1_path!("/channels/selection-preview");
+        pub const ACTIVITY: &str = v1_path!("/channels/{id}/activity");
         pub const STANDARD_DESKTOP_CAPABILITIES: &str =
             v1_path!("/channels/standard-desktop/capabilities");
         pub const HOME_SUMMARIES: &str = v1_path!("/channels/home-summaries");

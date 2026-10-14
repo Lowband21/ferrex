@@ -1,4 +1,8 @@
 //! Authenticated channel transport; owner identity never comes from a payload.
+mod selection_activity;
+pub use selection_activity::{
+    activity, independent_selections, selection_preview,
+};
 mod standard_desktop;
 use crate::infra::{app_state::AppState, errors::AppError};
 use axum::response::{IntoResponse, Response};

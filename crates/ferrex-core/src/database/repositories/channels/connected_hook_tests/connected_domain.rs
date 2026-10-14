@@ -2,6 +2,7 @@
 mod channel_start;
 mod composed_locks;
 mod existing_empty;
+mod selection_activity;
 mod standard_desktop;
 mod unstarted_viewing_cancel;
 use super::*;

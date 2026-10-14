@@ -1,6 +1,7 @@
 //! Versioned private channels: authoring has no playback side effects.
 pub mod collection_source;
 pub mod personal;
+pub mod selection_activity;
 pub mod standard_desktop;
 use super::collections::{CollectionId, DynamicCollectionRule};
 pub use collection_source::*;
@@ -9,6 +10,7 @@ pub use ferrex_model::channels::{
 };
 use ferrex_model::{LibraryId, MediaID};
 pub use personal::*;
+pub use selection_activity::*;
 use serde::{Deserialize, Serialize};
 pub use standard_desktop::*;
 use uuid::Uuid;

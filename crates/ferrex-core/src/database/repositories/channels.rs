@@ -1,8 +1,10 @@
 //! Private durable channels. One owner row lock serializes switches and watch writes.
+mod activity;
 mod collection_source;
 #[cfg(test)]
 mod connected_hook_tests;
 pub(crate) mod continuation;
+mod independent_selection;
 mod personal;
 mod personal_source;
 mod standard_desktop;
@@ -751,6 +753,20 @@ impl PostgresChannelRepository {
                 transition.response.directive = None;
             }
         }
+        let activity_skip = if let ChannelCommand::Advance {
+            ticket,
+            reason: ChannelAdvanceReason::UserSkip,
+            ..
+        } = &request.command
+        {
+            let previous = stored
+                .iter()
+                .find(|item| item.session.id == ticket.session_id)
+                .ok_or_else(not_found)?;
+            Some(activity::finite_skip(tx, owner, previous, ticket).await?)
+        } else {
+            None
+        };
         if let Some(observation) = &transition.watch_observation {
             let previous = stored
                 .iter()
@@ -830,6 +846,10 @@ impl PostgresChannelRepository {
             tx,
         )
         .await?;
+        if let Some(scope) = activity_skip {
+            activity::append_skip_on(tx, owner, request.command_id, &scope)
+                .await?;
+        }
         Ok(transition.response)
     }
 

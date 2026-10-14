@@ -1,4 +1,5 @@
 //! Renewable personal channel transactions, sharing the finite owner/mode lock.
+use super::independent_selection::{self, SelectorMap, SelectorPlan};
 use super::personal_source::*;
 use super::*;
 use crate::{
@@ -240,6 +241,42 @@ impl PostgresChannelRepository {
         request: PersonalChannelPreviewRequest,
         negotiation: ChannelNegotiation,
     ) -> Result<PersonalChannelPreviewV2> {
+        Ok(self
+            .personal_preview_with_selections(owner, request, negotiation, &[])
+            .await?
+            .preview)
+    }
+    pub async fn selection_preview(
+        &self,
+        owner: Uuid,
+        request: SelectionAwarePersonalPreviewRequestV1,
+        negotiation: ChannelNegotiation,
+    ) -> Result<SelectionAwarePersonalPreviewV1> {
+        if request.version != INDEPENDENT_SELECTION_VERSION {
+            return Err(conflict(
+                "channel_independent_selection_upgrade_required",
+            ));
+        }
+        if negotiation.collection_source_version
+            != Some(COLLECTION_SOURCE_VERSION)
+        {
+            return Err(conflict("channel_source_upgrade_required"));
+        }
+        self.personal_preview_with_selections(
+            owner,
+            request.preview,
+            negotiation,
+            &request.edits,
+        )
+        .await
+    }
+    async fn personal_preview_with_selections(
+        &self,
+        owner: Uuid,
+        request: PersonalChannelPreviewRequest,
+        negotiation: ChannelNegotiation,
+        edits: &[IndependentSelectionEditV1],
+    ) -> Result<SelectionAwarePersonalPreviewV1> {
         require_personal(negotiation)?;
         require_collection(&request.draft.sources, negotiation)?;
         if request.channel_id.is_some() {
@@ -275,6 +312,14 @@ impl PostgresChannelRepository {
             }
             None
         };
+        let selector_plan = independent_selection::plan_on(
+            &mut tx,
+            &corpus,
+            request.channel_id,
+            &sources,
+            edits,
+        )
+        .await?;
         let mut cursors = if let Some(id) = request.channel_id {
             load_cursors_on(&mut tx, owner, id).await?
         } else {
@@ -328,6 +373,7 @@ impl PostgresChannelRepository {
             PERSONAL_MAX_FORECAST_ITEMS,
             notices.clone(),
             &mut tx,
+            Some(&selector_plan.proposed),
         )
         .await?;
         let source_evidence = sources
@@ -342,7 +388,7 @@ impl PostgresChannelRepository {
             }
         }
         let content_hash=channel_content_hash(&json!({"draft":request.draft,"channel_id":request.channel_id,"expected_revision":request.expected_definition_revision,
-            "sources":stable_evidence,"initialization":initialization,"watch_revision":watch_revision,"round":session.round,"expected_scheduler_revision":expected_scheduler_revision})).map_err(contract_error)?;
+            "sources":stable_evidence,"initialization":initialization,"watch_revision":watch_revision,"round":session.round,"expected_scheduler_revision":expected_scheduler_revision,"selectors":selector_plan})).map_err(contract_error)?;
         let mut warnings = notices;
         for init in &initialization {
             if init.disposition == InitializationDisposition::RequiresChoice {
@@ -367,9 +413,23 @@ impl PostgresChannelRepository {
             forecast,
             warnings,
         };
-        sqlx::query!("INSERT INTO channel_previews(id,owner_id,document,expires_at) VALUES($1,$2,$3,$4)" ,preview_id,owner,json!({"kind":"personal","preview":preview,"candidate_round":session.round,"expected_scheduler_revision":expected_scheduler_revision}),chrono::DateTime::from_timestamp_millis(preview.expires_at).ok_or_else(||invalid("channel_preview_expiry"))?).execute(&mut *tx).await?;
+        sqlx::query!("INSERT INTO channel_previews(id,owner_id,document,expires_at) VALUES($1,$2,$3,$4)" ,preview_id,owner,json!({"kind":"personal","preview":preview,"candidate_round":session.round,"expected_scheduler_revision":expected_scheduler_revision,"selector_plan":selector_plan}),chrono::DateTime::from_timestamp_millis(preview.expires_at).ok_or_else(||invalid("channel_preview_expiry"))?).execute(&mut *tx).await?;
+        let selections = independent_selection::qualified_on(
+            &mut tx,
+            &corpus,
+            &selector_plan.proposed,
+            &independent_selection::membership(&sources),
+        )
+        .await?;
+        let result = SelectionAwarePersonalPreviewV1 {
+            version: INDEPENDENT_SELECTION_VERSION,
+            channel_id: preview.channel_id,
+            expected_definition_revision: preview.expected_definition_revision,
+            preview,
+            selections,
+        };
         tx.commit().await?;
-        Ok(preview)
+        Ok(result)
     }
     pub async fn save_personal(
         &self,
@@ -493,6 +553,26 @@ impl PostgresChannelRepository {
             true,
         )
         .await?;
+        let current_selectors = if id.is_some() {
+            independent_selection::load_on(&mut tx, owner, stored.definition.id)
+                .await?
+        } else {
+            SelectorMap::new()
+        };
+        let selector_plan: SelectorPlan =
+            if let Some(plan) = value.get("selector_plan") {
+                serde_json::from_value(plan.clone())
+                    .map_err(|_| conflict("channel_preview_stale"))?
+            } else {
+                // Old cached previews are safe only while no selector existed.
+                if !current_selectors.is_empty() {
+                    return Err(conflict("channel_preview_stale"));
+                }
+                SelectorPlan::default()
+            };
+        if selector_plan.base != current_selectors {
+            return Err(conflict("channel_preview_stale"));
+        }
         PostgresWatchStatusRepository::lock_watch_account(&mut tx, owner)
             .await?;
         let mut cursors =
@@ -564,6 +644,14 @@ impl PostgresChannelRepository {
                 });
             }
         }
+        independent_selection::persist_on(
+            &mut tx,
+            owner,
+            stored.definition.id,
+            stored.definition.revision,
+            &selector_plan,
+        )
+        .await?;
         stored.session.future = simulate_forecast(
             &stored.definition,
             &stored.session,
@@ -575,6 +663,7 @@ impl PostgresChannelRepository {
             PERSONAL_MAX_FORECAST_ITEMS,
             Vec::new(),
             &mut tx,
+            None,
         )
         .await?;
         self.store_personal_on(&mut tx, owner, &stored).await?;
@@ -653,6 +742,7 @@ impl PostgresChannelRepository {
             limit,
             notices,
             &mut tx,
+            None,
         )
         .await?;
         tx.commit().await?;
@@ -691,6 +781,7 @@ impl PostgresChannelRepository {
             PERSONAL_MAX_FORECAST_ITEMS,
             notices,
             &mut tx,
+            None,
         )
         .await?;
         stored.session =
@@ -895,7 +986,14 @@ async fn simulate_forecast(
     limit: usize,
     mut notices: Vec<SourceNotice>,
     tx: &mut Transaction<'_, Postgres>,
+    selector_override: Option<&SelectorMap>,
 ) -> Result<ChannelForecastV2> {
+    let selectors = if let Some(selectors) = selector_override {
+        selectors.clone()
+    } else {
+        independent_selection::load_on(tx, corpus.account_id(), definition.id)
+            .await?
+    };
     let mut round = session.round.clone();
     let mut traversals = traversals.clone();
     let mut cursors = cursors.clone();
@@ -981,7 +1079,7 @@ async fn simulate_forecast(
         let plan = match resumed {
             Some(plan) => Some(plan),
             None => schedule_personal_turn(
-                &source,
+                &independent_selection::filtered(&source, &selectors),
                 traversal,
                 &cursors,
                 definition.turn_length,
@@ -1044,6 +1142,7 @@ async fn simulate_forecast(
         corpus.corpus_revision(),
         &turns,
         &notices,
+        &selectors,
     ))
     .map_err(contract_error)?;
     Ok(ChannelForecastV2 {
@@ -1225,6 +1324,7 @@ impl PostgresChannelRepository {
         }
         let mut traversals = load_traversals_on(tx, owner, target).await?;
         let mut cursors = load_cursors_on(tx, owner, target).await?;
+        let mut activity_skip = None;
         let mut directive = None;
         let mut select = false;
         let mut deliver = false;
@@ -1385,6 +1485,7 @@ impl PostgresChannelRepository {
                 observation,
             } => {
                 check_current_ticket(&mode, &stored.session, ticket)?;
+                activity_skip = Some(super::activity::personal_skip(&stored)?);
                 if let Some(observation) = observation {
                     if observation.ticket != *ticket {
                         return Err(conflict("channel_ticket_mismatch"));
@@ -1572,6 +1673,7 @@ impl PostgresChannelRepository {
                     PERSONAL_MAX_FORECAST_ITEMS,
                     notices,
                     &mut forecast_tx,
+                    None,
                 )
                 .await
             }
@@ -1619,6 +1721,15 @@ impl PostgresChannelRepository {
             tx,
         )
         .await?;
+        if let Some(scope) = activity_skip {
+            super::activity::append_skip_on(
+                tx,
+                owner,
+                request.command_id,
+                &scope,
+            )
+            .await?;
+        }
         Ok(response)
     }
     async fn select_personal_turn_on(
@@ -1632,6 +1743,8 @@ impl PostgresChannelRepository {
     ) -> Result<bool> {
         let owner = corpus.account_id();
         let channel = stored.definition.id;
+        let selectors =
+            independent_selection::load_on(tx, owner, channel).await?;
         let mut passes = 0;
         loop {
             if stored.session.round.next_index as usize
@@ -1721,7 +1834,7 @@ impl PostgresChannelRepository {
                     .await?;
             }
             let Some(plan) = schedule_personal_turn(
-                source,
+                &independent_selection::filtered(source, &selectors),
                 traversal,
                 cursors,
                 stored.definition.turn_length,
@@ -2194,6 +2307,7 @@ impl PostgresChannelRepository {
             PERSONAL_MAX_FORECAST_ITEMS,
             Vec::new(),
             &mut tx,
+            None,
         )
         .await?;
         self.store_personal_on(&mut tx, owner, &stored).await?;

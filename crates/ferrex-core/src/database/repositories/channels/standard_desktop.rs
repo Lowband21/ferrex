@@ -113,7 +113,7 @@ async fn collection_available_on(
         .bind(id.0).bind(corpus.account_id()).bind(&libraries).fetch_one(&mut **tx).await?)
 }
 
-async fn item_on(
+pub(super) async fn item_on(
     tx: &mut Transaction<'_, Postgres>,
     corpus: &AuthorizedCorpus,
     media_id: MediaID,
