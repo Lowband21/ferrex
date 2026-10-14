@@ -235,6 +235,52 @@ impl PostgresCompanionRepository {
                     .receipt = Some(receipt);
                 changed = true;
             }
+        } else if report.kind == FailureKind::BeforeEffect
+            && matches!(
+                stored.operation.prepared(),
+                Some(
+                    PreparedPlayback::FiniteChannel { .. }
+                        | PreparedPlayback::PersonalChannel { .. }
+                )
+            )
+        {
+            Self::boundary_content(&mut tx, actor.owner_id, &stored.operation)
+                .await?;
+            let hold = self
+                .retain_connected_channel_issue(
+                    &mut tx,
+                    corpus,
+                    super::super::channel_failure::ChannelIssueFailure {
+                        operation: id,
+                        incarnation: stored.incarnation,
+                        device: receiver.client_device_id,
+                        positive: stored
+                            .operation
+                            .receipt
+                            .target_failed_before_effect
+                            .as_ref()
+                            .ok_or(CompanionError::Conflict(
+                                "domain_phase_evidence_unavailable",
+                            ))?,
+                        prepared: stored.operation.prepared().ok_or(
+                            CompanionError::Conflict(
+                                "domain_phase_evidence_unavailable",
+                            ),
+                        )?,
+                        source: stored
+                            .operation
+                            .request
+                            .snapshot
+                            .context
+                            .as_ref(),
+                        saved: stored.operation.channel_no_dispatch.as_ref(),
+                    },
+                )
+                .await?;
+            changed |= stored
+                .operation
+                .record_channel_no_dispatch(hold)
+                .map_err(admission)?;
         } else {
             Self::boundary_content(&mut tx, actor.owner_id, &stored.operation)
                 .await?;

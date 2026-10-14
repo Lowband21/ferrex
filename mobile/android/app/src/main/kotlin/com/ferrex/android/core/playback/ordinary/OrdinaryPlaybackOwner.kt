@@ -7,6 +7,7 @@ import com.ferrex.android.core.companion.wire.PlaybackContext as WirePlaybackCon
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
 import com.ferrex.android.core.playback.receiver.ReceiverAuthorizedPermit
+import com.ferrex.android.core.playback.receiver.ReceiverAuthorizedBoundary
 import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 import com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext
 import com.ferrex.android.core.playback.receiver.receiverUuidV7
@@ -19,6 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonObject
 import kotlin.math.roundToLong
 
 /** Process-only load capability. A journal/readback fact cannot construct one or autoplay. */
@@ -69,7 +73,9 @@ internal class OrdinaryPlaybackOwner(
         var streamPreparation = prepareStream
         var serviceEof: OrdinaryServiceEofPort? = null
         var capturedServiceEof: OrdinaryServiceEofPort? = null
-        fun nativeCurrent() = nativeOwnerCurrent(endpoint, issued.route) && record.phase !in setOf(OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)
+        var canonicalEofContinuationPending = false
+        fun nativeCurrent() = nativeOwnerCurrent(endpoint, issued.route) && record.phase != OrdinaryJournalPhase.Rejected &&
+            (record.phase != OrdinaryJournalPhase.Closed || canonicalEofContinuationPending)
         fun current() = nativeCurrent() && writer.current() && authorized(issued.route)
     }
     private fun failure(code: String, delivery: CompanionDelivery = CompanionDelivery.NotDispatched) = OrdinaryStartResult.Refused(OrdinaryHttpResult.Failure(delivery, code = code))
@@ -97,23 +103,37 @@ internal class OrdinaryPlaybackOwner(
         }
         if (!actionMatches || connectedJson.decodeFromString<ExecutionPermit>(envelope.originalJson) != envelope.permit)
             return@withLock failure("ordinary_prepared_action_changed")
-        if (envelope.scope.endpoint != endpoint || !transport.current() || !authorized(resolvedRoute) || !nativeOwnerCurrent(endpoint, resolvedRoute))
-            return@withLock failure("ordinary_prepared_authority_changed")
-        val expectedKind = when (resolvedRoute.mediaType.routeValue) { "movie" -> MediaId.Kind.Movie; "episode" -> MediaId.Kind.Episode; else -> return@withLock failure("ordinary_media_not_playable") }
+        installFreshPrepared(prepared, resolvedRoute, envelope.scope.endpoint, envelope.permit.operationId, envelope.originalJson, OrdinaryPreparedKind.Command)
+    }
+    /** Exact first QueueBoundaryPermit through the same ordinary producer; no Action or Begin is fabricated. */
+    suspend fun acceptFreshBoundaryPrepared(envelope: ReceiverAuthorizedBoundary, resolvedRoute: PlaybackRouteContract): OrdinaryStartResult = starts.withLock {
+        val prepared = envelope.permit.prepared as? com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary
+            ?: return@withLock failure("ordinary_prepared_context_required")
+        if (connectedJson.decodeFromString<QueueBoundaryPermit>(envelope.permitJson) != envelope.permit ||
+            envelope.request.scope != envelope.scope || envelope.request.operationId != envelope.permit.operationId)
+            return@withLock failure("ordinary_boundary_identity_changed")
+        installFreshPrepared(prepared, resolvedRoute, envelope.scope.endpoint, envelope.permit.operationId, envelope.permitJson, OrdinaryPreparedKind.QueueBoundary)
+    }
+    private suspend fun installFreshPrepared(prepared: com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary,
+        resolvedRoute: PlaybackRouteContract, preparedEndpoint: ReceiverEndpointIdentity, operationId: WireUuid,
+        permitJson: String, kind: OrdinaryPreparedKind): OrdinaryStartResult {
+        if (preparedEndpoint != endpoint || !transport.current() || !authorized(resolvedRoute) || !nativeOwnerCurrent(endpoint, resolvedRoute))
+            return failure("ordinary_prepared_authority_changed")
+        val expectedKind = when (resolvedRoute.mediaType.routeValue) { "movie" -> MediaId.Kind.Movie; "episode" -> MediaId.Kind.Episode; else -> return failure("ordinary_media_not_playable") }
         if (prepared.binding.mediaId != MediaId(expectedKind, WireUuid(resolvedRoute.logicalMediaId)) ||
             prepared.binding.deviceId != endpoint.clientDeviceId || prepared.resumePositionMs < 0 || prepared.initialViewingRevision < 0)
-            return@withLock failure("ordinary_prepared_route_changed")
-        if (sessions.containsKey(envelope.permit.operationId) || store.read(endpoint, envelope.permit.operationId) != null)
-            return@withLock failure("ordinary_prepared_already_consumed")
+            return failure("ordinary_prepared_route_changed")
+        if (sessions.containsKey(operationId) || store.read(endpoint, operationId) != null)
+            return failure("ordinary_prepared_already_consumed")
         val route = resolvedRoute.copy(startPositionSeconds = prepared.resumePositionMs / 1000.0, startOver = false)
-        val record = OrdinaryViewingRecord(scope = endpoint, operationId = envelope.permit.operationId, beginBody = "",
+        val record = OrdinaryViewingRecord(scope = endpoint, operationId = operationId, beginBody = "",
             phase = OrdinaryJournalPhase.Issued, binding = prepared.binding, reporterRevision = prepared.initialViewingRevision,
-            preparedPermitJson = envelope.originalJson)
-        try { store.write(record) } catch (_: Exception) { return@withLock failure("ordinary_journal_unavailable") }
-        if (!transport.current() || !nativeOwnerCurrent(endpoint, route)) return@withLock failure("ordinary_prepared_authority_changed")
+            preparedPermitJson = permitJson, preparedKind = kind)
+        try { store.write(record) } catch (_: Exception) { return failure("ordinary_journal_unavailable") }
+        if (!transport.current() || !nativeOwnerCurrent(endpoint, route)) return failure("ordinary_prepared_authority_changed")
         val issued = IssuedOrdinaryPlayback.fromFreshPrepared(prepared, route, this, record.operationId)
         sessions[record.operationId] = Session(issued, record); mutable.value = record
-        OrdinaryStartResult.Issued(issued)
+        return OrdinaryStartResult.Issued(issued)
     }
 
     /** Explicit same-process reconciliation only; no new request ID/body and no second Begin on stream retry. */
@@ -233,6 +253,12 @@ internal class OrdinaryPlaybackOwner(
         val session = sessions[beginOperationId] ?: return stale()
         return try { session.serial.withLock {
             if (!session.nativeCurrent()) return@withLock stale()
+            session.staged?.takeIf { it.phase == OrdinaryJournalPhase.Closed && it.serviceEofFactJson != null }?.let { retained ->
+                val owner = session.capturedServiceEof ?: return@withLock stale()
+                if (!owner.current()) return@withLock stale()
+                completeCanonicalEof(session, owner, connectedJson.parseToJsonElement(requireNotNull(retained.serviceEofFactJson)).jsonObject, retained)
+                return@withLock ApiResult.Success(Unit)
+            }
             session.staged?.let { persist(session, it) }
             if (session.record.pending == null) return@withLock when {
                 session.record.phase == OrdinaryJournalPhase.Closed -> ApiResult.Success(Unit)
@@ -246,21 +272,33 @@ internal class OrdinaryPlaybackOwner(
     private suspend fun sendPending(session: Session): ApiResult<Unit> {
         val pending = session.record.pending ?: return stale()
         val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(pending.body)
-        if (request.terminal == OrdinaryTerminal.Eof && session.record.terminalIntent?.serviceBoundaryId != null) {
+        if (request.terminal == OrdinaryTerminal.Eof && session.record.terminalIntent?.serviceBoundaryId != null && session.record.normalEofDecisionJson == null) {
             val owner = session.capturedServiceEof ?: return ApiResult.NetworkError("Services EOF needs its original captured owner")
             if (!session.nativeCurrent() || !owner.current() || owner.operationId != session.record.terminalIntent?.serviceBoundaryId ||
                 !endpoint.sameNativePlaybackOwner(owner.endpoint)) return ApiResult.NetworkError("Services EOF authority needs reconciliation")
             persist(session, session.record.copy(lastDispatchEndpoint = owner.endpoint))
-            val result = withContext(NonCancellable) { owner.submit(request) }
-            val fact = (result as? OrdinaryHttpResult.Success)?.value
-            if (fact == null || !fact.acceptedServiceEof(owner.operationId)) {
-                persist(session, session.record.copy(pending = pending.copy(uncertain = true)))
-                return ApiResult.NetworkError("Services EOF is unconfirmed; keep its original operation")
+            val result = withContext(NonCancellable) { owner.decide(request) }
+            val decision = (result as? OrdinaryHttpResult.Success)?.value
+            if (decision is OrdinaryServiceEofDecision.FirstNormalOwner) {
+                val originalEof = buildJsonObject { put("kind", "ordinary"); put("request", connectedJson.encodeToJsonElement(OrdinaryViewingObservationRequest.serializer(), request)) }
+                val first = decision.decision
+                if (first.request.operationId != owner.operationId || first.source.closed.scope.endpoint != session.writer.scope ||
+                    !first.claimNormalOwner(originalEof.toString()) { session.current() && owner.current() }) {
+                    persist(session, session.record.copy(pending = pending.copy(uncertain = true)))
+                    return ApiResult.NetworkError("The original normal EOF was not delegated by its first current decision")
+                }
+                // SAME original SDK body/CAS. Force delegation intent before handing it to its sole writer.
+                persist(session, session.record.copy(normalEofDecisionJson = connectedJson.encodeToString(first.fresh.receipt)))
+            } else {
+                val fact = (decision as? OrdinaryServiceEofDecision.CanonicalFact)?.fact
+                if (fact == null || !fact.acceptedServiceEof(owner.operationId)) {
+                    persist(session, session.record.copy(pending = pending.copy(uncertain = true)))
+                    return ApiResult.NetworkError("Services EOF is unconfirmed; keep its original operation")
+                }
+                // Closed is positively reported by Services. Do not fabricate a watch receipt/revision or post normal EOF.
+                completeCanonicalEof(session, owner, fact, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null, serviceEofFactJson = fact.toString()))
+                return ApiResult.Success(Unit)
             }
-            // Closed is positively reported by Services. Do not fabricate a watch receipt/revision or post normal EOF.
-            persist(session, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null, serviceEofFactJson = fact.toString()))
-            if (owner.current() && nativeOwnerCurrent(owner.endpoint, session.issued.route)) progressCommitted()
-            return ApiResult.Success(Unit)
         }
         if (session.record.replacementSourceExecutionId != null) return ApiResult.NetworkError("Source Stop belongs to its original coupled replacement phase")
         if (!session.current()) return stale()
@@ -285,6 +323,20 @@ internal class OrdinaryPlaybackOwner(
             phase = if (receipt.playbackClosed) OrdinaryJournalPhase.Closed else OrdinaryJournalPhase.Installed))
         if (session.writer.current() && nativeOwnerCurrent(session.writer.scope, session.issued.route) && authorized(session.issued.route)) progressCommitted()
         return ApiResult.Success(Unit)
+    }
+    private suspend fun completeCanonicalEof(session: Session, owner: OrdinaryServiceEofPort, fact: kotlinx.serialization.json.JsonObject,
+        closed: OrdinaryViewingRecord) {
+        val originalLaunch = host.launchId
+        session.canonicalEofContinuationPending = true
+        try {
+            persist(session, closed)
+            if (owner.current() && nativeOwnerCurrent(owner.endpoint, session.issued.route)) progressCommitted()
+            withContext(NonCancellable) { owner.canonicalEofCommitted(fact) }
+        } finally {
+            session.canonicalEofContinuationPending = false
+            if (session.record.phase == OrdinaryJournalPhase.Closed && host.context === session.issued.context)
+                host.finish(originalLaunch, authorized = false)
+        }
     }
     /** Captures the real normal reporter Stop for the coupled replacement phase; never dispatches it early. */
     suspend fun captureReplacementStop(sourceExecutionId: WireUuid, source: ReceiverSnapshot): OrdinaryViewingObservationRequest? {

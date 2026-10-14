@@ -2,6 +2,7 @@ package com.ferrex.android.core.channels
 
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.collections.*
+import com.ferrex.android.core.companion.CompanionStartTarget
 import com.ferrex.android.core.library.LibraryRepositoryState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -56,7 +57,7 @@ private class FeatureSources : ChannelSourceReader {
     }
     override suspend fun readManualMedia(binding: ChannelBinding, query: ChannelManualMediaQuery, refresh: Boolean) = manualAnswer(binding, query)
 }
-private class FeatureRig(val scope: CoroutineScope) {
+private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelTransport) -> ChannelTransport = { it }) {
     val transport = FakeChannelTransport()
     val store = MemoryChannelStore()
     val runtime = FeatureRuntime()
@@ -64,7 +65,7 @@ private class FeatureRig(val scope: CoroutineScope) {
     val events = mutableListOf<ChannelSavedEvent>()
     var active = channelBinding()
     lateinit var adapter: ChannelFeatureAdapter
-    val controller = ChannelController(transport, store, scope, { it == active }, object : ChannelEffects {
+    val controller = ChannelController(transportPort(transport), store, scope, { it == active }, object : ChannelEffects {
         override fun onPlayback(context: ChannelPlaybackContext) { runtime.owned = context }
         override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) { adapter.onAcknowledged(binding, mutation, value) }
         override fun onAuthFailure(binding: ChannelBinding) {}
@@ -81,6 +82,168 @@ private class FeatureRig(val scope: CoroutineScope) {
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun remoteChannelStageKeepsTypedTargetsAndOriginalDisplayedFrameWithoutLocalCommands() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent(); rig.runtime.local = false
+        val displayed = rig.adapter.snapshot(); val personal = displayed.board as ChannelBoardReadModel.Personal; val fence = displayed.fence!!
+        val entry = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Derek", 1000, 0, CollectionMediaId("series", CH_MEDIA))
+        val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL,
+            source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
+        val finite = ChannelBoardReadModel.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1, preview, false), null,
+            personal.board.copy(title = "Finite"), ChannelLocalPlayPlan(null, "channel_selected_destination_requires_companion"), false)
+        val frame = Any() // The frame stays opaque here; Companion's admitted cases prove its actual matching rules.
+        val targets = mutableListOf<CompanionStartTarget>(); val titles = mutableListOf<String>(); var activeFrame: Any = frame
+        for (board in listOf(finite, personal)) {
+            val staged = ChannelDisplayedRemotePlay.capture(fence, board, frame, eligibleIdleTarget = true) { target, captured, title ->
+                assertSame(frame, captured); targets += target; titles += title; captured === activeFrame
+            }!!
+            assertTrue(staged.stage(fence, board))
+            activeFrame = Any(); assertFalse(staged.stage(fence, board)); activeFrame = frame
+            val withheld = ChannelDisplayedRemotePlay.capture(fence, board, frame, eligibleIdleTarget = false) { _, _, _ -> error("Unavailable idle execution must not stage") }!!
+            assertFalse(withheld.stage(fence, board))
+        }
+        assertEquals(listOf(CompanionStartTarget.FiniteChannel(CH_CHANNEL), CompanionStartTarget.FiniteChannel(CH_CHANNEL),
+            CompanionStartTarget.PersonalChannel(CH_CHANNEL), CompanionStartTarget.PersonalChannel(CH_CHANNEL)), targets)
+        assertEquals(listOf("Finite", "Finite", personal.board.title, personal.board.title), titles)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty()); assertNull(rig.runtime.owned)
+        assertTrue(rig.runtime.received.isEmpty()); assertTrue(rig.runtime.switches.isEmpty()); assertTrue(rig.runtime.launchRetries.isEmpty())
+    }
+    @Test fun oldRemoteBoardCannotStageAfterDefinitionSceneOrAuthorityReplacementAndLocalChoiceStaysLocal() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent(); rig.runtime.local = false
+        val displayed = rig.adapter.snapshot(); val board = displayed.board as ChannelBoardReadModel.Personal; val fence = displayed.fence!!; var calls = 0
+        val staged = ChannelDisplayedRemotePlay.capture(fence, board, Any(), eligibleIdleTarget = true) { _, _, _ -> calls++; true }!!
+        assertFalse(staged.stage(null, board)); assertFalse(staged.stage(fence, board.copy(definition = board.definition.copy(revision = 2))))
+        rig.controller.open(CH_CHANNEL); runCurrent(); val reopened = rig.adapter.snapshot()
+        assertFalse(staged.stage(reopened.fence, reopened.board!!))
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val replacement = rig.adapter.snapshot(); assertFalse(staged.stage(replacement.fence, replacement.board!!))
+        rig.runtime.local = true; val local = rig.adapter.snapshot()
+        assertNull(ChannelDisplayedRemotePlay.capture(local.fence!!, local.board!!, Any(), eligibleIdleTarget = true) { _, _, _ -> error("Explicit local choice has no remote stage") })
+        assertFalse(staged.stage(local.fence, local.board)); assertNotNull(local.board.localPlay.action)
+        assertEquals(0, calls); assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty()); assertNull(rig.runtime.owned)
+    }
+    private fun followTarget() = ChannelFollowTarget(CollectionMediaId("series", CH_MEDIA), CanonicalSeriesKey("tmdb", 999))
+    private fun followReceipt(target: ChannelFollowTarget) = FollowChannelResponse(personalDefinition().copy(id = CH_SOURCE, revision = 7, follow_role = "normal_personal",
+        sources = listOf(personalDraft().sources.single().copy(source_id = CH_OPERATION, source = PersonalSource.Series(CollectionMediaId("series", CH_SESSION)),
+            progress_policy = ProgressPolicy.Ordinary, independent_start = null))), CH_OPERATION, target.canonicalSeriesKey, already_member = true)
+    private fun FeatureRig.enableFollow() {
+        transport.capability = channelCapabilities().let { it.copy(personal_channels = it.personal_channels!!.copy(follow = true)) }
+        transport.followingAnswer = { ChannelResult.Success(FollowingResponse(emptyList())) }
+    }
+    @Test fun followAckReloadsCurrentDefinitionAndFutureWithoutInstallingItsOlderSnapshot() = runTest {
+        val initial = personalDefinition().copy(follow_role = "normal_personal")
+        var actual = initial
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(ChannelDocument.Personal(actual)))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelDocument.Personal(actual))
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(
+                ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Personal(personalSession(binding).copy(revision = actual.revision + 1,
+                    definition_revision = actual.revision, future = channelForecast(binding, actual.revision))))))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(ChannelSessionDocument.Personal(personalSession(binding).copy(revision = actual.revision + 1,
+                    definition_revision = actual.revision, future = channelForecast(binding, actual.revision))))
+            override suspend fun forecast(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation, limit: Int) =
+                ChannelResult.Success(channelForecast(binding, actual.revision))
+        } }
+        rig.enableFollow(); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val committed = (rig.controller.admittedState().session as ChannelSessionDocument.Personal).session.current_turn
+        val target = followTarget(); rig.adapter.loadFollowing(rig.active); runCurrent()
+        val added = initial.sources.single().copy(source_id = CH_OPERATION, source = PersonalSource.Series(CollectionMediaId("series", CH_SESSION)),
+            progress_policy = ProgressPolicy.Ordinary, independent_start = null)
+        val historical = FollowChannelResponse(initial.copy(revision = 2, sources = initial.sources + added), CH_OPERATION, target.canonicalSeriesKey, false)
+        rig.transport.answer = {
+            actual = initial.copy(revision = 9) // A later edit removed the ordinary membership, retaining the independent source/turn.
+            ChannelResult.Success(ChannelMutationValue.Follow(historical))
+        }
+        assertTrue(rig.adapter.follow(rig.adapter.followControl(target).readKey!!, target)); runCurrent()
+        val state = rig.controller.admittedState()
+        assertEquals(ChannelDocument.Personal(actual), state.selected); assertEquals(9L, state.forecast!!.definition_revision); assertNull(state.forecastFailure)
+        assertEquals(committed, (state.session as ChannelSessionDocument.Personal).session.current_turn)
+        assertEquals(ChannelFollowMembership.NotFollowing, rig.adapter.followControl(target).membership)
+        assertNull(rig.runtime.owned); assertTrue(rig.events.isEmpty()); assertEquals(1, rig.transport.mutations.size)
+    }
+    @Test fun followingInvalidationCoalescesAndLateAuthorityCannotPublishMembership() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.enableFollow(); rig.bind(); runCurrent(); val target = followTarget()
+        val first = CompletableDeferred<Unit>()
+        rig.transport.followingAnswer = {
+            if (rig.transport.followingReads.size == 1) { first.await(); ChannelResult.Success(FollowingResponse(listOf(FollowingMember(target.canonicalSeriesKey, CH_CHANNEL, CH_SOURCE)))) }
+            else ChannelResult.Success(FollowingResponse(emptyList()))
+        }
+        assertTrue(rig.adapter.loadFollowing(rig.active)); runCurrent()
+        assertEquals(ChannelFollowMembership.Unknown, rig.adapter.followControl(target).membership)
+        repeat(3) { assertTrue(rig.adapter.loadFollowing(rig.active, refresh = true)) }
+        first.complete(Unit); runCurrent()
+        assertEquals(2, rig.transport.followingReads.size)
+        assertEquals(ChannelFollowMembership.NotFollowing, rig.adapter.followControl(target).membership)
+        val before = rig.adapter.followControl(target).readKey!!
+        rig.controller.open(CH_SOURCE); runCurrent() // An unrelated stale board cannot govern loaded-Detail Follow.
+        assertNotNull(rig.controller.admittedState().failure); assertTrue(rig.adapter.followControl(target).canFollow)
+        // Authored overlap is two sources, not an invalid duplicate canonical identity.
+        rig.transport.followingAnswer = { ChannelResult.Success(FollowingResponse(listOf(
+            FollowingMember(target.canonicalSeriesKey, CH_CHANNEL, CH_SOURCE), FollowingMember(target.canonicalSeriesKey, CH_CHANNEL, CH_OPERATION)))) }
+        rig.adapter.loadFollowing(rig.active, refresh = true); runCurrent()
+        assertEquals(ChannelFollowMembership.Following, rig.adapter.followControl(target).membership)
+        assertFalse(rig.adapter.follow(before, target)); assertFalse(rig.adapter.followControl(target).canFollow)
+        val late = CompletableDeferred<Unit>()
+        rig.transport.followingAnswer = { withContext(NonCancellable) { late.await() }; ChannelResult.Success(FollowingResponse(listOf(FollowingMember(target.canonicalSeriesKey, CH_CHANNEL, CH_SOURCE)))) }
+        rig.adapter.loadFollowing(rig.active, refresh = true); runCurrent()
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        rig.transport.followingAnswer = { ChannelResult.Success(FollowingResponse(emptyList())) }
+        rig.adapter.loadFollowing(rig.active); runCurrent(); late.complete(Unit); runCurrent()
+        assertEquals(rig.active, rig.adapter.followControl(target).readKey!!.binding)
+        assertEquals(ChannelFollowMembership.NotFollowing, rig.adapter.followControl(target).membership)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty()); assertNull(rig.runtime.owned)
+    }
+    @Test fun historicalFollowAckSettlesOriginalRetryButCannotResurrectRemovedMembership() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.enableFollow(); rig.bind(); runCurrent(); val target = followTarget()
+        rig.controller.open(CH_CHANNEL); runCurrent(); val committed = (rig.controller.admittedState().session as ChannelSessionDocument.Personal).session.current_turn
+        rig.adapter.loadFollowing(rig.active); runCurrent()
+        val read = rig.adapter.followControl(target); assertTrue(read.canFollow)
+        assertFalse(rig.adapter.follow(read.readKey!!, target.copy(mediaId = CollectionMediaId("movie", CH_MEDIA))))
+        rig.transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
+        assertTrue(rig.adapter.follow(read.readKey, target)); runCurrent()
+        val original = rig.transport.mutations.single()
+        assertEquals(ChannelMutationKind.Follow, original.kind); assertEquals(target, original.followTarget)
+        assertFalse(rig.adapter.follow(read.readKey, target)); assertEquals(1, rig.transport.mutations.size)
+        // A fresh membership GET is factual; it cannot retire the unsettled original operation.
+        rig.adapter.loadFollowing(rig.active, refresh = true); rig.controller.showDirectory(); runCurrent()
+        assertEquals(original.operationId, rig.controller.admittedState().pending!!.mutation.operationId)
+        val callerScene = rig.controller.admittedState().scene
+        rig.transport.answer = { ChannelResult.Success(ChannelMutationValue.Follow(followReceipt(target))) }
+        val recovery = rig.adapter.followControl(target).recovery!!
+        assertTrue(rig.adapter.retryFollow(recovery)); runCurrent()
+        assertSame(original, rig.transport.mutations.last()); assertEquals(original.body, rig.transport.mutations.last().body)
+        assertNull(rig.controller.admittedState().pending); assertTrue(rig.store.records.isEmpty())
+        assertEquals(ChannelFollowMembership.NotFollowing, rig.adapter.followControl(target).membership)
+        assertEquals(callerScene, rig.controller.admittedState().scene)
+        assertFalse(rig.controller.admittedState().definitions.any { it.id == CH_SOURCE })
+        assertTrue(rig.events.isEmpty()); assertNull(rig.runtime.owned)
+        rig.controller.open(CH_CHANNEL); runCurrent()
+        assertEquals(committed, (rig.controller.admittedState().session as ChannelSessionDocument.Personal).session.current_turn)
+    }
+    @Test fun followRequiresAdvertisedCapabilityAndRejectsWrongReceiptBeforeRecovery() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); val target = followTarget()
+        assertFalse(rig.adapter.loadFollowing(rig.active)); assertFalse(rig.adapter.followControl(target).available)
+        assertTrue(rig.transport.followingReads.isEmpty()); assertTrue(rig.transport.mutations.isEmpty())
+        rig.enableFollow(); rig.active = rig.active.copy(route = rig.active.route.copy(epoch = 2)); rig.bind(); runCurrent()
+        rig.adapter.loadFollowing(rig.active); runCurrent()
+        rig.transport.answer = { ChannelResult.Success(ChannelMutationValue.Follow(followReceipt(target).copy(canonical_series_key = CanonicalSeriesKey("tmdb", 888)))) }
+        assertTrue(rig.adapter.follow(rig.adapter.followControl(target).readKey!!, target)); runCurrent()
+        val original = rig.transport.mutations.single()
+        assertEquals("channel_response_invalid", rig.controller.admittedState().failure!!.code)
+        assertEquals(original.operationId, rig.controller.admittedState().pending!!.mutation.operationId)
+        assertTrue(rig.controller.admittedState().pending!!.hadUncertainDelivery)
+        assertEquals(1, rig.transport.followingReads.size); assertNull(rig.runtime.owned)
+        rig.transport.capability = channelCapabilities() // A same-journal authority renewal cannot promote disabled Follow.
+        rig.active = rig.active.copy(route = rig.active.route.copy(epoch = 3)); rig.bind(); runCurrent()
+        val withheld = rig.adapter.followControl(target).recovery!!
+        assertFalse(rig.adapter.followControl(target).canRetryRecovery); assertFalse(rig.adapter.retryFollow(withheld)); assertEquals(1, rig.transport.mutations.size)
+        rig.enableFollow(); rig.active = rig.active.copy(route = rig.active.route.copy(epoch = 4)); rig.bind(); runCurrent()
+        rig.transport.answer = { ChannelResult.Success(ChannelMutationValue.Follow(followReceipt(target))) }
+        assertFalse(rig.adapter.retryFollow(withheld))
+        assertTrue(rig.adapter.retryFollow(rig.adapter.followControl(target).recovery!!)); runCurrent()
+        assertSame(original, rig.transport.mutations.last()); assertNull(rig.controller.admittedState().pending)
+        assertEquals(ChannelFollowMembership.NotFollowing, rig.adapter.followControl(target).membership); assertNull(rig.runtime.owned)
+    }
     @Test fun episodeInputBlocksOldPreviewAndOnlySavesTheFreshAdvertisedCount() = runTest {
         val rig = FeatureRig(backgroundScope)
         rig.transport.capability = channelCapabilities().let { it.copy(personal_channels = it.personal_channels!!.copy(turn_lengths = listOf("one_item", "episode_count"), max_turn_items = 5)) }

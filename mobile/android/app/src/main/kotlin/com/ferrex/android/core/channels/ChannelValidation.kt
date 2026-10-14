@@ -167,6 +167,11 @@ internal fun personalCommandCurrent(id: String, command: PersonalCommand, sessio
 }.isSuccess
 internal fun validAcknowledgement(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue): Boolean = runCatching {
     when (value) {
+        is ChannelMutationValue.Follow -> {
+            require(mutation.kind == ChannelMutationKind.Follow && mutation.followTarget != null)
+            mutation.validate(binding.deviceId)
+            require(validFollowResponse(value.value, mutation.followTarget))
+        }
         is ChannelMutationValue.Definition -> {
             require(mutation.kind in setOf(ChannelMutationKind.SaveFinite, ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal))
             require(validDefinition(value.value) && (mutation.channelId == null || value.value.id == mutation.channelId))

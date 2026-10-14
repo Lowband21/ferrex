@@ -22,6 +22,9 @@ internal class OkHttpChannelTransport(
     private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
     override suspend fun capabilities(binding: ChannelBinding) = execute<ChannelCapabilities>(binding, "/api/v1/channels/capabilities")
+    override suspend fun following(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<FollowingResponse> =
+        if (negotiation.personal) execute(binding, negotiated("/api/v1/channels/following", negotiation))
+        else ChannelResult.Failure(ChannelFailure("channel_personal_upgrade_required", null, ChannelDelivery.ReadOnly))
     override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> =
         if (negotiation.personal) execute(binding, negotiated("/api/v1/channels", negotiation))
         else execute<List<FiniteChannelDefinition>>(binding, negotiated("/api/v1/channels", negotiation)).map { it.map(ChannelDocument::Finite) }
@@ -56,6 +59,7 @@ internal class OkHttpChannelTransport(
         try { mutation.validate(binding.deviceId) } catch (_: Exception) { return channelLocalFailure("channel_request_invalid", mutation) }
         val path = negotiated(mutation.endpoint, mutation.negotiation)
         return when (mutation.kind) {
+            ChannelMutationKind.Follow -> execute<FollowChannelResponse>(binding, path, mutation.method, mutation.body, mutation).map(ChannelMutationValue::Follow)
             ChannelMutationKind.SaveFinite, ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal ->
                 if (mutation.personalNegotiated) execute<ChannelDocument>(binding, path, mutation.method, mutation.body, mutation).map(ChannelMutationValue::Definition)
                 else execute<FiniteChannelDefinition>(binding, path, mutation.method, mutation.body, mutation).map { ChannelMutationValue.Definition(ChannelDocument.Finite(it)) }

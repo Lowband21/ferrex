@@ -4,15 +4,25 @@ use super::*;
 #[cfg(feature = "database")]
 use crate::{
     api::types::channels::ChannelNegotiation,
-    database::repositories::channels::continuation::StartChannelRequest,
+    database::repositories::channels::continuation::{
+        StartChannelRequest, SupersedeChannelReturnRequest,
+    },
 };
 
 /// Acceptance-time target fences, before any domain attempt has begun.
-#[cfg(feature = "database")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(feature = "database")]
 pub(crate) struct ChannelSelection {
     pub request: StartChannelRequest,
+    pub negotiation: ChannelNegotiation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg(feature = "database")]
+pub(crate) struct NowReturn {
+    pub request: SupersedeChannelReturnRequest,
     pub negotiation: ChannelNegotiation,
 }
 use crate::domain::watch::{
@@ -30,6 +40,22 @@ pub(crate) struct OrdinaryStartCancellation {
 }
 
 impl ConnectedOperation {
+    #[cfg(feature = "database")]
+    pub(crate) fn capture_now_return(
+        &mut self,
+        request: NowReturn,
+    ) -> Result<()> {
+        require(
+            self.now_return.is_none()
+                && self.receipt.execution == Execution::Pending,
+        )?;
+        self.now_return = Some(request);
+        Ok(())
+    }
+    #[cfg(feature = "database")]
+    pub(crate) fn now_return(&self) -> Option<&NowReturn> {
+        self.now_return.as_ref()
+    }
     #[cfg(feature = "database")]
     pub(crate) fn capture_channel_selection(
         &mut self,
@@ -190,7 +216,7 @@ impl ConnectedOperation {
         }
     }
 
-    pub(crate) fn authorize_ordinary_quiesce(
+    pub(crate) fn authorize_selected_quiesce(
         &mut self,
         execution_id: Uuid,
         snapshot: &ReceiverSnapshot,
@@ -207,8 +233,8 @@ impl ConnectedOperation {
         if !matches!(
             self.request.action,
             Action::PlaySelected {
-                target: StartTarget::OrdinaryMedia { .. },
                 placement: Placement::Now,
+                ..
             }
         ) {
             return Err(ConnectedError::UnsupportedAction);
@@ -216,7 +242,11 @@ impl ConnectedOperation {
         if !compatible_expected(&self.request.expected, snapshot)
             || !matches!(
                 snapshot.context,
-                Some(PlaybackContext::Ordinary { .. })
+                Some(
+                    PlaybackContext::Ordinary { .. }
+                        | PlaybackContext::FiniteChannel { .. }
+                        | PlaybackContext::PersonalChannel { .. }
+                )
             )
             || !matches!(
                 snapshot.state,
@@ -273,8 +303,8 @@ impl ConnectedOperation {
         require(matches!(
             self.request.action,
             Action::PlaySelected {
-                target: StartTarget::OrdinaryMedia { .. },
                 placement: Placement::Now,
+                ..
             }
         ))?;
         let stamp = request
@@ -357,32 +387,61 @@ impl ConnectedOperation {
         authority_expires_at: DateTime<Utc>,
     ) -> Result<ExecutionPermit> {
         self.validate_ordinary_source_closed(&request, now)?;
-        let Action::PlaySelected {
-            target: StartTarget::OrdinaryMedia { media_id, .. },
-            ..
-        } = self.request.action
-        else {
-            return Err(ConnectedError::UnsupportedAction);
+        let matches = match (&self.request.action, &prepared) {
+            (
+                Action::PlaySelected {
+                    target: StartTarget::OrdinaryMedia { media_id, .. },
+                    ..
+                },
+                PreparedPlayback::Ordinary { binding, .. },
+            ) => *media_id == binding.media_id,
+            (
+                Action::PlaySelected {
+                    target: StartTarget::FiniteChannel { channel_id },
+                    ..
+                },
+                PreparedPlayback::FiniteChannel { ticket, .. },
+            ) => *channel_id == ticket.channel_id,
+            (
+                Action::PlaySelected {
+                    target: StartTarget::PersonalChannel { channel_id },
+                    ..
+                },
+                PreparedPlayback::PersonalChannel { ticket, .. },
+            ) => *channel_id == ticket.ticket.channel_id,
+            _ => false,
         };
-        let PreparedPlayback::Ordinary {
-            binding,
-            initial_viewing_revision,
-            resume_position_ms,
-        } = &prepared
-        else {
-            return Err(ConnectedError::UnsupportedContext);
+        let (initial_viewing_revision, resume_position_ms) = match &prepared {
+            PreparedPlayback::Ordinary {
+                initial_viewing_revision,
+                resume_position_ms,
+                ..
+            }
+            | PreparedPlayback::FiniteChannel {
+                initial_viewing_revision,
+                resume_position_ms,
+                ..
+            }
+            | PreparedPlayback::PersonalChannel {
+                initial_viewing_revision,
+                resume_position_ms,
+                ..
+            } => (*initial_viewing_revision, *resume_position_ms),
         };
-        PlaybackContext::Ordinary {
-            binding: binding.clone(),
-        }
-        .validate()?;
+        let context = prepared.context();
+        context.validate()?;
         require(
-            binding.media_id == media_id
-                && *initial_viewing_revision > 0
-                && number(*initial_viewing_revision)
-                && number(*resume_position_ms)
+            matches
+                && initial_viewing_revision > 0
+                && number(initial_viewing_revision)
+                && number(resume_position_ms)
                 && !execution_id.is_nil()
-                && execution_id != request.source_execution_id,
+                && execution_id != request.source_execution_id
+                && request
+                    .runtime
+                    .capabilities
+                    .contexts
+                    .contains(&context.kind()),
         )?;
         admit_action(&self.request.action, &request.runtime, service)?;
         let deadline = (now + Duration::seconds(EXECUTION_SECONDS))
@@ -408,5 +467,47 @@ impl ConnectedOperation {
             action: self.request.action.clone(),
             prepared: Some(prepared),
         })
+    }
+    pub(crate) fn record_channel_replacement_outcome(
+        &mut self,
+        outcome: ChannelStartOutcome,
+    ) -> Result<()> {
+        require(
+            self.replacement.is_some() && self.channel_start_outcome.is_none(),
+        )?;
+        self.channel_start_outcome = Some(outcome);
+        Ok(())
+    }
+    #[cfg(feature = "database")]
+    pub(crate) fn record_empty_channel_replacement(
+        &mut self,
+        packet: AuthorizeOrdinaryReplacement,
+        outcome: ChannelStartOutcome,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        self.validate_ordinary_source_closed(&packet, now)?;
+        require(
+            outcome != ChannelStartOutcome::Prepared
+                && self.channel_selection.is_some(),
+        )?;
+        self.advance(Execution::Observed)?;
+        self.receipt.reason = Some(
+            match outcome {
+                ChannelStartOutcome::Waiting => {
+                    "replacement_source_closed_channel_waiting"
+                }
+                ChannelStartOutcome::Exhausted => {
+                    "replacement_source_closed_channel_exhausted"
+                }
+                ChannelStartOutcome::NeedsAttention => {
+                    "replacement_source_closed_channel_needs_attention"
+                }
+                ChannelStartOutcome::Prepared => unreachable!(),
+            }
+            .into(),
+        );
+        self.replacement = Some(packet);
+        self.channel_start_outcome = Some(outcome);
+        Ok(())
     }
 }

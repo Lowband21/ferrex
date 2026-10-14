@@ -39,7 +39,8 @@ internal class ChannelPendingFileStore(private val directory: () -> Path, privat
             require(existing == null || existing.mutation.operationId == record.mutation.operationId) { "An unresolved action already exists" }
             if (existing != null) require(existing.mutation.body == record.mutation.body && existing.mutation.endpoint == record.mutation.endpoint &&
                 existing.mutation.method == record.mutation.method && existing.mutation.negotiation == record.mutation.negotiation &&
-                existing.mutation.archiveTarget == record.mutation.archiveTarget && (!existing.hadUncertainDelivery || record.hadUncertainDelivery)) { "An operation's request is immutable" }
+                existing.mutation.archiveTarget == record.mutation.archiveTarget && existing.mutation.followTarget == record.mutation.followTarget &&
+                (!existing.hadUncertainDelivery || record.hadUncertainDelivery)) { "An operation's request is immutable" }
             val temp = Files.createTempFile(root, ".channel-pending-", ".tmp")
             try {
                 FileChannel.open(temp, WRITE).use { channel ->

@@ -83,6 +83,21 @@ internal class ReceiverExecutionFileStore(private val directory: () -> Path, pri
         } finally { Files.deleteIfExists(temp) }
         return ReceiverJournalSeal(snapshot, receiverSha256(bytes))
     }
+    override suspend fun captureBoundary(request: ReceiverQueueBoundaryRequest): ReceiverJournalSeal = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            val old = readAt(root, request.scope)?.first ?: ReceiverJournalSnapshot(scope = request.scope, sequence = 0, records = emptyList())
+            val existing = old.queueBoundaries.find { it.operationId == request.operationId }
+            val merged = mergeBoundaryRequest(existing, request)
+            if (existing == merged) {
+                forceAt(root, request.scope)
+                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+            }
+            require(old.sequence < Long.MAX_VALUE)
+            writeAt(root, old.copy(sequence = old.sequence + 1,
+                queueBoundaries = old.queueBoundaries.filterNot { it.operationId == request.operationId } + merged))
+        }
+    }
     private fun forceAt(root: Path, scope: ReceiverExecutionScope) {
         FileChannel.open(path(root, scope), StandardOpenOption.READ).use { it.force(true) }
         forceDirectory(root)

@@ -1,7 +1,31 @@
 package com.ferrex.android.core.channels
 
+import com.ferrex.android.core.companion.CompanionStartTarget
+
 internal enum class ChannelProgramKind { Finite, Personal }
 internal data class ChannelFeatureFence(val binding: ChannelBinding, val scene: ChannelScene)
+internal data class ChannelFollowingReadKey(val binding: ChannelBinding, val generation: Long)
+internal data class ChannelFollowingReadState(val key: ChannelFollowingReadKey? = null, val members: List<FollowingMember> = emptyList(),
+    val loading: Boolean = false, val fresh: Boolean = false, val failure: ChannelFailure? = null)
+internal enum class ChannelFollowMembership { Unknown, Following, NotFollowing }
+internal data class ChannelFollowOperationKey(val binding: ChannelBinding, val operationId: String)
+internal data class ChannelFollowReadModel(val target: ChannelFollowTarget, val readKey: ChannelFollowingReadKey?,
+    val membership: ChannelFollowMembership, val available: Boolean, val canFollow: Boolean,
+    val recovery: ChannelFollowOperationKey? = null, val canRetryRecovery: Boolean = false, val failure: ChannelFailure? = null)
+internal fun channelFollowReadModel(state: ChannelFeatureState, following: ChannelFollowingReadState, target: ChannelFollowTarget,
+    canRetryRecovery: Boolean = false): ChannelFollowReadModel {
+    val binding = state.binding
+    val validTarget = runCatching { target.validate() }.isSuccess
+    val current = validTarget && binding != null && following.key?.binding == binding && following.fresh && !following.loading && following.failure == null
+    val membership = if (!current) ChannelFollowMembership.Unknown
+        else if (following.members.any { it.canonical_series_key == target.canonicalSeriesKey }) ChannelFollowMembership.Following else ChannelFollowMembership.NotFollowing
+    val available = validTarget && state.capabilities?.personalSupported == true && state.capabilities.personal_channels?.follow == true
+    val pending = state.pending?.mutation?.takeIf { it.kind == ChannelMutationKind.Follow && it.followTarget?.canonicalSeriesKey == target.canonicalSeriesKey }
+    return ChannelFollowReadModel(target, following.key?.takeIf { it.binding == binding }, membership, available,
+        available && current && membership == ChannelFollowMembership.NotFollowing && state.recoveryRestored && state.pending == null && !state.sending,
+        binding?.let { scope -> pending?.let { ChannelFollowOperationKey(scope, it.operationId) } }, canRetryRecovery,
+        following.failure ?: state.failure?.takeIf { pending?.operationId == it.operationId })
+}
 internal data class ChannelDirectoryItem(val id: String, val revision: Long, val title: String, val kind: ChannelProgramKind,
     val savedItemCount: Int?, val sourceCount: Int?, val activeMode: Boolean)
 internal data class ChannelDirectoryReadModel(val items: List<ChannelDirectoryItem>, val loading: Boolean,
@@ -19,6 +43,35 @@ internal sealed interface ChannelBoardReadModel {
         override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean) : ChannelBoardReadModel
     data class Personal(val definition: PersonalChannelDefinition, val session: PersonalChannelSession?, override val board: ChannelBoardPresentation,
         override val localPlay: ChannelLocalPlayPlan, override val canNextTurn: Boolean) : ChannelBoardReadModel
+}
+internal data class ChannelRemotePlayKey(val fence: ChannelFeatureFence, val channelId: String, val definitionRevision: Long)
+/** Root captures its exact displayed CompanionActionFence in stageDisplayed. No local session authority. */
+internal class ChannelDisplayedRemotePlay private constructor(val key: ChannelRemotePlayKey, val eligibleIdleTarget: Boolean,
+    private val stageDisplayed: () -> Boolean) {
+    fun matches(fence: ChannelFeatureFence?, board: ChannelBoardReadModel): Boolean {
+        val definition = when (board) { is ChannelBoardReadModel.Finite -> board.definition.id to board.definition.revision
+            is ChannelBoardReadModel.Personal -> board.definition.id to board.definition.revision }
+        return fence == key.fence && key.channelId == board.board.channelId && definition == (key.channelId to key.definitionRevision) &&
+            board.localPlay.reason == "channel_selected_destination_requires_companion"
+    }
+    fun stage(fence: ChannelFeatureFence?, board: ChannelBoardReadModel): Boolean =
+        eligibleIdleTarget && matches(fence, board) && stageDisplayed()
+    companion object {
+        /** Frame is the exact owner type/object. Root binds stageDisplayedPlay(target, frame, title). */
+        fun <Frame : Any> capture(fence: ChannelFeatureFence, board: ChannelBoardReadModel, displayedFrame: Frame, eligibleIdleTarget: Boolean,
+            stageDisplayedPlay: (CompanionStartTarget, Frame, String) -> Boolean): ChannelDisplayedRemotePlay? {
+            val (id, revision) = when (board) { is ChannelBoardReadModel.Finite -> board.definition.id to board.definition.revision
+                is ChannelBoardReadModel.Personal -> board.definition.id to board.definition.revision }
+            if (revision < 0 || id != board.board.channelId || fence.scene.surface != ChannelSurface.TurnBoard || fence.scene.channelId != id ||
+                runCatching { fence.binding.validate(); channelUuid(id) }.isFailure || board.localPlay.reason != "channel_selected_destination_requires_companion") return null
+            val target = when (board) { is ChannelBoardReadModel.Finite -> CompanionStartTarget.FiniteChannel(id)
+                is ChannelBoardReadModel.Personal -> CompanionStartTarget.PersonalChannel(id) }
+            val title = board.board.title
+            return ChannelDisplayedRemotePlay(ChannelRemotePlayKey(fence, id, revision), eligibleIdleTarget) {
+                stageDisplayedPlay(target, displayedFrame, title)
+            }
+        }
+    }
 }
 internal enum class ChannelStartingPointState { NotApplicable, Unresolved, RequiresChoice, Selected, Retained }
 internal data class ChannelAuthoringSourceRow(val source: ChannelSourceEntry, val title: String?, val posterId: String?,

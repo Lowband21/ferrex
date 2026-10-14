@@ -64,3 +64,30 @@ pub enum ChannelStartReply {
         target_failed_before_effect: Option<ReplacementTargetBeforeEffect>,
     },
 }
+
+/// Fresh explicit intent to resume the same channel item after a positively
+/// unused original issuance. No old execution can be reauthorized by this body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitChannelRecovery {
+    pub command: SubmitCommand,
+    pub origin_operation_id: Uuid,
+    pub expected_origin_sequence: u64,
+    pub expected_queue_revision: u64,
+}
+
+/// Actual native closure of a channel source before a selected replacement.
+/// Checkpoint is the original normal reporter request, never Exit/Stop/EOF.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuthorizeChannelSourceReplacement {
+    pub version: u16,
+    pub request_id: Uuid,
+    pub issued_at: DateTime<Utc>,
+    pub source_execution_id: Uuid,
+    pub expected_queue_revision: u64,
+    pub source_snapshot: ReceiverSnapshot,
+    pub closed_executor: RetiredExecutorQuiescence,
+    pub checkpoint: IdentifiedObservation,
+    pub runtime: ReceiverSnapshot,
+}

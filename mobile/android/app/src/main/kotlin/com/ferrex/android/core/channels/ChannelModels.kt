@@ -112,6 +112,36 @@ internal data class ChannelNegotiation(val personal: Boolean, val collection: Bo
     val id: String, val schema_version: Int, val revision: Long, val title: String, val archived: Boolean,
     val source_order: SourceOrder, val turn_length: TurnLength, val sources: List<ChannelSourceEntry>, val follow_role: String? = null,
 )
+/** Local immutable selection. Canonical identity comes from the authorized loaded Series, not a title. */
+@Serializable internal data class ChannelFollowTarget(val mediaId: CollectionMediaId, val canonicalSeriesKey: CanonicalSeriesKey) {
+    fun validate() {
+        require(mediaId.kind == "series"); channelUuid(mediaId.id)
+        require(canonicalSeriesKey.provider == "tmdb" && canonicalSeriesKey.series_id > 0)
+    }
+}
+@Serializable internal data class FollowChannelRequest(val command_id: String, val media_id: CollectionMediaId)
+@Serializable internal data class FollowChannelResponse(val channel: PersonalChannelDefinition, val source_id: String,
+    val canonical_series_key: CanonicalSeriesKey, val already_member: Boolean)
+@Serializable internal data class FollowingMember(val canonical_series_key: CanonicalSeriesKey, val channel_id: String, val source_id: String)
+@Serializable internal data class FollowingResponse(val members: List<FollowingMember>)
+internal fun validFollowResponse(response: FollowChannelResponse, target: ChannelFollowTarget): Boolean = runCatching {
+    target.validate(); channelUuid(response.source_id)
+    require(response.canonical_series_key == target.canonicalSeriesKey)
+    require(validDefinition(ChannelDocument.Personal(response.channel)) && !response.channel.archived && response.channel.follow_role == "normal_personal")
+    val source = response.channel.sources.single { it.source_id == response.source_id }
+    require(source.progress_policy == ProgressPolicy.Ordinary && source.source is PersonalSource.Series)
+    channelUuid(source.source.media_id.id)
+    // already_member may retain an authorized alias and the user's existing settings/source identity.
+}.isSuccess
+internal fun validFollowingResponse(response: FollowingResponse): Boolean = runCatching {
+    require(response.members.size <= 50 && response.members.map { it.channel_id }.distinct().size <= 1)
+    require(response.members.map { it.source_id }.distinct().size == response.members.size)
+    response.members.forEach {
+        channelUuid(it.channel_id); channelUuid(it.source_id)
+        require(it.canonical_series_key.provider == "tmdb" && it.canonical_series_key.series_id > 0)
+    }
+    // Distinct ordinary source IDs may deliberately refer to the same canonical series.
+}.isSuccess
 @Serializable internal sealed class FiniteSource {
     @Serializable @SerialName("manual") data class Manual(val media_ids: List<CollectionMediaId>) : FiniteSource()
     // Rules remain the collection owner's validated wire object; this client does not reinterpret them.

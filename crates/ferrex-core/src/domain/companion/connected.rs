@@ -23,10 +23,24 @@ pub(crate) mod queue;
 mod selected;
 #[cfg(feature = "database")]
 pub(crate) use selected::ChannelSelection;
+#[cfg(feature = "database")]
+pub(crate) use selected::NowReturn;
 pub(crate) use selected::OrdinaryStartCancellation;
+#[path = "connected_channel_failure.rs"]
+#[cfg(feature = "database")]
+mod channel_failure;
+#[cfg(feature = "database")]
+pub(crate) use channel_failure::{
+    ChannelNoDispatchHold, ChannelRecoverySelection,
+};
+
+#[path = "connected_channel_source.rs"]
+mod channel_source;
 
 #[path = "connected_boundary.rs"]
 pub(crate) mod boundary;
+#[path = "connected_transfer.rs"]
+pub(crate) mod transfer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectedError {
@@ -435,6 +449,17 @@ pub struct ConnectedOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg(feature = "database")]
     channel_selection: Option<selected::ChannelSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    now_return: Option<selected::NowReturn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    channel_no_dispatch: Option<ChannelNoDispatchHold>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    channel_recovery: Option<ChannelRecoverySelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel_source_replacement: Option<AuthorizeChannelSourceReplacement>,
 }
 impl ConnectedOperation {
     pub fn accept(
@@ -493,6 +518,13 @@ impl ConnectedOperation {
             channel_start_outcome: None,
             #[cfg(feature = "database")]
             channel_selection: None,
+            #[cfg(feature = "database")]
+            now_return: None,
+            #[cfg(feature = "database")]
+            channel_no_dispatch: None,
+            #[cfg(feature = "database")]
+            channel_recovery: None,
+            channel_source_replacement: None,
         })
     }
     pub(crate) fn request(&self) -> &SubmitCommand {
@@ -523,6 +555,7 @@ impl ConnectedOperation {
             return Err(ConnectedError::NotPending);
         }
         let domain_started = self.replacement.is_some()
+            || self.channel_source_replacement.is_some()
             || self.channel_start_outcome
                 == Some(ChannelStartOutcome::Prepared);
         let new_target_fact = if domain_started
@@ -553,7 +586,9 @@ impl ConnectedOperation {
                 self.advance(Execution::Unknown)?;
                 self.replacement_target_before_effect = new_target_fact;
                 self.receipt.reason = Some(
-                    if self.replacement.is_some() {
+                    if self.channel_source_replacement.is_some() {
+                        "channel_source_suspended_target_load_failed_before_effect"
+                    } else if self.replacement.is_some() {
                         "replacement_source_closed_load_failed_before_effect"
                     } else {
                         "channel_started_load_failed_before_effect"
@@ -573,7 +608,12 @@ impl ConnectedOperation {
         if new_target_fact.is_some() {
             self.replacement_target_before_effect = new_target_fact;
         }
-        if self.replacement.is_some() {
+        if self.channel_source_replacement.is_some() {
+            self.receipt.reason = Some(match report.kind {
+                FailureKind::BeforeEffect => "channel_source_suspended_target_load_failed_before_effect",
+                FailureKind::Unknown => "channel_source_suspended_target_load_unconfirmed",
+            }.into());
+        } else if self.replacement.is_some() {
             self.receipt.reason = Some(
                 match report.kind {
                     FailureKind::BeforeEffect => {
@@ -662,6 +702,10 @@ impl ConnectedOperation {
             return Err(ConnectedError::ObservationMismatch);
         }
         if self.replacement.as_ref().is_some_and(|old| {
+            old.closed_executor.witness_id == request.quiescence.witness_id
+                || old.closed_executor.executor_instance_id
+                    == request.quiescence.executor_instance_id
+        }) || self.channel_source_replacement.as_ref().is_some_and(|old| {
             old.closed_executor.witness_id == request.quiescence.witness_id
                 || old.closed_executor.executor_instance_id
                     == request.quiescence.executor_instance_id

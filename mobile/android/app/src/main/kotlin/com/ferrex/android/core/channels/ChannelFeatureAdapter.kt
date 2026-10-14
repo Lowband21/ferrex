@@ -45,7 +45,11 @@ internal class ChannelFeatureAdapter(
     val manualMediaPicker: StateFlow<ChannelManualPickerState> = manualPicker.asStateFlow()
     private val saved = MutableSharedFlow<ChannelSavedEvent>(extraBufferCapacity = 4)
     val savedEvents: SharedFlow<ChannelSavedEvent> = saved.asSharedFlow()
-    val changes: Flow<Unit> = merge(controller.state.map { Unit }, form.map { Unit }, picker.map { Unit }, manualPicker.map { Unit }, runtime.changes.map { Unit })
+    val changes: Flow<Unit> = merge(controller.state.map { Unit }, controller.followingChanges, form.map { Unit }, picker.map { Unit }, manualPicker.map { Unit }, runtime.changes.map { Unit })
+    fun loadFollowing(binding: ChannelBinding, refresh: Boolean = false): Boolean = controller.loadFollowing(binding, refresh)
+    fun followControl(target: ChannelFollowTarget): ChannelFollowReadModel = controller.followControl(target)
+    fun follow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget): Boolean = controller.follow(expected, target)
+    fun retryFollow(expected: ChannelFollowOperationKey): Boolean = controller.retryFollow(expected)
     private var formGeneration = 0L
     private var pickerGeneration = 0L
     private var sourceJob: Job? = null

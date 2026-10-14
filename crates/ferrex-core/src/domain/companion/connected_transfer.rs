@@ -1,0 +1,636 @@
+//! Native quiescence, ownership and destination load are distinct facts.
+use super::*;
+use crate::{
+    api::types::channels::{ChannelCommand, PersonalChannelCommand},
+    domain::watch::OrdinaryViewingTerminal,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TransferOperation {
+    pub request: SubmitTransfer,
+    pub receipt: TransferReceipt,
+    pub source_authorization: Option<AuthorizeTransferSource>,
+    pub source_quiescence: Option<QuiescedTransferSource>,
+    pub destination_preparation: Option<PrepareTransferDestination>,
+    prepared: Option<PreparedPlayback>,
+    report: Option<ObservedCommand>,
+    deadline: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_retirement: Option<RetireTransferEndpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_retirement: Option<RetireTransferEndpoint>,
+}
+
+pub(crate) fn validate_heartbeat(
+    snapshot: &ReceiverSnapshot,
+    heartbeat: &IdentifiedObservation,
+) -> Result<()> {
+    let sample = snapshot
+        .position
+        .as_ref()
+        .ok_or(ConnectedError::ObservationMismatch)?;
+    let (generation, sequence, position, duration, matches) =
+        match (&snapshot.context, heartbeat) {
+            (
+                Some(PlaybackContext::Ordinary { binding }),
+                IdentifiedObservation::Ordinary { request },
+            ) => (
+                request.local_engine_generation,
+                request.event_sequence,
+                request.position_ms,
+                request.duration_ms,
+                &request.binding == binding
+                    && request.terminal == OrdinaryViewingTerminal::Heartbeat
+                    && number(request.expected_viewing_revision)
+                    && request.expected_viewing_revision > 0,
+            ),
+            (
+                Some(PlaybackContext::FiniteChannel { ticket, .. }),
+                IdentifiedObservation::FiniteChannel { request },
+            ) => {
+                let ChannelCommand::Checkpoint { observation } =
+                    &request.command
+                else {
+                    return Err(ConnectedError::ObservationMismatch);
+                };
+                (
+                    observation.local_engine_generation,
+                    observation.event_sequence,
+                    observation.position_ms,
+                    observation.duration_ms,
+                    &observation.ticket == ticket,
+                )
+            }
+            (
+                Some(PlaybackContext::PersonalChannel { ticket, .. }),
+                IdentifiedObservation::PersonalChannel { request },
+            ) => {
+                let PersonalChannelCommand::Checkpoint { observation } =
+                    &request.command
+                else {
+                    return Err(ConnectedError::ObservationMismatch);
+                };
+                (
+                    observation.local_engine_generation,
+                    observation.event_sequence,
+                    observation.position_ms,
+                    observation.duration_ms,
+                    &observation.ticket == ticket,
+                )
+            }
+            _ => return Err(ConnectedError::ObservationMismatch),
+        };
+    // Native and normal reporter counters remain independent streams.
+    require(
+        matches
+            && generation > 0
+            && number(generation)
+            && sequence > 0
+            && number(sequence)
+            && sample.position_ms == position
+            && sample.duration_ms == duration,
+    )
+}
+
+impl TransferOperation {
+    pub fn source_execution_unresolved(&self) -> bool {
+        self.receipt.source_execution_id.is_some()
+            && self.source_quiescence.is_none()
+            && self.receipt.source_failed_before_effect.is_none()
+            && self.source_retirement.is_none()
+    }
+    pub fn source_pause_effect_unknown(&self) -> bool {
+        self.receipt.source_execution_id.is_some()
+            && self.source_quiescence.is_none()
+            && self.receipt.source_failed_before_effect.is_none()
+    }
+    pub fn fail_source(
+        &mut self,
+        report: &ReportFailure,
+        ownership_verified: bool,
+    ) -> Result<bool> {
+        require(
+            !self.receipt.ownership_committed
+                && self.receipt.source_execution_id
+                    == Some(report.execution_id),
+        )?;
+        if self.receipt.source_failed_before_effect.is_some() {
+            return if report.kind == FailureKind::BeforeEffect {
+                Ok(false)
+            } else {
+                Err(ConnectedError::ObservationMismatch)
+            };
+        }
+        require(
+            matches!(
+                self.receipt.state,
+                TransferState::SourcePauseAuthorized
+                    | TransferState::SourcePauseUnknown
+            ) && self.source_quiescence.is_none(),
+        )?;
+        if report.kind == FailureKind::BeforeEffect {
+            self.receipt.source_failed_before_effect =
+                Some(ReplacementTargetBeforeEffect {
+                    execution_id: report.execution_id,
+                    expected: self
+                        .source_authorization
+                        .as_ref()
+                        .ok_or(ConnectedError::ObservationMismatch)?
+                        .snapshot
+                        .fence
+                        .clone(),
+                });
+            self.advance(if ownership_verified {
+                TransferState::Cancelled
+            } else {
+                TransferState::Superseded
+            })?;
+            self.receipt.source_ownership_verified_at_close =
+                ownership_verified;
+            self.receipt.reason =
+                Some("source_pause_failed_before_effect".into());
+        } else {
+            if self.receipt.state == TransferState::SourcePauseUnknown {
+                return Ok(false);
+            }
+            self.advance(TransferState::SourcePauseUnknown)?;
+            self.receipt.reason = Some("source_pause_unconfirmed".into());
+        }
+        Ok(true)
+    }
+    pub fn destination_load_effect_unknown(&self) -> bool {
+        self.receipt.destination_execution_id.is_some()
+            && self.report.is_none()
+            && self.receipt.target_failed_before_effect.is_none()
+    }
+    pub fn cancel(
+        &mut self,
+        expected_sequence: u64,
+        ownership_verified: bool,
+    ) -> Result<bool> {
+        if matches!(
+            self.receipt.state,
+            TransferState::Cancelled | TransferState::Superseded
+        ) {
+            return Ok(false);
+        }
+        require(
+            !self.receipt.ownership_committed
+                && !self.source_execution_unresolved()
+                && self.receipt.sequence == expected_sequence,
+        )?;
+        self.advance(if ownership_verified {
+            TransferState::Cancelled
+        } else {
+            TransferState::Superseded
+        })?;
+        self.receipt.source_ownership_verified_at_close = ownership_verified;
+        self.receipt.reason =
+            Some("transfer_closed_before_ownership_commit".into());
+        Ok(true)
+    }
+    pub fn fail_destination(&mut self, report: &ReportFailure) -> Result<bool> {
+        require(
+            self.receipt.ownership_committed
+                && self.receipt.destination_execution_id
+                    == Some(report.execution_id)
+                && matches!(
+                    self.receipt.state,
+                    TransferState::DestinationStartAuthorized
+                        | TransferState::DestinationStartUnknown
+                )
+                && self.report.is_none(),
+        )?;
+        let positive = report.kind == FailureKind::BeforeEffect
+            && self.receipt.target_failed_before_effect.is_none();
+        if positive {
+            self.receipt.target_failed_before_effect =
+                Some(ReplacementTargetBeforeEffect {
+                    execution_id: report.execution_id,
+                    expected: self
+                        .destination_preparation
+                        .as_ref()
+                        .ok_or(ConnectedError::ObservationMismatch)?
+                        .runtime
+                        .fence
+                        .clone(),
+                });
+        }
+        if self.receipt.state == TransferState::DestinationStartUnknown
+            && !positive
+        {
+            return Ok(false);
+        }
+        self.advance(TransferState::DestinationStartUnknown)?;
+        self.receipt.reason = Some(
+            if self.receipt.target_failed_before_effect.is_some() {
+                "ownership_committed_destination_load_failed_before_effect"
+            } else {
+                "ownership_committed_destination_load_unconfirmed"
+            }
+            .into(),
+        );
+        Ok(true)
+    }
+    pub fn retire(
+        &mut self,
+        destination: bool,
+        request: RetireTransferEndpoint,
+        ownership_verified: bool,
+    ) -> Result<bool> {
+        let saved = if destination {
+            &self.destination_retirement
+        } else {
+            &self.source_retirement
+        };
+        if let Some(saved) = saved {
+            return if saved == &request {
+                Ok(false)
+            } else {
+                Err(ConnectedError::ObservationMismatch)
+            };
+        }
+        require(
+            !destination
+                || self.receipt.ownership_committed
+                || !self.source_execution_unresolved(),
+        )?;
+        let (execution, expected) = if destination {
+            (
+                self.receipt.destination_execution_id,
+                self.destination_preparation
+                    .as_ref()
+                    .map(|p| &p.runtime.fence)
+                    .unwrap_or(&self.request.destination.expected.fence),
+            )
+        } else {
+            (
+                self.receipt.source_execution_id,
+                self.source_authorization
+                    .as_ref()
+                    .map(|p| &p.snapshot.fence)
+                    .unwrap_or(&self.request.source.expected.fence),
+            )
+        };
+        require(
+            request.version == VERSION
+                && request.execution_id == execution
+                && execution.is_none_or(|id| !id.is_nil())
+                && &request.expected == expected
+                && request.quiescence.witness_id.get_version_num() == 7
+                && !request.quiescence.executor_instance_id.is_nil()
+                && number(request.quiescence.dispatch_barrier)
+                && request.quiescence.dispatch_barrier
+                    == request.quiescence.drained_through,
+        )?;
+        if destination
+            && self.source_quiescence.as_ref().is_some_and(|s| {
+                s.closed_executor.witness_id == request.quiescence.witness_id
+                    || s.closed_executor.executor_instance_id
+                        == request.quiescence.executor_instance_id
+            })
+        {
+            return Err(ConnectedError::ObservationMismatch);
+        }
+        if !self.receipt.ownership_committed
+            || destination && self.receipt.observed.is_none()
+        {
+            self.advance(TransferState::Superseded)?;
+            self.receipt.source_ownership_verified_at_close =
+                !self.receipt.ownership_committed && ownership_verified;
+            self.receipt.reason =
+                Some("transfer_original_receiver_authority_retired".into());
+        }
+        if destination {
+            self.destination_retirement = Some(request);
+        } else {
+            self.source_retirement = Some(request);
+        }
+        Ok(true)
+    }
+    pub fn accept(
+        request: SubmitTransfer,
+        destination_operation_id: Uuid,
+        source: &ReceiverSnapshot,
+        destination: &ReceiverSnapshot,
+        now: DateTime<Utc>,
+    ) -> Result<Self> {
+        boundary::fresh_id(request.operation_id, request.issued_at, now)?;
+        require(
+            request.version == VERSION
+                && !destination_operation_id.is_nil()
+                && request.expires_at > now
+                && request.expires_at > request.issued_at
+                && request.expires_at - request.issued_at
+                    <= Duration::seconds(COMMAND_SECONDS)
+                && !request.source.grant_id.is_nil()
+                && request.source.grant_revision > 0
+                && number(request.source.grant_revision)
+                && !request.destination.grant_id.is_nil()
+                && request.destination.grant_revision > 0
+                && number(request.destination.grant_revision)
+                && request.destination_placement == Placement::Now
+                && request.source.expected_queue_revision > 0
+                && number(request.source.expected_queue_revision)
+                && request.destination.expected_queue_revision > 0
+                && number(request.destination.expected_queue_revision)
+                && source.fence.incarnation != destination.fence.incarnation
+                && source.context.is_some()
+                && matches!(
+                    source.state,
+                    RuntimeState::Playing | RuntimeState::Paused
+                )
+                && compatible_expected(&request.source.expected, source)
+                && compatible_expected(
+                    &request.destination.expected,
+                    destination,
+                )
+                && source.capabilities.actions.contains(&ActionKind::Transfer)
+                && destination
+                    .capabilities
+                    .actions
+                    .contains(&ActionKind::Transfer),
+        )?;
+        source.validate()?;
+        destination.validate()?;
+        require(
+            destination.context.is_none()
+                && destination.state == RuntimeState::Idle,
+        )?;
+        let receipt = TransferReceipt {
+            version: VERSION,
+            operation_id: request.operation_id,
+            destination_operation_id,
+            sequence: 1,
+            accepted_at: now,
+            expires_at: request.expires_at,
+            source_incarnation: source.fence.incarnation,
+            destination_incarnation: destination.fence.incarnation,
+            source_queue_revision: request.source.expected_queue_revision,
+            destination_queue_revision: request
+                .destination
+                .expected_queue_revision,
+            state: TransferState::Accepted,
+            ownership_committed: false,
+            source_ownership_verified_at_close: false,
+            source_execution_id: None,
+            source_failed_before_effect: None,
+            destination_execution_id: None,
+            observed: None,
+            target_failed_before_effect: None,
+            reason: None,
+        };
+        Ok(Self {
+            request,
+            receipt,
+            source_authorization: None,
+            source_quiescence: None,
+            destination_preparation: None,
+            prepared: None,
+            report: None,
+            deadline: None,
+            source_retirement: None,
+            destination_retirement: None,
+        })
+    }
+    fn advance(&mut self, state: TransferState) -> Result<()> {
+        self.receipt.sequence = self
+            .receipt
+            .sequence
+            .checked_add(1)
+            .filter(|n| number(*n))
+            .ok_or(ConnectedError::Invalid)?;
+        self.receipt.state = state;
+        Ok(())
+    }
+    pub fn authorize_source(
+        &mut self,
+        packet: AuthorizeTransferSource,
+        execution: Uuid,
+        now: DateTime<Utc>,
+        authority_expires: DateTime<Utc>,
+    ) -> Result<Option<TransferQuiescePermit>> {
+        if let Some(old) = &self.source_authorization {
+            return if old == &packet {
+                Ok(None)
+            } else {
+                Err(ConnectedError::ObservationMismatch)
+            };
+        }
+        boundary::fresh_id(packet.request_id, packet.issued_at, now)?;
+        require(
+            self.receipt.state == TransferState::Accepted
+                && !execution.is_nil(),
+        )?;
+        packet.snapshot.validate()?;
+        require(
+            compatible_expected(
+                &self.request.source.expected,
+                &packet.snapshot,
+            ) && matches!(
+                packet.snapshot.state,
+                RuntimeState::Playing | RuntimeState::Paused
+            ) && packet
+                .snapshot
+                .capabilities
+                .actions
+                .contains(&ActionKind::Transfer),
+        )?;
+        let expires = (now + Duration::seconds(EXECUTION_SECONDS))
+            .min(self.request.expires_at)
+            .min(authority_expires);
+        if expires <= now {
+            return Err(ConnectedError::Expired);
+        }
+        let expected = packet.snapshot.expected();
+        self.advance(TransferState::SourcePauseAuthorized)?;
+        self.receipt.source_execution_id = Some(execution);
+        self.deadline = Some(expires);
+        self.source_authorization = Some(packet);
+        Ok(Some(TransferQuiescePermit {
+            operation_id: self.request.operation_id,
+            execution_id: execution,
+            expires_at: expires,
+            expected,
+        }))
+    }
+    pub fn observe_source(
+        &mut self,
+        packet: QuiescedTransferSource,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        if let Some(old) = &self.source_quiescence {
+            return if old == &packet {
+                Ok(false)
+            } else {
+                Err(ConnectedError::ObservationMismatch)
+            };
+        }
+        boundary::fresh_id(packet.request_id, packet.issued_at, now)?;
+        let baseline = &self
+            .source_authorization
+            .as_ref()
+            .ok_or(ConnectedError::ObservationMismatch)?
+            .snapshot;
+        packet.snapshot.validate()?;
+        require(
+            matches!(
+                self.receipt.state,
+                TransferState::SourcePauseAuthorized
+                    | TransferState::SourcePauseUnknown
+            ) && self.receipt.source_execution_id == Some(packet.execution_id)
+                && packet.source_queue_revision
+                    == self.request.source.expected_queue_revision
+                && packet.snapshot.fence == baseline.fence
+                && packet.snapshot.sequence > baseline.sequence
+                && compatible_context(
+                    &baseline.context,
+                    &packet.snapshot.context,
+                )
+                && packet.snapshot.state == RuntimeState::Paused
+                && packet.closed_executor.witness_id.get_version_num() == 7
+                && !packet.closed_executor.executor_instance_id.is_nil()
+                && number(packet.closed_executor.dispatch_barrier)
+                && packet.closed_executor.dispatch_barrier
+                    == packet.closed_executor.drained_through,
+        )?;
+        validate_heartbeat(&packet.snapshot, &packet.heartbeat)?;
+        self.advance(TransferState::SourcePausedObserved)?;
+        self.source_quiescence = Some(packet);
+        self.deadline = None;
+        Ok(true)
+    }
+    pub fn prepare_destination(
+        &mut self,
+        packet: PrepareTransferDestination,
+        prepared: PreparedPlayback,
+        execution: Uuid,
+        source_revision: u64,
+        destination_revision: u64,
+        now: DateTime<Utc>,
+        authority_expires: DateTime<Utc>,
+    ) -> Result<TransferDestinationPermit> {
+        require(
+            self.destination_preparation.is_none()
+                && self.receipt.state == TransferState::SourcePausedObserved
+                && !execution.is_nil(),
+        )?;
+        boundary::fresh_id(packet.request_id, packet.issued_at, now)?;
+        packet.runtime.validate()?;
+        let context = prepared.context();
+        context.validate()?;
+        let old = &self.request.destination.expected;
+        require(
+            packet.runtime.context.is_none()
+                && packet.runtime.state == RuntimeState::Idle
+                && packet.runtime.fence.incarnation == old.fence.incarnation
+                && packet.runtime.fence.control_epoch
+                    == old.fence.control_epoch
+                && packet.runtime.fence.local_generation
+                    > old.fence.local_generation
+                && packet.runtime.sequence > old.snapshot_sequence
+                && packet
+                    .runtime
+                    .capabilities
+                    .actions
+                    .contains(&ActionKind::Transfer)
+                && packet
+                    .runtime
+                    .capabilities
+                    .contexts
+                    .contains(&context.kind()),
+        )?;
+        let expires = (now + Duration::seconds(EXECUTION_SECONDS))
+            .min(self.request.expires_at)
+            .min(authority_expires);
+        if expires <= now {
+            return Err(ConnectedError::Expired);
+        }
+        self.advance(TransferState::DestinationStartAuthorized)?;
+        self.receipt.ownership_committed = true;
+        self.receipt.destination_execution_id = Some(execution);
+        self.receipt.source_queue_revision = source_revision;
+        self.receipt.destination_queue_revision = destination_revision;
+        let expected = packet.runtime.expected();
+        self.destination_preparation = Some(packet);
+        self.prepared = Some(prepared.clone());
+        self.deadline = Some(expires);
+        Ok(TransferDestinationPermit {
+            operation_id: self.request.operation_id,
+            destination_operation_id: self.receipt.destination_operation_id,
+            execution_id: execution,
+            expires_at: expires,
+            expected,
+            prepared,
+        })
+    }
+    pub fn observe_destination(
+        &mut self,
+        report: ObservedCommand,
+    ) -> Result<bool> {
+        if let Some(old) = &self.report {
+            return if old == &report {
+                Ok(false)
+            } else {
+                Err(ConnectedError::ObservationMismatch)
+            };
+        }
+        let baseline = &self
+            .destination_preparation
+            .as_ref()
+            .ok_or(ConnectedError::ObservationMismatch)?
+            .runtime;
+        let context = self
+            .prepared
+            .as_ref()
+            .ok_or(ConnectedError::ObservationMismatch)?
+            .context();
+        report.snapshot.validate()?;
+        require(
+            matches!(
+                self.receipt.state,
+                TransferState::DestinationStartAuthorized
+                    | TransferState::DestinationStartUnknown
+            ) && self.receipt.target_failed_before_effect.is_none()
+                && self.receipt.destination_execution_id
+                    == Some(report.execution_id)
+                && report.snapshot.fence == baseline.fence
+                && report.snapshot.sequence > baseline.sequence
+                && report.snapshot.context.as_ref() == Some(&context)
+                && matches!(
+                    report.snapshot.state,
+                    RuntimeState::Playing | RuntimeState::Paused
+                )
+                && matches!(&report.effect, ObservedEffect::Started { context: c, first_position } if c == &context && first_position == &report.snapshot.position),
+        )?;
+        self.advance(TransferState::DestinationStarted)?;
+        self.receipt.observed = Some(report.effect.clone());
+        self.report = Some(report);
+        Ok(true)
+    }
+    pub fn expire(&mut self, now: DateTime<Utc>) -> Result<bool> {
+        let state = if self.receipt.state == TransferState::Accepted
+            && now >= self.request.expires_at
+        {
+            Some(TransferState::Expired)
+        } else if self.deadline.is_some_and(|d| now >= d) {
+            match self.receipt.state {
+                TransferState::SourcePauseAuthorized => {
+                    Some(TransferState::SourcePauseUnknown)
+                }
+                TransferState::DestinationStartAuthorized => {
+                    Some(TransferState::DestinationStartUnknown)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(state) = state {
+            self.advance(state)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}

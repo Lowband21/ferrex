@@ -87,6 +87,45 @@ impl PostgresCompanionRepository {
         id: Uuid,
         packet: AuthorizeOrdinaryReplacement,
     ) -> Result<OrdinaryReplacementReply> {
+        Ok(
+            match self
+                .authorize_connected_replacement(
+                    actor, corpus, id, packet, false,
+                )
+                .await?
+            {
+                ChannelStartReply::Prepare { receipt, permit } => {
+                    OrdinaryReplacementReply::Prepare { receipt, permit }
+                }
+                ChannelStartReply::Facts {
+                    receipt,
+                    target_failed_before_effect,
+                    ..
+                } => OrdinaryReplacementReply::Facts {
+                    receipt,
+                    target_failed_before_effect,
+                },
+            },
+        )
+    }
+    pub async fn authorize_connected_channel_replacement(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+        packet: AuthorizeOrdinaryReplacement,
+    ) -> Result<ChannelStartReply> {
+        self.authorize_connected_replacement(actor, corpus, id, packet, true)
+            .await
+    }
+    async fn authorize_connected_replacement(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+        packet: AuthorizeOrdinaryReplacement,
+        channel_target: bool,
+    ) -> Result<ChannelStartReply> {
         let mut tx = self.connected_command_tx(actor).await?;
         let mut stored =
             Self::load_command(&mut tx, actor.owner_id, id).await?;
@@ -94,6 +133,19 @@ impl PostgresCompanionRepository {
             || corpus.account_id() != actor.owner_id
         {
             return Err(CompanionError::NotFound);
+        }
+        let is_channel = matches!(
+            stored.operation.request().action,
+            Action::PlaySelected {
+                target: StartTarget::FiniteChannel { .. }
+                    | StartTarget::PersonalChannel { .. },
+                placement: Placement::Now
+            }
+        );
+        if is_channel != channel_target
+            || channel_target && !self.connected_channel_starts
+        {
+            return Err(CompanionError::Conflict("unsupported_action"));
         }
         let receiver =
             Self::connected_own_receiver(&mut tx, actor, stored.incarnation)
@@ -103,7 +155,8 @@ impl PostgresCompanionRepository {
             .replacement_replay(&packet)
             .map_err(admission)?
         {
-            let reply = OrdinaryReplacementReply::Facts {
+            let reply = ChannelStartReply::Facts {
+                outcome: stored.operation.channel_start_outcome(),
                 receipt: receipt.clone(),
                 target_failed_before_effect: stored
                     .operation
@@ -157,21 +210,29 @@ impl PostgresCompanionRepository {
             .admit_after(&latest)
             .map_err(admission)?;
         let Action::PlaySelected {
-            target: StartTarget::OrdinaryMedia { media_id, intent },
+            target,
             placement: Placement::Now,
-        } = stored.operation.request().action
+        } = stored.operation.request().action.clone()
         else {
             return Err(CompanionError::Conflict("unsupported_action"));
         };
-        let target = StartTarget::OrdinaryMedia { media_id, intent };
-        Self::require_connected_now_queue(
+        self.preflight_connected_now_return(
             &mut tx,
-            actor.owner_id,
-            receiver.incarnation,
+            corpus,
+            &receiver,
+            &packet.source_snapshot,
+            &stored.operation,
         )
         .await?;
         Self::ordinary_replacement_authority(
             &mut tx, corpus, &receiver, &packet, &target,
+        )
+        .await?;
+        self.apply_connected_now_return(
+            &mut tx,
+            corpus,
+            &receiver,
+            &stored.operation,
         )
         .await?;
         let IdentifiedObservation::Ordinary { request: stopped } =
@@ -189,38 +250,122 @@ impl PostgresCompanionRepository {
             },
         )
         .await?;
-        let prepared = Self::apply_connected_ordinary_start(
-            &mut tx,
-            corpus,
-            id,
-            &OrdinaryStartPhase {
-                device_id: receiver.client_device_id,
-                request: BeginOrdinaryViewingRequest {
-                    command_id: Uuid::now_v7(),
-                    media_id,
-                    intent,
-                    resume_viewing_id: None,
-                },
-            },
-        )
-        .await?
-        .ok_or(CompanionError::Conflict("domain_phase_reconcile_required"))?;
-        let permit = stored
-            .operation
-            .authorize_ordinary_replacement_load(
-                Uuid::now_v7(),
-                packet.clone(),
-                prepared,
-                &self.control_support(),
-                Self::now(&mut tx).await?,
-                authority_expires_at,
+        let (prepared, outcome) = if let StartTarget::OrdinaryMedia {
+            media_id,
+            intent,
+        } = target
+        {
+            (
+                Some(
+                    Self::apply_connected_ordinary_start(
+                        &mut tx,
+                        corpus,
+                        id,
+                        &OrdinaryStartPhase {
+                            device_id: receiver.client_device_id,
+                            request: BeginOrdinaryViewingRequest {
+                                command_id: Uuid::now_v7(),
+                                media_id,
+                                intent,
+                                resume_viewing_id: None,
+                            },
+                        },
+                    )
+                    .await?
+                    .ok_or(CompanionError::Conflict(
+                        "domain_phase_reconcile_required",
+                    ))?,
+                ),
+                ChannelStartOutcome::Prepared,
             )
-            .map_err(admission)?;
+        } else {
+            let selection =
+                stored.operation.channel_selection().cloned().ok_or(
+                    CompanionError::Conflict(
+                        "domain_phase_evidence_unavailable",
+                    ),
+                )?;
+            let super::super::phases::PhaseOutcome::Applied {
+                receipt,
+                prepared,
+            } = self
+                .apply_connected_domain_phase(
+                    &mut tx,
+                    corpus,
+                    id,
+                    &selection.request,
+                    None,
+                    selection.negotiation,
+                )
+                .await?
+            else {
+                return Err(CompanionError::Conflict(
+                    "domain_phase_reconcile_required",
+                ));
+            };
+            use crate::database::repositories::channels::continuation::DomainOutcome;
+            match (receipt.outcome, prepared) {
+                (DomainOutcome::Prepared, Some(prepared)) => {
+                    (Some(prepared), ChannelStartOutcome::Prepared)
+                }
+                (DomainOutcome::Waiting, None) => {
+                    (None, ChannelStartOutcome::Waiting)
+                }
+                (DomainOutcome::Exhausted, None) => {
+                    (None, ChannelStartOutcome::Exhausted)
+                }
+                (DomainOutcome::NeedsAttention, None) => {
+                    (None, ChannelStartOutcome::NeedsAttention)
+                }
+                _ => {
+                    return Err(CompanionError::Conflict(
+                        "domain_phase_reconcile_required",
+                    ));
+                }
+            }
+        };
+        let permit = if let Some(prepared) = prepared {
+            let permit = stored
+                .operation
+                .authorize_ordinary_replacement_load(
+                    Uuid::now_v7(),
+                    packet.clone(),
+                    prepared,
+                    &self.control_support(),
+                    Self::now(&mut tx).await?,
+                    authority_expires_at,
+                )
+                .map_err(admission)?;
+            if channel_target {
+                stored
+                    .operation
+                    .record_channel_replacement_outcome(outcome)
+                    .map_err(admission)?;
+            }
+            Some(permit)
+        } else {
+            stored
+                .operation
+                .record_empty_channel_replacement(
+                    packet.clone(),
+                    outcome,
+                    Self::now(&mut tx).await?,
+                )
+                .map_err(admission)?;
+            None
+        };
         sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(stored.incarnation).bind(packet.runtime.sequence as i64).bind(serde_json::to_value(&packet.runtime)?).execute(&mut *tx).await?;
         Self::save_command(&mut tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt().clone();
         Self::finish(tx, actor).await?;
-        Ok(OrdinaryReplacementReply::Prepare { receipt, permit })
+        Ok(match permit {
+            Some(permit) => ChannelStartReply::Prepare { receipt, permit },
+            None => ChannelStartReply::Facts {
+                receipt,
+                outcome: Some(outcome),
+                target_failed_before_effect: None,
+            },
+        })
     }
 }

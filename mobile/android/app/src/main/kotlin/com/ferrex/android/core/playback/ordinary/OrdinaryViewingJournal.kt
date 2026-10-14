@@ -19,6 +19,7 @@ import java.nio.file.StandardOpenOption.*
 import java.util.UUID
 
 @Serializable internal enum class OrdinaryJournalPhase { Prepared, DispatchIntent, Uncertain, Issued, Installed, Closed, Rejected }
+@Serializable internal enum class OrdinaryPreparedKind { Command, QueueBoundary }
 @Serializable internal data class OrdinaryPendingObservation(val body: String, val uncertain: Boolean = false)
 @Serializable internal data class OrdinaryTerminalIntent(val commandId: WireUuid, val generation: Long, val eventSequence: Long,
     val positionMs: Long, val durationMs: Long?, val terminal: OrdinaryTerminal, val serviceBoundaryId: WireUuid? = null)
@@ -40,6 +41,8 @@ import java.util.UUID
     val preparedPermitJson: String? = null,
     val serviceEofFactJson: String? = null,
     val replacementSourceExecutionId: WireUuid? = null,
+    val preparedKind: OrdinaryPreparedKind = OrdinaryPreparedKind.Command,
+    val normalEofDecisionJson: String? = null,
 ) {
     fun validate() {
         require(version == 1 && beginBody.toByteArray().size <= 65536 && eventSequence >= 0)
@@ -49,9 +52,12 @@ import java.util.UUID
             request.mediaId
         } else {
             require(beginBody.isEmpty() && preparedPermitJson.toByteArray().size <= 131072)
-            val permit = connectedJson.decodeFromString<ExecutionPermit>(preparedPermitJson)
-            val prepared = permit.prepared as? PreparedPlayback.Ordinary ?: error("Ordinary prepared context required")
-            require(permit.operationId == operationId && prepared.initialViewingRevision >= 0 && prepared.resumePositionMs >= 0)
+            val (preparedOperation, issued) = when (preparedKind) {
+                OrdinaryPreparedKind.Command -> connectedJson.decodeFromString<ExecutionPermit>(preparedPermitJson).let { it.operationId to it.prepared }
+                OrdinaryPreparedKind.QueueBoundary -> connectedJson.decodeFromString<QueueBoundaryPermit>(preparedPermitJson).let { it.operationId to it.prepared }
+            }
+            val prepared = issued as? PreparedPlayback.Ordinary ?: error("Ordinary prepared context required")
+            require(preparedOperation == operationId && prepared.initialViewingRevision > 0 && prepared.resumePositionMs >= 0)
             require(prepared.binding == binding && reporterRevision != null && reporterRevision >= prepared.initialViewingRevision)
             prepared.binding.mediaId
         }
@@ -64,6 +70,13 @@ import java.util.UUID
         require(lastDispatchEndpoint == null || scope.sameNativePlaybackOwner(lastDispatchEndpoint))
         require(replacementSourceExecutionId == null || terminalIntent?.terminal == OrdinaryTerminal.Stop)
         require(serviceEofFactJson == null || (serviceEofFactJson.toByteArray().size <= 131072 && phase == OrdinaryJournalPhase.Closed && terminalIntent?.serviceBoundaryId != null))
+        normalEofDecisionJson?.let {
+            require(it.toByteArray().size in 1..131072 && serviceEofFactJson == null && terminalIntent?.terminal == OrdinaryTerminal.Eof)
+            val decision = connectedJson.decodeFromString<QueueBoundaryReceipt>(it)
+            require(decision.version == 1 && decision.operationId == terminalIntent.serviceBoundaryId && decision.sequence > 0 &&
+                decision.choice == QueueBoundaryChoice.AdvanceNormally && decision.state == QueueBoundaryState.NormalAdvanceSelected && !decision.eofAccepted &&
+                decision.executionId == null && decision.observed == null && (decision.expected.context as? PlaybackContext.Ordinary)?.binding == binding)
+        }
         pending?.let {
             require(it.body.toByteArray().size <= 65536)
             val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body)
@@ -105,9 +118,11 @@ internal class OrdinaryViewingFileStore(private val directory: () -> Path, priva
             val file = path(root, record.scope, record.operationId)
             if (Files.exists(file)) {
                 val old = connectedJson.decodeFromString<OrdinaryViewingRecord>(readText(file))
-                require(old.scope == record.scope && old.operationId == record.operationId && old.beginBody == record.beginBody && old.preparedPermitJson == record.preparedPermitJson)
+                require(old.scope == record.scope && old.operationId == record.operationId && old.beginBody == record.beginBody &&
+                    old.preparedPermitJson == record.preparedPermitJson && old.preparedKind == record.preparedKind)
                 require(old.binding == null || old.binding == record.binding)
                 require(old.terminalIntent == null || old.terminalIntent == record.terminalIntent)
+                require(old.normalEofDecisionJson == null || old.normalEofDecisionJson == record.normalEofDecisionJson)
                 require(record.eventSequence >= old.eventSequence && (old.reporterRevision == null || (record.reporterRevision ?: -1) >= old.reporterRevision))
                 val allowed = when (old.phase) {
                     OrdinaryJournalPhase.Prepared -> setOf(OrdinaryJournalPhase.DispatchIntent, OrdinaryJournalPhase.Rejected)

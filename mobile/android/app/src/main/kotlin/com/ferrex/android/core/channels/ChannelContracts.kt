@@ -33,6 +33,8 @@ internal sealed interface ChannelResult<out T> {
 internal fun channelLocalFailure(code: String, mutation: ChannelMutation? = null) = ChannelResult.Failure(
     ChannelFailure(code, null, ChannelDelivery.NotDispatched, mutation?.operationId))
 internal sealed interface ChannelMutationValue {
+    /** Historical Follow receipt, never a current membership or playback directive. */
+    data class Follow(val value: FollowChannelResponse) : ChannelMutationValue
     data class Definition(val value: ChannelDocument) : ChannelMutationValue
     data class Command(val value: ChannelCommandResponse) : ChannelMutationValue
     data class Archive(val value: ChannelArchiveReceipt) : ChannelMutationValue
@@ -49,6 +51,8 @@ internal interface ChannelTransport {
     suspend fun finitePreview(binding: ChannelBinding, request: FinitePreviewRequest): ChannelResult<FiniteChannelPreview>
     suspend fun collectionPreview(binding: ChannelBinding, request: CollectionPreviewRequest): ChannelResult<FiniteChannelPreview>
     suspend fun personalPreview(binding: ChannelBinding, request: PersonalPreviewRequest, negotiation: ChannelNegotiation): ChannelResult<PersonalChannelPreview>
+    suspend fun following(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<FollowingResponse> =
+        ChannelResult.Failure(ChannelFailure("channel_following_unavailable", null, ChannelDelivery.ReadOnly))
     suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue>
 }
 /** The runtime must retain the wrapper through load, observations, Exit and recovery. */

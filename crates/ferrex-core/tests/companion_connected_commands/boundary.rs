@@ -2,7 +2,11 @@ use super::*;
 use ferrex_core::api::types::channels::*;
 use ferrex_core::database::repositories::channels::PostgresChannelRepository;
 
-async fn movie(pool: &PgPool, f: &Fixture, tmdb: i32) -> Result<MediaID> {
+pub(super) async fn movie(
+    pool: &PgPool,
+    f: &Fixture,
+    tmdb: i32,
+) -> Result<MediaID> {
     let original: Uuid = sqlx::query_scalar(
         "SELECT library_id FROM movie_references WHERE id=$1",
     )
@@ -53,7 +57,10 @@ async fn enqueue(f: &Fixture, media_id: MediaID) -> Result<()> {
         .await?;
     Ok(())
 }
-async fn eof(pool: &PgPool, f: &Fixture) -> Result<SubmitQueueBoundary> {
+pub(super) async fn eof(
+    pool: &PgPool,
+    f: &Fixture,
+) -> Result<SubmitQueueBoundary> {
     let mut snapshot = f.snapshot.clone();
     snapshot.sequence += 1;
     snapshot.state = RuntimeState::Ended;
@@ -119,7 +126,7 @@ async fn eof(pool: &PgPool, f: &Fixture) -> Result<SubmitQueueBoundary> {
         },
     })
 }
-async fn prepare(
+pub(super) async fn prepare(
     f: &Fixture,
     source: &SubmitQueueBoundary,
 ) -> Result<(PrepareQueueBoundary, QueueBoundaryReply)> {
@@ -146,7 +153,7 @@ async fn prepare(
         .await?;
     Ok((request, reply))
 }
-async fn started(
+pub(super) async fn started(
     f: &mut Fixture,
     permit: QueueBoundaryPermit,
     runtime: ReceiverSnapshot,
@@ -434,19 +441,28 @@ async fn connected_queue_eof_ordinary_start_is_atomic_and_normal_delegate_is_not
     Ok(())
 }
 
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
-    pool: PgPool,
-) -> Result<()> {
-    let mut f = fixture(&pool).await?;
-    let second = movie(&pool, &f, 552).await?;
-    let oneoff = movie(&pool, &f, 553).await?;
+pub(super) async fn finite_oneoff_fixture(
+    pool: &PgPool,
+) -> Result<(Fixture, MediaID, MediaID, Uuid)> {
+    finite_oneoff_fixture_target(pool, false).await
+}
+pub(super) async fn finite_oneoff_fixture_target(
+    pool: &PgPool,
+    overlap: bool,
+) -> Result<(Fixture, MediaID, MediaID, Uuid)> {
+    let mut f = fixture(pool).await?;
     let first = f.snapshot.context.as_ref().unwrap().media_id();
+    let second = movie(pool, &f, 552).await?;
+    let oneoff = if overlap {
+        first
+    } else {
+        movie(pool, &f, 553).await?
+    };
     let library: Uuid = sqlx::query_scalar(
         "SELECT library_id FROM movie_references WHERE id=$1",
     )
     .bind(first.as_uuid())
-    .fetch_one(&pool)
+    .fetch_one(pool)
     .await?;
     let Some(PlaybackContext::Ordinary { binding }) =
         f.snapshot.context.as_ref()
@@ -454,7 +470,7 @@ async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
         unreachable!()
     };
     let device = binding.device_id;
-    let revision: i64 = sqlx::query_scalar("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2").bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2").bind(f.owner).bind(binding.viewing_id).fetch_one(pool).await?;
     PostgresWatchStatusRepository::new(pool.clone())
         .observe_ordinary_viewing_authorized(
             &f.corpus,
@@ -547,44 +563,15 @@ async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
     };
     assert_eq!(permit.prepared.context().media_id(), oneoff);
     started(&mut f, permit, preparation.runtime).await?;
-    f.repo = f
-        .repo
-        .clone()
-        .with_connected_idle_starts()
-        .with_connected_ordinary_replacements();
-    let queue_before_now = f
-        .repo
-        .read_own_connected_queue(f.receiver, f.incarnation)
-        .await?;
-    let watch_before_now = watch_snapshot(&pool, f.owner).await?;
-    assert!(matches!(
-        f.repo
-            .submit_connected_command(
-                f.controller,
-                &f.corpus,
-                command(
-                    &f,
-                    Action::PlaySelected {
-                        target: StartTarget::OrdinaryMedia {
-                            media_id: second,
-                            intent: OrdinaryViewingStartIntent::Resume
-                        },
-                        placement: Placement::Now,
-                    }
-                )
-            )
-            .await,
-        Err(CompanionError::Conflict(
-            "queue_return_requires_reconciliation"
-        ))
-    ));
-    assert_eq!(
-        f.repo
-            .read_own_connected_queue(f.receiver, f.incarnation)
-            .await?,
-        queue_before_now
-    );
-    assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before_now);
+    Ok((f, second, oneoff, definition.id))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
+    pool: PgPool,
+) -> Result<()> {
+    let (mut f, second, _oneoff, channel) =
+        finite_oneoff_fixture(&pool).await?;
     let outgoing = eof(&pool, &f).await?;
     f.repo
         .submit_connected_queue_boundary(
@@ -608,7 +595,9 @@ async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
     assert!(queue.entries.is_empty());
     assert!(queue.continuation.is_none());
     assert!(!queue.boundary_pending);
-    let session = repository.session(f.owner, definition.id).await?;
+    let session = PostgresChannelRepository::new(pool.clone())
+        .session(f.owner, channel)
+        .await?;
     assert_eq!(session.cursor, 1);
     Ok(())
 }

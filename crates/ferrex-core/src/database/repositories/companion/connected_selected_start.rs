@@ -12,7 +12,7 @@ impl PostgresCompanionRepository {
         self
     }
 
-    pub(super) async fn idle_selected_authority(
+    pub(in super::super) async fn idle_selected_authority(
         tx: &mut Tx<'_>,
         actor: CompanionActor,
         corpus: &AuthorizedCorpus,
@@ -73,9 +73,10 @@ impl PostgresCompanionRepository {
             .await
             .map_err(domain_error)?;
         // An idle publication cannot discard an unresolved previous viewing.
-        // The ordinary reporter must close that viewing first. Retirement only
+        // The ordinary reporter must close that viewing first. A parked channel
+        // with its delivery revoked is resumable state, not an active engine. Retirement only
         // proves executor closure and does not manufacture a watch observation.
-        let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed)")
+        let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND (channel_id IS NULL OR delivery_id IS NOT NULL))")
             .bind(actor.owner_id).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
         if open {
             return Err(CompanionError::Conflict(
@@ -127,6 +128,13 @@ impl PostgresCompanionRepository {
             receiver,
             runtime,
             &request.action,
+        )
+        .await?;
+        self.apply_connected_now_return(
+            tx,
+            corpus,
+            receiver,
+            &stored.operation,
         )
         .await?;
         let phase = OrdinaryStartPhase {

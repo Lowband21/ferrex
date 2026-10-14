@@ -20,6 +20,12 @@ internal class ChannelController(
     private var sceneSerial = 0L
     private var readSerial = 0L
     private var readJob: Job? = null
+    private val mutableFollowing = MutableStateFlow(ChannelFollowingReadState())
+    val followingChanges: Flow<Unit> = mutableFollowing.map { Unit }
+    private var followingSerial = 0L
+    private var followingJob: Job? = null
+    private var followingFlight: ChannelFollowingReadKey? = null
+    private var followingDirty = false
     private var pollJob: Job? = null
     private var mutationJob: Job? = null
     private var pendingOrigin: Submission? = null
@@ -44,6 +50,81 @@ internal class ChannelController(
 
     fun admittedState(): ChannelFeatureState = synchronized(lock) {
         mutableState.value.takeIf { it.binding?.let(::current) == true } ?: ChannelFeatureState()
+    }
+    fun admittedFollowing(): ChannelFollowingReadState = synchronized(lock) {
+        mutableFollowing.value.takeIf { it.key?.binding?.let(::current) == true } ?: ChannelFollowingReadState()
+    }
+    /** Detail/foreground reads share this owner without changing the channel scene or journal. */
+    fun loadFollowing(binding: ChannelBinding, refresh: Boolean = false): Boolean = synchronized(lock) {
+        val s = admittedState()
+        if (!current(binding) || s.capabilities?.personalSupported != true || s.capabilities.personal_channels?.follow != true) return false
+        readFollowing(binding, refresh); true
+    }
+    fun followControl(target: ChannelFollowTarget): ChannelFollowReadModel = synchronized(lock) {
+        val s = admittedState()
+        val pending = s.pending?.mutation?.takeIf { it.kind == ChannelMutationKind.Follow && it.followTarget?.canonicalSeriesKey == target.canonicalSeriesKey }
+        val canRetry = s.binding?.let { binding ->
+            pending != null && s.recoveryRestored && !s.sending && mutationJob?.isActive != true && s.pending!!.scope == ChannelJournalScope.from(binding) &&
+                (journal?.settled != null || (s.pending.policyRevision == binding.policyRevision && s.pending.corpusRevision == binding.corpusRevision &&
+                    s.capabilities?.personalSupported == true && s.capabilities.personal_channels?.follow == true))
+        } == true
+        channelFollowReadModel(s, admittedFollowing(), target, canRetry)
+    }
+    fun follow(expected: ChannelFollowingReadKey, target: ChannelFollowTarget): Boolean = synchronized(lock) {
+        val s = admittedState(); val model = followControl(target)
+        if (!current(expected.binding) || model.readKey != expected || !model.canFollow) return false
+        submit(expected.binding, ChannelMutation.follow(target, s.capabilities!!.negotiation()))
+    }
+    fun retryFollow(expected: ChannelFollowOperationKey): Boolean = synchronized(lock) {
+        val s = admittedState(); val pending = s.pending?.mutation ?: return false
+        if (!current(expected.binding) || pending.kind != ChannelMutationKind.Follow || pending.operationId != expected.operationId) return false
+        retryPending()
+    }
+    private fun readFollowing(binding: ChannelBinding, refresh: Boolean) {
+        val previous = mutableFollowing.value
+        if (!refresh && previous.key?.binding == binding && previous.fresh) return
+        if (followingFlight?.binding == binding) {
+            if (refresh) { followingDirty = true; mutableFollowing.value = previous.copy(fresh = false) }
+            return
+        }
+        val negotiation = mutableState.value.capabilities?.takeIf { it.personalSupported }?.negotiation() ?: return
+        followingSerial = Math.addExact(followingSerial, 1)
+        val first = ChannelFollowingReadKey(binding, followingSerial)
+        followingFlight = first; followingDirty = false
+        mutableFollowing.value = ChannelFollowingReadState(first, previous.members.takeIf { previous.key?.binding == binding }.orEmpty(), loading = true)
+        followingJob = scope.launch {
+            var key = first
+            while (true) {
+                val result = try { transport.following(binding, negotiation) }
+                catch (cancelled: CancellationException) {
+                    synchronized(lock) {
+                        if (followingFlight == key) { followingFlight = null; followingDirty = false; mutableFollowing.value = mutableFollowing.value.copy(loading = false, fresh = false) }
+                    }
+                    throw cancelled
+                }
+                catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_following_read_unavailable", null, ChannelDelivery.ReadOnly)) }
+                val next = synchronized(lock) {
+                    if (followingFlight != key || !current(binding)) return@launch
+                    if (followingDirty) {
+                        // A request begun before ACK/invalidation cannot assert membership afterwards.
+                        followingDirty = false; followingSerial = Math.addExact(followingSerial, 1)
+                        ChannelFollowingReadKey(binding, followingSerial).also {
+                            followingFlight = it; mutableFollowing.value = mutableFollowing.value.copy(key = it, fresh = false, loading = true, failure = null)
+                        }
+                    } else {
+                        followingFlight = null
+                        mutableFollowing.value = when (result) {
+                            is ChannelResult.Success -> if (validFollowingResponse(result.value)) ChannelFollowingReadState(key, result.value.members.toList(), fresh = true)
+                                else mutableFollowing.value.copy(loading = false, fresh = false, failure = ChannelFailure("channel_following_response_invalid", null, ChannelDelivery.ReadOnly))
+                            is ChannelResult.Failure -> mutableFollowing.value.copy(loading = false, fresh = false, failure = result.error)
+                        }
+                        mutableFollowing.value.failure?.let { authFailure(binding, it) }
+                        null
+                    }
+                } ?: return@launch
+                key = next
+            }
+        }
     }
     /** Fence an already issued first Services Prepared against actual facts. Never creates/executes a load.
      * Runtime must still own its original fresh permit and actual native allocation in its ONE journal.
@@ -139,7 +220,8 @@ internal class ChannelController(
     fun bind(next: ChannelBinding?) = synchronized(lock) {
         val admitted = next?.takeIf { runCatching { it.validate(); authorityCurrent(it) }.getOrDefault(false) }
         if (admitted == mutableState.value.binding) return@synchronized
-        readJob?.cancel(); pollJob?.cancel(); sceneSerial++; readSerial++
+        readJob?.cancel(); pollJob?.cancel(); followingJob?.cancel(); followingFlight = null; followingDirty = false
+        mutableFollowing.value = ChannelFollowingReadState(); sceneSerial++; readSerial++
         retainedMode = null; retainedSessions.clear(); delivered.clear(); pendingOrigin = null
         val key = admitted?.let(ChannelJournalScope::from)
         if (journal?.key != key) { journal?.restoreJob?.cancel(); journal = key?.let(::JournalAdmission) }
@@ -345,6 +427,7 @@ internal class ChannelController(
             mutationJob = scope.launch { clearSettlement(admission, pending, settled) }; return true
         }
         if (!pending.mutation.canRetryIdentically || pending.policyRevision != binding.policyRevision || pending.corpusRevision != binding.corpusRevision) return false
+        if (pending.mutation.kind == ChannelMutationKind.Follow && (s.capabilities?.personalSupported != true || s.capabilities.personal_channels?.follow != true)) return false
         change { it.copy(sending = true, failure = null) }
         val origin = pendingOrigin?.takeIf { it.record.mutation.operationId == pending.mutation.operationId && it.admission === admission }
         launchMutation(binding, origin?.copy(record = pending) ?: Submission(pending, s.scene, admission, livePlaybackIntent = false)); true
@@ -426,6 +509,10 @@ internal class ChannelController(
         readSerial++; pendingOrigin = null
         change { it.copy(pending = null, sending = false, failure = null, status = ChannelFeatureStatus.Ready) }
         when (value) {
+            is ChannelMutationValue.Follow -> {
+                // The receipt can predate a later source removal/archive. Never insert its source/definition.
+                readFollowing(binding, refresh = true)
+            }
             is ChannelMutationValue.Definition -> if (mutableState.value.scene == submission.scene && value.value.revision >=
                 maxOf(mutableState.value.selected?.takeIf { it.id == value.value.id }?.revision ?: -1,
                     mutableState.value.definitions.find { it.id == value.value.id }?.revision ?: -1)) {
@@ -458,7 +545,16 @@ internal class ChannelController(
             is ChannelMutationValue.Archive, is ChannelMutationValue.LegacyArchive -> if (mutableState.value.scene == submission.scene) reload()
         }
         effects.onAcknowledged(binding, mutation, value)
-        if (current(binding) && mutableState.value.selected is ChannelDocument.Personal) refreshForecast()
+        if (mutableFollowing.value.key?.binding == binding && value !is ChannelMutationValue.Follow &&
+            ((value is ChannelMutationValue.Definition && value.value is ChannelDocument.Personal &&
+                (value.value.definition.follow_role == "normal_personal" || mutableFollowing.value.members.any { it.channel_id == value.value.id })) ||
+                ((value is ChannelMutationValue.Archive || value is ChannelMutationValue.LegacyArchive) &&
+                    (mutation.archiveTarget == ChannelArchiveTarget.Personal) &&
+                    (mutableFollowing.value.members.any { it.channel_id == mutation.channelId } || mutableState.value.definitions.any {
+                        it.id == mutation.channelId && it is ChannelDocument.Personal && it.definition.follow_role == "normal_personal"
+                    })))) readFollowing(binding, refresh = true)
+        if (value is ChannelMutationValue.Follow) reload() // Read current definition/future facts; never install the receipt snapshot.
+        else if (current(binding) && mutableState.value.selected is ChannelDocument.Personal) refreshForecast()
     }
     fun refreshForecast() = synchronized(lock) {
         val s = admittedState(); val binding = s.binding ?: return@synchronized

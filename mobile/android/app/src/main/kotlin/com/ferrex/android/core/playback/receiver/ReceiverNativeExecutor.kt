@@ -1,6 +1,9 @@
 package com.ferrex.android.core.playback.receiver
 
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.companion.FreshQueueBoundaryDecision
+import com.ferrex.android.core.companion.QueueBoundaryDecisionPurpose
+import com.ferrex.android.core.companion.FreshQueueBoundaryAuthorization
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,12 +32,14 @@ internal class ReceiverNativeExecutor(
     private val acceptedOperations = mutableSetOf<WireUuid>()
     private val acceptedExecutions = mutableSetOf<WireUuid>()
     private val capturedReplacements = mutableMapOf<String, ReceiverReplacementAuthorizationRequest>()
+    private var endedSource: Pair<ReceiverSnapshot, Long>? = null
+    private val capturedBoundaries = mutableMapOf<WireUuid, ReceiverQueueBoundaryRequest>()
 
     /** Initialization refuses to adopt an existing executor's permits, even if its scope matches. */
     suspend fun initialize(): Boolean = serial.withLock {
         if (initialized) return@withLock open
         val journal = store.read(scope)
-        if (journal.executorInstanceId != null || journal.replacementRequests.isNotEmpty()) { open = false; return@withLock false }
+        if (journal.executorInstanceId != null || journal.replacementRequests.isNotEmpty() || journal.queueBoundaries.isNotEmpty()) { open = false; return@withLock false }
         initialized = true
         true
     }
@@ -82,7 +87,7 @@ internal class ReceiverNativeExecutor(
                 retained.sameImmutableRequest(source) && retained.stage == source.stage && retained.sourceClosureJson == source.sourceClosureJson &&
                 retained.observedPacketJson == source.observedPacketJson)
             val request = ReceiverReplacementAuthorizationRequest(scope, closed.scope, source.operationId, sourceExecutionId,
-                source.permitJson, closureJson, source.payloadDigest, originalExpected, body, captured.localMutationSequence).also { it.validate() }
+                source.permitJson, closureJson, requireNotNull(source.payloadDigest), originalExpected, body, captured.localMutationSequence).also { it.validate() }
             require(request.request().runtime == captured.snapshot && request.request().closedExecutor == RetiredExecutorQuiescence(
                 closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough))
             val actual = native.snapshot() ?: return@withLock null
@@ -116,13 +121,175 @@ internal class ReceiverNativeExecutor(
 
     /** Main-loop read for the authorize request; no counter or operation is allocated by this read. */
     fun acceptsFreshScope(capturedScope: ReceiverExecutionScope): Boolean = open && initialized && capturedScope == scope && authorityCurrent()
+    suspend fun captureEndedSource(expected: ExpectedPlayback): ReceiverSnapshot? {
+        if (!acceptsFreshScope(scope)) return null
+        val mutation = native.localMutationSequence()
+        val actual = native.captureEndedSource(expected) ?: return null
+        if (!acceptsFreshScope(scope) || mutation != native.localMutationSequence() || actual.state != RuntimeState.Ended ||
+            actual.position == null || actual.fence != expected.fence || actual.context != expected.context || actual.sequence <= expected.snapshotSequence) return null
+        return actual.also { endedSource = it to mutation }
+    }
+    fun closedEndedSource(actual: ReceiverSnapshot, closed: ReceiverExecutorDrain): ReceiverEndedSourceClosure? {
+        val captured = endedSource ?: return null
+        if (closed !== drain || closed.scope != scope || captured.first != actual || captured.second != native.localMutationSequence() || !authorityCurrent()) return null
+        return ReceiverEndedSourceClosure(closed, actual, captured.second)
+    }
+    private fun originalEndedSource(source: ReceiverEndedSourceClosure): Boolean = source.closed === drain && source.closed.scope == scope &&
+        endedSource == (source.snapshot to source.localMutationSequence) && source.localMutationSequence == native.localMutationSequence() &&
+        native.endedSourceCurrent(source.snapshot) && authorityCurrent()
+
+    /** Closed source's exact original request before EOF HTTP. Zero prior native commands needs no fabricated execution ID. */
+    suspend fun captureQueueBoundary(source: ReceiverEndedSourceClosure, originalJson: String): ReceiverQueueBoundaryRequest? = serial.withLock {
+        if (!originalEndedSource(source)) return@withLock null
+        try {
+            val request = ReceiverQueueBoundaryRequest(scope, scope, originalJson, source.localMutationSequence).also { it.validate() }
+            val original = request.original()
+            require(original.snapshot == source.snapshot && original.closedExecutor == RetiredExecutorQuiescence(
+                source.closed.witnessId, source.closed.executorInstanceId, source.closed.dispatchBarrier, source.closed.drainedThrough))
+            withContext(NonCancellable) { store.captureBoundary(request) }
+            request.takeIf { originalEndedSource(source) }
+        } catch (_: Exception) { null }
+    }
+
+    /** Only Companion's first committed decision. Force before consuming/returning any process capability. */
+    suspend fun consumeQueueBoundaryDecision(source: ReceiverEndedSourceClosure, fresh: FreshQueueBoundaryDecision,
+        deadlineMonotonicMillis: Long): ReceiverQueueBoundaryDecision? = serial.withLock {
+        if (!originalEndedSource(source) || nowMillis() >= deadlineMonotonicMillis || !fresh.current()) return@withLock null
+        try {
+            require(fresh.authority.serverOrigin.trimEnd('/') == scope.endpoint.serverOrigin.trimEnd('/') &&
+                fresh.authority.accountId == scope.endpoint.accountId.value && fresh.authority.serverAuthSessionId == scope.endpoint.serverAuthSessionId.value &&
+                fresh.authority.controllerDeviceSessionId == scope.endpoint.deviceSessionId.value && fresh.authority.controllerClientDeviceId == scope.endpoint.clientDeviceId.value &&
+                fresh.receiver.incarnation == scope.incarnation.value && fresh.receiver.deviceSessionId == scope.endpoint.deviceSessionId.value)
+            val old = store.read(scope).queueBoundaries.single { it.operationId == fresh.original.operationId }
+            require(old.originalJson == fresh.originalJson && old.original() == fresh.original && old.original().snapshot == source.snapshot)
+            val next = old.copy(decisionReceiptJson = connectedJson.encodeToString(fresh.receipt)).also { it.validate() }
+            require((fresh.purpose == QueueBoundaryDecisionPurpose.NormalOwner) == (fresh.receipt.choice == QueueBoundaryChoice.AdvanceNormally))
+            withContext(NonCancellable) { store.captureBoundary(next) }
+            val current = { originalEndedSource(source) && nowMillis() < deadlineMonotonicMillis }
+            val taken = when (fresh.purpose) {
+                QueueBoundaryDecisionPurpose.NormalOwner -> fresh.takeForNormalOwner(current)
+                QueueBoundaryDecisionPurpose.AllocateRuntime -> fresh.takeForRuntime(current)
+            } ?: return@withLock null
+            ReceiverQueueBoundaryDecision(source, next, taken, deadlineMonotonicMillis, current)
+        } catch (_: Exception) { null }
+    }
+
+    /** Same journal before first prepare POST. A first decision and actual private allocation are both required. */
+    suspend fun captureQueueBoundaryPreparation(decision: ReceiverQueueBoundaryDecision, captured: ReceiverAuthorizationSnapshot,
+        body: String): ReceiverQueueBoundaryRequest? = serial.withLock {
+        if (!acceptsFreshScope(scope) || nowMillis() >= decision.deadlineMonotonicMillis || !decision.fresh.current() ||
+            scope.predecessorClosureWitness != decision.source.closed.witnessId || decision.source.closed.scope.endpoint != scope.endpoint ||
+            decision.source.localMutationSequence != native.localMutationSequence() || captured.localMutationSequence != native.localMutationSequence()) return@withLock null
+        try {
+            val original = store.read(decision.request.scope).queueBoundaries.single { it.operationId == decision.request.operationId }
+            require(original == decision.request && decision.allocatedGeneration == captured.snapshot.fence.localGeneration)
+            val request = original.copy(scope = scope, preparationJson = body).also { it.validate() }
+            val preparation = connectedJson.decodeFromString<PrepareQueueBoundary>(body)
+            require(preparation.runtime == captured.snapshot)
+            val actual = native.snapshot() ?: return@withLock null
+            require(actual.fence == captured.snapshot.fence && actual.context == null && actual.sequence >= captured.snapshot.sequence)
+            withContext(NonCancellable) { store.captureBoundary(request) }
+            if (!acceptsFreshScope(scope) || nowMillis() >= decision.deadlineMonotonicMillis || captured.localMutationSequence != native.localMutationSequence()) return@withLock null
+            capturedBoundaries[request.operationId] = request
+            request
+        } catch (_: Exception) { null }
+    }
+
+    /** The distinct first QueueBoundaryPermit, exact forced preparation and same executor inventory. */
+    fun enqueueFreshBoundaryAuthorization(fresh: FreshQueueBoundaryAuthorization, captured: ReceiverAuthorizationSnapshot,
+        deadlineMonotonicMillis: Long): Deferred<ReceiverExecutionRecord?> {
+        if (!acceptsFreshScope(scope) || nowMillis() >= deadlineMonotonicMillis) return rejected()
+        val request = capturedBoundaries[fresh.permit.operationId] ?: return rejected()
+        val envelope = runCatching {
+            require(fresh.authority.serverOrigin.trimEnd('/') == scope.endpoint.serverOrigin.trimEnd('/') &&
+                fresh.authority.accountId == scope.endpoint.accountId.value && fresh.authority.serverAuthSessionId == scope.endpoint.serverAuthSessionId.value &&
+                fresh.authority.controllerDeviceSessionId == scope.endpoint.deviceSessionId.value && fresh.authority.controllerClientDeviceId == scope.endpoint.clientDeviceId.value &&
+                fresh.receiver.deviceSessionId == scope.endpoint.deviceSessionId.value && fresh.receiver.incarnation == scope.incarnation.value)
+            require(request.originalJson == fresh.originalJson && request.original() == fresh.original && request.preparationJson == fresh.requestJson &&
+                request.localMutationSequence == captured.localMutationSequence && captured.localMutationSequence == native.localMutationSequence())
+            val preparation = connectedJson.decodeFromString<PrepareQueueBoundary>(fresh.requestJson)
+            require(preparation.runtime == captured.snapshot && fresh.permit.expected == captured.snapshot.expected() &&
+                connectedJson.decodeFromString<QueueBoundaryPermit>(fresh.permitJson) == fresh.permit && fresh.originalExpected == request.original().expected)
+            fresh.receipt.validateFor(fresh.original)
+            require(fresh.receipt.state == QueueBoundaryState.LoadAuthorized && fresh.receipt.eofAccepted && fresh.receipt.observed == null &&
+                fresh.receipt.targetFailedBeforeEffect == null && fresh.receipt.executionId == fresh.permit.executionId)
+            val candidate = ReceiverAuthorizedBoundary(scope, fresh.permit, fresh.permitJson, request, deadlineMonotonicMillis, fresh.receipt)
+            boundaryRecord(candidate, acceptedDispatch + 1, epoch).validate()
+            candidate
+        }.getOrNull() ?: return rejected()
+        if (fresh.permit.operationId in acceptedOperations || fresh.permit.executionId in acceptedExecutions || !compatibleBoundary(envelope)) return rejected()
+        if (fresh.takeForExecutor { acceptsFreshScope(scope) && nowMillis() < deadlineMonotonicMillis && compatibleBoundary(envelope) } == null) return rejected()
+        acceptedOperations += fresh.permit.operationId; acceptedExecutions += fresh.permit.executionId
+        require(acceptedDispatch < Long.MAX_VALUE)
+        val sequence = ++acceptedDispatch
+        val capturedEpoch = epoch
+        val result = CompletableDeferred<ReceiverExecutionRecord?>()
+        val job = ownerScope.launch(start = CoroutineStart.LAZY) {
+            try { result.complete(serial.withLock { executeBoundary(envelope, sequence, capturedEpoch) }) }
+            catch (failure: Throwable) { result.completeExceptionally(failure) }
+        }
+        jobs += job; job.invokeOnCompletion { jobs.remove(job) }; job.start()
+        return result
+    }
+    private fun boundaryRecord(envelope: ReceiverAuthorizedBoundary, sequence: Long, capturedEpoch: Long) = ReceiverExecutionRecord(
+        scope, envelope.permit.operationId, envelope.permit.executionId, envelope.permitJson, null, requireNotNull(envelope.request.preparationJson),
+        executorInstanceId, capturedEpoch, sequence, ReceiverExecutionStage.Authorized, originalExpected = envelope.request.original().expected,
+        authorizationKind = ReceiverAuthorizationKind.QueueBoundary, boundaryRequest = envelope.request,
+        boundaryFacts = ReceiverBoundaryExecutionFacts(envelope.receipt))
+    private fun boundaryLive(envelope: ReceiverAuthorizedBoundary, capturedEpoch: Long) = open && epoch == capturedEpoch && authorityCurrent() &&
+        envelope.request.localMutationSequence == native.localMutationSequence() && nowMillis() < envelope.expiresAtMonotonicMillis
+    private fun compatibleBoundary(envelope: ReceiverAuthorizedBoundary): Boolean {
+        val actual = native.snapshot() ?: return false
+        val expected = envelope.permit.expected
+        return envelope.scope == scope && expected.fence.incarnation == scope.incarnation && expected.fence.controlEpoch == scope.controlEpoch &&
+            actual.fence == expected.fence && actual.context == null && actual.state == RuntimeState.Idle && actual.sequence >= expected.snapshotSequence &&
+            envelope.permit.prepared.issuedContext().contextKind() in actual.capabilities.contexts && ActionKind.PlaySelected in actual.capabilities.actions &&
+            envelope.request.localMutationSequence == native.localMutationSequence()
+    }
+    private suspend fun executeBoundary(envelope: ReceiverAuthorizedBoundary, sequence: Long, capturedEpoch: Long): ReceiverExecutionRecord? {
+        var record = boundaryRecord(envelope, sequence, capturedEpoch)
+        if (store.read(scope).records.any { it.executionId == record.executionId || it.operationId == record.operationId }) return null
+        store.write(record)
+        if (!boundaryLive(envelope, capturedEpoch) || !compatibleBoundary(envelope)) {
+            return record.copy(stage = ReceiverExecutionStage.RetiredBeforeDispatch).also { store.write(it) }
+        }
+        record = record.copy(stage = ReceiverExecutionStage.DispatchIntent)
+        store.write(record)
+        if (!boundaryLive(envelope, capturedEpoch) || !compatibleBoundary(envelope)) {
+            return record.copy(stage = ReceiverExecutionStage.Unknown).also { store.write(it) }
+        }
+        try {
+            val task = native.dispatchBoundary(envelope) { boundaryLive(envelope, capturedEpoch) }
+            val packet = withContext(NonCancellable) { task.join() }
+            if (packet != null) {
+                packet.snapshot.validate()
+                require(packet.execution_id == envelope.permit.executionId && boundaryStartedMatches(envelope.permit, record.authorizationBaseline(), packet))
+            }
+            record = record.copy(stage = if (packet == null) ReceiverExecutionStage.Unknown else ReceiverExecutionStage.Observed,
+                observedPacketJson = packet?.let { connectedJson.encodeToString(it) })
+            withContext(NonCancellable) { store.write(record) }
+            return record
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) { store.write(record.copy(stage = ReceiverExecutionStage.Unknown)) }
+            throw failure
+        }
+    }
+
+    suspend fun mergeFactualBoundaryReceipt(executionId: WireUuid, receipt: QueueBoundaryReceipt): ReceiverExecutionRecord? = serial.withLock {
+        try {
+            val record = store.read(scope).records.single { it.executionId == executionId }
+            val next = record.copy(boundaryFacts = mergeBoundaryFacts(record, record.boundaryFacts, ReceiverBoundaryExecutionFacts(receipt)))
+            withContext(NonCancellable) { store.write(next) }
+            next
+        } catch (_: Exception) { null }
+    }
     fun authorizationSnapshot(capturedScope: ReceiverExecutionScope): ReceiverAuthorizationSnapshot? =
         if (acceptsFreshScope(capturedScope)) native.snapshot()?.let {
             ReceiverAuthorizationSnapshot(it, native.localMutationSequence())
         } else null
 
     fun enqueue(envelope: ReceiverAuthorizedPermit): Deferred<ReceiverExecutionRecord?> {
-        if (!open || !initialized || envelope.scope != scope || !authorityCurrent()) return rejected()
+        if (!open || !initialized || envelope.scope != scope || !authorityCurrent() || envelope.authorizationKind == ReceiverAuthorizationKind.QueueBoundary) return rejected()
         val permit = envelope.permit
         if (permit.prepared != null && envelope.originalExpected == null || envelope.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement &&
             capturedReplacements[receiverSha256(envelope.authorizationJson.toByteArray())]?.body != envelope.authorizationJson) return rejected()

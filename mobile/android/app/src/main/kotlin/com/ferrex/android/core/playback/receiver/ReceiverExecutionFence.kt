@@ -31,6 +31,12 @@ internal interface ReceiverNativePort {
     /** Called once after durable DispatchIntent. Every native subtask belongs to this returned handle. */
     fun dispatch(permit: ExecutionPermit): ReceiverNativeTask
     fun dispatchAuthorized(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask = dispatch(envelope.permit)
+    fun dispatchBoundary(envelope: ReceiverAuthorizedBoundary, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
+        object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
+    suspend fun captureEndedSource(expected: ExpectedPlayback): ReceiverSnapshot? = null
+    fun endedSourceCurrent(source: ReceiverSnapshot): Boolean = snapshot()?.let {
+        it.fence == source.fence && it.context == source.context && it.state == RuntimeState.Ended
+    } == true
     /** Must join native queue work; a requested pause or a coroutine future cancellation is insufficient. */
     suspend fun joinDispatchBarrier()
 }
@@ -46,6 +52,8 @@ internal data class ReceiverAuthorizedPermit(
     val authorizationKind: ReceiverAuthorizationKind = ReceiverAuthorizationKind.Standard,
 )
 internal data class ReceiverAuthorizationSnapshot(val snapshot: ReceiverSnapshot, val localMutationSequence: Long)
+internal data class ReceiverAuthorizedBoundary(val scope: ReceiverExecutionScope, val permit: QueueBoundaryPermit,
+    val permitJson: String, val request: ReceiverQueueBoundaryRequest, val expiresAtMonotonicMillis: Long, val receipt: QueueBoundaryReceipt)
 
 /** Native retirement inventory. None of these counters comes from an inferred enrollment default. */
 internal data class ReceiverExecutorDrain(
@@ -61,7 +69,7 @@ internal data class ReceiverExecutorDrain(
     fun witnessFor(executionId: WireUuid): ReceiverRetirementWitness {
         val record = records.single { it.executionId == executionId }
         return ReceiverRetirementWitness(executionId, record.scope.incarnation,
-            connectedJson.decodeFromString<ExecutionPermit>(record.permitJson).expected.fence,
+            record.allocatedExpected().fence,
             witnessId, executorInstanceId, dispatchBarrier, drainedThrough)
     }
 }

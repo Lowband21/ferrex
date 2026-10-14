@@ -49,6 +49,10 @@ internal class FakeChannelTransport : ChannelTransport {
     var forecastFailure = false
     var answer: suspend (ChannelMutation) -> ChannelResult<ChannelMutationValue> = { acknowledge(it) }
     var previewAnswer: suspend (PersonalPreviewRequest) -> ChannelResult<PersonalChannelPreview> = { ChannelResult.Success(previewResult(binding, it)) }
+    val followingReads = mutableListOf<ChannelBinding>()
+    var followingAnswer: suspend (ChannelBinding) -> ChannelResult<FollowingResponse> = {
+        ChannelResult.Failure(ChannelFailure("channel_following_unavailable", null, ChannelDelivery.ReadOnly))
+    }
     fun acknowledge(mutation: ChannelMutation, directive: Boolean = false, receiptId: String = mutation.operationId): ChannelResult<ChannelMutationValue> {
         val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
         val session = personalSession(binding, revision = (request.expected_session_revision ?: 0) + 1)
@@ -66,6 +70,7 @@ internal class FakeChannelTransport : ChannelTransport {
     override suspend fun finitePreview(binding: ChannelBinding, request: FinitePreviewRequest): ChannelResult<FiniteChannelPreview> = error("Unexpected finite preview")
     override suspend fun collectionPreview(binding: ChannelBinding, request: CollectionPreviewRequest): ChannelResult<FiniteChannelPreview> = error("Unexpected collection preview")
     override suspend fun personalPreview(binding: ChannelBinding, request: PersonalPreviewRequest, negotiation: ChannelNegotiation) = previewAnswer(request)
+    override suspend fun following(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<FollowingResponse> { followingReads += binding; return followingAnswer(binding) }
     override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> { mutations += mutation; return answer(mutation) }
 }
 

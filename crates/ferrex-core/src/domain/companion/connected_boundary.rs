@@ -19,6 +19,9 @@ pub(crate) struct BoundaryOperation {
     pub start_cancellation: Option<OrdinaryStartCancellation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retirement: Option<RetireQueueBoundary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    pub channel_no_dispatch: Option<ChannelNoDispatchHold>,
 }
 
 pub(crate) fn fresh_id(
@@ -234,6 +237,8 @@ impl BoundaryOperation {
             deadline: None,
             start_cancellation: None,
             retirement: None,
+            #[cfg(feature = "database")]
+            channel_no_dispatch: None,
         })
     }
     fn validate_eof(request: &SubmitQueueBoundary) -> Result<()> {

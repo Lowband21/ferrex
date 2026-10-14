@@ -38,21 +38,6 @@ fn target(action: &Action) -> Result<(Uuid, StartChannelTarget)> {
 }
 
 impl PostgresCompanionRepository {
-    pub(super) async fn require_connected_now_queue(
-        tx: &mut Tx<'_>,
-        owner: Uuid,
-        incarnation: Uuid,
-    ) -> Result<()> {
-        let queue = Self::queue_preflight(tx, owner, incarnation).await?;
-        if queue.retained_token_id().is_some()
-            || queue.snapshot().boundary_pending
-        {
-            return Err(CompanionError::Conflict(
-                "queue_return_requires_reconciliation",
-            ));
-        }
-        Ok(())
-    }
     pub fn with_connected_channel_starts(mut self) -> Self {
         self.connected_channel_starts = true;
         self
@@ -62,13 +47,11 @@ impl PostgresCompanionRepository {
         &self,
         tx: &mut Tx<'_>,
         corpus: &AuthorizedCorpus,
-        incarnation: Uuid,
+        _incarnation: Uuid,
         channel: Uuid,
     ) -> Result<ChannelMode> {
-        // Permanent Now cannot silently discard a temporary return. Its domain
-        // supersession transition must be composed before enabling that case.
-        Self::require_connected_now_queue(tx, corpus.account_id(), incarnation)
-            .await?;
+        // The outer caller already preflighted its complete retained-source
+        // union; this selected subset cannot replace that first lock set.
         PostgresChannelRepository::new(self.pool.clone())
             .lock_connected_sources_in_transaction(tx, corpus, &[channel], &[])
             .await
@@ -88,10 +71,21 @@ impl PostgresCompanionRepository {
         let mode = self
             .idle_channel_preflight(tx, corpus, receiver.incarnation, id)
             .await?;
-        Self::idle_selected_authority(
-            tx, actor, corpus, receiver, snapshot, action,
-        )
-        .await?;
+        if snapshot.context.is_some() {
+            self.selected_source_authority(
+                tx, actor, corpus, receiver, snapshot,
+            )
+            .await?;
+            let Action::PlaySelected { target, .. } = action else {
+                unreachable!()
+            };
+            Self::typed_queue_target(tx, corpus, target).await?;
+        } else {
+            Self::idle_selected_authority(
+                tx, actor, corpus, receiver, snapshot, action,
+            )
+            .await?;
+        }
         let document: Value = sqlx::query_scalar(
             "SELECT document FROM channels WHERE owner_id=$1 AND id=$2",
         )
@@ -132,7 +126,15 @@ impl PostgresCompanionRepository {
         let mut stored =
             Self::load_command(&mut tx, actor.owner_id, id).await?;
         Self::command_visible(actor, &stored)?;
-        target(&stored.operation.request().action)?;
+        if !matches!(
+            stored.operation.request().action,
+            Action::PlaySelected {
+                placement: Placement::Now,
+                ..
+            }
+        ) {
+            return Err(CompanionError::Conflict("unsupported_action"));
+        }
         Self::command_content(&mut tx, actor.owner_id, &stored).await?;
         self.refresh_command(&mut tx, actor, &mut stored).await?;
         let reply = ChannelStartReply::Facts {
@@ -246,35 +248,64 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("context_changed"));
         }
-        self.idle_channel_preflight(
-            &mut tx,
-            corpus,
-            stored.incarnation,
-            channel,
-        )
-        .await?;
-        Self::idle_selected_authority(
-            &mut tx,
-            actor,
-            corpus,
-            &receiver,
-            &packet.snapshot,
-            &stored.operation.request().action,
-        )
-        .await?;
-        let selection = stored.operation.channel_selection().cloned().ok_or(
-            CompanionError::Conflict("domain_phase_evidence_unavailable"),
-        )?;
-        let result = self
-            .apply_connected_domain_phase(
+        let result = if stored.operation.channel_recovery().is_some() {
+            self.apply_connected_channel_recovery(
                 &mut tx,
                 corpus,
-                id,
-                &selection.request,
-                None,
-                selection.negotiation,
+                &receiver,
+                &mut stored.operation,
+            )
+            .await?
+        } else {
+            self.preflight_connected_now_return(
+                &mut tx,
+                corpus,
+                &receiver,
+                &packet.snapshot,
+                &stored.operation,
             )
             .await?;
+            self.idle_channel_preflight(
+                &mut tx,
+                corpus,
+                stored.incarnation,
+                channel,
+            )
+            .await?;
+            Self::idle_selected_authority(
+                &mut tx,
+                actor,
+                corpus,
+                &receiver,
+                &packet.snapshot,
+                &stored.operation.request().action,
+            )
+            .await?;
+            let selection =
+                stored.operation.channel_selection().cloned().ok_or(
+                    CompanionError::Conflict(
+                        "domain_phase_evidence_unavailable",
+                    ),
+                )?;
+            self.apply_connected_now_return(
+                &mut tx,
+                corpus,
+                &receiver,
+                &stored.operation,
+            )
+            .await?;
+            let result = self
+                .apply_connected_domain_phase(
+                    &mut tx,
+                    corpus,
+                    id,
+                    &selection.request,
+                    None,
+                    selection.negotiation,
+                )
+                .await?;
+            result
+        };
         let PhaseOutcome::Applied { receipt, prepared } = result else {
             return Err(CompanionError::Conflict(
                 "domain_phase_reconcile_required",

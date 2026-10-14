@@ -20,8 +20,11 @@ internal typealias PhoneChannelArtwork = @Composable (ImageRequestKey?, String?,
 @Composable
 internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListState, onBack: () -> Unit,
     onManage: () -> Unit, onPlay: () -> Unit, onNext: () -> Unit, onForecast: () -> Unit,
-    artwork: PhoneChannelArtwork, recovery: @Composable () -> Unit, modifier: Modifier = Modifier) {
+    artwork: PhoneChannelArtwork, recovery: @Composable () -> Unit, modifier: Modifier = Modifier,
+    currentFence: ChannelFeatureFence? = null, displayedRemotePlay: ChannelDisplayedRemotePlay? = null) {
     val board = model.board
+    val selectedRemote = model.localPlay.reason == "channel_selected_destination_requires_companion"
+    val remote = displayedRemotePlay?.takeIf { it.matches(currentFence, model) }
     LazyColumn(modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item("heading") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -42,17 +45,20 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                         else -> "Ready to start."
                     }, style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val label = when (model.localPlay.action) {
+                        val label = if (selectedRemote) "Play channel" else when (model.localPlay.action) {
                             ChannelLocalPlayAction.Start -> if (model is ChannelBoardReadModel.Finite && model.session?.status == FiniteSessionStatus.Exhausted) "Start again" else "Play channel"
                             ChannelLocalPlayAction.Switch -> "Switch channel"
                             ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"
                             else -> "Resume"
                         }
-                        ChannelButton(label, model.localPlay.action != null, primary = true, modifier = Modifier.weight(1f), onClick = onPlay)
-                        ChannelButton("Next turn", model.canNextTurn, modifier = Modifier.weight(1f), onClick = onNext)
+                        ChannelButton(label, if (selectedRemote) remote?.eligibleIdleTarget == true else model.localPlay.action != null,
+                            primary = true, modifier = Modifier.weight(1f)) {
+                            if (selectedRemote) remote?.stage(currentFence, model) else onPlay()
+                        }
+                        ChannelButton("Next turn", model.canNextTurn && !selectedRemote, modifier = Modifier.weight(1f), onClick = onNext)
                     }
                     if (model.localPlay.reason == "channel_playback_owned_by_another_device") Text("Playing elsewhere.", color = ChannelPhoneColors.Muted)
-                    if (model.localPlay.reason == "channel_selected_destination_requires_companion") Text("Use the selected player's controls.", color = ChannelPhoneColors.Muted)
+                    if (selectedRemote && remote?.eligibleIdleTarget != true) Text("Use the selected player's controls.", color = ChannelPhoneColors.Muted)
                 }
             }
         }

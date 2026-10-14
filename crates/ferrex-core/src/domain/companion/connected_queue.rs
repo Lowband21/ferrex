@@ -292,6 +292,21 @@ impl ConnectedQueue {
         self.revision = next;
         Ok(())
     }
+    pub fn superseded_return(
+        &mut self,
+        expected_revision: u64,
+        token: Uuid,
+    ) -> Result<()> {
+        let next = self.editable(expected_revision)?;
+        require(
+            self.continuation
+                .as_ref()
+                .is_some_and(|c| c.token_id == token),
+        )?;
+        self.continuation = None;
+        self.revision = next;
+        Ok(())
+    }
     /// Pair/current-authority and positive source quiescence belong to Services;
     /// token replacement belongs to the domain. This transition only moves the
     /// retained queue after that applied transfer, in the same transaction.

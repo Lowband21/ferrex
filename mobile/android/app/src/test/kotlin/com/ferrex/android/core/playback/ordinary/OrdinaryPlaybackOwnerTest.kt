@@ -4,6 +4,10 @@ package com.ferrex.android.core.playback.ordinary
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.companion.CompanionDelivery
+import com.ferrex.android.core.companion.CompanionAuthority
+import com.ferrex.android.core.companion.FreshQueueBoundaryDecision
+import com.ferrex.android.core.companion.QueueBoundaryDecisionPurpose
+import com.ferrex.android.core.companion.ReceiverKey
 import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.receiver.*
@@ -34,6 +38,7 @@ class OrdinaryPlaybackOwnerTest {
         val observations = mutableListOf<OrdinaryViewingObservationRequest>()
         var loseBegin = false
         var loseObservation = false
+        var beforeObservation: ((OrdinaryViewingObservationRequest) -> Unit)? = null
         var gate: CompletableDeferred<Unit>? = null
         val binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(revision = 7)
         val route = PlaybackRouteContract("file", binding.mediaId.id.value, BrowseMediaType.Movie, 12.0, false, "source")
@@ -47,6 +52,7 @@ class OrdinaryPlaybackOwnerTest {
             }
             override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
                 val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
+                beforeObservation?.invoke(request)
                 observations += request
                 gate?.await()
                 if (loseObservation) { loseObservation = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain) }
@@ -59,9 +65,13 @@ class OrdinaryPlaybackOwnerTest {
         var failedDispatchWrites = 0
         var failedObservationWrites = 0
         var failedTerminalWrites = 0
+        var failedDelegationWrites = 0
         val store = object : OrdinaryViewingStore {
             override suspend fun read(scope: ReceiverEndpointIdentity, id: WireUuid) = disk.read(scope, id)
             override suspend fun write(record: OrdinaryViewingRecord) {
+                if (record.normalEofDecisionJson != null && failedDelegationWrites > 0) {
+                    failedDelegationWrites--; throw java.io.IOException("Injected unconfirmed normal EOF delegation persistence")
+                }
                 if (record.phase == OrdinaryJournalPhase.DispatchIntent && failedDispatchWrites > 0) {
                     failedDispatchWrites--; throw java.io.IOException("Injected unconfirmed intent persistence")
                 }
@@ -91,6 +101,102 @@ class OrdinaryPlaybackOwnerTest {
             { true }, { _, _ -> nativeOwned }, { issued, offset -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", offset ?: 12000, 60)) },
             { 60000 }, {}, {}, { rxId(id++) })
         suspend fun start(): IssuedOrdinaryPlayback = (owner.begin(route) as OrdinaryStartResult.Issued).playback.also { assertTrue(owner.launch(it)) }
+    }
+
+    @Test fun firstNormalOwnerForcesOneDelegationBeforeTheOriginalSdkAndRetainsExactUncertainRecovery() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            val operation = receiverUuidV7(java.time.Instant.parse("2026-10-14T12:00:00Z").toEpochMilli())
+            var submissions = 0
+            var originalSdk: OrdinaryViewingObservationRequest? = null
+            val nativeStore = ReceiverExecutionFileStore({ f.root.resolve("native") }, Dispatchers.Unconfined)
+            val services = object : OrdinaryServiceEofPort {
+                override val operationId = operation
+                override val endpoint get() = f.endpoint
+                override fun current() = f.current
+                override suspend fun submit(original: OrdinaryViewingObservationRequest): OrdinaryHttpResult<JsonObject> = error("Bare facts cannot delegate")
+                override suspend fun decide(original: OrdinaryViewingObservationRequest): OrdinaryHttpResult<OrdinaryServiceEofDecision> {
+                    submissions++; originalSdk = original
+                    val baseline = rxSnapshot().copy(context = issued.context.issued, state = RuntimeState.Ended,
+                        position = ConfirmedPosition(91, original.positionMs, original.durationMs),
+                        capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove)))
+                    val sampled = baseline.copy(sequence = baseline.sequence + 1)
+                    val native = object : ReceiverNativePort {
+                        override fun snapshot() = baseline
+                        override fun dispatch(permit: ExecutionPermit): ReceiverNativeTask = error("NormalOwner has no native permit")
+                        override suspend fun captureEndedSource(expected: ExpectedPlayback) = sampled
+                        override suspend fun joinDispatchBarrier() {}
+                    }
+                    val executor = ReceiverNativeExecutor(rxScope(), nativeStore, native, process, { f.current }, { 100 })
+                    assertTrue(executor.initialize())
+                    val actual = executor.captureEndedSource(baseline.expected())!!
+                    val closed = executor.drain()
+                    val source = executor.closedEndedSource(actual, closed)!!
+                    val eof = buildJsonObject { put("kind", "ordinary"); put("request", connectedJson.encodeToJsonElement(original)) }
+                    val request = SubmitQueueBoundary(1, operation, "2026-10-14T12:00:00Z", "2026-10-14T12:00:30Z", 7,
+                        baseline.expected(), actual, eof, RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, 0, 0))
+                    val originalJson = connectedJson.encodeToString(request)
+                    assertNotNull(executor.captureQueueBoundary(source, originalJson))
+                    val receipt = QueueBoundaryReceipt(1, operation, 1, "2026-10-14T12:00:00Z", "2026-10-14T12:00:30Z", baseline.expected(),
+                        7, QueueBoundaryChoice.AdvanceNormally, QueueBoundaryState.NormalAdvanceSelected, false, null, null, null)
+                    val authority = CompanionAuthority(f.endpoint.serverOrigin, f.endpoint.accountId.value, "login", "publication", f.endpoint.serverAuthSessionId.value,
+                        f.endpoint.deviceSessionId.value, f.endpoint.clientDeviceId.value)
+                    val fresh = FreshQueueBoundaryDecision.captured(authority, ReceiverKey(f.endpoint.deviceSessionId.value, rxScope().incarnation.value),
+                        request, originalJson, receipt, QueueBoundaryDecisionPurpose.NormalOwner, { f.current })
+                    val decision = executor.consumeQueueBoundaryDecision(source, fresh, 1000)!!
+                    return OrdinaryHttpResult.Success(OrdinaryServiceEofDecision.FirstNormalOwner(decision))
+                }
+            }
+            assertTrue(f.owner.installServiceEofOwner(issued.operationId, issued.context, services))
+            f.failedDelegationWrites = 1
+            f.position = 100000; f.events.ended(); runCurrent()
+            assertEquals(1, submissions); assertTrue(f.observations.isEmpty())
+            assertNull(f.disk.read(f.endpoint, issued.operationId)!!.normalEofDecisionJson)
+            assertNotNull(f.owner.state.value!!.normalEofDecisionJson)
+            f.beforeObservation = { body ->
+                assertNotNull(runBlocking { f.disk.read(f.endpoint, issued.operationId) }!!.normalEofDecisionJson)
+                assertEquals(originalSdk, body)
+            }
+            f.loseObservation = true
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.NetworkError)
+            assertEquals(1, f.observations.size); assertEquals(1, submissions)
+            f.position = 99
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success)
+            assertEquals(2, f.observations.size); assertEquals(f.observations[0], f.observations[1]); assertEquals(1, submissions)
+            val retained = f.owner.recoverFacts(issued.operationId)!!
+            assertEquals(OrdinaryJournalPhase.Closed, retained.phase); assertNull(retained.serviceEofFactJson)
+            assertFalse(connectedJson.decodeFromString<QueueBoundaryReceipt>(retained.normalEofDecisionJson!!).eofAccepted)
+            assertEquals(originalSdk!!.commandId, retained.lastReceipt!!.commandId)
+            assertEquals(100000L, f.observations.last().positionMs)
+            assertEquals(0L, nativeStore.read(rxScope()).lastDispatchSequence)
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun aFalseBoundaryFactNeverDelegatesTheNormalSdkEof() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            var facts = 0
+            val services = object : OrdinaryServiceEofPort {
+                override val operationId = rxId(50)
+                override val endpoint get() = f.endpoint
+                override fun current() = true
+                override suspend fun submit(original: OrdinaryViewingObservationRequest): OrdinaryHttpResult<JsonObject> {
+                    facts++
+                    return OrdinaryHttpResult.Success(buildJsonObject { put("version", 1); put("operation_id", operationId.value); put("eof_accepted", false) })
+                }
+            }
+            assertTrue(f.owner.installServiceEofOwner(issued.operationId, issued.context, services))
+            f.position = 100000; f.events.ended(); runCurrent()
+            assertTrue(f.observations.isEmpty()); assertEquals(1, facts)
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.NetworkError)
+            assertTrue(f.observations.isEmpty()); assertEquals(2, facts)
+            val retained = f.owner.recoverFacts(issued.operationId)!!
+            assertNull(retained.normalEofDecisionJson); assertNotNull(retained.pending)
+        } finally { f.host.close(); process.cancel() }
     }
 
     @Test fun replacementCapturesTheOriginalNormalStopButCannotDispatchItBeforeTheCoupledPhase() = runTest(dispatcher) {

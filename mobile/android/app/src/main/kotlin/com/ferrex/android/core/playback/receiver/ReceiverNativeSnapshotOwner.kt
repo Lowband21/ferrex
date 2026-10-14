@@ -12,6 +12,7 @@ import com.ferrex.android.core.channels.channelJson
 import com.ferrex.android.core.companion.wire.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
@@ -50,9 +51,12 @@ internal class ReceiverNativeSnapshotOwner(
     /** Private actual source witness, distinct from the optional last server-published sequence. */
     actualPredecessor: ReceiverOrdinarySourceClosure? = null,
     private val idleChannelStartAvailable: (ContextKind) -> Boolean = { false },
+    actualEndedPredecessor: ReceiverSnapshot? = null,
+    private val eofBoundaryAvailable: () -> Boolean = { false },
 ) {
     private val localMutationSequence = host.localMutationSequence
-    private var sequence = maxOf(facts.snapshotSequence ?: 0L, actualPredecessor?.source_snapshot?.sequence ?: 0L) // null fact explicitly means no prior published snapshot.
+    private var sequence = maxOf(facts.snapshotSequence ?: 0L, actualPredecessor?.source_snapshot?.sequence ?: 0L,
+        actualEndedPredecessor?.sequence ?: 0L) // null fact explicitly means no prior published snapshot.
     private var last: ReceiverSnapshot? = null
     private var addresses = emptyMap<String, ReceiverTrackAddress>()
     private var closed = false
@@ -62,8 +66,13 @@ internal class ReceiverNativeSnapshotOwner(
     init {
         actualPredecessor?.let { require(scope.predecessorClosureWitness != null && it.source_snapshot.fence.incarnation == scope.incarnation &&
             it.source_snapshot.fence.controlEpoch == scope.controlEpoch) }
+        actualEndedPredecessor?.let { require(actualPredecessor == null && scope.predecessorClosureWitness != null && it.state == RuntimeState.Ended &&
+            it.position != null && it.fence.incarnation == scope.incarnation && it.fence.controlEpoch == scope.controlEpoch) }
         require(facts.endpoint == scope.endpoint && facts.receiver.incarnation == scope.incarnation && facts.controlEpoch == scope.controlEpoch)
-        monitor = processScope.launch { combine(host.engine, host.state, host.updates) { _, _, _ -> Unit }.collect { capture(null, confirmed = false) } }
+        capture(null, confirmed = false) // Initial factual projection is available before the enrollment factory returns.
+        monitor = processScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            combine(host.engine, host.state, host.updates) { _, _, _ -> Unit }.collect { capture(null, confirmed = false) }
+        }
     }
     fun close() { closed = true; monitor.cancel() }
     fun snapshot(): ReceiverSnapshot? = last?.takeIf {
@@ -88,9 +97,13 @@ internal class ReceiverNativeSnapshotOwner(
     }
     /** Only an exact current server Observed reply opens passive publication; GET/recovered facts cannot call this. */
     fun confirmStarted(packet: ReceiverObservedPacket, receipt: CommandReceipt): Boolean {
+        return publishStarted(packet, receipt.executionId, receipt.observed, receipt.execution == Execution.Observed)
+    }
+    fun confirmBoundaryStarted(packet: ReceiverObservedPacket, receipt: QueueBoundaryReceipt): Boolean =
+        publishStarted(packet, receipt.executionId, receipt.observed, receipt.state == QueueBoundaryState.Started)
+    private fun publishStarted(packet: ReceiverObservedPacket, executionId: WireUuid?, observed: ObservedEffect?, confirmed: Boolean): Boolean {
         if (closed || pendingStartedFence != packet.snapshot.fence || host.nativeGeneration != packet.snapshot.fence.localGeneration ||
-            host.localMutationSequence != localMutationSequence || receipt.execution != Execution.Observed ||
-            receipt.executionId != packet.execution_id || receipt.observed != packet.effect) return false
+            host.localMutationSequence != localMutationSequence || !confirmed || executionId != packet.execution_id || observed != packet.effect) return false
         pendingStartedFence = null
         allocationWithheld = false
         last = packet.snapshot
@@ -157,6 +170,7 @@ internal class ReceiverNativeSnapshotOwner(
         } else emptyList()
         val actions = buildList {
             if (idleContexts.isNotEmpty() || context is PlaybackContext.Ordinary && idleOrdinaryStartAvailable()) add(ActionKind.PlaySelected)
+            if (context is PlaybackContext.Ordinary && eofBoundaryAvailable()) { add(ActionKind.QueueMove); add(ActionKind.QueueRemove) }
             if (context != null && actual != null && state in setOf(RuntimeState.Playing, RuntimeState.Paused)) {
                 if (available(Player.COMMAND_PLAY_PAUSE)) { add(ActionKind.Play); add(ActionKind.Pause) }
                 if (position != null && available(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) add(ActionKind.Seek)

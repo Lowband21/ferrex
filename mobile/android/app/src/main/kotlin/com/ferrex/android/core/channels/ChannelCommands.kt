@@ -71,12 +71,13 @@ internal val FiniteCommand.mayLoad get() = this is FiniteCommand.Start || this i
 internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || this is PersonalCommand.Resume || this is PersonalCommand.Switch || this is PersonalCommand.CompleteItem || this is PersonalCommand.SkipTurn || this is PersonalCommand.RetryCurrent
 
 @Serializable internal enum class ChannelArchiveTarget { Finite, Personal }
-@Serializable internal enum class ChannelMutationKind { SaveFinite, SavePersonal, UpdateFinite, UpdatePersonal, FiniteCommand, PersonalCommand, Archive }
+@Serializable internal enum class ChannelMutationKind { SaveFinite, SavePersonal, UpdateFinite, UpdatePersonal, FiniteCommand, PersonalCommand, Archive, Follow }
 /** Immutable exact request bytes. The operation ID for Archive is local correlation only. */
 @Serializable internal class ChannelMutation private constructor(
     val kind: ChannelMutationKind, val operationId: String, val channelId: String?,
     val body: String, val personalNegotiated: Boolean, val collectionNegotiated: Boolean,
     val archiveTarget: ChannelArchiveTarget? = null,
+    val followTarget: ChannelFollowTarget? = null,
 ) {
     val negotiation get() = ChannelNegotiation(personalNegotiated, collectionNegotiated)
     val method get() = if (kind in setOf(ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal)) "PUT" else "POST"
@@ -85,6 +86,7 @@ internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || th
         ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal -> "/api/v1/channels/$channelId"
         ChannelMutationKind.FiniteCommand, ChannelMutationKind.PersonalCommand -> "/api/v1/channel-mode/commands"
         ChannelMutationKind.Archive -> "/api/v1/channels/$channelId/archive"
+        ChannelMutationKind.Follow -> "/api/v1/channels/follow"
     }
     val canRetryIdentically get() = kind != ChannelMutationKind.Archive
     fun validate(deviceId: String) {
@@ -105,7 +107,12 @@ internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || th
                 require(it.device_id == deviceId); it.command.validate()
             }
             ChannelMutationKind.Archive -> channelRequestJson.decodeFromString<ChannelArchiveRequest>(body).let { require(channelId != null && it.expected_revision >= 0 && archiveTarget != null); if (archiveTarget == ChannelArchiveTarget.Personal) require(personalNegotiated) }
+            ChannelMutationKind.Follow -> channelRequestJson.decodeFromString<FollowChannelRequest>(body).let {
+                require(personalNegotiated && channelId == null && followTarget != null)
+                followTarget.validate(); require(it.command_id == operationId && it.media_id == followTarget.mediaId)
+            }
         }
+        if (kind != ChannelMutationKind.Follow) require(followTarget == null)
         if (kind != ChannelMutationKind.Archive) require(archiveTarget == null)
         if (kind == ChannelMutationKind.SavePersonal || kind == ChannelMutationKind.UpdatePersonal) require(personalNegotiated)
     }
@@ -113,6 +120,11 @@ internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || th
         require(id == operationId && mode >= 0 && (session == null || session >= 0) && (definition == null || definition >= 0))
     }
     companion object {
+        fun follow(target: ChannelFollowTarget, negotiation: ChannelNegotiation, commandId: String = UUID.randomUUID().toString()): ChannelMutation {
+            target.validate(); require(negotiation.personal)
+            return ChannelMutation(ChannelMutationKind.Follow, commandId, null,
+                channelRequestJson.encodeToString(FollowChannelRequest(commandId, target.mediaId)), negotiation.personal, negotiation.collection, followTarget = target)
+        }
         fun save(previewId: String, personal: Boolean, negotiation: ChannelNegotiation, commandId: String = UUID.randomUUID().toString()) =
             ChannelMutation(if (personal) ChannelMutationKind.SavePersonal else ChannelMutationKind.SaveFinite, commandId, null,
                 channelRequestJson.encodeToString(ChannelSaveRequest(previewId, commandId)), negotiation.personal, negotiation.collection)

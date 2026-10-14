@@ -5,9 +5,10 @@ use crate::api::types::channels::ChannelNegotiation;
 use crate::database::repositories::channels::{
     PostgresChannelRepository,
     continuation::{
-        DomainHookError, DomainHookResult, DomainReceipt, FinishRequest,
-        PreparedDomainPlayback, ResumeRequest, StartChannelRequest,
-        SuspendRequest, TransferRequest,
+        ChannelIssuanceOrigin, DomainHookError, DomainHookResult,
+        DomainReceipt, FinishRequest, PreparedDomainPlayback, ResumeRequest,
+        RetainNoDispatchChannelRequest, StartChannelRequest,
+        SupersedeChannelReturnRequest, SuspendRequest, TransferRequest,
     },
 };
 use crate::domain::content_access::AuthorizedCorpus;
@@ -81,6 +82,22 @@ macro_rules! continuation_phase {
         }
     };
 }
+continuation_phase!(
+    SupersedeChannelReturnRequest,
+    Suspend,
+    supersede_channel_return_in_transaction,
+    |r: &SupersedeChannelReturnRequest| Some(r.continuation.token_id)
+);
+continuation_phase!(
+    RetainNoDispatchChannelRequest,
+    Suspend,
+    retain_no_dispatch_channel_in_transaction,
+    |r: &RetainNoDispatchChannelRequest| match &r.origin {
+        ChannelIssuanceOrigin::Start { .. } => None,
+        ChannelIssuanceOrigin::Resume { request } =>
+            Some(request.continuation.token_id),
+    }
+);
 continuation_phase!(
     StartChannelRequest,
     Start,

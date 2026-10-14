@@ -372,8 +372,15 @@ impl PostgresCompanionRepository {
 #[path = "connected_commands.rs"]
 mod commands;
 
+#[path = "connected_channel_failure.rs"]
+mod channel_failure;
+
+#[path = "connected_now_return.rs"]
+mod now_return;
 #[path = "connected_queue.rs"]
 mod queue;
+#[path = "connected_transfer.rs"]
+mod transfer;
 
 #[path = "connected_phases.rs"]
 mod phases;

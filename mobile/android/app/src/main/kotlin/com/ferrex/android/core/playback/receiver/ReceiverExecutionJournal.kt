@@ -27,7 +27,7 @@ internal data class ReceiverExecutionScope(val endpoint: ReceiverEndpointIdentit
 @Serializable
 internal enum class ReceiverExecutionStage { Authorized, DispatchIntent, Observed, Unknown, RetiredBeforeDispatch, SettledFacts }
 @Serializable
-internal enum class ReceiverAuthorizationKind { Standard, OrdinaryReplacement }
+internal enum class ReceiverAuthorizationKind { Standard, OrdinaryReplacement, QueueBoundary }
 
 /** The exact authorization bytes/digest are retained; this record can never become a replay permit. */
 @Serializable
@@ -36,7 +36,7 @@ internal data class ReceiverExecutionRecord(
     val operationId: WireUuid,
     val executionId: WireUuid,
     val permitJson: String,
-    val payloadDigest: String,
+    val payloadDigest: String?,
     val authorizationJson: String,
     val executorInstanceId: WireUuid,
     val executorEpoch: Long,
@@ -49,15 +49,20 @@ internal data class ReceiverExecutionRecord(
     val authorizationKind: ReceiverAuthorizationKind = ReceiverAuthorizationKind.Standard,
     val retirementBodyJson: String? = null,
     val serverFacts: ReceiverServerExecutionFacts? = null,
+    val boundaryRequest: ReceiverQueueBoundaryRequest? = null,
+    val boundaryFacts: ReceiverBoundaryExecutionFacts? = null,
 ) {
     fun authorizationBaseline(): ReceiverSnapshot = when (authorizationKind) {
         ReceiverAuthorizationKind.Standard -> connectedJson.decodeFromString<AuthorizeCommand>(authorizationJson).also {
             require(it.payloadDigest == payloadDigest)
         }.snapshot
         ReceiverAuthorizationKind.OrdinaryReplacement -> connectedJson.decodeFromString<AuthorizeOrdinaryReplacement>(authorizationJson).runtime
+        ReceiverAuthorizationKind.QueueBoundary -> connectedJson.decodeFromString<PrepareQueueBoundary>(authorizationJson).runtime
     }
     fun validate() {
-        require(executorEpoch > 0 && dispatchSequence > 0 && payloadDigest.isNotBlank() && payloadDigest.length <= 256)
+        require(executorEpoch > 0 && dispatchSequence > 0)
+        if (authorizationKind == ReceiverAuthorizationKind.QueueBoundary) { validateBoundaryExecution(this); return }
+        require(boundaryRequest == null && boundaryFacts == null && payloadDigest != null && payloadDigest.isNotBlank() && payloadDigest.length <= 256)
         require(permitJson.toByteArray(Charsets.UTF_8).size in 1..131072)
         val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
         require(permit.executionId == executionId && permit.operationId == operationId && permit.expected.fence.incarnation == scope.incarnation && permit.expected.fence.controlEpoch == scope.controlEpoch)
@@ -85,7 +90,10 @@ internal data class ReceiverExecutionRecord(
         serverFacts?.let { validateReceiverFacts(this, it) }
     }
     fun sameImmutableRequest(other: ReceiverExecutionRecord) = copy(stage = other.stage, observedPacketJson = other.observedPacketJson,
-        sourceClosureJson = other.sourceClosureJson, retirementBodyJson = other.retirementBodyJson, serverFacts = other.serverFacts) == other
+        sourceClosureJson = other.sourceClosureJson, retirementBodyJson = other.retirementBodyJson, serverFacts = other.serverFacts,
+        boundaryFacts = other.boundaryFacts) == other
+    fun allocatedExpected(): ExpectedPlayback = if (authorizationKind == ReceiverAuthorizationKind.QueueBoundary)
+        connectedJson.decodeFromString<QueueBoundaryPermit>(permitJson).expected else connectedJson.decodeFromString<ExecutionPermit>(permitJson).expected
     override fun toString() = "ReceiverExecutionRecord(operation=${operationId.value}, execution=${executionId.value}, stage=$stage)"
 }
 
@@ -99,6 +107,7 @@ internal data class ReceiverJournalSnapshot(
     val records: List<ReceiverExecutionRecord>,
     /** Captured HTTP phase bodies occupy this same file; they allocate no native dispatch counter. */
     val replacementRequests: List<ReceiverReplacementAuthorizationRequest> = emptyList(),
+    val queueBoundaries: List<ReceiverQueueBoundaryRequest> = emptyList(),
 ) {
     fun validate() {
         require(version == 1 && sequence >= 0 && lastDispatchSequence >= 0 && records.size <= 256)
@@ -107,9 +116,14 @@ internal data class ReceiverJournalSnapshot(
         records.forEach { require(it.scope == scope && it.executorInstanceId == executorInstanceId && it.dispatchSequence <= lastDispatchSequence); it.validate() }
         require(replacementRequests.size <= 256 && replacementRequests.map { it.operationId }.distinct().size == replacementRequests.size)
         replacementRequests.forEach { require(it.scope == scope); it.validate() }
+        require(queueBoundaries.size <= 256 && queueBoundaries.map { it.operationId }.distinct().size == queueBoundaries.size)
+        queueBoundaries.forEach { require(it.scope == scope); it.validate() }
         records.filter { it.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement }.forEach { record ->
             val request = replacementRequests.single { it.operationId == record.operationId }
             require(request.body == record.authorizationJson && request.payloadDigest == record.payloadDigest && request.originalExpected == record.originalExpected)
+        }
+        records.filter { it.authorizationKind == ReceiverAuthorizationKind.QueueBoundary }.forEach { record ->
+            require(record.boundaryRequest == queueBoundaries.single { it.operationId == record.operationId })
         }
     }
 }
@@ -118,6 +132,7 @@ internal interface ReceiverExecutionStore {
     suspend fun read(scope: ReceiverExecutionScope): ReceiverJournalSnapshot
     suspend fun write(record: ReceiverExecutionRecord): ReceiverJournalSeal
     suspend fun captureReplacement(request: ReceiverReplacementAuthorizationRequest): ReceiverJournalSeal = error("Replacement capture is not supported by this store")
+    suspend fun captureBoundary(request: ReceiverQueueBoundaryRequest): ReceiverJournalSeal = error("EOF capture is not supported by this store")
     /** Read/force final inventory after all old executor actors have drained. */
     suspend fun seal(scope: ReceiverExecutionScope): ReceiverJournalSeal
 }
@@ -135,6 +150,7 @@ internal fun mergeReceiverRecord(old: ReceiverExecutionRecord?, next: ReceiverEx
     require(old.observedPacketJson == null || old.observedPacketJson == next.observedPacketJson) { "Observed packet changed" }
     require(old.retirementBodyJson == null || old.retirementBodyJson == next.retirementBodyJson) { "Original retirement body changed" }
     if (old.serverFacts != next.serverFacts) require(next.serverFacts != null && mergeReceiverFacts(next, old.serverFacts, next.serverFacts) == next.serverFacts)
+    if (old.boundaryFacts != next.boundaryFacts) require(next.boundaryFacts != null && mergeBoundaryFacts(next, old.boundaryFacts, next.boundaryFacts) == next.boundaryFacts)
     if (old.stage == next.stage) {
         require(old.observedPacketJson == next.observedPacketJson && old.sourceClosureJson == next.sourceClosureJson) { "Factual metadata cannot create a native witness" }
         return next

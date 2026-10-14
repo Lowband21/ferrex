@@ -35,6 +35,37 @@ internal fun channelCapabilities(personal: Boolean = true) = ChannelCapabilities
 internal inline fun <reified T> channelResponse(value: T) = MockResponse().setBody("""{"status":"success","data":${channelJson.encodeToString(value)}}""")
 
 class ChannelTransportTest {
+    @Test fun followAndFollowingUseQualifiedOriginalWireWithoutACommandEchoOrImplicitRetry() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = channelBinding(server.url("/ferrex/").toString())
+            val transport = OkHttpChannelTransport({ ChannelCredentials("scoped") { true } })
+            val target = ChannelFollowTarget(CollectionMediaId("series", CH_MEDIA), CanonicalSeriesKey("tmdb", 999))
+            val mutation = ChannelMutation.follow(target, ChannelNegotiation(true, true), CH_OPERATION)
+            val receipt = FollowChannelResponse(personalDefinition().copy(follow_role = "normal_personal", sources = listOf(personalDraft().sources.single().copy(
+                source = PersonalSource.Series(CollectionMediaId("series", CH_SESSION)), progress_policy = ProgressPolicy.Ordinary, independent_start = null))),
+                CH_SOURCE, target.canonicalSeriesKey, true)
+            server.enqueue(channelResponse(receipt))
+            server.enqueue(channelResponse(FollowingResponse(listOf(FollowingMember(target.canonicalSeriesKey, CH_CHANNEL, CH_SOURCE)))))
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"code":"channel_temporarily_unavailable"}}"""))
+            val ack = transport.mutate(binding, mutation) as ChannelResult.Success
+            assertEquals(receipt, (ack.value as ChannelMutationValue.Follow).value)
+            assertTrue(validAcknowledgement(binding, mutation, ack.value))
+            val request = server.takeRequest(); assertEquals("POST", request.method)
+            assertEquals("/ferrex/api/v1/channels/follow?personal_channels_version=1&collection_source_version=1", request.path)
+            assertEquals("Bearer scoped", request.getHeader("Authorization")); assertEquals(mutation.body, request.body.readUtf8())
+            val body = channelJson.parseToJsonElement(mutation.body).jsonObject
+            assertEquals(setOf("command_id", "media_id"), body.keys)
+            assertEquals(target.mediaId, channelJson.decodeFromJsonElement<CollectionMediaId>(body.getValue("media_id")))
+            assertTrue(transport.following(binding, mutation.negotiation) is ChannelResult.Success)
+            val get = server.takeRequest(); assertEquals("GET", get.method)
+            assertEquals("/ferrex/api/v1/channels/following?personal_channels_version=1&collection_source_version=1", get.path)
+            val failed = transport.mutate(binding, mutation) as ChannelResult.Failure
+            assertEquals(ChannelDelivery.Uncertain, failed.error.delivery); assertEquals(mutation.operationId, failed.error.operationId)
+            assertEquals(mutation.body, server.takeRequest().body.readUtf8()); assertEquals(3, server.requestCount)
+            assertTrue(transport.following(binding, ChannelNegotiation(false, false)) is ChannelResult.Failure); assertEquals(3, server.requestCount)
+        } finally { server.shutdown() }
+    }
     @Test fun personalWrapperCannotDecodeFiniteTicketAndSkipRetainsBinding() {
         val ticket = personalTicket(); val raw = channelJson.encodeToString(ticket)
         assertTrue(raw.contains("\"viewing_binding\"")); assertFalse(raw.contains("\"ticket\""))

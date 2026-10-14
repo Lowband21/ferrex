@@ -4,8 +4,27 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
+import com.ferrex.android.core.collections.CollectionMediaId
 
 class ChannelPendingFileStoreTest {
+    @Test fun originalFollowCaptureSurvivesRestartAndCannotBeRetargetedWithTheSameHttpBytes() = runBlocking {
+        val root = Files.createTempDirectory("ferrex-follow-")
+        try {
+            val binding = channelBinding(); val scope = ChannelJournalScope.from(binding)
+            val target = ChannelFollowTarget(CollectionMediaId("series", CH_MEDIA), CanonicalSeriesKey("tmdb", 999))
+            val record = ChannelPendingRecord(scope, binding.policyRevision, binding.corpusRevision,
+                ChannelMutation.follow(target, ChannelNegotiation(true, true), CH_OPERATION), true)
+            ChannelPendingFileStore({ root }).write(record)
+            val reopened = ChannelPendingFileStore({ root }); val original = reopened.read(scope)!!
+            assertEquals(record.mutation.body, original.mutation.body); assertEquals(target, original.mutation.followTarget)
+            assertEquals(record.mutation.endpoint, original.mutation.endpoint); assertTrue(original.hadUncertainDelivery)
+            val retargeted = ChannelMutation.follow(target.copy(canonicalSeriesKey = CanonicalSeriesKey("tmdb", 888)), record.mutation.negotiation, CH_OPERATION)
+            assertEquals(original.mutation.body, retargeted.body)
+            assertTrue(runCatching { reopened.write(record.copy(mutation = retargeted)) }.isFailure)
+            assertEquals(target, reopened.read(scope)!!.mutation.followTarget)
+            reopened.clear(scope, original.mutation.operationId); assertNull(reopened.read(scope))
+        } finally { Files.walk(root).use { it.sorted(Comparator.reverseOrder()).forEach(Files::delete) } }
+    }
     @Test fun recoveryKeepsExactBytesAndScopeAndRefusesAnIdentityRewrite() = runBlocking {
         val root = Files.createTempDirectory("ferrex-channels-")
         try {
