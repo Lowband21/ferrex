@@ -1,0 +1,241 @@
+package com.ferrex.android.ui.channels
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.dp
+import coil.ImageLoader
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.image.ImageResolution
+import com.ferrex.android.core.library.*
+import com.ferrex.android.ui.components.FerrexAsyncImage
+import kotlinx.coroutines.delay
+
+/** Shell, authority, image readiness and retained playback dispatch remain Foundation-owned. */
+@Composable
+internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: LibraryRepositoryState?,
+    imageResolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader?,
+    onPlay: (ChannelFeatureFence) -> Unit, onNextTurn: (ChannelFeatureFence) -> Unit,
+    onImageDemand: (ChannelBinding, Set<ImageRequestKey>) -> Unit, onLibraryRequested: (String) -> Unit,
+    modifier: Modifier = Modifier) {
+    var model by remember(feature) { mutableStateOf(feature.snapshot()) }
+    LaunchedEffect(feature) { feature.changes.collect { model = feature.snapshot() } }
+    val binding = model.fence?.binding
+    val visibleArtwork = remember(binding) { mutableStateMapOf<ImageRequestKey, Int>() }
+    val visibleImageKeys = visibleArtwork.keys.toSet()
+    LaunchedEffect(binding, visibleImageKeys) { binding?.let { onImageDemand(it, visibleImageKeys) } }
+    val form = model.authoring?.form
+    var lastEditorGeneration by remember(binding) { mutableStateOf<Long?>(null) }
+    SideEffect { form?.let { lastEditorGeneration = it.key.generation } }
+    LaunchedEffect(feature, binding) {
+        feature.savedEvents.collect { event ->
+            val current = feature.snapshot().fence
+            if (event.editorWasVisible && event.formGeneration == lastEditorGeneration && current?.binding == event.binding && event.binding == binding)
+                feature.open(current, event.definition.id)
+        }
+    }
+    var sourceEditor by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
+    var picker by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
+    var picked by remember(binding, form?.key?.generation) { mutableStateOf<PhonePickedSource?>(null) }
+    var newSettings by remember(binding, form?.key?.generation) { mutableStateOf<ChannelSourceSettings?>(null) }
+    var originalSettings by remember(binding, form?.key?.generation) { mutableStateOf<ChannelSourceSettings?>(null) }
+    var notice by remember(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
+    val boardStates = rememberSaveableStateHolder()
+    val directoryList = key(binding) { rememberLazyListState() }
+    val authorList = rememberChannelAuthoringListState(feature, model)
+    val settingsList = key(binding, form?.key?.generation, sourceEditor, picked?.option?.key) { rememberLazyListState() }
+    val pickerList = key(binding, form?.key?.generation) { rememberLazyListState() }
+    val fence = model.fence
+    val state = feature.controller.admittedState()
+    val editable = state.recoveryRestored && state.pending == null && !state.sending && form?.saveOperationId == null
+    val scopedLibrary = libraryState?.takeIf { cache ->
+        val s = cache.scope
+        binding != null && s != null && s.canonicalServerUrl == binding.origin && s.userId == binding.route.identity.accountId &&
+            s.authorizationKey == binding.route.grantKey && s.authorizationEpoch == binding.route.epoch
+    }
+    val libraries = scopedLibrary?.libraries.orEmpty().filter { it.id in binding?.route?.permittedLibraries.orEmpty() && it.kind != LibraryKind.Unknown }
+    fun reference(media: CollectionMediaId): CachedMediaReference? {
+        val cache = scopedLibrary ?: return null
+        val movies = cache.movieLibraries.map { it.accessor } + listOfNotNull(cache.movieAccessor)
+        val series = cache.seriesLibraries.map { it.accessor } + listOfNotNull(cache.seriesAccessor)
+        val found = when (media.kind) {
+            "movie" -> movies.firstNotNullOfOrNull { it.findMovie(media.id) }
+            "series" -> series.firstNotNullOfOrNull { it.findSeries(media.id) }
+            "episode" -> series.firstNotNullOfOrNull { it.findEpisode(media.id) }
+            else -> null
+        }
+        return found?.takeIf { it.libraryId in binding?.route?.permittedLibraries.orEmpty() }
+    }
+    fun mediaLabel(media: CollectionMediaId): String? {
+        val ref = reference(media) ?: return null
+        if (ref !is CachedMediaReference.Episode) return ref.title
+        val series = reference(CollectionMediaId("series", ref.seriesId))?.title
+        return listOfNotNull(series, "S${ref.seasonNumber.toString().padStart(2, '0')} E${ref.episodeNumber.toString().padStart(2, '0')}", ref.title).joinToString(" · ")
+    }
+    fun sourceLabel(source: PersonalSource): String? = when (source) {
+        is PersonalSource.Series -> reference(source.media_id)?.title
+        is PersonalSource.Collection -> feature.sourcePicker.value.page?.takeIf { it.binding == binding }?.items?.find { it.reference == source }?.title
+    }
+    fun episodeSeriesTitle(media: CollectionMediaId): String? = (reference(media) as? CachedMediaReference.Episode)?.let { reference(CollectionMediaId("series", it.seriesId))?.title }
+    LaunchedEffect(form?.key, model.authoring?.canPreview) {
+        val active = model.authoring ?: return@LaunchedEffect
+        if (active.canPreview) { delay(300); feature.previewCurrent(active.form.key) }
+    }
+    val expiry = when (val authoring = model.authoring) { is ChannelAuthoringReadModel.Personal -> authoring.preview?.expires_at; is ChannelAuthoringReadModel.Finite -> authoring.preview?.expires_at; null -> null }
+    LaunchedEffect(expiry) { if (expiry != null) { delay((expiry - System.currentTimeMillis()).coerceAtLeast(1)); model = feature.snapshot() } }
+    LaunchedEffect(form?.key?.generation, picker, sourceEditor, picked, binding) {
+        if (form != null && form.draft !is ChannelAuthoringDraft.Finite && picker == null && sourceEditor == null && picked == null && fence != null && state.capabilities?.collectionSupported == true)
+            feature.loadSources(fence, ChannelSourceQuery(ChannelSourceCatalogKind.Collections, limit = 250))
+    }
+    val visibleBoard = model.authoring == null && model.board is ChannelBoardReadModel.Personal && fence != null
+    DisposableEffect(feature, binding, visibleBoard, fence?.scene?.channelId) {
+        if (visibleBoard) feature.controller.setForecastVisible(true)
+        onDispose { if (visibleBoard && feature.snapshot().fence?.binding == binding) feature.controller.setForecastVisible(false) }
+    }
+    DisposableEffect(feature, binding) {
+        onDispose {
+            binding?.let { onImageDemand(it, emptySet()) }
+            val current = feature.snapshot()
+            if (current.fence?.binding == binding) {
+                val active = current.authoring?.form
+                if (active != null) feature.hideEditor(active.key)
+                else if (current.board != null) feature.controller.showDirectory()
+            }
+        }
+    }
+    fun back() {
+        when {
+            picked != null -> { picked = null; newSettings = null; picker = "personal" }
+            sourceEditor != null -> { sourceEditor = null; originalSettings = null }
+            picker != null -> picker = null
+            form != null -> feature.hideEditor(form.key)
+            model.board != null -> feature.controller.showDirectory()
+        }
+    }
+    BackHandler(enabled = picked != null || sourceEditor != null || picker != null || form != null || model.board != null) { back() }
+    PhoneChannelTheme {
+        val artwork: PhoneChannelArtwork = { key, title, artModifier ->
+            DisposableEffect(binding, key) {
+                if (key != null) visibleArtwork[key] = (visibleArtwork[key] ?: 0) + 1
+                onDispose { if (key != null) { val remaining = (visibleArtwork[key] ?: 1) - 1; if (remaining <= 0) visibleArtwork.remove(key) else visibleArtwork[key] = remaining } }
+            }
+            if (imageLoader != null && key != null) FerrexAsyncImage(imageResolutions[key], imageLoader, title,
+                artModifier.clip(RoundedCornerShape(4.dp)), category = key.category)
+            else Box(artModifier.background(ChannelPhoneColors.Raised, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+                Text("No artwork", style = MaterialTheme.typography.bodySmall, color = ChannelPhoneColors.Muted)
+            }
+        }
+        val recovery: @Composable () -> Unit = {
+            Column {
+                ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, { fence?.let(feature::retryRecovery) })
+                notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (model.forecastFailure != null && model.authoring == null) Text("Upcoming turns unavailable.", color = ChannelPhoneColors.Muted)
+            }
+        }
+        Surface(modifier.fillMaxSize(), color = ChannelPhoneColors.Canvas) {
+            val authoring = model.authoring
+            val personal = authoring as? ChannelAuthoringReadModel.Personal
+            val row = personal?.sources?.find { it.source.source_id == sourceEditor }
+            val pending = picked
+            val settings = row?.source?.let { ChannelSourceSettings(it.collection_processing, it.progress_policy, it.independent_start, it.caught_up) } ?: newSettings
+            when {
+                personal != null && settings != null && (row != null || pending != null) -> {
+                    val source = row?.source?.source ?: pending!!.option.reference
+                    PhoneChannelSourceEditor(row?.title ?: pending?.option?.title ?: sourceLabel(source) ?: "Source",
+                        if (source is PersonalSource.Collection) "Collection source" else "Series source", personal.choices, settings,
+                        row?.startingPointState == ChannelStartingPointState.Retained, editable,
+                        if (row != null) personal.canSave else editable && (settings.progress == ProgressPolicy.Ordinary || settings.startingPoint != null), settingsList,
+                        onChange = { changed -> if (row == null) newSettings = changed else feature.edit(personal.form.key, ChannelFormEdit.SourceSettings(row.source.source_id, changed)) },
+                        onBack = ::back, onCancel = {
+                            if (row != null) originalSettings?.let { feature.edit(personal.form.key, ChannelFormEdit.SourceSettings(row.source.source_id, it)) }
+                            back()
+                        }, onRemove = row?.let { removed -> { feature.edit(personal.form.key, ChannelFormEdit.RemoveSource(removed.source.source_id)); sourceEditor = null } },
+                        saveLabel = if (row == null) "Add source" else "Save changes", onSave = {
+                            if (row != null) feature.saveCurrent(personal.form.key)
+                            else if (pending != null && feature.addPickedSource(personal.form.key, pending.key, pending.option.key, settings)) {
+                                picked = null; newSettings = null; picker = null
+                            } else notice = "Source changed."
+                        }, recovery = recovery)
+                }
+                authoring != null && picker != null && fence != null -> PhoneChannelPicker(feature, authoring, fence, libraries, picker!!, pickerList, { picker = null },
+                    onSource = { selected ->
+                        val choices = personal?.choices
+                        val progress = choices?.progress?.firstOrNull { it == ProgressPolicy.Ordinary } ?: choices?.progress?.firstOrNull()
+                        val processing = choices?.processing?.firstOrNull(); val caughtUp = choices?.caughtUp?.firstOrNull()
+                        if (progress != null && processing != null && caughtUp != null) {
+                            picked = selected; newSettings = ChannelSourceSettings(processing, progress, null, caughtUp); picker = null
+                        }
+                    }, onLibrary = onLibraryRequested, artwork = artwork)
+                authoring != null -> PhoneChannelAuthoring(authoring, editable, authorList, libraries, ::mediaLabel, ::episodeSeriesTitle, ::sourceLabel,
+                    onEdit = { feature.edit(authoring.form.key, it) }, onPick = { picker = when (authoring.form.draft) { is ChannelAuthoringDraft.Personal -> "personal"; is ChannelAuthoringDraft.Collection -> "collection"; else -> "manual" } },
+                    onSource = { id ->
+                        row?.let { originalSettings = ChannelSourceSettings(it.source.collection_processing, it.source.progress_policy, it.source.independent_start, it.source.caught_up) }
+                        personal?.sources?.find { it.source.source_id == id }?.source?.let { originalSettings = ChannelSourceSettings(it.collection_processing, it.progress_policy, it.independent_start, it.caught_up) }
+                        sourceEditor = id
+                    }, onBack = ::back, onSave = { feature.saveCurrent(authoring.form.key) }, onPreview = { feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery)
+                model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
+                    PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, { fence?.let(feature::editSelected) },
+                        { fence?.let(onPlay) }, { fence?.let(onNextTurn) }, { feature.controller.refreshForecast() }, artwork, recovery)
+                }
+                else -> {
+                    val directory = model.directory
+                    LazyColumn(Modifier.fillMaxSize(), state = directoryList, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        item("heading") { ChannelHeading("Channels"); recovery() }
+                        item("create") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (directory?.canCreatePersonal == true) ChannelButton("New channel", primary = true, modifier = Modifier.fillMaxWidth()) {
+                                    val c = feature.controller.admittedState().capabilities?.personal_channels
+                                    val order = c?.source_orders?.firstOrNull { it == SourceOrder.ShuffledRounds } ?: c?.source_orders?.firstOrNull()
+                                    if (fence != null && order != null && "one_item" in c?.turn_lengths.orEmpty()) feature.beginNew(fence, emptyPersonalDraft(order, TurnLength.OneItem))
+                                }
+                                if (directory?.canCreateFinite == true) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        ChannelButton("New lineup", modifier = Modifier.weight(1f)) { fence?.let { feature.beginNew(it, emptyFiniteManualDraft("", FiniteChannelPolicy())) } }
+                                        if (state.capabilities?.collectionSupported == true) ChannelButton("From collection", modifier = Modifier.weight(1f)) { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy())) } }
+                                    }
+                                }
+                                feature.retainedForm()?.let { retained ->
+                                    Row {
+                                        TextButton({ fence?.let { feature.resumeAuthoring(it, retained.key) } }, enabled = editable) { Text("Continue editing") }
+                                        TextButton({ feature.hideEditor(retained.key, discard = true) }) { Text("Discard draft") }
+                                    }
+                                }
+                            }
+                        }
+                        if (directory?.loading == true) item("loading") { CircularProgressIndicator(Modifier.size(24.dp)) }
+                        items(directory?.items.orEmpty(), key = { it.id }) { item ->
+                            Surface(onClick = { fence?.let { feature.open(it, item.id) } }, color = ChannelPhoneColors.Surface, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(item.title, style = MaterialTheme.typography.titleMedium)
+                                    Text(if (item.kind == ChannelProgramKind.Personal) "Personal channel · ${item.sourceCount} sources" else "Saved lineup · ${item.savedItemCount} items", color = ChannelPhoneColors.Muted)
+                                }
+                            }
+                        }
+                        if (directory != null && !directory.loading && directory.items.isEmpty()) item("empty") { Text("No channels yet.", color = ChannelPhoneColors.Muted) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Hiding a draft does not replace its scroll identity; discard/new form/authority does. */
+@Composable
+internal fun rememberChannelAuthoringListState(feature: ChannelFeatureAdapter, model: ChannelFeatureReadModel): LazyListState {
+    val owner = model.authoring?.form?.key ?: feature.retainedForm()?.key
+    return key(model.fence?.binding, owner?.generation) { rememberLazyListState() }
+}

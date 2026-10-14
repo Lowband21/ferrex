@@ -1,0 +1,150 @@
+package com.ferrex.android.ui.channels
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
+import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.ui.theme.FerrexTheme
+import java.io.File
+import java.time.Duration
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import com.ferrex.android.core.api.ApiResult
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.emptyFlow
+
+/** Bounded authored-fixture pixel capture of production leaves, not a runtime/account journey. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+class PhoneChannelRenderTest {
+    @Test fun hiddenDraftKeepsAuthoringScrollUntilDiscardOrAuthorityReplacement() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var binding = channelBinding()
+        val controller = ChannelController(FakeChannelTransport(), MemoryChannelStore(), scope, { it == binding }, RecordingChannelEffects())
+        val sources = object : ChannelSourceReader {
+            override suspend fun read(binding: ChannelBinding, query: ChannelSourceQuery, refresh: Boolean): ChannelResult<ChannelSourcePage> = error("no catalog read")
+        }
+        val runtime = object : ChannelRuntimeFeaturePort {
+            override val changes = emptyFlow<Unit>()
+            override fun readState() = ChannelRuntimeReadState(true)
+            override suspend fun nextTurn(expected: ChannelPlaybackContext): ApiResult<Unit> = error("no playback")
+            override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit> = error("no playback")
+            override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = false
+        }
+        val feature = ChannelFeatureAdapter(controller, sources, runtime, { _, _, _ -> null }, scope)
+        controller.bind(binding)
+        assertTrue(feature.beginNew(feature.snapshot().fence!!, emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+        val form = feature.snapshot().authoring!!.form
+        val model = mutableStateOf(feature.snapshot())
+        var visible: LazyListState? = null
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        activity.get().setContent {
+            val list = rememberChannelAuthoringListState(feature, model.value)
+            SideEffect { visible = list }
+            LazyColumn(state = list) { items(80) { Text("Draft row $it") } }
+        }
+        activity.visible()
+        fun frame() { Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64)) }
+        frame(); val original = visible!!
+        original.requestScrollToItem(8, 11); frame()
+        assertEquals(8, original.firstVisibleItemIndex); assertEquals(11, original.firstVisibleItemScrollOffset)
+        assertTrue(feature.hideEditor(form.key)); model.value = feature.snapshot(); frame()
+        assertSame(original, visible); assertEquals(8, visible!!.firstVisibleItemIndex)
+        assertTrue(feature.resumeAuthoring(feature.snapshot().fence!!, form.key)); model.value = feature.snapshot(); frame()
+        assertSame(original, visible); assertEquals(11, visible!!.firstVisibleItemScrollOffset)
+        assertTrue(feature.hideEditor(form.key, discard = true)); model.value = feature.snapshot(); frame()
+        assertNotSame(original, visible)
+        assertTrue(feature.beginNew(feature.snapshot().fence!!, emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+        model.value = feature.snapshot(); frame(); val next = visible!!
+        binding = channelBinding(login = "replacement"); controller.bind(binding); model.value = feature.snapshot(); frame()
+        assertNotSame(next, visible)
+        activity.pause().stop().destroy(); scope.cancel()
+    }
+    @Test fun captureApprovedProductionLeavesAtBothDeclaredPhoneProfiles() {
+        val target = File(requireNotNull(System.getenv("FERREX_CHANNEL_CAPTURE_DIR")))
+        target.mkdirs()
+        for ((width, height, dpi, scale) in listOf(Profile(1080, 2400, 420, 1f), Profile(1440, 3120, 560, 1.3f))) {
+            for (scene in listOf("board", "sources", "source-editor")) {
+                val selected = System.getenv("FERREX_CHANNEL_CAPTURE_CASE")
+                if (selected != null && selected != "$scene-$width") continue
+                val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+                val activity = controller.get()
+                val metrics = activity.resources.displayMetrics
+                metrics.densityDpi = dpi; metrics.density = dpi / 160f; metrics.scaledDensity = metrics.density * scale
+                metrics.widthPixels = width; metrics.heightPixels = height
+                val configuration = activity.resources.configuration
+                configuration.densityDpi = dpi; configuration.fontScale = scale
+                @Suppress("DEPRECATION") activity.resources.updateConfiguration(configuration, metrics)
+                activity.setContent { FerrexTheme { PhoneChannelTheme { Surface(color = ChannelPhoneColors.Canvas) { CaptureScene(scene, scale > 1f) } } } }
+                controller.visible()
+                val view = activity.window.decorView
+                repeat(5) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32))
+                    view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+                    view.layout(0, 0, width, height)
+                }
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(bitmap))
+                val colors = mutableSetOf<Int>()
+                for (y in 0 until height step 12) for (x in 0 until width step 12) colors += bitmap.getPixel(x, y)
+                assertTrue("Production leaf must paint content", colors.size > 20)
+                File(target, "$scene-${width}x$height-${dpi}dpi-${scale}x.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                controller.pause().stop().destroy()
+            }
+        }
+    }
+    private data class Profile(val width: Int, val height: Int, val dpi: Int, val fontScale: Float)
+}
+
+@Composable
+private fun CaptureScene(scene: String, longTitles: Boolean) {
+    val binding = channelBinding()
+    val source = personalDraft().sources.single().copy(source = PersonalSource.Collection(CH_SOURCE), independent_start = null)
+    val second = source.copy(source_id = CH_OPERATION, source = PersonalSource.Series(CollectionMediaId("series", CH_MEDIA)), progress_policy = ProgressPolicy.Ordinary)
+    val draft = PersonalChannelDraft(if (longTitles) "Weeknight mix for long evenings and weekend mornings" else "Weeknight mix", SourceOrder.ShuffledRounds, TurnLength.OneItem, listOf(source, second))
+    val form = ChannelAuthoringForm(ChannelFormKey(binding, 1, 1), CH_CHANNEL, ChannelAuthoringDraft.Personal(PersonalPreviewRequest(CH_CHANNEL, 1, draft)), 1)
+    val choices = ChannelAuthoringChoices(listOf(SourceOrder.Ordered, SourceOrder.ShuffledRounds), listOf("one_item"), listOf(CollectionProcessing.AfterTurn),
+        listOf(ProgressPolicy.Ordinary, ProgressPolicy.Independent), listOf(IndependentStart.FromOrdinary, IndependentStart.Beginning), listOf(CaughtUp.Wait))
+    val current = ChannelItemPresentation(CH_OCCURRENCE, personalTicket().ticket.media_id, "Derek", "The Good Place", "S02 E07", null, 1_320_000, 756_000, ProgressPolicy.Ordinary)
+    val next = current.copy(key = "next", title = "The Library", seriesTitle = "Seinfeld", episodeLabel = "S03 E05")
+    val board = ChannelBoardPresentation(CH_CHANNEL, draft.title, ChannelTurnPresentation(CH_TURN, CH_SOURCE, ProgressPolicy.Ordinary, listOf(current), false),
+        listOf(ChannelTurnPresentation("future", CH_SOURCE, ProgressPolicy.Independent, listOf(next), false)), emptyList(), false, false, true, true, true)
+    val artwork: PhoneChannelArtwork = { _, _, modifier -> Box(modifier.background(ChannelPhoneColors.Raised)) }
+    when (scene) {
+        "board" -> PhoneChannelTurnBoard(ChannelBoardReadModel.Personal(personalDefinition(), personalSession(), board, ChannelLocalPlayPlan(ChannelLocalPlayAction.Resume), true),
+            rememberLazyListState(), {}, {}, {}, {}, {}, artwork, {})
+        "sources" -> PhoneChannelAuthoring(ChannelAuthoringReadModel.Personal(form, emptyList(), listOf(
+            ChannelAuthoringSourceRow(source, "Favorite sitcoms", null, ChannelStartingPointState.RequiresChoice, emptyList()),
+            ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())), choices, null, true, false),
+            true, rememberLazyListState(), emptyList(), { null }, { null }, { null }, {}, {}, {}, {}, {}, {}, artwork, {})
+        else -> PhoneChannelSourceEditor(if (longTitles) "Favorite sitcoms for long evenings and weekend mornings" else "Favorite sitcoms", "Collection source", choices,
+            ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Independent, null, CaughtUp.Wait), false, true, false,
+            rememberLazyListState(), {}, {}, {}, {}, "Save changes", {})
+    }
+}

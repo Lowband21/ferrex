@@ -1,0 +1,92 @@
+package com.ferrex.android.ui.channels
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.ui.theme.ModernBrowseTypography
+
+internal object ChannelPhoneColors {
+    val Canvas = Color(0xFF0A1117); val Surface = Color(0xFF14232A); val Raised = Color(0xFF22343B)
+    val Text = Color(0xFFF2F2EB); val Muted = Color(0xFFB3C0C2); val Accent = Color(0xFF85C6C8)
+}
+@Composable
+internal fun PhoneChannelTheme(content: @Composable () -> Unit) {
+    ModernBrowseTypography {
+        val t = MaterialTheme.typography; val c = MaterialTheme.colorScheme
+        MaterialTheme(colorScheme = c.copy(background = ChannelPhoneColors.Canvas, surface = ChannelPhoneColors.Surface,
+            surfaceVariant = ChannelPhoneColors.Raised, primary = ChannelPhoneColors.Accent, onPrimary = ChannelPhoneColors.Canvas,
+            onSurface = ChannelPhoneColors.Text, onSurfaceVariant = ChannelPhoneColors.Muted), typography = t.copy(
+            headlineSmall = t.headlineSmall.copy(fontSize = 24.sp, lineHeight = 30.sp),
+            titleMedium = t.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp),
+            bodyMedium = t.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp)), content = content)
+    }
+}
+@Composable
+internal fun ChannelHeading(title: String, backLabel: String? = null, onBack: () -> Unit = {}, action: (@Composable () -> Unit)? = null) {
+    Column {
+        if (backLabel != null) TextButton(onClick = onBack, shape = RectangleShape,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) { Text("‹ $backLabel") }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            action?.invoke()
+        }
+    }
+}
+@Composable
+internal fun ChannelButton(label: String, enabled: Boolean = true, primary: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    if (primary) Button(onClick, modifier.heightIn(min = 48.dp), enabled, shape = RoundedCornerShape(4.dp)) { Text(label, fontWeight = FontWeight.SemiBold) }
+    else FilledTonalButton(onClick, modifier.heightIn(min = 48.dp), enabled, shape = RoundedCornerShape(4.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = ChannelPhoneColors.Raised, contentColor = ChannelPhoneColors.Text)) { Text(label) }
+}
+@Composable
+internal fun <T> ChannelChoices(label: String, choices: List<T>, selected: T?, enabled: Boolean, title: (T) -> String, onSelect: (T) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.titleMedium)
+        choices.forEach { choice ->
+            Surface(onClick = { onSelect(choice) }, enabled = enabled, color = if (choice == selected) ChannelPhoneColors.Raised else ChannelPhoneColors.Surface,
+                shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 4.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected == choice, onClick = null, enabled = enabled)
+                    Text(title(choice), Modifier.padding(start = 8.dp).weight(1f), style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
+    }
+}
+@Composable
+internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean, onReload: () -> Unit, onRetry: () -> Unit) {
+    val pending = model.recovery; val failure = model.failure
+    if (pending == null && failure == null && !sending) return
+    val saving = pending?.mutation?.kind in setOf(ChannelMutationKind.SaveFinite, ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal)
+    val text = when {
+        sending -> if (saving) "Saving…" else "Updating…"
+        pending != null -> if (saving) "Save not confirmed." else "Channel action not confirmed."
+        failure?.code == "watch_state_initialization_required" -> "Viewing progress needs setup."
+        failure?.code == "channel_definition_changed" -> "This channel changed."
+        failure?.code == "channel_authentication_required" -> "Sign in to continue."
+        failure?.code == "channel_access_denied" -> "This channel is unavailable."
+        else -> "Channel unavailable."
+    }
+    Row(Modifier.fillMaxWidth().background(ChannelPhoneColors.Surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else if (pending != null && pending.mutation.kind != ChannelMutationKind.Archive) TextButton(onClick = onRetry) { Text("Retry") }
+        else TextButton(onClick = onReload) { Text("Reload") }
+    }
+}
+internal fun ProgressPolicy.phoneLabel() = if (this == ProgressPolicy.Ordinary) "Normal viewing progress" else "Keep channel progress"
+internal fun SourceOrder.phoneLabel() = if (this == SourceOrder.Ordered) "In order" else "Shuffled rounds"
+internal fun CollectionProcessing.phoneLabel() = when (this) { CollectionProcessing.AfterEpisode -> "After each episode"; CollectionProcessing.AfterTurn -> "After each turn"; CollectionProcessing.AfterSeries -> "After each series" }
+internal fun IndependentStart.phoneLabel() = if (this == IndependentStart.FromOrdinary) "From normal viewing progress" else "From the beginning"
+internal fun CaughtUp.phoneLabel() = if (this == CaughtUp.Wait) "Wait for new episodes" else "Repeat"
+internal fun channelTime(ms: Long): String = "${ms.coerceAtLeast(0) / 60_000}:${((ms.coerceAtLeast(0) / 1000) % 60).toString().padStart(2, '0')}"

@@ -99,6 +99,21 @@ class ChannelFeatureAdapterTest {
         assertTrue(rig.adapter.snapshot().authoring!!.canSave)
         assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
     }
+    @Test fun hiddenIncompleteDraftResumesExactlyAndCannotCrossReplacementAuthority() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        assertTrue(rig.new(emptyPersonalDraft(SourceOrder.ShuffledRounds, TurnLength.OneItem)))
+        val key = rig.key(); assertTrue(rig.adapter.edit(key, ChannelFormEdit.Title("Unfinished mix")))
+        val current = rig.adapter.snapshot().authoring!!.form
+        assertTrue(rig.adapter.hideEditor(current.key)); runCurrent()
+        assertEquals(current.draft, rig.adapter.retainedForm()!!.draft)
+        assertFalse(rig.adapter.resumeAuthoring(rig.fence(), key)) // Old revision cannot reopen a later input.
+        assertTrue(rig.adapter.resumeAuthoring(rig.fence(), current.key))
+        assertEquals(current.draft, rig.adapter.snapshot().authoring!!.form.draft)
+        assertTrue(rig.adapter.hideEditor(current.key)); runCurrent()
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        assertNull(rig.adapter.retainedForm()); assertFalse(rig.adapter.resumeAuthoring(rig.fence(), current.key))
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
     @Test fun overlappingReferencesKeepDistinctSourceIdsAndServerRetainedCursorEvidence() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         val original = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))

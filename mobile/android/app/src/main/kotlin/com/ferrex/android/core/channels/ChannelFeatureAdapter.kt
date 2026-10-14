@@ -77,6 +77,16 @@ internal class ChannelFeatureAdapter(
         val options = names.values.takeIf { picker.value.key?.binding == state.binding }.orEmpty()
         channelFeatureReadModel(state, form.value, options.toList(), runtime.readState(), identityResolver, now())
     }
+    /** A hidden local draft is available for explicit continuation, never automatic Save/replay. */
+    fun retainedForm(): ChannelAuthoringForm? = synchronized(lock) {
+        form.value?.takeIf { !it.visible && it.key.binding == controller.admittedState().binding }
+    }
+    fun resumeAuthoring(fence: ChannelFeatureFence, expected: ChannelFormKey): Boolean = synchronized(lock) {
+        val active = form.value ?: return false; val state = controller.admittedState()
+        if (!accepts(fence) || active.key != expected || active.visible || state.binding != expected.binding ||
+            !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
+        form.value = active.copy(visible = true, stagedScene = null, stagedDraftRevision = null, stagedFormRevision = null); true
+    }
     private fun resetManualPicker() { manualJob?.cancel(); manualPicker.value = ChannelManualPickerState() }
     private fun accepts(fence: ChannelFeatureFence) = controller.admittedState().let { it.binding == fence.binding && it.scene == fence.scene }
     fun open(fence: ChannelFeatureFence, id: String): Boolean = synchronized(lock) {
