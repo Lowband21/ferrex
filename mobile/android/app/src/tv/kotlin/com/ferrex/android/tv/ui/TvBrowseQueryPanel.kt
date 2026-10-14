@@ -28,7 +28,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,8 +79,8 @@ internal fun TvBrowseQueryDialog(
     autoFocus: Boolean = true,
     surfaceKey: String = TvGridFocusPolicy.SURFACE_MOVIE_CONTROLS_PANEL,
 ) {
-    key(sessionKey, focusRestorer.screen) {
-        TvBrowseQueryDialogContent(state, callbacks, focusRestorer, autoFocus, surfaceKey)
+    com.ferrex.android.ui.home.BrowseQueryModalVisit(sessionKey, focusRestorer) { capturedFocus ->
+        TvBrowseQueryDialogContent(state, callbacks, capturedFocus, autoFocus, surfaceKey)
     }
 }
 

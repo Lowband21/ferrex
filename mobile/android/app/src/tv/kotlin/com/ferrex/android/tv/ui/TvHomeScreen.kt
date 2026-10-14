@@ -244,8 +244,10 @@ internal fun TvHomeScreen(
     }
     val activeBrowseLibrary = if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val browseVisible = childScreen is TvHomeChild.Grid && activePlaybackContract == null && collectionState.inspection == null
-    LaunchedEffect(libraryRepository, scope.directoryName, browseVisible, browseTab, activeBrowseLibrary?.id) {
-        if (browseVisible && browseTab == HomeLibraryTab.Movies) activeBrowseLibrary?.let { library ->
+    com.ferrex.android.ui.home.RememberBrowseMovieCacheEntry(libraryRepository, indexBinding, activeBrowseLibrary,
+        visible = browseVisible, online = state.connectionHealth == AuthConnectionHealth.Online,
+        cacheReady = selectedMovieLibrary != null && indexCacheCurrent) {
+        activeBrowseLibrary?.let { library ->
             libraryRepository?.syncMovieLibrary(scope, library, repositoryState?.libraries.orEmpty())
         }
     }
