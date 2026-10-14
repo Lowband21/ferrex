@@ -451,7 +451,8 @@ class CompanionGateway(
             snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
         val channelSource = snapshot.context.isChannelSource() && snapshot.context?.contextKind() in service.contexts &&
             snapshot.context?.contextKind() in snapshot.capabilities.contexts
-        val nowSource = idle || selectedReplacement && (channelSource || !channel && snapshot.context is PlaybackContext.Ordinary)
+        val ordinarySource = snapshot.context is PlaybackContext.Ordinary && ContextKind.Ordinary in service.contexts
+        val nowSource = idle || selectedReplacement && (channelSource || ordinarySource)
         val now = nowSource && CompanionController.canRequest(state, nowCommand, nowMillis())
         val next = !channel && recovery == null && queueReturn == null && queuedRecovery == null && transferRecovery == null && playbackRecovery == null && service.queue && p.queue != null &&
             CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())

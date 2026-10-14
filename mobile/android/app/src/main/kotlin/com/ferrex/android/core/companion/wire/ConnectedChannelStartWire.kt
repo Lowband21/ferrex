@@ -49,7 +49,8 @@ internal fun ChannelStartReply.Facts.validFor(id: WireUuid, expected: ExpectedPl
         receipt.operationId == id && receipt.expected == expected && receipt.action == action)
     if (outcome in setOf(ChannelStartOutcome.Waiting, ChannelStartOutcome.Exhausted, ChannelStartOutcome.NeedsAttention)) {
         require((next || action.channelStartContext() != null) && receipt.execution == Execution.Observed &&
-            (receipt.executionId == null || expected.context.isChannelSource()) && receipt.observed == null && targetFailedBeforeEffect == null)
+            (receipt.executionId == null || expected.context.isChannelSource() || expected.context is PlaybackContext.Ordinary && action.channelStartContext() != null) &&
+            receipt.observed == null && targetFailedBeforeEffect == null)
     } else require(receipt.observedWitnessPresent())
     require(selected?.target !is StartTarget.OrdinaryMedia || outcome == null)
     targetFailedBeforeEffect?.validateFor(receipt)

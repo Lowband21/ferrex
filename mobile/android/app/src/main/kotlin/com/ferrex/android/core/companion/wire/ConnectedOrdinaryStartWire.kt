@@ -56,7 +56,7 @@ internal fun AuthorizeOrdinaryReplacement.validFor(source: ExecutionPermit): Boo
     require(runtime.context == null && runtime.state == RuntimeState.Idle && runtime.position == null &&
         runtime.fence.incarnation == sourceSnapshot.fence.incarnation && runtime.fence.controlEpoch == sourceSnapshot.fence.controlEpoch &&
         runtime.fence.localGeneration > sourceSnapshot.fence.localGeneration && runtime.sequence > sourceSnapshot.sequence &&
-        ContextKind.Ordinary in runtime.capabilities.contexts && ActionKind.PlaySelected in runtime.capabilities.actions)
+        ((source.action as? Action.PlaySelected)?.target?.contextKind() ?: ContextKind.Ordinary) in runtime.capabilities.contexts && ActionKind.PlaySelected in runtime.capabilities.actions)
     require(closedExecutor.dispatchBarrier >= 0 && closedExecutor.dispatchBarrier == closedExecutor.drainedThrough &&
         java.util.UUID.fromString(closedExecutor.witnessId.value).version() == 7)
     val stamp = java.util.UUID.fromString(requestId.value)
@@ -81,8 +81,15 @@ internal val ordinaryReplacementReasons = setOf("replacement_source_closed_befor
 /** One reviewed source-quiesce -> target-load ID transition, never an arbitrary execution replacement. */
 internal fun CommandReceipt.advancesOrdinaryReplacement(prior: CommandReceipt): Boolean =
     (action == Action.NextEpisode && (expected.context as? PlaybackContext.Ordinary)?.binding?.mediaId?.kind == MediaId.Kind.Episode ||
-        action is Action.PlaySelected && action.placement == Placement.Now && action.target is StartTarget.OrdinaryMedia) &&
+        action is Action.PlaySelected && action.placement == Placement.Now && (action.target is StartTarget.OrdinaryMedia || action.channelStartContext() != null)) &&
         expected.context is PlaybackContext.Ordinary && expected == prior.expected && action == prior.action && operationId == prior.operationId &&
         prior.executionId != null && executionId != null && prior.executionId != executionId && prior.observed == null &&
         prior.execution in setOf(Execution.Authorized, Execution.Unknown) && prior.reason !in ordinaryReplacementReasons &&
         reason in ordinaryReplacementReasons && execution in setOf(Execution.Authorized, Execution.Unknown, Execution.Observed)
+
+internal fun ChannelStartOutcome?.ordinaryReplacementNoLoadReason(): String? = when (this) {
+    ChannelStartOutcome.Waiting -> "replacement_source_closed_channel_waiting"
+    ChannelStartOutcome.Exhausted -> "replacement_source_closed_channel_exhausted"
+    ChannelStartOutcome.NeedsAttention -> "replacement_source_closed_channel_needs_attention"
+    else -> null
+}

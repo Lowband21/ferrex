@@ -79,7 +79,8 @@ class CompanionGatewayTest {
             val busyCount = server.requestCount
             assertFalse(actions.canStageDisplayedPlay(finite, currentFrame)); assertFalse(actions.stageDisplayedPlay(finite, currentFrame))
             val busyFrame = CompanionActionFence.capture(gateway.controller.state.value)!!
-            assertFalse(actions.canStageDisplayedPlay(finite, busyFrame)); assertFalse(actions.stageDisplayedPlay(finite, busyFrame))
+            assertTrue(actions.canStageDisplayedPlay(finite, busyFrame)); assertTrue(actions.stageDisplayedPlay(finite, busyFrame))
+            assertTrue(actions.playChoice.value!!.nowAvailable); assertFalse(actions.playChoice.value!!.nextAvailable); actions.closeChoices()
             assertTrue(actions.canStageDisplayedPlay(CompanionStartTarget.Movie(wireId(10).value, CompanionStartIntent.Resume), busyFrame))
             assertEquals(busyCount, server.requestCount); assertTrue(gateway.controller.state.value.operationJournal.isEmpty())
             val movie = CompanionStartTarget.Movie(wireId(10).value, CompanionStartIntent.Resume)
