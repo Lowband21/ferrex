@@ -18,7 +18,12 @@ internal fun validSourceAdmission(record: ChannelPendingRecord): Boolean = runCa
             val observation = requireNotNull(command.observation); require(record.mutation.channelId == command.ticket.channel_id && observation.ticket == command.ticket && observation.local_engine_generation > 0 && observation.event_sequence > 0) }
         is PersonalCommand.CompleteItem -> { require(source.purpose == ChannelSourcePurpose.Eof && command.reason == PersonalCompletionReason.Eof)
             require(record.mutation.channelId == command.ticket.ticket.channel_id && command.observation.local_engine_generation > 0 && command.observation.event_sequence > 0) }
-        else -> error("Skip/Next/Exit is not source EOF/checkpoint")
+        is PersonalCommand.SkipTurn -> {
+            val observation = requireNotNull(command.observation)
+            require(source.purpose == ChannelSourcePurpose.SkipTurn && record.mutation.channelId == command.ticket.ticket.channel_id &&
+                observation.ticket == command.ticket && observation.local_engine_generation > 0 && observation.event_sequence > 0)
+        }
+        else -> error("Command is not source EOF/checkpoint/personal SkipTurn")
     }
     source.normalDecisionJson?.let { require(source.purpose == ChannelSourcePurpose.Eof && validNormalSourceDecision(source, it)) }
     source.canonicalFactJson?.let { require(validSourceFact(source, it)) }

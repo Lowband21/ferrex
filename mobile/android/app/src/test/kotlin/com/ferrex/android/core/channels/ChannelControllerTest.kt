@@ -77,6 +77,64 @@ internal class FakeChannelTransport : ChannelTransport {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelControllerTest {
+    @Test fun personalSkipSourceRetainsPausedOriginalThroughWarmForceAndColdCanonicalRecovery() = runTest {
+        val binding = channelBinding(); val transport = FakeChannelTransport(); val base = MemoryChannelStore(); val effects = RecordingChannelEffects()
+        var failCapture = true; var failExternal = true; var failCanonical = true
+        val store = object : ChannelPendingStore by base {
+            override suspend fun write(record: ChannelPendingRecord) {
+                if (record.source?.phase == ChannelSourcePhase.Captured && failCapture) { failCapture = false; error("capture force unavailable") }
+                if (record.source?.phase == ChannelSourcePhase.External && failExternal) { failExternal = false; error("external force unavailable") }
+                if (record.source?.phase == ChannelSourcePhase.Canonical && failCanonical) error("canonical force unavailable")
+                base.write(record)
+            }
+        }
+        val context = ChannelPlaybackContext.Personal(binding, 4, 3, personalTicket())
+        val sample = ChannelSourceSample.Personal(PersonalObservation(context.ticket, 71, 83, 950, 1000)) // Actual paused sample; independent native/reporting counters.
+        val sourceTransport = object : ChannelTransport by transport {
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(
+                ChannelMode(4, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Personal(personalSession(binding, revision = 3)))))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(ChannelSessionDocument.Personal(personalSession(binding, revision = 3)))
+        }
+        val warmScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        val warm = ChannelController(sourceTransport, store, warmScope, { it == binding }, effects, { it is ChannelPlaybackContext.Personal && it.ticket == context.ticket })
+        warm.bind(binding); runCurrent(); warm.open(CH_CHANNEL); runCurrent()
+        assertTrue(warm.captureSource(context.copy(modeRevision = 3, sessionRevision = 2), sample, ChannelSourcePurpose.SkipTurn, CH_SOURCE) is ChannelResult.Failure)
+        assertNull(warm.sourceRecovery()); assertTrue(base.records.isEmpty()); assertTrue(transport.mutations.isEmpty())
+        assertTrue(warm.captureSource(context, sample, ChannelSourcePurpose.SkipTurn, CH_SOURCE) is ChannelResult.Failure)
+        val unforced = warm.sourceRecovery()!!; val originalBody = unforced.mutation.body; val originalId = unforced.mutation.operationId
+        assertNull(unforced.context); assertFalse(warm.retryPending())
+        val original = (warm.captureSource(context, sample, ChannelSourcePurpose.SkipTurn, CH_SOURCE) as ChannelResult.Success).value
+        assertEquals(originalId, original.mutation.operationId); assertEquals(originalBody, original.mutation.body); assertEquals(context, original.context)
+        val request = channelRequestJson.decodeFromString<PersonalCommandRequest>(originalBody)
+        assertEquals(context.modeRevision, request.expected_mode_revision); assertEquals(context.sessionRevision, request.expected_session_revision); assertEquals(1L, request.expected_definition_revision)
+        val skip = request.command as PersonalCommand.SkipTurn
+        assertEquals(sample.observation, skip.observation); assertEquals(context.ticket, skip.ticket); assertEquals(context.ticket.viewing_binding, skip.ticket.viewing_binding)
+        assertEquals(950L, skip.observation!!.position_ms); assertEquals(71L, skip.observation.local_engine_generation); assertEquals(83L, skip.observation.event_sequence)
+        val withoutSample = ChannelMutation.personal(CH_CHANNEL, request.copy(command = PersonalCommand.SkipTurn(context.ticket)), original.mutation.negotiation)
+        assertFalse(validSourceAdmission(original.record.copy(mutation = withoutSample)))
+        val serialized = channelRequestJson.decodeFromString<ChannelPendingRecord>(channelRequestJson.encodeToString(original.record))
+        assertEquals(ChannelSourcePurpose.SkipTurn, serialized.source!!.purpose); assertEquals(originalBody, serialized.mutation.body)
+        assertTrue(warm.forceSourceDispatched(original) is ChannelResult.Failure)
+        assertFalse(warm.retryPending()); assertTrue(transport.mutations.isEmpty())
+        assertTrue(warm.forceSourceDispatched(original) is ChannelResult.Success)
+        assertEquals(originalBody, base.records.values.single().mutation.body)
+        val fact = """{"version":1,"operation_id":"$CH_SOURCE"}"""
+        assertTrue(warm.delegateSourceEof(original, fact, { error("Skip cannot claim normal EOF") }, { true }) is ChannelResult.Failure)
+        warmScope.cancel()
+        val cold = ChannelController(sourceTransport, store, backgroundScope, { it == binding }, effects, { true })
+        val outcomes = mutableListOf<ChannelSourceOutcome>(); backgroundScope.launch { cold.sourceOutcomes.collect { outcomes += it } }
+        cold.bind(binding); runCurrent(); val recovered = cold.sourceRecovery()!!
+        assertNull(recovered.context); assertEquals(original.key, recovered.key); assertEquals(originalBody, recovered.mutation.body)
+        assertFalse(cold.retryPending())
+        assertTrue(cold.delegateSourceEof(recovered, fact, { error("Cold Skip cannot delegate") }, { true }) is ChannelResult.Failure)
+        assertTrue(cold.acceptCanonicalSource(recovered, fact) { action, _ -> action.key == original.key && action.mutation.body == originalBody } is ChannelResult.Failure)
+        assertTrue(outcomes.isEmpty()); assertEquals(ChannelSourcePhase.Canonical, cold.admittedState().pending!!.source!!.phase)
+        failCanonical = false; assertTrue(cold.retryPending()); runCurrent()
+        val committed = outcomes.single() as ChannelSourceOutcome.CanonicalCommitted
+        assertEquals(original.key, committed.original.key); assertNull(committed.original.context)
+        assertTrue(base.records.isEmpty()); assertTrue(transport.mutations.isEmpty()); assertTrue(effects.playback.isEmpty()); assertTrue(effects.acknowledgements.isEmpty())
+    }
     @Test fun liveSourceEofRetrySettlesOriginalReplayWithoutReusingItsFirstContinuation() = runTest {
         val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects()
         val context = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket())

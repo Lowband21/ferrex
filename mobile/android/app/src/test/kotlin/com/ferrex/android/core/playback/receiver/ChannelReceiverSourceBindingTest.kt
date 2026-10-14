@@ -92,8 +92,16 @@ class ChannelReceiverSourceBindingTest {
         }
         val memory = MemoryChannelStore()
         val forced = mutableListOf<ChannelPendingRecord>()
+        var canonicalForces = 0
+        var captureForces = 0
         val pendingStore = object : ChannelPendingStore by memory {
-            override suspend fun write(record: ChannelPendingRecord) { memory.write(record); forced += record }
+            override suspend fun write(record: ChannelPendingRecord) {
+                if (record.source?.phase == ChannelSourcePhase.Captured && ++captureForces == 1 && !personal)
+                    throw java.io.IOException("Controlled unconfirmed initial channel source force")
+                if (record.source?.phase == ChannelSourcePhase.Canonical && ++canonicalForces == 1 && personal)
+                    throw java.io.IOException("Controlled unconfirmed canonical channel source force")
+                memory.write(record); forced += record
+            }
         }
         val channels = ChannelRuntimeControllerBinding(host, transport, pendingStore, backgroundScope, { true }, changes,
             { 60000 }, { route }, { _, resolved, hint ->
@@ -117,6 +125,7 @@ class ChannelReceiverSourceBindingTest {
         }
         val targetView = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding.copy(
             deviceId = endpoint.clientDeviceId, mediaId = MediaId(MediaId.Kind.Movie, rxId(44)))
+        val queuedTarget = QueueEntry(rxId(45), rxId(46), StartTarget.OrdinaryMedia(targetView.mediaId, StartIntent.Resume))
         var routeReady = false
         val targetRoute = PlaybackRouteContract("file", targetView.mediaId.id.value, BrowseMediaType.Movie, 0.0, false, "queued")
         val ordinary = OrdinaryPlaybackOwner(host, endpoint, object : OrdinaryViewingTransport {
@@ -164,7 +173,7 @@ class ChannelReceiverSourceBindingTest {
                     request.path!!.endsWith("/capabilities") -> response(connectedJson.encodeToJsonElement(ConnectedServiceCapabilities(1,
                         listOf(ContextKind.Ordinary, ContextKind.FiniteChannel, ContextKind.PersonalChannel),
                         listOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove), true, true, true, false, 64, 64, 30, 15)))
-                    request.path!!.endsWith("/queue") -> response(connectedJson.encodeToJsonElement(QueueSnapshot(1, 7, emptyList(), emptyList(),
+                    request.path!!.endsWith("/queue") -> response(connectedJson.encodeToJsonElement(QueueSnapshot(1, 7, if (personal) listOf(queuedTarget) else emptyList(), emptyList(),
                         if (personal) ContextKind.PersonalChannel else ContextKind.FiniteChannel, false)))
                     request.path!!.endsWith("/queue/eof") -> {
                         original = connectedJson.decodeFromString(request.body.readUtf8())
@@ -179,8 +188,8 @@ class ChannelReceiverSourceBindingTest {
                         assertEquals("eof", command.getValue("reason").jsonPrimitive.content)
                         assertEquals(48000L, command.getValue("observation").jsonObject.getValue("position_ms").jsonPrimitive.long)
                         assertEquals(0L, original.closedExecutor!!.dispatchBarrier)
-                        val first = QueueBoundaryReceipt(1, original.operationId, 1, original.issuedAt, original.expiresAt, original.expected, 7,
-                            if (personal) QueueBoundaryChoice.ResumeContinuation(ContextKind.Ordinary) else QueueBoundaryChoice.AdvanceNormally,
+                        val first = QueueBoundaryReceipt(1, original.operationId, 1, original.issuedAt, original.expiresAt, original.expected, if (personal) 8 else 7,
+                            if (personal) QueueBoundaryChoice.StartEntry(queuedTarget) else QueueBoundaryChoice.AdvanceNormally,
                             if (personal) QueueBoundaryState.Selected else QueueBoundaryState.NormalAdvanceSelected, personal, null, null, null)
                         receipt = first; firstNormalReturned = !personal
                         response(connectedJson.encodeToJsonElement<QueueBoundaryReply>(if (personal) QueueBoundaryReply.AwaitRuntime(first) else QueueBoundaryReply.AdvanceNormally(first)))
@@ -220,6 +229,32 @@ class ChannelReceiverSourceBindingTest {
             val sourceContext = (host.context as ChannelExecutionContext).channel
             assertTrue(channels.receiverEofAvailable(host.context!!.toReceiverWireContext()))
             nativeState = Player.STATE_ENDED; events.changed(); events.ended(); runCurrent()
+            if (!personal) {
+                val capturedFailure = channels.sourcePort.sourceRecovery()!!
+                assertEquals(ChannelSourcePhase.Captured, capturedFailure.source.phase)
+                assertTrue(memory.records.isEmpty()); assertEquals(1, loads)
+                assertTrue(synchronized(paths) { paths.none { it.endsWith("/queue/eof") } })
+                val retry = backgroundScope.async { channels.retryReceiverSource(capturedFailure) }; runCurrent()
+                val retried = withContext(Dispatchers.Default) { withTimeout(10000) { retry.await() } }
+                assertTrue("Original finite retry=$retried; requests=${synchronized(paths) { paths.toList() }}; " +
+                    "packet=${sourceOwner.originalEofRequest(capturedFailure)?.let { connectedJson.encodeToString(it) }}; " +
+                    "native=${nativeStore.read(current.scope)}", retried is ApiResult.Success)
+                assertEquals(capturedFailure.key, forced.first { it.source != null }.let { ChannelSourceAction(it).key })
+                assertEquals(capturedFailure.mutation.body, forced.first { it.source != null }.mutation.body)
+            }
+            if (personal) {
+                withContext(Dispatchers.Default) { withTimeout(10000) {
+                    while (channels.controller.admittedState().failure == null && sourceOwner.lastFailure == null) delay(10)
+                } }
+                val originalSource = channels.sourcePort.sourceRecovery()!!
+                assertEquals("Source failure=${sourceOwner.lastFailure}; requests=${synchronized(paths) { paths.toList() }}; " +
+                    "packet=${sourceOwner.originalEofRequest(originalSource)?.let { connectedJson.encodeToString(it) }}; " +
+                    "native=${nativeStore.read(current.scope)}", ChannelSourcePhase.Canonical, originalSource.source.phase)
+                assertEquals(ChannelSourcePhase.External, memory.records.values.single().source!!.phase)
+                assertEquals(1, loads); assertEquals(0, sourceCommits); assertEquals(0, contentLookups)
+                assertTrue(synchronized(paths) { paths.none { it.endsWith("/prepare") } })
+                assertTrue(channels.retryReceiverSource(originalSource) is ApiResult.Success); runCurrent()
+            }
             withContext(Dispatchers.Default) { withTimeout(10000) {
                 while (loads != 2 || channels.controller.admittedState().pending != null || personal && current.publicationSnapshot() == null) delay(10)
             } }
@@ -227,6 +262,8 @@ class ChannelReceiverSourceBindingTest {
             val captured = forced.first { it.source != null }
             assertEquals(if (personal) 1 else 2, delegate.mutations.size)
             assertEquals(if (personal) 1 else 0, sourceCommits); assertEquals(if (personal) 1 else 0, contentLookups)
+            assertEquals(if (personal) 2 else 0, canonicalForces)
+            assertEquals(if (personal) 1 else 2, captureForces)
             assertTrue(channels.retryReceiverSource(ChannelSourceAction(captured, sourceContext)) !is ApiResult.Success)
             runCurrent(); assertEquals(2, loads)
             assertEquals(1, synchronized(paths) { paths.count { it.endsWith("/queue/eof") } })

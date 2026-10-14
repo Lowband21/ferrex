@@ -23,6 +23,8 @@ internal class ServiceReceiverEofBinding(
     private val identity by lazy { CompanionRequestIdentity.issue(clock, nowMillis()) }
     val operationId get() = WireUuid(identity.id)
     private var original: SubmitQueueBoundary? = null
+    /** Exact captured factual packet only; it cannot reconstruct either first-decision capability. */
+    val originalSourceRequest: SubmitQueueBoundary? get() = original
     private var originalJson: String? = null
     private var source: ReceiverEndedSourceClosure? = null
     private var sourceExecutor: ReceiverNativeExecutor? = null

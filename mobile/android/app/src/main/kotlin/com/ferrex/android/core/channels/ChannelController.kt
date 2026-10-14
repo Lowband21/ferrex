@@ -73,6 +73,10 @@ internal class ChannelController(
                 cap?.finiteSupported != true || mode == null || !playbackCurrent(context) || runCatching { channelUuid(operationId) }.isFailure)
                 return@withLock channelLocalFailure("channel_source_capture_unavailable")
             val existing = admission.pending
+            if (existing == null && purpose == ChannelSourcePurpose.SkipTurn &&
+                (context !is ChannelPlaybackContext.Personal || context.modeRevision != mode.revision ||
+                    context.sessionRevision != retainedSessions[context.ticket.ticket.channel_id]?.revision))
+                return@withLock channelLocalFailure("channel_source_context_cas_mismatch")
             val mutation = sourceMutation(context, sample, purpose, cap, mode, existing?.mutation?.operationId ?: UUID.randomUUID().toString())
                 ?: return@withLock channelLocalFailure("channel_source_sample_stale")
             if (existing != null) {
@@ -113,7 +117,11 @@ internal class ChannelController(
                 val observation = (sample as? ChannelSourceSample.Finite)?.observation ?: return null
                 val session = (retainedSessions[ticket.channel_id] as? ChannelSessionDocument.Finite)?.session ?: return null
                 if (session.ticket != context.ticket || observation.ticket != context.ticket) return null
-                val command = if (purpose == ChannelSourcePurpose.Eof) FiniteCommand.Advance(context.ticket, FiniteAdvanceReason.Eof, observation) else FiniteCommand.Checkpoint(observation)
+                val command = when (purpose) {
+                    ChannelSourcePurpose.Eof -> FiniteCommand.Advance(context.ticket, FiniteAdvanceReason.Eof, observation)
+                    ChannelSourcePurpose.Checkpoint -> FiniteCommand.Checkpoint(observation)
+                    ChannelSourcePurpose.SkipTurn -> return null // Finite Next stays the genuine Checkpoint plus Services UserSkip.
+                }
                 val definition = mutableState.value.selected?.takeIf { it.id == ticket.channel_id }?.revision ?: session.lineup.definition_revision
                 ChannelMutation.finite(ticket.channel_id, FiniteCommandRequest(commandId, mode.revision, session.revision, definition, context.binding.deviceId, command), cap.negotiation())
             }
@@ -122,7 +130,11 @@ internal class ChannelController(
                 val observation = (sample as? ChannelSourceSample.Personal)?.observation ?: return null
                 val session = (retainedSessions[ticket.channel_id] as? ChannelSessionDocument.Personal)?.session ?: return null
                 if (session.ticket != context.ticket || observation.ticket != context.ticket) return null
-                val command = if (purpose == ChannelSourcePurpose.Eof) PersonalCommand.CompleteItem(context.ticket, observation) else PersonalCommand.Checkpoint(observation)
+                val command = when (purpose) {
+                    ChannelSourcePurpose.Eof -> PersonalCommand.CompleteItem(context.ticket, observation)
+                    ChannelSourcePurpose.Checkpoint -> PersonalCommand.Checkpoint(observation)
+                    ChannelSourcePurpose.SkipTurn -> PersonalCommand.SkipTurn(context.ticket, observation)
+                }
                 val definition = mutableState.value.selected?.takeIf { it.id == ticket.channel_id }?.revision ?: session.definition_revision
                 ChannelMutation.personal(ticket.channel_id, PersonalCommandRequest(commandId, mode.revision, session.revision, definition, context.binding.deviceId, command), cap.negotiation())
             }

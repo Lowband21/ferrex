@@ -29,7 +29,7 @@ internal sealed interface ChannelAuthoringPreview {
     val mutation: ChannelMutation, val hadUncertainDelivery: Boolean = false,
     val source: ChannelSourceAdmission? = null,
 )
-@Serializable internal enum class ChannelSourcePurpose { Eof, Checkpoint }
+@Serializable internal enum class ChannelSourcePurpose { Eof, Checkpoint, SkipTurn }
 @Serializable internal enum class ChannelSourcePhase { Captured, External, NormalDelegated, Canonical }
 /** Optional metadata in the SAME channel journal; all peer bodies remain opaque validated originals. */
 @Serializable internal data class ChannelSourceAdmission(val purpose: ChannelSourcePurpose, val operationId: String,

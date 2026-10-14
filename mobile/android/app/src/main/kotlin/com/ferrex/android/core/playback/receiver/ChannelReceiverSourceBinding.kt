@@ -35,6 +35,8 @@ internal class ChannelReceiverSourceBinding(
         var canonical: TransferReceipt? = null
     }
     private val checkpoints = linkedMapOf<WireUuid, Checkpoint>()
+    var lastFailure: String? = null
+        private set
     init {
         val authority = client.authority
         require(authority.serverOrigin.trimEnd('/') == endpoint.serverOrigin.trimEnd('/') && authority.accountId == endpoint.accountId.value &&
@@ -60,9 +62,13 @@ internal class ChannelReceiverSourceBinding(
     }
     private fun sourceCurrent(context: ChannelPlaybackContext) = handles(context) && client.isCurrent() && channels.sourceContextCurrent(context)
     private fun eofCurrent(context: ChannelPlaybackContext) = sourceCurrent(context) && channels.sourceEnded(context)
-    private fun unconfirmed(code: String) = ApiResult.NetworkError(code)
+    fun originalEofRequest(original: ChannelSourceAction): SubmitQueueBoundary? = operations[original.key]?.let { live ->
+        live.kernel.originalSourceRequest?.takeIf { it.operationId.value == original.source.operationId &&
+            it.eof.toString() == original.identifiedObservationJson }
+    }
+    private fun unconfirmed(code: String) = ApiResult.NetworkError(code).also { lastFailure = code }
     private fun result(value: ChannelResult<Unit>): ApiResult<Unit> = when (value) {
-        is ChannelResult.Success -> ApiResult.Success(Unit)
+        is ChannelResult.Success -> ApiResult.Success(Unit).also { lastFailure = null }
         is ChannelResult.Failure -> unconfirmed(value.error.code ?: "Channel source result is unconfirmed")
     }
     suspend fun eof(context: ChannelPlaybackContext, sample: ChannelSourceSample): ApiResult<Unit> {
@@ -132,11 +138,20 @@ internal class ChannelReceiverSourceBinding(
     }
     suspend fun retryOriginal(original: ChannelSourceAction): ApiResult<Unit> {
         val pending = channels.sourcePort.sourceRecovery()
+        if (pending?.key == original.key && (pending.mutation.body != original.mutation.body ||
+                pending.source.purpose != original.source.purpose || pending.source.operationId != original.source.operationId))
+            return unconfirmed("Original channel source identity changed")
         if (pending?.key == original.key && pending.mutation.body == original.mutation.body &&
             pending.source.phase in setOf(ChannelSourcePhase.NormalDelegated, ChannelSourcePhase.Canonical)) {
             return if (channels.controller.retryPending()) ApiResult.Success(Unit) else unconfirmed("Original channel settlement is unavailable")
         }
-        val live = operations[original.key] ?: return unconfirmed("Original channel source is factual only")
+        // A failed initial local force can leave the sole controller's original ID/body pending
+        // before capture returns its live action. Rejoin only this process's retained EOF/sample.
+        val live = operations[original.key] ?: eof.values.singleOrNull {
+            it.original == null && it.kernel.operationId.value == original.source.operationId && pending?.key == original.key &&
+                pending.mutation.body == original.mutation.body && pending.source.purpose == ChannelSourcePurpose.Eof
+        } ?: return unconfirmed("Original channel source is factual only")
+        if (live.original == null) return eof(live.key.context, live.key.sample)
         if (live.original?.mutation?.body != original.mutation.body) return unconfirmed("Original channel source identity changed")
         if (live.kernel.lastNativeRecord == null && live.kernel.lastReceipt?.state == QueueBoundaryState.LoadAuthorized) {
             return if (live.kernel.retryOriginalPreparedTarget()) ApiResult.Success(Unit) else unconfirmed("Original prepared target remains unconfirmed")
