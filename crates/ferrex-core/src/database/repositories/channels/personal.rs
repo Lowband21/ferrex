@@ -242,7 +242,12 @@ impl PostgresChannelRepository {
     ) -> Result<PersonalChannelPreviewV2> {
         require_personal(negotiation)?;
         require_collection(&request.draft.sources, negotiation)?;
-        validate_personal_draft(&request.draft).map_err(contract_error)?;
+        if request.channel_id.is_some() {
+            validate_personal_update_draft(&request.draft)
+        } else {
+            validate_personal_draft(&request.draft)
+        }
+        .map_err(contract_error)?;
         let mut tx = self.source_transaction().await?;
         self.lock_mode(owner, &mut tx).await?;
         let corpus = corpus_on(&mut tx, owner).await?;
@@ -447,7 +452,12 @@ impl PostgresChannelRepository {
             return Err(conflict("channel_preview_stale"));
         }
         require_collection(&preview.draft.sources, negotiation)?;
-        validate_personal_draft(&preview.draft).map_err(contract_error)?;
+        if id.is_some() {
+            validate_personal_update_draft(&preview.draft)
+        } else {
+            validate_personal_draft(&preview.draft)
+        }
+        .map_err(contract_error)?;
         let mut stored = if let Some(id) = id {
             let item = self.load_personal_on(&mut tx, owner, id).await?;
             if Some(item.definition.revision) != expected {

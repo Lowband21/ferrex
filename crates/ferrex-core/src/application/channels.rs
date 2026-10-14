@@ -617,9 +617,24 @@ pub struct ScheduledPersonalTurn {
 pub fn validate_personal_draft(
     draft: &PersonalChannelDraft,
 ) -> Result<(), ChannelContractError> {
+    validate_personal_draft_for_edit(draft, false)
+}
+
+/// Existing channels may keep their identity/settings when their final future
+/// source is removed. New creation retains the nonempty-source admission rule.
+pub(crate) fn validate_personal_update_draft(
+    draft: &PersonalChannelDraft,
+) -> Result<(), ChannelContractError> {
+    validate_personal_draft_for_edit(draft, true)
+}
+
+fn validate_personal_draft_for_edit(
+    draft: &PersonalChannelDraft,
+    existing: bool,
+) -> Result<(), ChannelContractError> {
     if draft.title.trim().is_empty()
         || draft.title.len() > 200
-        || draft.sources.is_empty()
+        || (!existing && draft.sources.is_empty())
         || draft.sources.len() > PERSONAL_MAX_SOURCES
     {
         return Err(invalid("channel_personal_definition_invalid"));

@@ -1,4 +1,5 @@
 //! New domain persistence/mutation checks; reuse the accepted disposable fixture.
+mod existing_empty;
 use super::*;
 use crate::database::repositories::{
     channels::continuation::*, watch_status::ledger,
