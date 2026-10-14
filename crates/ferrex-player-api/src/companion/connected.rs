@@ -41,18 +41,42 @@ impl CompanionSession {
         operation: Uuid,
         original_auth_session_id: Uuid,
     ) -> Result<PreparedCompanion<RetiredCommandFacts>> {
+        self.connected_recovery_facts(
+            operation,
+            &ReadRetiredCommandFacts {
+                original_auth_session_id,
+                channel_start_outcome_version: None,
+            },
+        )
+    }
+    pub fn connected_recovery_facts(
+        &self,
+        operation: Uuid,
+        query: &ReadRetiredCommandFacts,
+    ) -> Result<PreparedCompanion<RetiredCommandFacts>> {
+        let original_auth_session_id = query.original_auth_session_id;
         if operation.is_nil()
             || original_auth_session_id.is_nil()
             || original_auth_session_id == self.identity().auth_session_id
+            || query
+                .channel_start_outcome_version
+                .is_some_and(|version| version != 1)
         {
             return Err(CompanionError::new(
                 Failure::InvalidRequest,
                 Delivery::NotDispatched,
             ));
         }
-        self.read(format!("{ROOT}/commands/{operation}/recovery?original_auth_session_id={original_auth_session_id}"))
-            .map(|p| p.expect_id("/original_auth_session_id", original_auth_session_id)
-                .expect_id("/last_receipt/operation_id", operation))
+        let mut path = format!(
+            "{ROOT}/commands/{operation}/recovery?original_auth_session_id={original_auth_session_id}"
+        );
+        if query.channel_start_outcome_version == Some(1) {
+            path.push_str("&channel_start_outcome_version=1");
+        }
+        self.read(path).map(|p| {
+            p.expect_id("/original_auth_session_id", original_auth_session_id)
+                .expect_id("/last_receipt/operation_id", operation)
+        })
     }
     pub fn connected_retire_receiver(
         &self,
@@ -116,6 +140,27 @@ impl CompanionSession {
     ) -> Result<PreparedCompanion<QueueSnapshot>> {
         self.read(format!("{ROOT}/receivers/{incarnation}/queue"))
     }
+    /// Explicit selected-grant facts only. This read never carries an old queue
+    /// or returns a Prepared playback directive.
+    pub fn connected_queue_return_target(
+        &self,
+        grant: Uuid,
+        query: &ReadQueueReturnTarget,
+    ) -> Result<PreparedCompanion<Option<QueueReturnTargetFacts>>> {
+        if grant.is_nil()
+            || query.origin_operation_id.is_some_and(|id| id.is_nil())
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        let path = format!("{ROOT}/grants/{grant}/queue/return-target");
+        self.read(match query.origin_operation_id {
+            Some(id) => format!("{path}?origin_operation_id={id}"),
+            None => path,
+        })
+    }
     pub fn connected_queue_eof(
         &self,
         incarnation: Uuid,
@@ -171,6 +216,55 @@ impl CompanionSession {
                 .expect_id("/execution_id", request.execution_id)
         })
     }
+    pub fn connected_failed_queue_boundary(
+        &self,
+        operation: Uuid,
+        request: &ReportFailure,
+    ) -> Result<PreparedCompanion<QueueBoundaryReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/queue-boundaries/{operation}/failed"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/operation_id", operation)
+                .expect_id("/execution_id", request.execution_id)
+        })
+    }
+    pub fn connected_retired_queue_boundary(
+        &self,
+        operation: Uuid,
+        original_auth: Uuid,
+    ) -> Result<PreparedCompanion<RetiredQueueBoundaryFacts>> {
+        if original_auth.is_nil() {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.read(format!("{ROOT}/queue-boundaries/{operation}/retired?original_auth_session_id={original_auth}"))
+            .map(|p|p.expect_id("/original_auth_session_id",original_auth).expect_id("/last_receipt/operation_id",operation))
+    }
+    pub fn connected_retire_queue_boundary(
+        &self,
+        operation: Uuid,
+        request: &RetireQueueBoundary,
+    ) -> Result<PreparedCompanion<RetiredQueueBoundaryFacts>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/queue-boundaries/{operation}/retire"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id(
+                "/original_auth_session_id",
+                request.original_auth_session_id,
+            )
+            .expect_id("/last_receipt/operation_id", operation)
+            .expect_id("/retirement_request_id", request.request_id)
+            .expect_id("/witness_id", request.quiescence.witness_id)
+        })
+    }
     pub fn connected_receipt(
         &self,
         operation: Uuid,
@@ -206,6 +300,113 @@ impl CompanionSession {
                 request.snapshot.fence.incarnation,
             )
         })
+    }
+    pub fn connected_authorize_channel_start(
+        &self,
+        operation: Uuid,
+        request: &AuthorizeCommand,
+    ) -> Result<PreparedCompanion<ChannelStartReply>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/commands/{operation}/authorize-channel-start"),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_authorize_ordinary_replacement(
+        &self,
+        operation: Uuid,
+        request: &AuthorizeOrdinaryReplacement,
+    ) -> Result<PreparedCompanion<OrdinaryReplacementReply>> {
+        self.connected_write(
+            Method::POST,
+            format!(
+                "{ROOT}/commands/{operation}/authorize-ordinary-replacement"
+            ),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_authorize_channel_replacement(
+        &self,
+        operation: Uuid,
+        request: &AuthorizeOrdinaryReplacement,
+    ) -> Result<PreparedCompanion<ChannelStartReply>> {
+        self.connected_write(
+            Method::POST,
+            format!(
+                "{ROOT}/commands/{operation}/authorize-channel-replacement"
+            ),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_authorize_channel_source_replacement(
+        &self,
+        operation: Uuid,
+        request: &AuthorizeChannelSourceReplacement,
+    ) -> Result<PreparedCompanion<ChannelStartReply>> {
+        self.connected_write(Method::POST, format!("{ROOT}/commands/{operation}/authorize-channel-source-replacement"), request)
+            .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_authorize_channel_next(
+        &self,
+        operation: Uuid,
+        request: &AuthorizeChannelNext,
+    ) -> Result<PreparedCompanion<ChannelStartReply>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/commands/{operation}/authorize-channel-next"),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_selected_facts(
+        &self,
+        operation: Uuid,
+    ) -> Result<PreparedCompanion<ChannelStartReply>> {
+        self.read(format!("{ROOT}/commands/{operation}/selected"))
+            .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_resume_queue(
+        &self,
+        request: &SubmitQueuePlaybackResume,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/queue-playback-resumes"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", request.command.operation_id))
+    }
+    pub fn connected_recover_playback(
+        &self,
+        request: &SubmitPlaybackRecovery,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/playback-recoveries"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", request.command.operation_id))
+    }
+    pub fn connected_recover_transfer(
+        &self,
+        request: &SubmitTransferRecovery,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfer-recoveries"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", request.command.operation_id))
+    }
+    pub fn connected_channel_start(
+        &self,
+        operation: Uuid,
+    ) -> Result<PreparedCompanion<ChannelStartReply>> {
+        self.read(format!("{ROOT}/commands/{operation}/channel-start"))
+            .map(|p| p.expect_id("/receipt/operation_id", operation))
     }
     pub fn connected_observed(
         &self,
@@ -247,5 +448,154 @@ impl CompanionSession {
             format!("{ROOT}/receivers/{incarnation}/local-events"),
             request,
         )
+    }
+}
+
+impl CompanionSession {
+    pub fn connected_transfer_events(
+        &self,
+        incarnation: Uuid,
+        after: u64,
+    ) -> Result<PreparedCompanion<TransferEventPage>> {
+        self.read(format!(
+            "{ROOT}/receivers/{incarnation}/transfers?after={after}"
+        ))
+    }
+    pub fn connected_transfer(
+        &self,
+        operation: Uuid,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.read(format!("{ROOT}/transfers/{operation}"))
+            .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_transfer_delivered(
+        &self,
+        endpoint_operation: Uuid,
+        request: &AcknowledgeDelivery,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{endpoint_operation}/delivered"),
+            request,
+        )
+    }
+    pub fn connected_authorize_transfer_source(
+        &self,
+        operation: Uuid,
+        request: &AuthorizeTransferSource,
+    ) -> Result<PreparedCompanion<TransferReply>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/authorize-source"),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_transfer_source_quiesced(
+        &self,
+        operation: Uuid,
+        request: &QuiescedTransferSource,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/source-quiesced"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_prepare_transfer_destination(
+        &self,
+        operation: Uuid,
+        request: &PrepareTransferDestination,
+    ) -> Result<PreparedCompanion<TransferReply>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/prepare-destination"),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_observed_transfer(
+        &self,
+        operation: Uuid,
+        request: &ObservedCommand,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/observed"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/operation_id", operation)
+                .expect_id("/destination_execution_id", request.execution_id)
+        })
+    }
+    pub fn connected_transfer_source_failed(
+        &self,
+        operation: Uuid,
+        request: &ReportFailure,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/source-failed"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_transfer_destination_failed(
+        &self,
+        operation: Uuid,
+        request: &ReportFailure,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/destination-failed"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_retired_transfer(
+        &self,
+        operation: Uuid,
+        original_auth_session_id: Uuid,
+    ) -> Result<PreparedCompanion<RetiredTransferFacts>> {
+        if original_auth_session_id.is_nil()
+            || original_auth_session_id == self.identity().auth_session_id
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.read(format!("{ROOT}/transfers/{operation}/recovery?original_auth_session_id={original_auth_session_id}"))
+            .map(|p| p.expect_id("/original_auth_session_id", original_auth_session_id).expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_retire_transfer(
+        &self,
+        operation: Uuid,
+        request: &RetireTransferEndpoint,
+    ) -> Result<PreparedCompanion<RetiredTransferFacts>> {
+        if request.version != 1
+            || request.original_auth_session_id.is_nil()
+            || request.original_auth_session_id
+                == self.identity().auth_session_id
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/retire"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id(
+                "/original_auth_session_id",
+                request.original_auth_session_id,
+            )
+            .expect_id("/receipt/operation_id", operation)
+        })
     }
 }

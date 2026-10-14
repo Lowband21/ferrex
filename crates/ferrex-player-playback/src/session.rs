@@ -459,6 +459,9 @@ impl PlaybackSession {
         if self.companion_retirement.is_some() {
             return false;
         }
+        self.is_empty_native_source()
+    }
+    pub(crate) fn is_empty_native_source(&self) -> bool {
         match &self.backend {
             #[cfg(feature = "mpv")]
             BackendSession::Mpv(adapter) => {
@@ -673,6 +676,17 @@ impl PlaybackSession {
             generation: self.snapshot().generation,
         }
     }
+    pub(crate) fn observe_companion_worker_join(
+        &mut self,
+        observer: crate::companion_receiver::worker_join::WorkerJoinObserver,
+    ) {
+        #[cfg(feature = "mpv")]
+        if let BackendSession::Mpv(adapter) = &mut self.backend {
+            adapter.observe_companion_worker_join(observer);
+            return;
+        }
+        let _ = observer;
+    }
     pub(crate) fn retire_companion_executor(
         &mut self,
     ) -> Result<
@@ -733,13 +747,26 @@ impl PlaybackSession {
         ExecutorRetirementReadback::Quiescent(NativeExecutorQuiescence {
             owner: pending.owner,
             retirement: pending.retirement,
+            worker_joined: false,
         })
     }
     pub(crate) fn reopen_companion_executor(
         &mut self,
         witness: crate::companion_receiver::NativeExecutorQuiescence,
     ) -> bool {
-        if witness.owner != self.native_owner_identity()
+        if !self.admits_companion_quiescence(&witness) {
+            return false;
+        }
+        self.invalidate_companion_execution();
+        self.companion_retirement = None;
+        true
+    }
+    pub(crate) fn admits_companion_quiescence(
+        &self,
+        witness: &crate::companion_receiver::NativeExecutorQuiescence,
+    ) -> bool {
+        if witness.worker_joined
+            || witness.owner != self.native_owner_identity()
             || self.companion_retirement != Some(witness.retirement)
         {
             return false;
@@ -751,8 +778,6 @@ impl PlaybackSession {
         {
             return false;
         }
-        self.invalidate_companion_execution();
-        self.companion_retirement = None;
         true
     }
     pub fn refresh_tracks(&mut self) -> TrackCatalog {

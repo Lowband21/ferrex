@@ -36,8 +36,14 @@ pub const SEEK_BAR_CLICK_TOLERANCE_MULTIPLIER: f32 = 7.0;
 
 /// Mutable playback state owned by the playback domain.
 pub struct PlayerDomainState {
+    pub(crate) companion_worker_joins:
+        crate::companion_receiver::worker_join::WorkerJoins,
     pub(crate) companion_epoch: u64,
     pub(crate) companion_idle_retirement: Option<uuid::Uuid>,
+    pub(crate) companion_start_unconfirmed: bool,
+    pub(crate) companion_eof_broker: bool,
+    pub(crate) companion_eof_frame:
+        Option<crate::companion_receiver::NativeEofBoundary>,
     /// Local request identity allocated before asynchronous source resolution.
     pub playback_attempt: u64,
     pub last_finished_attempt: Option<u64>,
@@ -263,6 +269,9 @@ impl Default for PlayerDomainState {
         Self {
             companion_epoch: 1,
             companion_idle_retirement: None,
+            companion_start_unconfirmed: false,
+            companion_eof_broker: false,
+            companion_eof_frame: None,
             playback_attempt: 0,
             last_finished_attempt: None,
             pending_source_attempt: None,
@@ -270,6 +279,7 @@ impl Default for PlayerDomainState {
             delivered_eof: None,
             channel_suspended: false,
             playback_context: Default::default(),
+            companion_worker_joins: Default::default(),
             identified_playback: None,
             pending_identified_playback: None,
             ordinary_observations: Default::default(),
@@ -349,6 +359,8 @@ impl Default for PlayerDomainState {
 impl PlayerDomainState {
     /// Invalidate older network/terminal deliveries before a replacement starts.
     pub fn begin_playback_attempt(&mut self) -> Option<u64> {
+        self.companion_start_unconfirmed = false;
+        self.companion_eof_frame = None;
         self.invalidate_companion_execution();
         self.pending_source_attempt = None;
         self.last_finished_attempt = None;

@@ -36,8 +36,14 @@ pub struct PendingExecutorRetirement {
 pub struct NativeExecutorQuiescence {
     pub(crate) owner: NativeOwnerIdentity,
     pub(crate) retirement: u64,
+    pub(crate) worker_joined: bool,
 }
 impl NativeExecutorQuiescence {
+    /// Terminal closure after the existing worker joined. It cannot reopen a
+    /// session or authorize any effect.
+    pub fn worker_joined(&self) -> bool {
+        self.worker_joined
+    }
     pub fn owner(&self) -> NativeOwnerIdentity {
         self.owner
     }

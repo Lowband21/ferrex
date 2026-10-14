@@ -29,12 +29,25 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+mod queue_boundary;
+mod replacement;
+mod transfer;
+pub use transfer::*;
 mod retirement;
 mod selected_start;
+pub use queue_boundary::{
+    AuthorizedQueueStart, AwaitQueueRuntime, NormalEofContinuation,
+    NormalEofDelegation, PendingQueueStart, QueueEofDecision, QueueEofReturn,
+    QueueExecutionReadback, QueueFailureReturn, QueuePreparation,
+    QueueReportReturn, QueueStartedReport,
+};
+pub use replacement::PausedSource;
+use replacement::is_source_boundary;
 pub use retirement::PendingRetirement;
 pub use selected_start::{
     AuthorizedSelectedStart, PendingSelectedStart, SelectedExecutionReadback,
-    SelectedFailureReturn, SelectedReportReturn, SelectedStartedReport,
+    SelectedFailureReturn, SelectedNativeWitness, SelectedPreparation,
+    SelectedReportReturn, SelectedStartedReport,
 };
 
 #[derive(Debug, Clone)]
@@ -155,7 +168,25 @@ pub struct RetiredExecutor {
     dispatch_barrier: u64,
     native: NativeExecutorQuiescence,
 }
+/// A local admission barrier for EOF/replacement while the original Full
+/// publication remains current. This is neither a native join nor wire proof.
+#[derive(Debug)]
+pub struct ClosingNativeExecutor {
+    run: Uuid,
+    epoch: u64,
+    owner: NativeOwnerIdentity,
+}
 impl RetiredExecutor {
+    pub(super) fn adopt_worker_join(
+        &mut self,
+        joined: NativeExecutorQuiescence,
+    ) -> Result<(), DriverError> {
+        if !joined.worker_joined() || joined.owner() != self.native_owner() {
+            return Err(DriverError::Fenced);
+        }
+        self.native = joined;
+        Ok(())
+    }
     pub fn scope(&self) -> &journal::Scope {
         &self.scope
     }
@@ -173,6 +204,9 @@ impl RetiredExecutor {
     }
     pub fn native_owner(&self) -> NativeOwnerIdentity {
         self.native.owner()
+    }
+    pub(super) fn native_quiescence(&self) -> &NativeExecutorQuiescence {
+        &self.native
     }
     /// Re-enrollment may consume this only after same account/origin/device and
     /// original-native-owner checks. It neither loads media nor grants control.
@@ -214,12 +248,16 @@ pub struct Driver {
     journal: Journal,
     durable: Snapshot,
     active: Option<Uuid>,
+    active_transfer: Option<Uuid>,
     recovered: HashSet<Uuid>,
+    recovered_transfers: HashSet<Uuid>,
     acknowledged: HashSet<Uuid>,
     clock_server: chrono::DateTime<chrono::Utc>,
     clock_started: Instant,
     lease_deadline: Instant,
     live_owner: Option<NativeOwnerIdentity>,
+    reported_this_run: HashSet<Uuid>,
+    closing_owner: Option<NativeOwnerIdentity>,
 }
 impl Driver {
     pub async fn open(
@@ -252,6 +290,13 @@ impl Driver {
             })
             .map(|(id, _)| *id)
             .collect();
+        let recovered_transfers = durable
+            .transfers
+            .iter()
+            .flat_map(|r| r.iter())
+            .filter(|(_, r)| !transfer::transfer_terminal(r.receipt.state))
+            .map(|(id, _)| *id)
+            .collect();
         Ok(Self {
             session: receiver.session.clone(),
             identity: receiver.identity.clone(),
@@ -259,12 +304,16 @@ impl Driver {
             journal,
             durable,
             active: None,
+            active_transfer: None,
             recovered,
+            recovered_transfers,
             acknowledged: HashSet::new(),
             clock_server: receiver.clock_server,
             clock_started: receiver.clock_started,
             lease_deadline: receiver.lease_deadline,
             live_owner: None,
+            reported_this_run: HashSet::new(),
+            closing_owner: None,
         })
     }
     pub fn fence(&self) -> EffectFence {
@@ -292,10 +341,14 @@ impl Driver {
         self.active = None;
         self.recovered = self.durable.records.keys().copied().collect();
         self.acknowledged.clear();
+        self.recovered_transfers.clear();
+        self.active_transfer = None;
         self.clock_server = receiver.clock_server;
         self.clock_started = receiver.clock_started;
         self.lease_deadline = receiver.lease_deadline;
         self.live_owner = None;
+        self.reported_this_run.clear();
+        self.closing_owner = None;
         Ok(self)
     }
     pub fn cursor(&self) -> u64 {
@@ -304,12 +357,60 @@ impl Driver {
     pub fn active_operation(&self) -> Option<Uuid> {
         self.active
     }
-    async fn bind_executor(
+    /// Factual maintenance targets, never consuming execution values.
+    pub fn reconciliation_targets(&self) -> Vec<(u8, Uuid)> {
+        let mut values = Vec::new();
+        values.extend(self.active.map(|id| (0, id)));
+        values.extend(self.recovered.iter().map(|id| (0, *id)));
+        values.extend(
+            self.durable
+                .records
+                .iter()
+                .filter(|(_, r)| {
+                    r.replacement_target_known()
+                        && r.replacement
+                            .as_ref()
+                            .is_some_and(|r| r.normal_receipt.is_none())
+                })
+                .map(|(id, _)| (0, *id)),
+        );
+        values.extend(self.recovery_boundaries().into_iter().map(|id| (1, id)));
+        values.extend(self.active_transfer.map(|id| (2, id)));
+        values.extend(self.recovered_transfers.iter().map(|id| (2, *id)));
+        values.extend(
+            self.durable
+                .transfers
+                .iter()
+                .flat_map(|r| r.iter())
+                .filter(|(_, r)| {
+                    r.role == TransferEndpointRole::Source
+                        && r.receipt.ownership_committed
+                        && r.normal_receipt.is_none()
+                })
+                .map(|(id, _)| (2, *id)),
+        );
+        values.sort_unstable();
+        values.dedup();
+        values
+    }
+    pub(super) async fn bind_executor(
         &mut self,
         owner: NativeOwnerIdentity,
     ) -> Result<(), DriverError> {
+        if self.closing_owner.is_some() {
+            return Err(DriverError::Busy);
+        }
         if self.live_owner == Some(owner) {
-            return Ok(());
+            return if self
+                .durable
+                .executor
+                .as_ref()
+                .is_some_and(|executor| executor.closed_at.is_none())
+            {
+                Ok(())
+            } else {
+                Err(DriverError::RecoveryRequired)
+            };
         }
         if self.durable.executor.is_some()
             || self
@@ -341,10 +442,73 @@ impl Driver {
         &mut self,
         native: NativeExecutorQuiescence,
     ) -> Result<RetiredExecutor, DriverError> {
-        let owner = native.owner();
-        if !self.fence.revoked.load(Ordering::SeqCst)
+        if !self.fence.revoked.load(Ordering::SeqCst) {
+            return Err(DriverError::Fenced);
+        }
+        self.close_original_native(native).await
+    }
+    pub(super) fn native_owner(&self) -> Option<NativeOwnerIdentity> {
+        self.live_owner
+    }
+    /// A normal local reset already joined this exact worker. The sole Driver
+    /// has returned, so its durable dispatcher can now be closed as well.
+    pub(super) async fn close_joined_worker(
+        &mut self,
+        native: NativeExecutorQuiescence,
+    ) -> Result<RetiredExecutor, DriverError> {
+        if !native.worker_joined() {
+            return Err(DriverError::Fenced);
+        }
+        self.fence.invalidate();
+        self.closing_owner = Some(native.owner());
+        self.close_original_native(native).await
+    }
+    pub fn begin_native_boundary(
+        &mut self,
+        owner: NativeOwnerIdentity,
+    ) -> Result<ClosingNativeExecutor, DriverError> {
+        self.current()?;
+        if self.closing_owner.is_some()
             || self.live_owner != Some(owner)
+            || self
+                .durable
+                .executor
+                .as_ref()
+                .is_none_or(|executor| executor.closed_at.is_some())
         {
+            return Err(DriverError::RecoveryRequired);
+        }
+        self.fence.invalidate();
+        self.current()?;
+        self.closing_owner = Some(owner);
+        Ok(ClosingNativeExecutor {
+            run: self.identity.run_id,
+            epoch: self.fence.local_gate(),
+            owner,
+        })
+    }
+    pub async fn close_native_boundary(
+        &mut self,
+        closing: ClosingNativeExecutor,
+        native: NativeExecutorQuiescence,
+    ) -> Result<RetiredExecutor, DriverError> {
+        // Closing admission and native join are local facts. A concurrent auth
+        // revocation cannot erase the original owner or turn this into effects.
+        if closing.run != self.identity.run_id
+            || closing.epoch > self.fence.local_gate()
+            || self.closing_owner != Some(closing.owner)
+            || closing.owner != native.owner()
+        {
+            return Err(DriverError::Fenced);
+        }
+        self.close_original_native(native).await
+    }
+    async fn close_original_native(
+        &mut self,
+        native: NativeExecutorQuiescence,
+    ) -> Result<RetiredExecutor, DriverError> {
+        let owner = native.owner();
+        if self.live_owner != Some(owner) {
             return Err(DriverError::Fenced);
         }
         let executor = self
@@ -376,6 +540,52 @@ impl Driver {
             dispatch_barrier,
             native,
         })
+    }
+    /// The caller retains the original linear proof; this method only rotates
+    /// its durable current slot after joining that original owner. Cold archived
+    /// metadata cannot call it or become native execution permission.
+    pub async fn rotate_native_executor(
+        &mut self,
+        original: &RetiredExecutor,
+        next: NativeOwnerIdentity,
+    ) -> Result<(), DriverError> {
+        // Record ownership before any new authorization. A publication can
+        // expire while the acknowledged journal write is queued: keep the real
+        // new owner available for retirement, then refuse effects below.
+        let executor = self
+            .durable
+            .executor
+            .as_ref()
+            .ok_or(DriverError::RecoveryRequired)?;
+        if self.live_owner != Some(original.native_owner())
+            || original.scope() != &self.durable.scope
+            || executor.instance_id != original.executor_instance_id()
+            || executor.closed_at != Some(original.dispatch_barrier())
+            || executor.dispatch_sequence != original.dispatch_barrier()
+            || next == original.native_owner()
+            || next.generation() <= original.native_owner().generation()
+        {
+            return Err(DriverError::Fenced);
+        }
+        let epoch = self.fence.local_gate();
+        self.write(Transition::RotateExecutor {
+            previous: executor.instance_id,
+            next: journal::ExecutorRecord {
+                instance_id: Uuid::new_v4(),
+                native_owner_id: next.instance_id(),
+                local_generation: next.generation().get(),
+                run_id: self.identity.run_id,
+                client_device_id: self.identity.client_device_id,
+                dispatch_sequence: 0,
+                closed_at: None,
+            },
+        })
+        .await?;
+        self.live_owner = Some(next);
+        self.closing_owner = None;
+        self.current()?;
+        self.fence.check(self.identity.run_id, epoch)?;
+        Ok(())
     }
     pub async fn bootstrap_enrollment(
         &mut self,
@@ -455,6 +665,11 @@ impl Driver {
     }
     pub(super) fn has_no_original_executor(&self) -> bool {
         self.durable.executor.is_none()
+            && self
+                .durable
+                .closed_executors
+                .as_ref()
+                .is_none_or(|closed| closed.is_empty())
             && self.durable.records.values().all(|record| {
                 record.authorization.is_none() && !record.dispatch_started
             })
@@ -464,12 +679,66 @@ impl Driver {
             && self.durable.executor.is_none()
             && self
                 .durable
+                .closed_executors
+                .as_ref()
+                .is_none_or(|closed| closed.is_empty())
+            && self
+                .durable
                 .records
                 .values()
                 .all(|record| !record.dispatch_started)
     }
+    pub fn recovery_boundaries(&self) -> Vec<Uuid> {
+        self.durable
+            .boundaries
+            .iter()
+            .flat_map(|records| records.iter())
+            .filter(|(_, record)| {
+                record.receipt.as_ref().is_none_or(|receipt| {
+                    if receipt.eof_accepted && record.normal_receipt.is_none() {
+                        return true;
+                    }
+                    if receipt.state
+                        == QueueBoundaryState::NormalAdvanceSelected
+                    {
+                        record.normal_receipt.is_none()
+                    } else {
+                        !boundary_terminal(receipt.state)
+                    }
+                })
+            })
+            .map(|(id, _)| *id)
+            .collect()
+    }
     pub fn has_unresolved_recovery(&self) -> bool {
-        !self.recovered.is_empty()
+        self.durable.records.values().any(|r| {
+            r.replacement_target_known()
+                && r.replacement
+                    .as_ref()
+                    .is_some_and(|r| r.normal_receipt.is_none())
+        }) || self
+            .durable
+            .transfers
+            .iter()
+            .flat_map(|r| r.values())
+            .any(|r| {
+                r.role == TransferEndpointRole::Source
+                    && r.receipt.ownership_committed
+                    && r.normal_receipt.is_none()
+            })
+            || !self.recovered_transfers.is_empty()
+            || self
+                .durable
+                .transfers
+                .iter()
+                .flat_map(|r| r.values())
+                .any(|r| {
+                    r.unknown
+                        && !r.retirement_complete()
+                        && !transfer::transfer_terminal(r.receipt.state)
+                })
+            || !self.recovery_boundaries().is_empty()
+            || !self.recovered.is_empty()
             || self
                 .durable
                 .epoch
@@ -597,7 +866,7 @@ impl Driver {
     ) -> Result<AuthorizedExecution, DriverError> {
         self.current()?;
         let epoch = self.fence.epoch.load(Ordering::SeqCst);
-        if self.active.is_some() {
+        if self.active.is_some() || self.active_transfer.is_some() {
             return Err(DriverError::Busy);
         }
         if self.has_unresolved_recovery() {
@@ -631,12 +900,20 @@ impl Driver {
         if !compatible(&record.delivery.receipt.expected, &snapshot) {
             return Err(DriverError::Fenced);
         }
-        let action = native_action(&record.delivery.receipt.action)?;
-        if !snapshot
-            .capabilities
-            .actions
-            .contains(&record.delivery.receipt.action.kind())
-        {
+        let source_boundary = is_source_boundary(
+            &record.delivery.receipt.action,
+            snapshot.context.as_ref(),
+        );
+        let action = if source_boundary {
+            NativeAction::Paused(true)
+        } else {
+            native_action(&record.delivery.receipt.action)?
+        };
+        if !snapshot.capabilities.actions.contains(&if source_boundary {
+            ActionKind::Pause
+        } else {
+            record.delivery.receipt.action.kind()
+        }) {
             return Err(DriverError::Unavailable);
         }
         let capabilities = self
@@ -898,6 +1175,7 @@ impl Driver {
             },
         })
         .await?;
+        self.reported_this_run.insert(operation);
         self.current()?;
         self.fence.check(run, epoch)?;
         match prepared.send().await {
@@ -930,14 +1208,41 @@ impl Driver {
         if !self.durable.records.contains_key(&operation) {
             return Err(DriverError::Invalid);
         }
-        let receipt = self
-            .session
-            .connected_receipt(operation)
-            .map_err(DriverError::Transport)?
-            .send()
-            .await
-            .map_err(DriverError::Transport)?;
-        self.write(Transition::Receipt(receipt.clone())).await?;
+        let staged = self.durable.records[&operation].replacement.is_some();
+        let channel = staged
+            || matches!(
+                self.durable.records[&operation].delivery.receipt.action,
+                Action::PlaySelected {
+                    target: StartTarget::FiniteChannel { .. }
+                        | StartTarget::PersonalChannel { .. },
+                    placement: Placement::Now
+                }
+            );
+        let receipt = if channel {
+            let reply = self
+                .session
+                .connected_selected_facts(operation)
+                .map_err(DriverError::Transport)?
+                .send()
+                .await
+                .map_err(DriverError::Transport)?;
+            let ChannelStartReply::Facts { ref receipt, .. } = reply else {
+                return Err(DriverError::Invalid);
+            };
+            let receipt = receipt.clone();
+            self.write(Transition::ChannelFacts(reply)).await?;
+            receipt
+        } else {
+            let receipt = self
+                .session
+                .connected_receipt(operation)
+                .map_err(DriverError::Transport)?
+                .send()
+                .await
+                .map_err(DriverError::Transport)?;
+            self.write(Transition::Receipt(receipt.clone())).await?;
+            receipt
+        };
         if terminal(receipt.execution) {
             self.recovered.remove(&operation);
             if self.active == Some(operation) {
@@ -976,7 +1281,13 @@ impl Driver {
             return Err(DriverError::Fenced);
         }
         let facts = current
-            .connected_recovery(operation, original.auth_session_id)
+            .connected_recovery_facts(
+                operation,
+                &ReadRetiredCommandFacts {
+                    original_auth_session_id: original.auth_session_id,
+                    channel_start_outcome_version: Some(1),
+                },
+            )
             .map_err(DriverError::Transport)?
             .send()
             .await
@@ -1074,7 +1385,9 @@ impl Driver {
         operation: Uuid,
     ) -> Result<CommandReceipt, DriverError> {
         self.current()?;
-        if self.recovered.contains(&operation) {
+        if self.recovered.contains(&operation)
+            || !self.reported_this_run.contains(&operation)
+        {
             return Err(DriverError::RecoveryRequired);
         }
         let stored = self
@@ -1373,6 +1686,17 @@ pub(super) fn volume_level(level: f64) -> Result<u16, DriverError> {
     Ok((level * 1000.0).round() as u16)
 }
 
+pub(super) fn boundary_terminal(state: QueueBoundaryState) -> bool {
+    matches!(
+        state,
+        QueueBoundaryState::CompletedNormally
+            | QueueBoundaryState::Started
+            | QueueBoundaryState::Waiting
+            | QueueBoundaryState::Exhausted
+            | QueueBoundaryState::LoadFailedBeforeEffect
+            | QueueBoundaryState::Superseded
+    )
+}
 fn terminal(execution: Execution) -> bool {
     matches!(
         execution,

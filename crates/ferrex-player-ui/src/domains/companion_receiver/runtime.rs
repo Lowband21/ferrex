@@ -13,7 +13,7 @@ use ferrex_player_playback::{
 };
 use iced::Task;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -34,11 +34,27 @@ pub enum DrainClassification {
     Refused,
 }
 #[derive(Debug)]
+pub enum CommandRetirement {
+    Drained(RetiredReceiverFacts),
+    NoExecution(RetiredCommandFacts),
+}
+#[derive(Debug)]
 pub struct Runtime {
     receiver: Receiver,
     driver: Option<Driver>,
     projector: Option<SnapshotProjector>,
     queue: VecDeque<ReceivedOperation>,
+    transfer_queue: VecDeque<ReceivedTransfer>,
+    transfer_work: Option<transfer::TransferWork>,
+    transfer_unconfirmed: Option<TransferReportReturn>,
+    transfer_receipt: Option<TransferReceipt>,
+    transfer_checkpoint: Option<SourceObservationInput>,
+    accepted_transfer_source: Option<transfer::AcceptedTransferSource>,
+    transfer_source_idle: Option<transfer::TransferSourceIdle>,
+    next_transfer_read: Instant,
+    next_recovery_read: Instant,
+    recovery_read_cursor: usize,
+    transfer_join_running: bool,
     pending: Option<PendingExecution>,
     status: RuntimeStatus,
     next_poll: Instant,
@@ -47,33 +63,85 @@ pub struct Runtime {
     retirement_pending: Option<PendingExecutorRetirement>,
     retirement_native: Option<NativeExecutorQuiescence>,
     retired_executor: Option<RetiredExecutor>,
+    retained_executors: Vec<RetiredExecutor>,
+    local_closed: Option<RetiredExecutor>,
+    local_allocation_blocked: bool,
     retirement_refused: bool,
     retirement_hard_refusal: bool,
-    retirement_results: Vec<(Uuid, Result<RetiredReceiverFacts, DriverError>)>,
+    retirement_results: Vec<(Uuid, Result<CommandRetirement, DriverError>)>,
+    boundary_retirement_results:
+        Vec<(Uuid, Result<RetiredQueueBoundaryFacts, DriverError>)>,
+    transfer_retirement_results:
+        Vec<(Uuid, Result<RetiredTransferFacts, DriverError>)>,
     c1_native_boundary: Option<NativeExecutorQuiescence>,
     reenrollment: Option<super::enrollment::rebind::Attempt>,
     reenrollment_running: bool,
     reenrollment_error: Option<DriverError>,
     source_api: Option<Arc<dyn ferrex_player_api::services::api::ApiService>>,
     idle_allocation: Option<AllocatedNativeRuntime>,
-    idle_capabilities: Option<bool>,
+    idle_capabilities: Option<Vec<ContextKind>>,
     next_idle_capabilities: Instant,
     selected_acknowledged: Option<ReceivedOperation>,
+    selected_boundary: Option<SelectedNativeBoundary>,
+    selected_closing: bool,
+    source_needed: Option<PausedSource>,
+    source_input: Option<source_boundary::SourceObservationInput>,
+    source_closing: Option<source_boundary::ClosingSource>,
+    source_join_running: bool,
+    source_closed: Option<source_boundary::ClosedSource>,
+    accepted_source: Option<source_boundary::AcceptedSource>,
+    normal_packets_offered: HashSet<(u8, Uuid)>,
+    source_authorized: Option<source_boundary::SourcePreparation>,
+    source_reporter_acknowledged: bool,
+    boundary_reporters_bound: bool,
+    selected_closed: Option<(ReceivedOperation, RetiredExecutor)>,
     pending_selected: Option<PendingSelectedStart>,
     selected_unconfirmed: Option<SelectedReportReturn>,
+    eof_input: Option<queue_boundary::EofInput>,
+    eof_closing: Option<queue_boundary::EofClosing>,
+    eof_join_running: bool,
+    eof_source: Option<queue_boundary::EofSource>,
+    queue_await: Option<AwaitQueueRuntime>,
+    queue_allocation: Option<AllocatedNativeRuntime>,
+    pending_queue_start: Option<PendingQueueStart>,
+    queue_unconfirmed: Option<QueueReportReturn>,
+    normal_eof_delegate: Option<NormalEofDelegation>,
+    normal_eof_continuation: Option<NormalEofContinuation>,
+    normal_eof_done: bool,
+    accepted_eof: Option<queue_boundary::AcceptedEof>,
+    accepted_eof_acknowledged: bool,
+    queue_boundary_receipt: Option<QueueBoundaryReceipt>,
     started_ordinary: Option<StartedOrdinary>,
+    started_channel: Option<StartedChannel>,
+    channel_start_facts: Option<ChannelStartReply>,
 }
 #[derive(Debug)]
 pub struct StartedOrdinary {
     pub binding: ferrex_core::domain::watch::OrdinaryViewingBinding,
     pub initial_viewing_revision: u64,
 }
+#[derive(Debug)]
+pub struct StartedChannel {
+    pub context: PlaybackContext,
+    pub initial_viewing_revision: u64,
+}
+#[derive(Debug)]
+struct SelectedNativeBoundary {
+    received: ReceivedOperation,
+    closing: ClosingNativeExecutor,
+    pending: PendingExecutorRetirement,
+}
 #[derive(Debug, Clone)]
 pub enum Message {
     Reenrolled(ReenrollmentCompletion),
     Completed(Completion),
     Reconcile(Uuid),
+    RetryObserved(Uuid),
     RetryPresence,
+    RetrySelectedAllocation,
+    RetryQueueAllocation,
+    RetryTransferAllocation,
+    RetrySourceAllocation,
 }
 #[derive(Debug, Clone)]
 pub struct ReenrollmentCompletion {
@@ -88,20 +156,44 @@ pub struct Completion {
 }
 #[derive(Debug)]
 enum IoOutcome {
+    WorkerClosed(Result<RetiredExecutor, DriverError>),
+    WorkerRotated {
+        proof: RetiredExecutor,
+        result: Result<(), DriverError>,
+    },
+    Maintained {
+        outcome: Box<IoOutcome>,
+        commands: Result<Vec<ReceivedOperation>, DriverError>,
+        transfers: Result<Vec<ReceivedTransfer>, DriverError>,
+    },
+    Transfer(Box<transfer::TransferIo>),
+    Polled {
+        commands: Result<Vec<ReceivedOperation>, DriverError>,
+        transfers: Result<Vec<ReceivedTransfer>, DriverError>,
+    },
+    Source(Box<source_boundary::SourceIo>),
+    Queue(Box<queue_boundary::QueueIo>),
     IdleCapabilities(Result<ConnectedServiceCapabilities, DriverError>),
     SelectedAcknowledged(Result<ReceivedOperation, DriverError>),
-    SelectedAuthorized(
-        Result<
+    SelectedAuthorized {
+        retained: Option<RetiredExecutor>,
+        result: Result<
             (
-                AuthorizedSelectedStart,
-                Result<
-                    ferrex_player_playback::contract::PlaybackSource,
-                    DriverError,
+                SelectedPreparation,
+                Option<
+                    Result<
+                        ferrex_player_playback::contract::PlaybackSource,
+                        DriverError,
+                    >,
                 >,
             ),
             DriverError,
         >,
-    ),
+    },
+    SelectedClosed {
+        received: ReceivedOperation,
+        result: Result<RetiredExecutor, DriverError>,
+    },
     SelectedReported(SelectedReportReturn),
     SelectedFailed(SelectedFailureReturn),
     Poll(Result<Vec<ReceivedOperation>, DriverError>),
@@ -113,7 +205,10 @@ enum IoOutcome {
     Retired(Result<RetiredExecutor, DriverError>),
     RetirementBatch {
         proof: RetiredExecutor,
-        results: Vec<(Uuid, Result<RetiredReceiverFacts, DriverError>)>,
+        retained: Vec<RetiredExecutor>,
+        results: Vec<(Uuid, Result<CommandRetirement, DriverError>)>,
+        boundaries: Vec<(Uuid, Result<RetiredQueueBoundaryFacts, DriverError>)>,
+        transfers: Vec<(Uuid, Result<RetiredTransferFacts, DriverError>)>,
     },
 }
 impl Runtime {
@@ -148,6 +243,17 @@ impl Runtime {
             driver: Some(driver),
             projector: None,
             queue: VecDeque::new(),
+            transfer_queue: VecDeque::new(),
+            transfer_work: None,
+            transfer_unconfirmed: None,
+            transfer_receipt: None,
+            transfer_checkpoint: None,
+            accepted_transfer_source: None,
+            transfer_source_idle: None,
+            next_transfer_read: now,
+            next_recovery_read: now,
+            recovery_read_cursor: 0,
+            transfer_join_running: false,
             pending: None,
             status,
             next_poll: now,
@@ -156,9 +262,14 @@ impl Runtime {
             retirement_pending: None,
             retirement_native: None,
             retired_executor: None,
+            retained_executors: Vec::new(),
+            local_closed: None,
+            local_allocation_blocked: false,
             retirement_refused: false,
             retirement_hard_refusal: false,
             retirement_results: Vec::new(),
+            boundary_retirement_results: Vec::new(),
+            transfer_retirement_results: Vec::new(),
             c1_native_boundary: None,
             reenrollment: None,
             reenrollment_running: false,
@@ -168,9 +279,38 @@ impl Runtime {
             idle_capabilities: None,
             next_idle_capabilities: now,
             selected_acknowledged: None,
+            selected_boundary: None,
+            selected_closing: false,
+            source_needed: None,
+            source_input: None,
+            source_closing: None,
+            source_join_running: false,
+            source_closed: None,
+            accepted_source: None,
+            normal_packets_offered: HashSet::new(),
+            source_authorized: None,
+            source_reporter_acknowledged: false,
+            boundary_reporters_bound: false,
+            selected_closed: None,
             pending_selected: None,
             selected_unconfirmed: None,
+            eof_input: None,
+            eof_closing: None,
+            eof_join_running: false,
+            eof_source: None,
+            queue_await: None,
+            queue_allocation: None,
+            pending_queue_start: None,
+            queue_unconfirmed: None,
+            normal_eof_delegate: None,
+            normal_eof_continuation: None,
+            normal_eof_done: false,
+            accepted_eof: None,
+            accepted_eof_acknowledged: false,
+            queue_boundary_receipt: None,
             started_ordinary: None,
+            started_channel: None,
+            channel_start_facts: None,
         }
     }
     pub fn identity(&self) -> &super::ReceiverIdentity {
@@ -185,8 +325,68 @@ impl Runtime {
     pub fn take_started_ordinary(&mut self) -> Option<StartedOrdinary> {
         self.started_ordinary.take()
     }
+    pub fn take_started_channel(&mut self) -> Option<StartedChannel> {
+        self.started_channel.take()
+    }
+    pub fn channel_start_facts(&self) -> Option<&ChannelStartReply> {
+        self.channel_start_facts.as_ref()
+    }
+    fn commit_selected(
+        &mut self,
+        returned: SelectedReportReturn,
+        player: &mut PlayerDomainState,
+    ) -> bool {
+        self.commit_native_started(
+            returned.witness,
+            returned.initial_viewing_revision,
+            player,
+        )
+    }
+    fn commit_native_started(
+        &mut self,
+        witness: SelectedNativeWitness,
+        initial: u64,
+        player: &mut PlayerDomainState,
+    ) -> bool {
+        match witness {
+            SelectedNativeWitness::Ordinary(witness) => {
+                let binding = witness.binding().clone();
+                if !player.commit_companion_started(witness, initial) {
+                    return false;
+                }
+                self.started_ordinary = Some(StartedOrdinary {
+                    binding,
+                    initial_viewing_revision: initial,
+                });
+            }
+            SelectedNativeWitness::Channel { native, context } => {
+                if !player.commit_companion_channel_started(native) {
+                    return false;
+                }
+                self.started_channel = Some(StartedChannel {
+                    context,
+                    initial_viewing_revision: initial,
+                });
+            }
+        }
+        true
+    }
     pub fn status(&self) -> RuntimeStatus {
         self.status
+    }
+    /// Foundation calls this only after installing every normal SDK producer,
+    /// acknowledgement and original EOF continuation hook in its real root.
+    pub fn normal_boundary_reporters_installed(
+        &mut self,
+        player: &mut PlayerDomainState,
+    ) {
+        if self.status != RuntimeStatus::Revoked {
+            self.boundary_reporters_bound = true;
+            player.set_companion_eof_broker(true);
+            if let Some(projector) = self.projector.as_mut() {
+                projector.bind_boundary_reporters();
+            }
+        }
     }
     pub fn scope_is_current(&self) -> bool {
         self.receiver.check_current().is_ok()
@@ -200,13 +400,151 @@ impl Runtime {
             player.abandon_companion_control(pending.native_handle());
         }
         if let Some(pending) = self.pending_selected.take() {
-            player.abandon_companion_start(pending.into_native());
+            pending.abandon(player);
         }
         self.status = RuntimeStatus::Revoked;
+        if let Some(proof) = self.local_closed.take() {
+            self.retired_executor = Some(proof);
+            return;
+        }
+        if self.retired_executor.as_ref().is_some_and(|proof| {
+            player.native_owner_identity() == Some(proof.native_owner())
+                || player.native_owner_identity().is_none()
+                    && self.driver.as_ref().is_some_and(|d| {
+                        d.snapshot().executor.as_ref().is_some_and(|e| {
+                            e.instance_id == proof.executor_instance_id()
+                        })
+                    })
+        }) {
+            return;
+        }
+        if self.transfer_join_running {
+            return;
+        }
+        if let Some(work) = self.transfer_work.take() {
+            match work {
+                transfer::TransferWork::SourcePending(p) => p.abandon(player),
+                transfer::TransferWork::DestinationPending(p) => {
+                    p.abandon(player)
+                }
+                transfer::TransferWork::SourceClosing { pending, .. }
+                | transfer::TransferWork::DestinationClosing {
+                    pending, ..
+                } => {
+                    self.retirement_pending = Some(pending);
+                    return;
+                }
+                transfer::TransferWork::SourceWatching { proof, .. }
+                | transfer::TransferWork::DestinationClosed { proof, .. }
+                | transfer::TransferWork::DestinationAllocated {
+                    proof, ..
+                } => {
+                    if player.native_owner_identity()
+                        == Some(proof.native_owner())
+                        || player.native_owner_identity().is_none()
+                            && self.driver.as_ref().is_some_and(|d| {
+                                d.snapshot().executor.as_ref().is_some_and(
+                                    |e| {
+                                        e.instance_id
+                                            == proof.executor_instance_id()
+                                    },
+                                )
+                            })
+                    {
+                        self.retired_executor = Some(proof);
+                        return;
+                    }
+                    if let Err(proof) = self.retain_closed_executor(proof) {
+                        self.retired_executor = Some(proof);
+                        self.retirement_hard_refusal = true;
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(closing) = self.source_closing.take() {
+            self.retirement_pending = Some(closing.pending);
+            return;
+        }
+        if self.source_join_running {
+            return;
+        }
+        if let Some(closed) = self.source_closed.take() {
+            if player.native_owner_identity()
+                == Some(closed.proof.native_owner())
+                || player.native_owner_identity().is_none()
+                    && self.driver.as_ref().is_some_and(|d| {
+                        d.snapshot().executor.as_ref().is_some_and(|e| {
+                            e.instance_id == closed.proof.executor_instance_id()
+                        })
+                    })
+            {
+                self.retired_executor = Some(closed.proof);
+                return;
+            }
+            if let Err(proof) = self.retain_closed_executor(closed.proof) {
+                self.retired_executor = Some(proof);
+                self.retirement_hard_refusal = true;
+                return;
+            }
+        }
+        if let Some(pending) = self.pending_queue_start.take() {
+            pending.abandon(player);
+        }
+        if let Some(boundary) = self.eof_closing.take() {
+            self.retirement_pending = Some(boundary.pending);
+            return;
+        }
+        if self.eof_join_running {
+            return;
+        }
+        if let Some(source) = self.eof_source.take() {
+            if player.native_owner_identity()
+                == Some(source.proof.native_owner())
+                || player.native_owner_identity().is_none()
+                    && self.driver.as_ref().is_some_and(|d| {
+                        d.snapshot().executor.as_ref().is_some_and(|e| {
+                            e.instance_id == source.proof.executor_instance_id()
+                        })
+                    })
+            {
+                self.retired_executor = Some(source.proof);
+                return;
+            }
+            if let Err(proof) = self.retain_closed_executor(source.proof) {
+                self.retired_executor = Some(proof);
+                self.retirement_hard_refusal = true;
+                return;
+            }
+        }
+        if let Some((_, proof)) = self.selected_closed.take() {
+            self.retired_executor = Some(proof);
+            return;
+        }
+        if let Some(boundary) = self.selected_boundary.take() {
+            self.retirement_pending = Some(boundary.pending);
+            return;
+        }
+        if self.selected_closing {
+            return;
+        }
+        if let Some(owner) = player.native_owner_identity()
+            && let Some(index) = self
+                .retained_executors
+                .iter()
+                .position(|proof| proof.native_owner() == owner)
+        {
+            self.retired_executor = Some(self.retained_executors.remove(index));
+            return;
+        }
         match player.retire_companion_executor() {
             Ok(pending) => self.retirement_pending = Some(pending),
             Err(_) => {
-                self.retirement_refused = true;
+                self.retirement_refused = self
+                    .driver
+                    .as_ref()
+                    .is_none_or(|driver| driver.native_owner().is_none());
                 self.retirement_hard_refusal =
                     player.native_owner_identity().is_some();
             }
@@ -215,25 +553,81 @@ impl Runtime {
     pub fn take_retired_executor(&mut self) -> Option<RetiredExecutor> {
         self.retired_executor.take()
     }
+    pub(super) fn retain_closed_executor(
+        &mut self,
+        proof: RetiredExecutor,
+    ) -> Result<(), RetiredExecutor> {
+        if proof.scope() != &super::journal::Scope::from(self.identity())
+            || self.retained_executors.len() >= 256
+            || self.retained_executors.iter().any(|known| {
+                known.executor_instance_id() == proof.executor_instance_id()
+            })
+        {
+            return Err(proof);
+        }
+        self.retained_executors.push(proof);
+        Ok(())
+    }
     pub fn retirement_results(
         &self,
-    ) -> &[(Uuid, Result<RetiredReceiverFacts, DriverError>)] {
+    ) -> &[(Uuid, Result<CommandRetirement, DriverError>)] {
         &self.retirement_results
+    }
+    pub fn boundary_retirement_results(
+        &self,
+    ) -> &[(Uuid, Result<RetiredQueueBoundaryFacts, DriverError>)] {
+        &self.boundary_retirement_results
+    }
+    pub fn transfer_retirement_results(
+        &self,
+    ) -> &[(Uuid, Result<RetiredTransferFacts, DriverError>)] {
+        &self.transfer_retirement_results
     }
     pub fn needs_factual_retirement(&self) -> bool {
         self.retired_executor.is_some()
             && self.driver.as_ref().is_some_and(|driver| {
-                driver.snapshot().records.iter().any(|(operation, record)| {
-                    record.authorization.is_some()
-                        && record.retirement.as_ref().is_none_or(|retirement| {
-                            retirement.response.is_none()
-                        })
-                        && !self
-                            .retirement_results
-                            .iter()
-                            .any(|(seen, _)| seen == operation)
-                })
+                driver
+                    .snapshot()
+                    .boundaries
+                    .iter()
+                    .flat_map(|records| records.iter())
+                    .any(|(operation, record)| {
+                        record.submit_dispatched
+                            && !record.retirement_complete()
+                            && !self
+                                .boundary_retirement_results
+                                .iter()
+                                .any(|(seen, _)| seen == operation)
+                    })
+                    || driver.snapshot().records.iter().any(
+                        |(operation, record)| {
+                            record.authorization.is_some()
+                                && record.retirement.as_ref().is_none_or(
+                                    |retirement| retirement.response.is_none(),
+                                )
+                                && !self
+                                    .retirement_results
+                                    .iter()
+                                    .any(|(seen, _)| seen == operation)
+                        },
+                    )
             })
+            || self.status == RuntimeStatus::Revoked
+                && self.retired_executor.is_some()
+                && self.driver.as_ref().is_some_and(|driver| {
+                    driver
+                        .snapshot()
+                        .transfers
+                        .iter()
+                        .flat_map(|r| r.iter())
+                        .any(|(id, r)| {
+                            !r.retirement_complete()
+                                && !self
+                                    .transfer_retirement_results
+                                    .iter()
+                                    .any(|(seen, _)| seen == id)
+                        })
+                })
     }
     /// Current Full publication comes from the existing auth/bundle owner. The
     /// original proof stays in this coordinator until all factual work returns.
@@ -249,6 +643,7 @@ impl Runtime {
         }
         let mut driver = self.driver.take().unwrap();
         let proof = self.retired_executor.take().unwrap();
+        let retained = std::mem::take(&mut self.retained_executors);
         let run = self.identity().run_id;
         task(run, async move {
             let operations: Vec<_> = driver
@@ -272,31 +667,179 @@ impl Runtime {
                     driver
                         .reconcile_retirement(current.clone(), operation)
                         .await
+                        .map(CommandRetirement::Drained)
                 } else {
-                    let needs_execution =
-                        driver.snapshot().records[&operation].permit.is_none();
-                    let facts = if needs_execution {
-                        driver
-                            .reconcile_retired(current.clone(), operation)
-                            .await
-                            .map(|_| ())
-                    } else {
-                        Ok(())
+                    let facts = driver
+                        .reconcile_retired(current.clone(), operation)
+                        .await;
+                    let facts = match facts {
+                        Ok(facts)
+                            if facts.endpoint
+                                == RecoveredEndpoint::Receiver
+                                && facts.authority_retired
+                                && facts.requires_fresh_selection
+                                && !facts.effect_unknown
+                                && facts.last_receipt.execution
+                                    == Execution::Observed
+                                && driver.snapshot().records[&operation].admits_channel_no_load(&facts.last_receipt)
+                                && facts.last_receipt.observed.is_none()
+                                && matches!(facts.channel_start_outcome,Some(ChannelStartOutcome::Waiting|ChannelStartOutcome::Exhausted|ChannelStartOutcome::NeedsAttention)) =>
+                        {
+                            results.push((
+                                operation,
+                                Ok(CommandRetirement::NoExecution(facts)),
+                            ));
+                            continue;
+                        }
+                        Ok(_) => Ok(()),
+                        Err(error) => Err(error),
                     };
                     match facts.and_then(|_| {
+                        let original = driver
+                            .snapshot()
+                            .original_executor(
+                                &driver.snapshot().records[&operation],
+                            )
+                            .ok_or(DriverError::RecoveryRequired)?;
+                        let proof = if original.instance_id
+                            == proof.executor_instance_id()
+                        {
+                            &proof
+                        } else {
+                            retained
+                                .iter()
+                                .find(|proof| {
+                                    proof.executor_instance_id()
+                                        == original.instance_id
+                                })
+                                .ok_or(DriverError::RecoveryRequired)?
+                        };
                         driver.prepare_retirement(
-                            &proof,
+                            proof,
                             current.clone(),
                             operation,
                         )
                     }) {
-                        Ok(pending) => driver.retire_receiver(pending).await,
+                        Ok(pending) => driver
+                            .retire_receiver(pending)
+                            .await
+                            .map(CommandRetirement::Drained),
                         Err(error) => Err(error),
                     }
                 };
                 results.push((operation, result));
             }
-            (driver, IoOutcome::RetirementBatch { proof, results })
+            let boundary_ids: Vec<_> = driver
+                .snapshot()
+                .boundaries
+                .iter()
+                .flat_map(|records| records.iter())
+                .filter(|(_, record)| {
+                    record.submit_dispatched && !record.retirement_complete()
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            let mut boundaries = Vec::with_capacity(boundary_ids.len());
+            for operation in boundary_ids {
+                let facts = driver
+                    .reconcile_retired_queue(current.clone(), operation)
+                    .await;
+                let result = match facts {
+                    Ok(_) => {
+                        let instance = driver
+                            .snapshot()
+                            .boundaries
+                            .as_ref()
+                            .and_then(|records| records.get(&operation))
+                            .and_then(|record| {
+                                driver.snapshot().boundary_executor(record)
+                            })
+                            .map(|e| e.instance_id);
+                        let original = instance.and_then(|instance| {
+                            if instance == proof.executor_instance_id() {
+                                Some(&proof)
+                            } else {
+                                retained.iter().find(|p| {
+                                    p.executor_instance_id() == instance
+                                })
+                            }
+                        });
+                        match original {
+                            Some(original) => {
+                                driver
+                                    .retire_queue_boundary(
+                                        current.clone(),
+                                        operation,
+                                        original,
+                                    )
+                                    .await
+                            }
+                            None => Err(DriverError::RecoveryRequired),
+                        }
+                    }
+                    Err(e) => Err(e),
+                };
+                boundaries.push((operation, result));
+            }
+            let transfer_ids: Vec<_> = driver
+                .snapshot()
+                .transfers
+                .iter()
+                .flat_map(|r| r.iter())
+                .filter(|(_, r)| !r.retirement_complete())
+                .map(|(id, _)| *id)
+                .collect();
+            let mut transfers = Vec::with_capacity(transfer_ids.len());
+            for operation in transfer_ids {
+                let stored = driver
+                    .transfer_record(operation)
+                    .is_some_and(|r| r.retirement.is_some());
+                let reconciled = if stored {
+                    Ok(())
+                } else {
+                    driver
+                        .reconcile_retired_transfer(current.clone(), operation)
+                        .await
+                        .map(|_| ())
+                };
+                let instance = driver
+                    .transfer_record(operation)
+                    .and_then(|r| driver.snapshot().transfer_executor(r))
+                    .map(|e| e.instance_id);
+                let original = instance.and_then(|instance| {
+                    if proof.executor_instance_id() == instance {
+                        Some(&proof)
+                    } else {
+                        retained.iter().find(|proof| {
+                            proof.executor_instance_id() == instance
+                        })
+                    }
+                });
+                let result = match (reconciled, original) {
+                    (Ok(()), Some(original)) => {
+                        driver
+                            .retire_transfer_endpoint(
+                                current.clone(),
+                                operation,
+                                original,
+                            )
+                            .await
+                    }
+                    (Err(e), _) => Err(e),
+                    _ => Err(DriverError::RecoveryRequired),
+                };
+                transfers.push((operation, result));
+            }
+            (
+                driver,
+                IoOutcome::RetirementBatch {
+                    proof,
+                    retained,
+                    results,
+                    boundaries,
+                    transfers,
+                },
+            )
         })
     }
     pub fn retirement_refused(&self) -> bool {
@@ -322,11 +865,15 @@ impl Runtime {
         if self.retirement_hard_refusal {
             return DrainClassification::Refused;
         }
-        if self
-            .retired_executor
-            .as_ref()
-            .is_some_and(|proof| proof.scope() == &driver.snapshot().scope)
-        {
+        if self.retired_executor.as_ref().is_some_and(|proof| {
+            proof.scope() == &driver.snapshot().scope
+                && driver.snapshot().executor.as_ref().is_some_and(|executor| {
+                    executor.instance_id == proof.executor_instance_id()
+                        && executor.closed_at == Some(proof.dispatch_barrier())
+                        && executor.dispatch_sequence
+                            == proof.dispatch_barrier()
+                })
+        }) {
             return DrainClassification::ExecutorDrained;
         }
         if driver.no_executor_joined() {
@@ -410,8 +957,38 @@ impl Runtime {
             let Some(driver) = self.driver.take() else {
                 return Task::none();
             };
-            let boundary = if let Some(proof) = self.retired_executor.take() {
-                Boundary::Executor(proof)
+            let boundary = if let Some(mut proof) = self.retired_executor.take()
+            {
+                if !proof.native_quiescence().worker_joined()
+                    && player.native_owner_identity().is_none()
+                {
+                    let Some(joined) =
+                        player.take_companion_worker_join(proof.native_owner())
+                    else {
+                        self.retired_executor = Some(proof);
+                        self.driver = Some(driver);
+                        return Task::none();
+                    };
+                    if proof.adopt_worker_join(joined).is_err() {
+                        self.retired_executor = Some(proof);
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
+                }
+                if proof.native_quiescence().worker_joined()
+                    && player.native_owner_identity().is_none()
+                {
+                    match player.quiesce_idle_companion_admission() {
+                        Ok(idle) => Boundary::ClosedIdle { proof, idle },
+                        Err(_) => {
+                            self.retired_executor = Some(proof);
+                            self.driver = Some(driver);
+                            return Task::none();
+                        }
+                    }
+                } else {
+                    Boundary::Executor(proof)
+                }
             } else if let Some(native) = self.c1_native_boundary.take() {
                 Boundary::NativeOnly(native)
             } else if driver.has_no_original_executor() {
@@ -455,6 +1032,20 @@ impl Runtime {
         &mut self,
         player: &mut PlayerDomainState,
     ) -> Task<Message> {
+        if let Some(driver) = self.driver.as_ref() {
+            player.retain_companion_worker_join(driver.native_owner());
+        }
+        if self.retirement_native.is_none()
+            && self.retired_executor.is_none()
+            && let Some(owner) =
+                self.driver.as_ref().and_then(Driver::native_owner)
+            && let Some(joined) = player.take_companion_worker_join(owner)
+        {
+            self.retirement_pending = None;
+            self.retirement_native = Some(joined);
+            self.retirement_refused = false;
+            self.retirement_hard_refusal = false;
+        }
         if self.retirement_refused
             || self.retired_executor.is_some()
             || self.c1_native_boundary.is_some()
@@ -472,8 +1063,9 @@ impl Runtime {
                     self.retirement_native = Some(native)
                 }
                 ExecutorRetirementReadback::OwnerChanged => {
-                    self.retirement_refused = true;
-                    self.retirement_hard_refusal = true;
+                    // macOS finishes teardown in the existing reaper. Keep
+                    // waiting for its real join notification after a reset.
+                    self.retirement_pending = None;
                 }
                 ExecutorRetirementReadback::Unprovable(_) => {
                     self.retirement_refused = true;
@@ -501,8 +1093,54 @@ impl Runtime {
     }
     pub fn local_intent(&mut self, player: &mut PlayerDomainState) {
         self.local_intent_pending = true;
+        self.local_allocation_blocked = false;
         self.receiver.effect_fence().invalidate();
         player.invalidate_companion_execution();
+    }
+    fn recovery_read_target(&mut self, driver: &Driver) -> Option<(u8, Uuid)> {
+        if Instant::now() < self.next_recovery_read {
+            return None;
+        }
+        let targets = driver.reconciliation_targets();
+        if targets.is_empty() {
+            return None;
+        }
+        self.next_recovery_read = Instant::now() + Duration::from_secs(2);
+        let target = targets[self.recovery_read_cursor % targets.len()];
+        self.recovery_read_cursor = self.recovery_read_cursor.wrapping_add(1);
+        Some(target)
+    }
+    fn recovery_read_task(
+        &self,
+        mut driver: Driver,
+        (kind, operation): (u8, Uuid),
+    ) -> Task<Message> {
+        let run = self.identity().run_id;
+        task(run, async move {
+            let outcome = match kind {
+                1 => IoOutcome::Queue(Box::new(
+                    queue_boundary::QueueIo::Reconciled(
+                        driver.reconcile_queue_boundary(operation).await,
+                    ),
+                )),
+                2 => {
+                    IoOutcome::Transfer(Box::new(transfer::TransferIo::Facts(
+                        driver.reconcile_transfer(operation).await,
+                    )))
+                }
+                _ => IoOutcome::Reconciled(driver.reconcile(operation).await),
+            };
+            let commands = driver.poll().await;
+            let transfers = driver.poll_transfers().await;
+            (
+                driver,
+                IoOutcome::Maintained {
+                    outcome: Box::new(outcome),
+                    commands,
+                    transfers,
+                },
+            )
+        })
     }
     /// Factual own-receiver counters are persisted before snapshot publication.
     /// Epoch zero is a valid service result; no hidden local-event bootstrap.
@@ -546,6 +1184,7 @@ impl Runtime {
         context: Option<PlaybackContext>,
         progress: Option<IdentifiedObservation>,
     ) -> Task<Message> {
+        player.observe_companion_worker_join();
         if self.status == RuntimeStatus::Revoked {
             return self.tick_retirement(player);
         }
@@ -568,8 +1207,71 @@ impl Runtime {
         let Some(mut driver) = self.driver.take() else {
             return Task::none();
         };
+        player.retain_companion_worker_join(driver.native_owner());
+        if let Some(proof) = self.local_closed.take() {
+            if self.local_allocation_blocked
+                && player.native_owner_identity().is_none()
+            {
+                self.local_closed = Some(proof);
+                return self.wait_closed_native(driver);
+            }
+            let pending_sdk = player
+                .ordinary_observations
+                .values()
+                .any(|q| q.pending().is_some());
+            if pending_sdk {
+                self.local_closed = Some(proof);
+                return self.wait_closed_native(driver);
+            }
+            if player.native_owner_identity().is_none() {
+                match player.allocate_empty_companion_runtime() {
+                    Ok(allocation) => self.idle_allocation = Some(allocation),
+                    Err(_) => {
+                        self.local_allocation_blocked = true;
+                        self.local_closed = Some(proof);
+                        self.driver = Some(driver);
+                        self.status = RuntimeStatus::Unavailable;
+                        return Task::none();
+                    }
+                }
+            }
+            let Some(next) = player.native_owner_identity() else {
+                self.local_closed = Some(proof);
+                self.driver = Some(driver);
+                return Task::none();
+            };
+            let run = self.identity().run_id;
+            self.local_allocation_blocked = false;
+            return task(run, async move {
+                let result = driver.rotate_native_executor(&proof, next).await;
+                (driver, IoOutcome::WorkerRotated { proof, result })
+            });
+        }
+        if let Some(owner) = driver.native_owner()
+            && player.native_owner_identity() != Some(owner)
+            && driver
+                .snapshot()
+                .executor
+                .as_ref()
+                .is_some_and(|e| e.closed_at.is_none())
+            && let Some(joined) = player.take_companion_worker_join(owner)
+        {
+            self.idle_allocation = None;
+            let run = self.identity().run_id;
+            return task(run, async move {
+                let result = driver.close_joined_worker(joined).await;
+                (driver, IoOutcome::WorkerClosed(result))
+            });
+        }
+        if self.boundary_reporters_bound
+            && let Some(projector) = self.projector.as_mut()
+        {
+            projector.bind_boundary_reporters();
+        }
         if self.pending_selected.is_some()
             || self.selected_acknowledged.is_some()
+            || self.selected_boundary.is_some()
+            || self.selected_closed.is_some()
         {
             match self.tick_selected(driver, player) {
                 Ok(work) => return work,
@@ -605,6 +1307,28 @@ impl Runtime {
                     authorization,
                     witness,
                 } => {
+                    if authorization.is_source_boundary() {
+                        let captured = self
+                            .projector
+                            .as_mut()
+                            .ok_or(DriverError::Unavailable)
+                            .and_then(|projector| {
+                                driver.capture_paused_source(
+                                    authorization,
+                                    witness,
+                                    projector,
+                                    context.ok_or(DriverError::Unavailable)?,
+                                )
+                            });
+                        match captured {
+                            Ok(source) => self.source_needed = Some(source),
+                            Err(_) => {
+                                self.status = RuntimeStatus::NeedsRecovery
+                            }
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
                     let captured = self
                         .projector
                         .as_mut()
@@ -629,6 +1353,36 @@ impl Runtime {
                 }
             }
         }
+        if self.transfer_work.is_some()
+            || !self.transfer_queue.is_empty()
+            || self.transfer_unconfirmed.is_some()
+        {
+            return match self.tick_transfer(driver, player, context) {
+                Ok(work) => work,
+                Err(joined) => {
+                    self.driver = Some(joined);
+                    Task::none()
+                }
+            };
+        }
+        if self.has_source_work() {
+            return match self.tick_source(driver, player) {
+                Ok(work) => work,
+                Err(joined) => {
+                    self.driver = Some(joined);
+                    Task::none()
+                }
+            };
+        }
+        if self.has_queue_work() {
+            return match self.tick_queue(driver, player) {
+                Ok(task) => task,
+                Err(joined) => {
+                    self.driver = Some(joined);
+                    Task::none()
+                }
+            };
+        }
         if self.local_intent_pending {
             self.local_intent_pending = false;
             let run = self.identity().run_id;
@@ -646,6 +1400,9 @@ impl Runtime {
             });
         }
         if context.is_none() {
+            if let Some(target) = self.recovery_read_target(&driver) {
+                return self.recovery_read_task(driver, target);
+            }
             return self.tick_idle(driver, player);
         }
         let projected = match (
@@ -674,7 +1431,11 @@ impl Runtime {
         };
         if driver.has_unresolved_recovery()
             || driver.active_operation().is_some()
+            || driver.active_transfer().is_some()
         {
+            if let Some(target) = self.recovery_read_target(&driver) {
+                return self.recovery_read_task(driver, target);
+            }
             self.status = RuntimeStatus::NeedsRecovery;
             self.driver = Some(driver);
             return Task::none();
@@ -696,11 +1457,18 @@ impl Runtime {
             let run = self.identity().run_id;
             return task(run, async move {
                 let result = driver.publish(projected.snapshot()).await;
-                let result = match result {
-                    Ok(()) => driver.poll().await,
-                    Err(error) => Err(error),
+                let outcome = match result {
+                    Ok(()) => {
+                        let commands = driver.poll().await;
+                        let transfers = driver.poll_transfers().await;
+                        IoOutcome::Polled {
+                            commands,
+                            transfers,
+                        }
+                    }
+                    Err(error) => IoOutcome::Poll(Err(error)),
                 };
-                (driver, IoOutcome::Poll(result))
+                (driver, outcome)
             });
         }
         self.driver = Some(driver);
@@ -721,6 +1489,27 @@ impl Runtime {
             return Task::none();
         }
         match message {
+            Message::RetryTransferAllocation => {
+                if self.status!=RuntimeStatus::Revoked && matches!(self.transfer_work,Some(transfer::TransferWork::SourceWatching {released:true,..}|transfer::TransferWork::DestinationClosed {..}|transfer::TransferWork::DestinationAllocated {..})) {self.status=RuntimeStatus::Ready;}
+                Task::none()
+            }
+            Message::RetrySourceAllocation => {
+                if (self.source_closed.is_some() || self.local_closed.is_some())
+                    && self.status != RuntimeStatus::Revoked
+                {
+                    self.local_allocation_blocked = false;
+                    self.status = RuntimeStatus::Ready;
+                }
+                Task::none()
+            }
+            Message::RetrySelectedAllocation => {
+                if self.selected_closed.is_some()
+                    && self.status != RuntimeStatus::Revoked
+                {
+                    self.status = RuntimeStatus::Ready;
+                }
+                Task::none()
+            }
             Message::Reenrolled(completion) => {
                 let Some(work) = completion
                     .value
@@ -770,14 +1559,151 @@ impl Runtime {
                     (driver, IoOutcome::Presence(result))
                 })
             }
+            Message::RetryQueueAllocation => {
+                if self.status != RuntimeStatus::Revoked
+                    && (self.queue_await.is_some() || self.eof_source.is_some())
+                {
+                    if let Some(source) = self.eof_source.as_mut() {
+                        source.cleanup_blocked = false;
+                    }
+                    self.status = RuntimeStatus::Ready;
+                }
+                Task::none()
+            }
+            Message::RetryObserved(operation) => {
+                let Some(mut driver) = self.driver.take() else {
+                    return Task::none();
+                };
+                let run = self.identity().run_id;
+                let owner = player.native_owner_identity();
+                if self.selected_unconfirmed.as_ref().is_some_and(|held| {
+                    owner == Some(held.witness.owner())
+                        && driver
+                            .snapshot()
+                            .records
+                            .get(&operation)
+                            .and_then(|r| r.observation.as_ref())
+                            .is_some_and(|o| {
+                                o.request.execution_id
+                                    == held.witness.correlation()
+                            })
+                }) {
+                    let mut held = self.selected_unconfirmed.take().unwrap();
+                    return task(run, async move {
+                        held.result = driver
+                            .retry_selected_report(operation, &held.witness)
+                            .await;
+                        (driver, IoOutcome::SelectedReported(held))
+                    });
+                }
+                if self.queue_unconfirmed.as_ref().is_some_and(|held| {
+                    owner == Some(held.witness.owner())
+                        && driver
+                            .snapshot()
+                            .boundaries
+                            .as_ref()
+                            .and_then(|m| m.get(&operation))
+                            .and_then(|r| r.observation.as_ref())
+                            .is_some_and(|o| {
+                                o.request.execution_id
+                                    == held.witness.correlation()
+                            })
+                }) {
+                    let mut held = self.queue_unconfirmed.take().unwrap();
+                    return task(run, async move {
+                        held.result = driver
+                            .retry_queue_report(operation, &held.witness)
+                            .await;
+                        (
+                            driver,
+                            IoOutcome::Queue(Box::new(
+                                queue_boundary::QueueIo::Reported(held),
+                            )),
+                        )
+                    });
+                }
+                if self.transfer_unconfirmed.as_ref().is_some_and(|held| {
+                    owner == Some(held.witness.owner())
+                        && driver
+                            .transfer_record(operation)
+                            .and_then(|r| r.observation.as_ref())
+                            .is_some_and(|o| {
+                                o.request.execution_id
+                                    == held.witness.correlation()
+                            })
+                }) {
+                    let mut held = self.transfer_unconfirmed.take().unwrap();
+                    return task(run, async move {
+                        held.result = driver
+                            .retry_transfer_report(operation, &held.witness)
+                            .await;
+                        (
+                            driver,
+                            IoOutcome::Transfer(Box::new(
+                                transfer::TransferIo::Reported(held),
+                            )),
+                        )
+                    });
+                }
+                // In-run controls have a durable report captured from their
+                // actual native witness. Cold recovery remains GET-only.
+                if driver.active_operation() == Some(operation)
+                    && driver
+                        .snapshot()
+                        .records
+                        .get(&operation)
+                        .and_then(|r| r.observation.as_ref())
+                        .is_some_and(|o| {
+                            !matches!(
+                                o.request.effect,
+                                ObservedEffect::Started { .. }
+                            )
+                        })
+                {
+                    return task(run, async move {
+                        let result = driver.reconcile_report(operation).await;
+                        (driver, IoOutcome::Report(result))
+                    });
+                }
+                self.driver = Some(driver);
+                Task::none()
+            }
             Message::Reconcile(operation) => {
+                // Explicit reconciliation may re-offer the exact committed
+                // SDK packet. Periodic GETs never duplicate that handoff.
+                self.normal_packets_offered
+                    .retain(|(_, id)| *id != operation);
                 let Some(mut driver) = self.driver.take() else {
                     return Task::none();
                 };
                 let run = self.identity().run_id;
                 task(run, async move {
-                    let result = driver.reconcile(operation).await;
-                    (driver, IoOutcome::Reconciled(result))
+                    if driver.transfer_record(operation).is_some() {
+                        let result = driver.reconcile_transfer(operation).await;
+                        (
+                            driver,
+                            IoOutcome::Transfer(Box::new(
+                                transfer::TransferIo::Facts(result),
+                            )),
+                        )
+                    } else if driver
+                        .snapshot()
+                        .boundaries
+                        .as_ref()
+                        .is_some_and(|records| records.contains_key(&operation))
+                    {
+                        let result =
+                            driver.reconcile_queue_boundary(operation).await;
+                        (
+                            driver,
+                            IoOutcome::Queue(Box::new(
+                                queue_boundary::QueueIo::Reconciled(result),
+                            )),
+                        )
+                    } else {
+                        let result = driver.reconcile(operation).await;
+                        (driver, IoOutcome::Reconciled(result))
+                    }
                 })
             }
             Message::Completed(completion) => {
@@ -792,8 +1718,110 @@ impl Runtime {
                 else {
                     return Task::none();
                 };
+                let outcome = match outcome {
+                    IoOutcome::Maintained {
+                        outcome,
+                        commands,
+                        transfers,
+                    } => {
+                        if self.status != RuntimeStatus::Revoked
+                            && self.receiver.check_current().is_ok()
+                        {
+                            if let Ok(commands) = commands
+                                && self.queue.len() + commands.len() <= 64
+                            {
+                                self.queue.extend(commands);
+                            }
+                            if let Ok(transfers) = transfers
+                                && self.transfer_queue.len() + transfers.len()
+                                    <= 64
+                            {
+                                self.transfer_queue.extend(transfers);
+                            }
+                        }
+                        *outcome
+                    }
+                    outcome => outcome,
+                };
+                let mut outcome = match outcome {
+                    IoOutcome::WorkerClosed(result) => {
+                        match result {
+                            Ok(proof)
+                                if self.status == RuntimeStatus::Revoked =>
+                            {
+                                self.retired_executor = Some(proof)
+                            }
+                            Ok(proof) => self.local_closed = Some(proof),
+                            Err(_) => {
+                                self.retirement_hard_refusal = true;
+                                self.status =
+                                    if self.status == RuntimeStatus::Revoked {
+                                        RuntimeStatus::Revoked
+                                    } else {
+                                        RuntimeStatus::NeedsRecovery
+                                    };
+                            }
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
+                    IoOutcome::WorkerRotated { proof, result } => {
+                        if let Err(proof) = self.retain_closed_executor(proof) {
+                            self.local_closed = Some(proof);
+                            self.retirement_hard_refusal = true;
+                        }
+                        if self.status != RuntimeStatus::Revoked {
+                            self.status = if result.is_ok() {
+                                RuntimeStatus::Ready
+                            } else {
+                                RuntimeStatus::NeedsRecovery
+                            };
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
+                    IoOutcome::Transfer(outcome) => {
+                        return self.finish_transfer(
+                            driver, *outcome, player, context,
+                        );
+                    }
+                    IoOutcome::Polled {
+                        commands,
+                        transfers,
+                    } => {
+                        return self.finish_transfer_poll(
+                            driver, commands, transfers, player,
+                        );
+                    }
+                    IoOutcome::Source(outcome) => {
+                        return self.finish_source(driver, *outcome, player);
+                    }
+                    IoOutcome::Queue(outcome) => {
+                        return self.finish_queue(driver, *outcome, player);
+                    }
+                    ordinary => ordinary,
+                };
+                if let IoOutcome::SelectedAuthorized { retained, .. } =
+                    &mut outcome
+                    && let Some(proof) = retained.take()
+                {
+                    if let Err(proof) = self.retain_closed_executor(proof) {
+                        self.revoke(player);
+                        self.retirement_hard_refusal = true;
+                        self.retired_executor = Some(proof);
+                    }
+                }
                 if self.status == RuntimeStatus::Revoked {
                     match outcome {
+                        IoOutcome::SelectedClosed { result, .. } => {
+                            self.selected_closing = false;
+                            match result {
+                                Ok(proof) => {
+                                    self.retired_executor = Some(proof)
+                                }
+                                Err(_) => self.retirement_hard_refusal = true,
+                            }
+                        }
                         IoOutcome::Retired(Ok(proof)) => {
                             self.retired_executor = Some(proof)
                         }
@@ -801,9 +1829,18 @@ impl Runtime {
                             self.retirement_refused = true;
                             self.retirement_hard_refusal = true;
                         }
-                        IoOutcome::RetirementBatch { proof, results } => {
+                        IoOutcome::RetirementBatch {
+                            proof,
+                            retained,
+                            results,
+                            boundaries,
+                            transfers,
+                        } => {
                             self.retired_executor = Some(proof);
+                            self.retained_executors = retained;
                             self.retirement_results = results;
+                            self.boundary_retirement_results = boundaries;
+                            self.transfer_retirement_results = transfers;
                         }
                         _ => {}
                     }
@@ -825,6 +1862,27 @@ impl Runtime {
                 if self.status == RuntimeStatus::Revoked
                     || self.receiver.check_current().is_err()
                 {
+                    // The closure completion is a local fact. Preserve it even
+                    // if a publication/lease became stale before this GUI turn;
+                    // no fresh load authority is admitted by doing so.
+                    if let IoOutcome::SelectedClosed { received, result } =
+                        outcome
+                    {
+                        self.selected_closing = false;
+                        if let Ok(proof) = result {
+                            self.selected_closed = Some((received, proof));
+                        }
+                        if matches!(
+                            self.receiver.check_current(),
+                            Err(super::ReceiverRejection::BindingChanged)
+                        ) {
+                            self.revoke(player);
+                        } else {
+                            self.status = RuntimeStatus::Unavailable;
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
                     if matches!(
                         self.receiver.check_current(),
                         Err(super::ReceiverRejection::Expired)
@@ -837,19 +1895,39 @@ impl Runtime {
                     return Task::none();
                 }
                 match outcome {
+                    IoOutcome::Maintained { .. } => {
+                        unreachable!("maintenance return normalized above")
+                    }
+                    IoOutcome::Transfer(_) | IoOutcome::Polled { .. } => {
+                        unreachable!("transfer return consumed above")
+                    }
+                    IoOutcome::Source(_) => {
+                        unreachable!("source return consumed above")
+                    }
+                    IoOutcome::Queue(_) => {
+                        unreachable!("queue return consumed above")
+                    }
                     IoOutcome::IdleCapabilities(result) => {
-                        self.idle_capabilities =
-                            Some(result.is_ok_and(|caps| {
-                                caps.version == 1
+                        self.idle_capabilities = Some(match result {
+                            Ok(caps)
+                                if caps.version == 1
                                     && caps.target_state
                                     && caps.command_lifecycle
-                                    && caps
-                                        .actions
-                                        .contains(&ActionKind::PlaySelected)
-                                    && caps
-                                        .contexts
-                                        .contains(&ContextKind::Ordinary)
-                            }));
+                                    && caps.actions.contains(
+                                        &ActionKind::PlaySelected,
+                                    ) =>
+                            {
+                                [
+                                    ContextKind::Ordinary,
+                                    ContextKind::FiniteChannel,
+                                    ContextKind::PersonalChannel,
+                                ]
+                                .into_iter()
+                                .filter(|kind| caps.contexts.contains(kind))
+                                .collect()
+                            }
+                            _ => vec![],
+                        });
                     }
                     IoOutcome::SelectedAcknowledged(result) => match result {
                         Ok(received) => {
@@ -857,65 +1935,99 @@ impl Runtime {
                         }
                         Err(_) => self.status = RuntimeStatus::NeedsRecovery,
                     },
-                    IoOutcome::SelectedAuthorized(result) => match result {
-                        Ok((authorization, Ok(source))) => {
-                            let operation = authorization.operation();
-                            match driver.dispatch_selected(
-                                authorization,
-                                source,
-                                player,
-                            ) {
-                                Ok(pending) => {
-                                    self.pending_selected = Some(pending)
-                                }
-                                Err(_) => {
-                                    self.status = RuntimeStatus::NeedsRecovery;
-                                    let run = self.identity().run_id;
-                                    return task(run, async move {
-                                        let result = driver
-                                            .mark_unknown(operation)
-                                            .await;
-                                        let result = match result {
-                                            Ok(()) => {
-                                                driver
-                                                    .reconcile(operation)
-                                                    .await
-                                            }
-                                            Err(error) => Err(error),
-                                        };
-                                        (driver, IoOutcome::Reconciled(result))
-                                    });
-                                }
+                    IoOutcome::SelectedClosed { received, result } => {
+                        self.selected_closing = false;
+                        match result {
+                            Ok(proof) => {
+                                self.selected_closed = Some((received, proof))
+                            }
+                            Err(_) => {
+                                self.status = RuntimeStatus::NeedsRecovery
                             }
                         }
-                        Ok((authorization, Err(_))) => {
-                            let run = self.identity().run_id;
-                            return task(run, async move {
-                                let result = driver
-                                    .fail_selected_without_native(authorization)
-                                    .await;
-                                (driver, IoOutcome::SelectedFailed(result))
-                            });
+                    }
+                    IoOutcome::SelectedAuthorized { result, .. } => {
+                        match result {
+                            Ok((
+                                SelectedPreparation::Load(authorization),
+                                Some(Ok(source)),
+                            )) => {
+                                let operation = authorization.operation();
+                                match driver.dispatch_selected(
+                                    authorization,
+                                    source,
+                                    player,
+                                ) {
+                                    Ok(pending) => {
+                                        self.pending_selected = Some(pending)
+                                    }
+                                    Err(_) => {
+                                        self.status =
+                                            RuntimeStatus::NeedsRecovery;
+                                        let run = self.identity().run_id;
+                                        return task(run, async move {
+                                            let result = driver
+                                                .mark_unknown(operation)
+                                                .await;
+                                            let result = match result {
+                                                Ok(()) => {
+                                                    driver
+                                                        .reconcile(operation)
+                                                        .await
+                                                }
+                                                Err(error) => Err(error),
+                                            };
+                                            (
+                                                driver,
+                                                IoOutcome::Reconciled(result),
+                                            )
+                                        });
+                                    }
+                                }
+                            }
+                            Ok((
+                                SelectedPreparation::Load(authorization),
+                                Some(Err(_)),
+                            )) => {
+                                let run = self.identity().run_id;
+                                return task(run, async move {
+                                    let result = driver
+                                        .fail_selected_without_native(
+                                            authorization,
+                                        )
+                                        .await;
+                                    (driver, IoOutcome::SelectedFailed(result))
+                                });
+                            }
+                            Ok((
+                                SelectedPreparation::Facts {
+                                    allocation,
+                                    reply,
+                                },
+                                None,
+                            )) => {
+                                self.idle_allocation = Some(allocation);
+                                self.channel_start_facts = Some(reply);
+                                self.status =
+                                    if driver.active_operation().is_some()
+                                        || driver.has_unresolved_recovery()
+                                    {
+                                        RuntimeStatus::NeedsRecovery
+                                    } else {
+                                        RuntimeStatus::Ready
+                                    };
+                            }
+                            _ => self.status = RuntimeStatus::NeedsRecovery,
                         }
-                        Err(_) => self.status = RuntimeStatus::NeedsRecovery,
-                    },
+                    }
                     IoOutcome::SelectedReported(returned) => {
                         if returned.result.is_ok() {
-                            let binding = returned.witness.binding().clone();
-                            let initial_viewing_revision =
-                                returned.initial_viewing_revision;
-                            if player.commit_companion_started(
-                                returned.witness,
-                                initial_viewing_revision,
-                            ) {
-                                self.started_ordinary = Some(StartedOrdinary {
-                                    binding,
-                                    initial_viewing_revision,
-                                });
-                                self.status = RuntimeStatus::Ready;
-                            } else {
-                                self.status = RuntimeStatus::NeedsRecovery;
-                            }
+                            self.status =
+                                if self.commit_selected(returned, player) {
+                                    RuntimeStatus::Ready
+                                } else {
+                                    RuntimeStatus::NeedsRecovery
+                                };
                         } else {
                             self.selected_unconfirmed = Some(returned);
                             self.status = RuntimeStatus::NeedsRecovery;
@@ -923,11 +2035,19 @@ impl Runtime {
                     }
                     IoOutcome::SelectedFailed(returned) => {
                         self.idle_allocation = Some(returned.allocation);
-                        self.status = if returned.result.is_ok() {
-                            RuntimeStatus::Ready
-                        } else {
-                            RuntimeStatus::NeedsRecovery
-                        };
+                        self.status =
+                            if returned.result.as_ref().is_ok_and(|receipt| {
+                                matches!(
+                                    receipt.execution,
+                                    Execution::FailedBeforeEffect
+                                )
+                            }) && driver.active_operation().is_none()
+                                && !driver.has_unresolved_recovery()
+                            {
+                                RuntimeStatus::Ready
+                            } else {
+                                RuntimeStatus::NeedsRecovery
+                            };
                     }
                     IoOutcome::Retired(_) => self.retirement_refused = true,
                     IoOutcome::RetirementBatch { .. } => {
@@ -1013,14 +2133,15 @@ impl Runtime {
                         }
                     }
                     IoOutcome::Reconciled(Ok(receipt)) => {
+                        self.publish_accepted_source(
+                            &driver,
+                            receipt.operation_id,
+                        );
                         if self.selected_unconfirmed.as_ref().is_some_and(|held|
                             receipt.execution==Execution::Observed && receipt.execution_id==Some(held.witness.correlation())
-                                && matches!(receipt.observed.as_ref(),Some(ObservedEffect::Started {context:PlaybackContext::Ordinary {binding},..}) if binding==held.witness.binding())) {
+                                && matches!(receipt.observed.as_ref(),Some(ObservedEffect::Started {context,..}) if *context==held.witness.context())) {
                             let held=self.selected_unconfirmed.take().unwrap();
-                            let binding=held.witness.binding().clone();
-                            if player.commit_companion_started(held.witness,held.initial_viewing_revision) {
-                                self.started_ordinary=Some(StartedOrdinary {binding,initial_viewing_revision:held.initial_viewing_revision});
-                            } else {self.status=RuntimeStatus::NeedsRecovery;self.driver=Some(driver);return Task::none();}
+                            if !self.commit_selected(held,player) {self.status=RuntimeStatus::NeedsRecovery;self.driver=Some(driver);return Task::none();}
                         }
                         self.status = if driver.has_unresolved_recovery()
                             || driver.active_operation().is_some()
@@ -1050,6 +2171,18 @@ impl Runtime {
             }
         }
     }
+    fn wait_closed_native(&mut self, mut driver: Driver) -> Task<Message> {
+        if Instant::now() >= self.next_presence {
+            self.next_presence = Instant::now() + Duration::from_secs(10);
+            let run = self.identity().run_id;
+            return task(run, async move {
+                let result = driver.refresh_presence().await;
+                (driver, IoOutcome::Presence(result))
+            });
+        }
+        self.driver = Some(driver);
+        Task::none()
+    }
 }
 fn task(
     run: Uuid,
@@ -1062,6 +2195,12 @@ fn task(
         })
     })
 }
+mod queue_boundary;
+mod source_boundary;
+mod transfer;
+pub use queue_boundary::{AcceptedEof, EofInput};
+pub use source_boundary::{AcceptedSource, SourceObservationInput};
+pub use transfer::{AcceptedTransferSource, TransferSourceIdle};
 mod selected_start;
 
 #[cfg(test)]

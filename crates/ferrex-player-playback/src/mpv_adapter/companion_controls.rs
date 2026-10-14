@@ -418,6 +418,7 @@ pub(crate) mod tests {
             PlaybackSource::new(url::Url::parse("file:///fixture").unwrap());
         MpvPlaybackAdapter {
             worker: None,
+            companion_worker_join: None,
             #[cfg(feature = "mpv-vulkan-composited")]
             compositor_lease: None,
             snapshot,
@@ -915,6 +916,19 @@ pub(crate) mod tests {
             SessionGeneration::INITIAL,
         );
         PlaybackSession::from_mpv(fixture(), BackendRequest::Auto, plan)
+    }
+    #[test]
+    fn local_reset_without_a_worker_cannot_publish_a_worker_join() {
+        let mut player = crate::PlayerDomainState::default();
+        player.video_opt = Some(session_fixture());
+        let owner = player.native_owner_identity().unwrap();
+        player.observe_companion_worker_join();
+        player.reset();
+        assert!(player.native_owner_identity().is_none());
+        assert!(
+            player.take_companion_worker_join(owner).is_none(),
+            "dropping session metadata or returning from absent-worker shutdown is not a native join"
+        );
     }
     #[test]
     fn executor_retirement_witness_is_consumed_only_by_the_original_native_owner()

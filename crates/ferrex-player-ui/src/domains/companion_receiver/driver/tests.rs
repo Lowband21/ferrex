@@ -20,6 +20,9 @@ pub(crate) async fn receiver(url: String) -> Receiver {
         scope: Default::default(),
     }))
     .await;
+    receiver_from_api(&api).await
+}
+pub(crate) async fn receiver_from_api(api: &ApiClient) -> Receiver {
     let session = api.companion_session().await.unwrap();
     let run_id = Uuid::new_v4();
     Receiver {
@@ -37,6 +40,48 @@ pub(crate) async fn receiver(url: String) -> Receiver {
         clock_server: chrono::Utc::now(),
         clock_started: Instant::now(),
     }
+}
+/// Historical EOF ledger data for factual callback checks, never a native seal.
+pub(crate) async fn historical_queue_boundary(
+    driver: &mut Driver,
+) -> SubmitQueueBoundary {
+    let mut request = journal::historical_boundary_source();
+    request.snapshot.fence.local_generation = 1;
+    request.expected = request.snapshot.expected();
+    attach_historical_executor(driver).await;
+    let executor = driver.snapshot().executor.as_ref().unwrap().instance_id;
+    driver
+        .write(Transition::CloseExecutor {
+            instance_id: executor,
+            dispatch_barrier: 0,
+        })
+        .await
+        .unwrap();
+    request.closed_executor.executor_instance_id = executor;
+    request.closed_executor.dispatch_barrier = 0;
+    request.closed_executor.drained_through = 0;
+    let IdentifiedObservation::Ordinary { request: eof } = &request.eof else {
+        unreachable!()
+    };
+    driver
+        .write(Transition::Boundary(
+            journal::BoundaryTransition::Submitted {
+                request: StoredRequest {
+                    bytes: serde_json::to_vec(&request).unwrap(),
+                    request: request.clone(),
+                },
+                normal_request_bytes: serde_json::to_vec(eof).unwrap(),
+            },
+        ))
+        .await
+        .unwrap();
+    driver
+        .write(Transition::Boundary(
+            journal::BoundaryTransition::SubmitDispatched(request.operation_id),
+        ))
+        .await
+        .unwrap();
+    request
 }
 fn snapshot() -> ReceiverSnapshot {
     ReceiverSnapshot {
@@ -74,7 +119,13 @@ fn receipt() -> CommandReceipt {
     }
 }
 pub(crate) async fn historical_permit(driver: &mut Driver) -> ExecutionPermit {
-    let receipt = receipt();
+    historical_permit_for(driver, receipt(), snapshot()).await
+}
+async fn historical_permit_for(
+    driver: &mut Driver,
+    receipt: CommandReceipt,
+    source: ReceiverSnapshot,
+) -> ExecutionPermit {
     let operation = receipt.operation_id;
     driver
         .receive(CommandEventPage {
@@ -89,7 +140,7 @@ pub(crate) async fn historical_permit(driver: &mut Driver) -> ExecutionPermit {
         .unwrap();
     let request = AuthorizeCommand {
         payload_digest: "exact-server-digest".into(),
-        snapshot: snapshot(),
+        snapshot: source,
     };
     let bytes = serde_json::to_vec(&request).unwrap();
     driver
@@ -178,9 +229,17 @@ fn companion_receiver_driver_live_fence_does_not_adopt_a_new_epoch() {
 
 #[tokio::test]
 async fn observation_handoff_report_keeps_seek_frame_through_durable_http() {
+    observed_report_case(false).await;
+}
+#[tokio::test]
+async fn observation_handoff_lost_ack_explicit_retry_keeps_bytes_and_cold_reopen_cannot_retry()
+ {
+    observed_report_case(true).await;
+}
+async fn observed_report_case(lose_ack: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let receiver = receiver(url).await;
+    let receiver = receiver(url.clone()).await;
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("receiver");
     let mut driver = Driver::open(&receiver, root.clone()).await.unwrap();
@@ -272,73 +331,102 @@ async fn observation_handoff_report_keeps_seek_frame_through_durable_http() {
     assert_ne!(later_live.position, captured.snapshot.position);
     let expected = captured.clone();
     let execution = permit.execution_id;
+    let durable_root = root.clone();
     let server = thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut received = Vec::new();
-        let body = loop {
-            let mut bytes = [0; 4096];
-            let count = socket.read(&mut bytes).unwrap();
-            assert!(count > 0);
-            received.extend_from_slice(&bytes[..count]);
-            if let Some(end) =
-                received.windows(4).position(|bytes| bytes == b"\r\n\r\n")
-            {
-                let head = String::from_utf8_lossy(&received[..end]);
-                let len: usize = head
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length: ")
-                            .and_then(|value| value.parse().ok())
-                    })
-                    .unwrap();
-                if received.len() >= end + 4 + len {
-                    assert!(head.starts_with(
-                        "POST /api/v1/companion/connected/commands/"
-                    ));
-                    break received[end + 4..end + 4 + len].to_vec();
+        let mut original_body = None;
+        for attempt in 0..if lose_ack { 2 } else { 1 } {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut received = Vec::new();
+            let body = loop {
+                let mut bytes = [0; 4096];
+                let count = socket.read(&mut bytes).unwrap();
+                assert!(count > 0);
+                received.extend_from_slice(&bytes[..count]);
+                if let Some(end) =
+                    received.windows(4).position(|bytes| bytes == b"\r\n\r\n")
+                {
+                    let head = String::from_utf8_lossy(&received[..end]);
+                    let len: usize = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")
+                                .and_then(|value| value.parse().ok())
+                        })
+                        .unwrap();
+                    if received.len() >= end + 4 + len {
+                        assert!(head.starts_with(
+                            "POST /api/v1/companion/connected/commands/"
+                        ));
+                        break received[end + 4..end + 4 + len].to_vec();
+                    }
                 }
+            };
+            if let Some(original) = &original_body {
+                assert_eq!(
+                    &body, original,
+                    "explicit retry must keep exact bytes"
+                );
             }
-        };
-        let request: ObservedCommand = serde_json::from_slice(&body).unwrap();
-        assert_eq!(request, expected);
-        assert_eq!(request.snapshot.position, Some(actual.clone()));
-        assert_eq!(request.effect, ObservedEffect::Seek { position: actual });
-        let index: Vec<String> = serde_json::from_slice(
-            &std::fs::read(root.join("index.json")).unwrap(),
-        )
-        .unwrap();
-        let disk: Snapshot = serde_json::from_value(
-            serde_json::from_slice::<serde_json::Value>(
-                &std::fs::read(root.join(&index[0]).join("state.json"))
-                    .unwrap(),
+            original_body = Some(body.clone());
+            let request: ObservedCommand =
+                serde_json::from_slice(&body).unwrap();
+            assert_eq!(request, expected);
+            assert_eq!(request.snapshot.position, Some(actual.clone()));
+            assert_eq!(
+                request.effect,
+                ObservedEffect::Seek {
+                    position: actual.clone()
+                }
+            );
+            let index: Vec<String> = serde_json::from_slice(
+                &std::fs::read(durable_root.join("index.json")).unwrap(),
             )
-            .unwrap()["payload"]
-                .clone(),
-        )
-        .unwrap();
-        assert_eq!(
-            disk.records[&operation]
-                .observation
-                .as_ref()
-                .unwrap()
-                .request,
-            request,
-            "observation must be durable before its one send"
-        );
-        let mut reply = accepted;
-        reply.sequence = 3;
-        reply.execution = Execution::Observed;
-        reply.execution_id = Some(execution);
-        reply.observed = Some(request.effect);
-        let body =
-            serde_json::json!({"status":"success","data":reply}).to_string();
-        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+            .unwrap();
+            let disk: Snapshot = serde_json::from_value(
+                serde_json::from_slice::<serde_json::Value>(
+                    &std::fs::read(
+                        durable_root.join(&index[0]).join("state.json"),
+                    )
+                    .unwrap(),
+                )
+                .unwrap()["payload"]
+                    .clone(),
+            )
+            .unwrap();
+            assert_eq!(
+                disk.records[&operation]
+                    .observation
+                    .as_ref()
+                    .unwrap()
+                    .request,
+                request,
+                "observation must be durable before its one send"
+            );
+            if lose_ack && attempt == 0 {
+                continue;
+            }
+            let mut reply = accepted.clone();
+            reply.sequence = 3;
+            reply.execution = Execution::Observed;
+            reply.execution_id = Some(execution);
+            reply.observed = Some(request.effect);
+            let body = serde_json::json!({"status":"success","data":reply})
+                .to_string();
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        }
     });
-    let fact = driver.report(pending).await.unwrap();
+    let result = driver.report(pending).await;
+    let fact = if lose_ack {
+        assert!(result.is_err());
+        assert!(driver.durable.records[&operation].unknown);
+        driver.reconcile_report(operation).await.unwrap()
+    } else {
+        result.unwrap()
+    };
     server.join().unwrap();
     assert_eq!(fact.execution, Execution::Observed);
     assert_eq!(
@@ -350,6 +438,15 @@ async fn observation_handoff_report_keeps_seek_frame_through_durable_http() {
         captured
     );
     driver.close().await.unwrap();
+    if lose_ack {
+        let fresh = self::receiver(url).await;
+        let mut reopened = Driver::open(&fresh, root).await.unwrap();
+        assert!(matches!(
+            reopened.reconcile_report(operation).await,
+            Err(DriverError::RecoveryRequired)
+        ));
+        reopened.close().await.unwrap();
+    }
 }
 
 async fn attach_historical_executor(driver: &mut Driver) {
@@ -423,6 +520,15 @@ async fn executor_retirement_driver_enrollment_uses_factual_zero_without_a_local
 #[tokio::test]
 async fn executor_retirement_driver_full_recovery_retains_original_authorized_facts_without_replay()
  {
+    full_recovery_facts_case(false, false).await;
+}
+#[tokio::test]
+async fn executor_retirement_driver_full_recovery_retains_typed_channel_no_load_without_authority()
+ {
+    full_recovery_facts_case(true, false).await;
+    full_recovery_facts_case(true, true).await;
+}
+async fn full_recovery_facts_case(no_load: bool, busy: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let receiver = receiver(url.clone()).await;
@@ -430,8 +536,112 @@ async fn executor_retirement_driver_full_recovery_retains_original_authorized_fa
     let mut driver = Driver::open(&receiver, temporary.path().join("receiver"))
         .await
         .unwrap();
-    let permit = historical_permit(&mut driver).await;
-    let before = driver.durable.records[&permit.operation_id].clone();
+    let operation = receipt().operation_id;
+    let permit = if no_load {
+        let mut delivery = receipt();
+        delivery.action = Action::PlaySelected {
+            target: StartTarget::FiniteChannel {
+                channel_id: Uuid::from_u128(80),
+            },
+            placement: Placement::Now,
+        };
+        if busy {
+            let mut original = journal::historical_boundary_source();
+            original.snapshot.fence.local_generation = 1;
+            original.snapshot.state = RuntimeState::Playing;
+            delivery.expected = original.snapshot.expected();
+            let permit = historical_permit_for(
+                &mut driver,
+                delivery,
+                original.snapshot.clone(),
+            )
+            .await;
+            let source_executor =
+                driver.snapshot().executor.as_ref().unwrap().clone();
+            driver
+                .write(Transition::CloseExecutor {
+                    instance_id: source_executor.instance_id,
+                    dispatch_barrier: 1,
+                })
+                .await
+                .unwrap();
+            driver
+                .write(Transition::RotateExecutor {
+                    previous: source_executor.instance_id,
+                    next: journal::ExecutorRecord {
+                        instance_id: Uuid::from_u128(92),
+                        native_owner_id: Uuid::from_u128(93),
+                        local_generation: 2,
+                        dispatch_sequence: 0,
+                        closed_at: None,
+                        ..source_executor.clone()
+                    },
+                })
+                .await
+                .unwrap();
+            let mut paused = original.snapshot;
+            paused.sequence += 1;
+            paused.state = RuntimeState::Paused;
+            let mut runtime = snapshot();
+            runtime.sequence = paused.sequence + 1;
+            runtime.fence.local_generation = 2;
+            let IdentifiedObservation::Ordinary { request: stop } =
+                &mut original.eof
+            else {
+                unreachable!()
+            };
+            stop.terminal =
+                ferrex_core::domain::watch::OrdinaryViewingTerminal::Stop;
+            let bytes = serde_json::to_vec(stop).unwrap();
+            let request = AuthorizeOrdinaryReplacement {
+                version: 1,
+                request_id: Uuid::now_v7(),
+                issued_at: chrono::Utc::now(),
+                source_execution_id: permit.execution_id,
+                source_snapshot: paused,
+                closed_executor: RetiredExecutorQuiescence {
+                    witness_id: Uuid::now_v7(),
+                    executor_instance_id: source_executor.instance_id,
+                    dispatch_barrier: 1,
+                    drained_through: 1,
+                },
+                stopped: original.eof,
+                runtime,
+            };
+            driver
+                .write(Transition::Replacement(
+                    journal::ReplacementTransition::Prepared {
+                        operation,
+                        request: journal::ReplacementRequest::Ordinary(
+                            StoredRequest {
+                                bytes: serde_json::to_vec(&request).unwrap(),
+                                request,
+                            },
+                        ),
+                        normal_request_bytes: bytes,
+                    },
+                ))
+                .await
+                .unwrap();
+            Some(permit)
+        } else {
+            driver
+                .receive(CommandEventPage {
+                    next_sequence: 1,
+                    events: vec![CommandDelivery {
+                        event_sequence: 1,
+                        payload_digest: "exact-channel-request".into(),
+                        receipt: delivery,
+                    }],
+                })
+                .await
+                .unwrap();
+            None
+        }
+    } else {
+        Some(historical_permit(&mut driver).await)
+    };
+    let before = driver.durable.records[&operation].clone();
     driver.fence.revoke();
     let current_api = ApiClient::new(url);
     current_api
@@ -446,19 +656,28 @@ async fn executor_retirement_driver_full_recovery_retains_original_authorized_fa
         }))
         .await;
     let current = current_api.companion_session().await.unwrap();
-    let operation = permit.operation_id;
-    let mut old_receipt = receipt();
-    old_receipt.execution = Execution::Authorized;
+    let mut old_receipt = before.delivery.receipt.clone();
+    old_receipt.execution = if no_load {
+        Execution::Observed
+    } else {
+        Execution::Authorized
+    };
     old_receipt.sequence = 2;
-    old_receipt.execution_id = Some(permit.execution_id);
+    old_receipt.execution_id =
+        permit.as_ref().map(|permit| permit.execution_id);
     let facts = RetiredCommandFacts {
+        channel_start_outcome: no_load.then_some(if busy {
+            ChannelStartOutcome::NeedsAttention
+        } else {
+            ChannelStartOutcome::Waiting
+        }),
         version: 1,
         original_auth_session_id: Uuid::from_u128(3),
         endpoint: RecoveredEndpoint::Receiver,
         authority_retired: true,
         requires_fresh_selection: true,
         last_receipt: old_receipt,
-        effect_unknown: true,
+        effect_unknown: !no_load,
         target_failed_before_effect: None,
     };
     let returned = facts.clone();
@@ -488,7 +707,7 @@ async fn executor_retirement_driver_full_recovery_retains_original_authorized_fa
                 assert_eq!(
                     path,
                     format!(
-                        "/api/v1/companion/connected/commands/{operation}/recovery?original_auth_session_id={}",
+                        "/api/v1/companion/connected/commands/{operation}/recovery?original_auth_session_id={}&channel_start_outcome_version=1",
                         Uuid::from_u128(3)
                     )
                 );
@@ -503,10 +722,91 @@ async fn executor_retirement_driver_full_recovery_retains_original_authorized_fa
     server.join().unwrap();
     assert_eq!(recovered, facts);
     let record = &driver.durable.records[&operation];
-    assert_eq!(record.retired_facts, Some(facts));
+    assert_eq!(record.retired_facts, Some(facts.clone()));
     assert_eq!(record.permit, before.permit);
     assert_eq!(record.receipt, before.receipt);
-    assert_eq!(record.dispatch_sequence, Some(1));
+    assert_eq!(
+        record.dispatch_sequence,
+        if no_load && !busy { None } else { Some(1) }
+    );
+    assert_eq!(record.authorization, before.authorization);
+    if no_load {
+        assert_eq!(record.permit.is_some(), busy);
+        assert_eq!(record.dispatch_started, busy);
+        assert!(record.channel_no_load_known());
+        assert!(record.retirement_execution().is_none());
+        assert!(driver.snapshot().original_executor(record).is_none());
+        assert!(record.retirement.is_none());
+        if busy {
+            let replacement = record.replacement.as_ref().unwrap();
+            assert!(replacement.permit.is_none());
+            assert!(replacement.dispatch_sequence.is_none());
+            assert_eq!(Some(replacement), before.replacement.as_ref());
+            assert_eq!(
+                record
+                    .retired_facts
+                    .as_ref()
+                    .unwrap()
+                    .last_receipt
+                    .execution_id,
+                Some(permit.as_ref().unwrap().execution_id)
+            );
+        }
+        for execution_id in if busy {
+            vec![None, Some(Uuid::from_u128(8))]
+        } else {
+            vec![Some(Uuid::from_u128(7))]
+        } {
+            let mut wrong_stage = facts.clone();
+            wrong_stage.last_receipt.execution_id = execution_id;
+            assert!(
+                driver
+                    .write(Transition::RetiredFacts(wrong_stage.clone()))
+                    .await
+                    .is_err()
+            );
+            let wrong = ChannelStartReply::Facts {
+                receipt: wrong_stage.last_receipt,
+                outcome: wrong_stage.channel_start_outcome,
+                target_failed_before_effect: None,
+            };
+            assert!(
+                driver.write(Transition::ChannelFacts(wrong)).await.is_err()
+            );
+        }
+        driver
+            .write(Transition::ChannelFacts(ChannelStartReply::Facts {
+                receipt: facts.last_receipt.clone(),
+                outcome: facts.channel_start_outcome,
+                target_failed_before_effect: None,
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            driver.snapshot().records[&operation].receipt.as_ref(),
+            Some(&facts.last_receipt)
+        );
+        assert_eq!(
+            driver.snapshot().records[&operation].replacement,
+            before.replacement
+        );
+        let mut malformed = facts.clone();
+        malformed.channel_start_outcome = Some(ChannelStartOutcome::Prepared);
+        assert!(
+            driver
+                .write(Transition::RetiredFacts(malformed))
+                .await
+                .is_err()
+        );
+        let mut erased = facts;
+        erased.channel_start_outcome = None;
+        assert!(
+            driver
+                .write(Transition::RetiredFacts(erased))
+                .await
+                .is_err()
+        );
+    }
     assert!(
         driver.live_owner.is_none(),
         "historical fixture metadata cannot acquire native executor ownership"
@@ -633,4 +933,59 @@ fn selected_linked_heartbeat_preserves_reporter_request_and_omits_stale_native_s
             })
         );
     }
+}
+
+#[tokio::test]
+async fn executor_rotation_pending_selection_needs_original_unspent_current_delivery()
+ {
+    use ferrex_core::{
+        domain::watch::OrdinaryViewingStartIntent,
+        player_prelude::{MediaID, MovieID},
+    };
+    let receiver = receiver("http://fixture.invalid".into()).await;
+    let temporary = tempfile::tempdir().unwrap();
+    let mut driver = Driver::open(&receiver, temporary.path().join("receiver"))
+        .await
+        .unwrap();
+    let mut delivery = receipt();
+    delivery.action = Action::PlaySelected {
+        target: StartTarget::OrdinaryMedia {
+            media_id: MediaID::Movie(MovieID::new_uuid()),
+            intent: OrdinaryViewingStartIntent::Resume,
+        },
+        placement: Placement::Now,
+    };
+    let operation = delivery.operation_id;
+    driver
+        .receive(CommandEventPage {
+            next_sequence: 1,
+            events: vec![CommandDelivery {
+                event_sequence: 1,
+                receipt: delivery.clone(),
+                payload_digest: "exact-server-digest".into(),
+            }],
+        })
+        .await
+        .unwrap();
+    let received = ReceivedOperation {
+        operation,
+        run: driver.identity.run_id,
+    };
+    assert!(driver.admits_pending_selection(&received));
+    assert!(!driver.admits_pending_selection(&ReceivedOperation {
+        operation,
+        run: Uuid::new_v4()
+    }));
+    driver.clock_started = Instant::now() - Duration::from_secs(60);
+    assert!(
+        !driver.admits_pending_selection(&received),
+        "an expired original selection never allocates another runtime"
+    );
+    driver.clock_started = Instant::now();
+    driver.fence.revoke();
+    assert!(
+        !driver.admits_pending_selection(&received),
+        "an explicit retry cannot rearm retired Full authority"
+    );
+    driver.close().await.unwrap();
 }

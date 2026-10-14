@@ -17,6 +17,10 @@ use ferrex_player_playback::{
 #[derive(Debug)]
 pub(crate) enum Boundary {
     Executor(RetiredExecutor),
+    ClosedIdle {
+        proof: RetiredExecutor,
+        idle: IdleCompanionQuiescence,
+    },
     NativeOnly(NativeExecutorQuiescence),
     Idle(IdleCompanionQuiescence),
 }
@@ -24,6 +28,7 @@ impl Boundary {
     fn owner(&self) -> Option<NativeOwnerIdentity> {
         match self {
             Self::Executor(proof) => Some(proof.native_owner()),
+            Self::ClosedIdle { proof, .. } => Some(proof.native_owner()),
             Self::NativeOnly(proof) => Some(proof.owner()),
             Self::Idle(_) => None,
         }
@@ -31,6 +36,10 @@ impl Boundary {
     pub(crate) fn admits(&self, player: &PlayerDomainState) -> bool {
         match self {
             Self::Idle(proof) => player.admits_idle_reenrollment(proof),
+            Self::ClosedIdle { proof, idle } => {
+                proof.native_quiescence().worker_joined()
+                    && player.admits_idle_reenrollment(idle)
+            }
             _ => player.native_owner_identity() == self.owner(),
         }
     }
@@ -41,6 +50,9 @@ impl Boundary {
             }
             Self::NativeOnly(proof) => player.reopen_companion_executor(proof),
             Self::Idle(proof) => player.reopen_idle_companion_admission(proof),
+            Self::ClosedIdle { idle, .. } => {
+                player.reopen_idle_companion_admission(idle)
+            }
         }
     }
 }
@@ -68,8 +80,10 @@ impl Attempt {
         boundary: Boundary,
     ) -> Result<Self, (Driver, Boundary, DriverError)> {
         if driver.snapshot().scope != Scope::from(original)
-            || (!matches!(&boundary, Boundary::Executor(_))
-                && !driver.has_no_original_executor())
+            || (!matches!(
+                &boundary,
+                Boundary::Executor(_) | Boundary::ClosedIdle { .. }
+            ) && !driver.has_no_original_executor())
         {
             return Err((driver, boundary, DriverError::RecoveryRequired));
         }

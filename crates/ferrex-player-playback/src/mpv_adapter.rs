@@ -312,6 +312,8 @@ impl AbsoluteSeekCoalescer {
 /// Native-window libmpv provider adapted to the Ferrex playback contract.
 pub(crate) struct MpvPlaybackAdapter {
     worker: Option<MpvWorker>,
+    companion_worker_join:
+        Option<crate::companion_receiver::worker_join::WorkerJoinObserver>,
     #[cfg(feature = "mpv-vulkan-composited")]
     compositor_lease: Option<MpvVulkanSessionLease>,
     snapshot: PlaybackSnapshot,
@@ -398,6 +400,14 @@ impl std::fmt::Debug for MpvPlaybackAdapter {
 }
 
 impl MpvPlaybackAdapter {
+    pub(crate) fn observe_companion_worker_join(
+        &mut self,
+        observer: crate::companion_receiver::worker_join::WorkerJoinObserver,
+    ) {
+        if self.worker.is_some() && self.companion_worker_join.is_none() {
+            self.companion_worker_join = Some(observer);
+        }
+    }
     /// Start one serialized libmpv owner and submit a per-file native-window
     /// load. Source credentials stay in process memory and are redacted before
     /// any copied mpv log reaches the application logger.
@@ -685,6 +695,7 @@ impl MpvPlaybackAdapter {
 
         let mut adapter = Self {
             worker: Some(worker),
+            companion_worker_join: None,
             #[cfg(feature = "mpv-vulkan-composited")]
             compositor_lease,
             snapshot,
@@ -1951,6 +1962,7 @@ impl MpvPlaybackAdapter {
         {
             let result = reap_macos_worker(
                 worker,
+                self.companion_worker_join.take(),
                 #[cfg(feature = "mpv-vulkan-composited")]
                 compositor_lease,
             );
@@ -1969,6 +1981,9 @@ impl MpvPlaybackAdapter {
                     error,
                 )
             })?;
+            if let Some(observer) = self.companion_worker_join.take() {
+                observer.complete();
+            }
             for event in worker.drain_events() {
                 self.handle_event(event);
             }
@@ -2074,6 +2089,8 @@ impl MpvPlaybackAdapter {
 #[cfg(target_os = "macos")]
 struct MacosMpvReaperState {
     worker: MpvWorker,
+    companion_worker_join:
+        Option<crate::companion_receiver::worker_join::WorkerJoinObserver>,
     #[cfg(feature = "mpv-vulkan-composited")]
     compositor_lease: Option<MpvVulkanSessionLease>,
 }
@@ -2086,12 +2103,16 @@ struct MacosMpvReaperState {
 #[cfg(target_os = "macos")]
 fn reap_macos_worker(
     worker: MpvWorker,
+    companion_worker_join: Option<
+        crate::companion_receiver::worker_join::WorkerJoinObserver,
+    >,
     #[cfg(feature = "mpv-vulkan-composited")] compositor_lease: Option<
         MpvVulkanSessionLease,
     >,
 ) -> Result<(), PlaybackError> {
     let state = Arc::new(Mutex::new(Some(MacosMpvReaperState {
         worker,
+        companion_worker_join,
         #[cfg(feature = "mpv-vulkan-composited")]
         compositor_lease,
     })));
@@ -2104,7 +2125,11 @@ fn reap_macos_worker(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
                 .expect("macOS mpv reaper owns one teardown state");
-            match state.worker.shutdown() {
+            let result = state.worker.shutdown();
+            if result.is_ok() && let Some(observer) = state.companion_worker_join.take() {
+                observer.complete();
+            }
+            match result {
                 Ok(report) if report.timed_out => {
                     log::warn!(
                         "libmpv macOS stop drain reached its shutdown deadline"

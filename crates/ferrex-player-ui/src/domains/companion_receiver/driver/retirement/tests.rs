@@ -212,6 +212,7 @@ async fn receiver_retirement_packet_refuses_changed_barrier_and_missing_authoriz
     facts.execution_id = Some(packet.execution_id);
     facts.execution = Execution::Authorized;
     record.retired_facts = Some(RetiredCommandFacts {
+        channel_start_outcome: None,
         version: 1,
         original_auth_session_id: driver.durable.scope.auth_session_id,
         endpoint: RecoveredEndpoint::Receiver,

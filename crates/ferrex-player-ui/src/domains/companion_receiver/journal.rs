@@ -17,8 +17,53 @@ use std::{
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
+mod queue_boundary;
+mod replacement;
+mod transfer;
+#[cfg(test)]
+pub(crate) use queue_boundary::tests::source as historical_boundary_source;
+pub use queue_boundary::{
+    BoundaryRecord, BoundaryTransition, NormalEofReceipt,
+    NormalObservationReceipt,
+};
+pub use replacement::{
+    ReplacementRecord, ReplacementRequest, ReplacementTransition,
+};
+pub use transfer::{TransferRecord, TransferTransition};
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RECORDS: usize = 256;
+pub(super) fn context_compatible(
+    expected: Option<&PlaybackContext>,
+    current: Option<&PlaybackContext>,
+) -> bool {
+    match (expected, current) {
+        (
+            Some(PlaybackContext::FiniteChannel {
+                mode_revision: a,
+                session_revision: b,
+                ticket: c,
+            }),
+            Some(PlaybackContext::FiniteChannel {
+                mode_revision: x,
+                session_revision: y,
+                ticket: z,
+            }),
+        ) => x >= a && y >= b && c == z,
+        (
+            Some(PlaybackContext::PersonalChannel {
+                mode_revision: a,
+                session_revision: b,
+                ticket: c,
+            }),
+            Some(PlaybackContext::PersonalChannel {
+                mode_revision: x,
+                session_revision: y,
+                ticket: z,
+            }),
+        ) => x >= a && y >= b && c == z,
+        _ => expected == current,
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub origin: String,
@@ -63,6 +108,12 @@ pub struct Record {
     pub retirement: Option<RetirementRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<StoredRequest<ReportFailure>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executor_instance_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_facts: Option<ChannelStartReply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<ReplacementRecord>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetirementRecord {
@@ -130,11 +181,19 @@ pub struct Snapshot {
     pub version: u64,
     pub cursor: u64,
     pub records: BTreeMap<Uuid, Record>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundaries: Option<BTreeMap<Uuid, BoundaryRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfers: Option<BTreeMap<Uuid, TransferRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_cursor: Option<u64>,
     /// Omitted in old schema1 bytes, so existing checksums remain unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enrollment: Option<EnrollmentSeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<ExecutorRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_executors: Option<BTreeMap<Uuid, ExecutorRecord>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration: Option<RegistrationRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,8 +201,43 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reenrollment: Option<ReenrollmentOrigin>,
 }
+impl Snapshot {
+    pub fn record_count(&self) -> usize {
+        self.records.len()
+            + self.boundaries.as_ref().map_or(0, BTreeMap::len)
+            + self.transfers.as_ref().map_or(0, BTreeMap::len)
+    }
+    pub(super) fn original_executor(
+        &self,
+        record: &Record,
+    ) -> Option<&ExecutorRecord> {
+        let generation = record.retirement_fence()?.local_generation;
+        let instance = if record.replacement_target_known() {
+            Some(record.replacement.as_ref()?.target_executor_instance_id)
+        } else {
+            record.executor_instance_id
+        };
+        match instance {
+            Some(instance) => self
+                .executor
+                .as_ref()
+                .filter(|executor| executor.instance_id == instance)
+                .or_else(|| self.closed_executors.as_ref()?.get(&instance))
+                .filter(|executor| executor.local_generation == generation),
+            // Legacy single-owner metadata is factual only. A live Driver still
+            // needs its actual non-restorable native witness for any new effect.
+            None => self
+                .executor
+                .as_ref()
+                .filter(|executor| executor.local_generation == generation),
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub enum Transition {
+    Transfer(TransferTransition),
+    Replacement(ReplacementTransition),
+    Boundary(BoundaryTransition),
     Failure {
         operation: Uuid,
         request: StoredRequest<ReportFailure>,
@@ -167,6 +261,10 @@ pub enum Transition {
     Registered(ferrex_core::api::types::companion::ReceiverPresence),
     Enrolled(EnrollmentSeed),
     AttachExecutor(ExecutorRecord),
+    RotateExecutor {
+        previous: Uuid,
+        next: ExecutorRecord,
+    },
     CloseExecutor {
         instance_id: Uuid,
         dispatch_barrier: u64,
@@ -189,6 +287,7 @@ pub enum Transition {
         request: StoredRequest<ObservedCommand>,
     },
     Receipt(CommandReceipt),
+    ChannelFacts(ChannelStartReply),
     Unknown(Uuid),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,7 +584,7 @@ impl Store {
                     .map_err(|_| JournalError::Corrupt)?;
             if envelope.schema != 1
                 || envelope.checksum != checksum(&envelope.payload)?
-                || envelope.payload.records.len() > MAX_RECORDS
+                || envelope.payload.record_count() > MAX_RECORDS
             {
                 return Err(JournalError::Corrupt);
             }
@@ -508,8 +607,12 @@ impl Store {
                 version: 0,
                 cursor: 0,
                 records: BTreeMap::new(),
+                boundaries: None,
+                transfers: None,
+                transfer_cursor: None,
                 enrollment: None,
                 executor: None,
+                closed_executors: None,
                 registration: None,
                 closed_registrations: None,
                 reenrollment: None,
@@ -644,9 +747,13 @@ impl Store {
                 version: 0,
                 cursor: 0,
                 records: BTreeMap::new(),
+                boundaries: None,
+                transfers: None,
+                transfer_cursor: None,
                 epoch: None,
                 enrollment: None,
                 executor: None,
+                closed_executors: None,
                 registration: self.snapshot.registration.clone(),
                 closed_registrations: self
                     .snapshot
@@ -707,6 +814,11 @@ impl Store {
         }
         if let Some(executor) = original.executor.as_ref() {
             if executor.closed_at != Some(executor.dispatch_sequence)
+                || original.closed_executors.as_ref().is_some_and(|closed| {
+                    closed.values().any(|executor| {
+                        executor.closed_at != Some(executor.dispatch_sequence)
+                    })
+                })
                 || Some(executor.native_owner_id) != origin.native_owner_id
                 || Some(executor.local_generation) != origin.local_generation
                 || executor.client_device_id != origin.client_device_id
@@ -751,9 +863,13 @@ impl Store {
                 version: 0,
                 cursor: 0,
                 records: BTreeMap::new(),
+                boundaries: None,
+                transfers: None,
+                transfer_cursor: None,
                 epoch: None,
                 enrollment: None,
                 executor: None,
+                closed_executors: None,
                 registration: None,
                 closed_registrations: None,
                 reenrollment: Some(origin),
@@ -795,7 +911,7 @@ fn indexed_snapshot(root: &Path, key: &str) -> Result<Snapshot, JournalError> {
     .map_err(|_| JournalError::Corrupt)?;
     if envelope.schema != 1
         || envelope.checksum != checksum(&envelope.payload)?
-        || envelope.payload.records.len() > MAX_RECORDS
+        || envelope.payload.record_count() > MAX_RECORDS
         || hex(&Sha256::digest(
             serde_json::to_vec(&envelope.payload.scope)
                 .map_err(|_| JournalError::Invalid)?,
@@ -810,6 +926,11 @@ fn apply(
     transition: Transition,
 ) -> Result<(), JournalError> {
     match transition {
+        Transition::Transfer(t) => transfer::apply_transfer(snapshot, t)?,
+        Transition::Replacement(t) => {
+            replacement::apply_replacement(snapshot, t)?
+        }
+        Transition::Boundary(t) => queue_boundary::apply_boundary(snapshot, t)?,
         Transition::Failure { operation, request } => {
             validate_bytes(&request)?;
             let record = snapshot
@@ -817,7 +938,7 @@ fn apply(
                 .get_mut(&operation)
                 .ok_or(JournalError::Invalid)?;
             if record.failure.is_some()
-                || record.permit.as_ref().is_none_or(|permit| {
+                || record.effect_permit().is_none_or(|permit| {
                     permit.execution_id != request.request.execution_id
                 })
             {
@@ -860,27 +981,23 @@ fn apply(
         }
         Transition::RetirementPrepared { operation, request } => {
             validate_bytes(&request)?;
-            let executor =
-                snapshot.executor.as_ref().ok_or(JournalError::Conflict)?;
+            let executor = snapshot
+                .original_executor(
+                    snapshot
+                        .records
+                        .get(&operation)
+                        .ok_or(JournalError::Invalid)?,
+                )
+                .cloned()
+                .ok_or(JournalError::Conflict)?;
             let record = snapshot
                 .records
                 .get_mut(&operation)
                 .ok_or(JournalError::Invalid)?;
             let wire = &request.request;
-            let original = record
-                .authorization
-                .as_ref()
-                .ok_or(JournalError::Conflict)?;
-            let execution = record
-                .permit
-                .as_ref()
-                .map(|permit| permit.execution_id)
-                .or_else(|| {
-                    record
-                        .retired_facts
-                        .as_ref()
-                        .and_then(|facts| facts.last_receipt.execution_id)
-                });
+            let expected =
+                record.retirement_fence().ok_or(JournalError::Conflict)?;
+            let execution = record.retirement_execution();
             if record.retirement.is_some()
                 || wire.version != 1
                 || wire.request_id.get_version_num() != 7
@@ -888,7 +1005,7 @@ fn apply(
                 || wire.original_auth_session_id
                     != snapshot.scope.auth_session_id
                 || Some(wire.expected.incarnation) != snapshot.scope.incarnation
-                || wire.expected != original.request.snapshot.fence
+                || wire.expected != expected
                 || execution != Some(wire.execution_id)
                 || wire.execution_id.is_nil()
                 || wire.quiescence.executor_instance_id != executor.instance_id
@@ -1058,18 +1175,46 @@ fn apply(
                 || facts.last_receipt.action != record.delivery.receipt.action
                 || facts.last_receipt.expected
                     != record.delivery.receipt.expected
-                || facts.last_receipt.expected
-                    != record.delivery.receipt.expected
+                || facts.last_receipt.version != 1
+                || facts.last_receipt.sequence == 0
+                || facts.last_receipt.sequence > i64::MAX as u64
+                || facts.channel_start_outcome.is_some_and(|outcome| {
+                    !matches!(
+                        outcome,
+                        ChannelStartOutcome::Waiting
+                            | ChannelStartOutcome::Exhausted
+                            | ChannelStartOutcome::NeedsAttention
+                    ) || !record.admits_channel_no_load(&facts.last_receipt)
+                        || facts.target_failed_before_effect.is_some()
+                        || !matches!(
+                            record.delivery.receipt.action,
+                            Action::PlaySelected {
+                                target: StartTarget::FiniteChannel { .. }
+                                    | StartTarget::PersonalChannel { .. },
+                                placement: Placement::Now
+                            } | Action::NextItem
+                                | Action::NextTurn
+                        )
+                })
                 || facts.effect_unknown
                     == matches!(
                         facts.last_receipt.execution,
                         Execution::Observed | Execution::FailedBeforeEffect
                     )
-                || record.permit.as_ref().is_some_and(|permit| {
+                || record.effect_permit().is_some_and(|permit| {
                     facts.last_receipt.execution_id != Some(permit.execution_id)
+                        && !(record
+                            .replacement
+                            .as_ref()
+                            .is_some_and(|r| r.permit.is_none())
+                            && (facts.last_receipt.execution_id.is_some()
+                                || facts.channel_start_outcome.is_some()))
                 })
                 || record.retired_facts.as_ref().is_some_and(|old| {
                     facts.last_receipt.sequence < old.last_receipt.sequence
+                        || old.channel_start_outcome.is_some()
+                            && old.channel_start_outcome
+                                != facts.channel_start_outcome
                 })
             {
                 return Err(JournalError::Conflict);
@@ -1078,6 +1223,10 @@ fn apply(
         }
         Transition::AttachExecutor(executor) => {
             if snapshot.executor.is_some()
+                || snapshot
+                    .closed_executors
+                    .as_ref()
+                    .is_some_and(|closed| !closed.is_empty())
                 || snapshot
                     .records
                     .values()
@@ -1093,6 +1242,50 @@ fn apply(
                 return Err(JournalError::Conflict);
             }
             snapshot.executor = Some(executor);
+        }
+        Transition::RotateExecutor { previous, next } => {
+            let old =
+                snapshot.executor.as_ref().ok_or(JournalError::Conflict)?;
+            if old.instance_id != previous
+                || old.closed_at != Some(old.dispatch_sequence)
+                || next.instance_id.is_nil()
+                || next.native_owner_id.is_nil()
+                || next.instance_id == old.instance_id
+                || next.native_owner_id == old.native_owner_id
+                || next.run_id != old.run_id
+                || next.client_device_id != old.client_device_id
+                || next.local_generation <= old.local_generation
+                || next.local_generation > i64::MAX as u64
+                || next.dispatch_sequence != 0
+                || next.closed_at.is_some()
+                || snapshot.closed_executors.as_ref().is_some_and(|closed| {
+                    closed.contains_key(&next.instance_id)
+                        || closed.contains_key(&old.instance_id)
+                        || closed.values().any(|executor| {
+                            executor.native_owner_id == next.native_owner_id
+                                || executor.local_generation
+                                    >= next.local_generation
+                        })
+                })
+                || snapshot.records.values().any(|record| {
+                    record.authorization.as_ref().is_some_and(|authorization| {
+                        authorization.request.snapshot.fence.local_generation
+                            == old.local_generation
+                            && record.executor_instance_id
+                                != Some(old.instance_id)
+                    })
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+            let old = old.clone();
+            let closed =
+                snapshot.closed_executors.get_or_insert_with(BTreeMap::new);
+            if closed.len() >= MAX_RECORDS {
+                return Err(JournalError::Capacity);
+            }
+            closed.insert(old.instance_id, old);
+            snapshot.executor = Some(next);
         }
         Transition::CloseExecutor {
             instance_id,
@@ -1214,7 +1407,7 @@ fn apply(
                         return Err(JournalError::Conflict);
                     }
                 } else {
-                    if snapshot.records.len() == MAX_RECORDS {
+                    if snapshot.record_count() >= MAX_RECORDS {
                         return Err(JournalError::Capacity);
                     }
                     snapshot.records.insert(
@@ -1231,6 +1424,9 @@ fn apply(
                             retired_facts: None,
                             retirement: None,
                             failure: None,
+                            executor_instance_id: None,
+                            channel_facts: None,
+                            replacement: None,
                         },
                     );
                 }
@@ -1239,6 +1435,17 @@ fn apply(
         }
         Transition::Authorization { operation, request } => {
             validate_bytes(&request)?;
+            if snapshot.executor.as_ref().is_some_and(|executor| {
+                executor.closed_at.is_some()
+                    || executor.local_generation
+                        != request.request.snapshot.fence.local_generation
+            }) {
+                return Err(JournalError::Conflict);
+            }
+            let executor_instance_id = snapshot
+                .executor
+                .as_ref()
+                .map(|executor| executor.instance_id);
             let record = snapshot
                 .records
                 .get_mut(&operation)
@@ -1252,6 +1459,7 @@ fn apply(
                 return Err(JournalError::Conflict);
             }
             record.authorization = Some(request);
+            record.executor_instance_id = executor_instance_id;
         }
         Transition::Permit(permit) => {
             let record = snapshot
@@ -1289,6 +1497,13 @@ fn apply(
             if record.dispatch_started
                 || record.unknown
                 || record
+                    .executor_instance_id
+                    .is_some_and(|instance| instance != executor.instance_id)
+                || record.authorization.as_ref().is_none_or(|authorization| {
+                    authorization.request.snapshot.fence.local_generation
+                        != executor.local_generation
+                })
+                || record
                     .permit
                     .as_ref()
                     .is_none_or(|permit| permit.execution_id != execution)
@@ -1296,6 +1511,7 @@ fn apply(
                 return Err(JournalError::Conflict);
             }
             record.dispatch_started = true;
+            record.executor_instance_id = Some(executor.instance_id);
             record.dispatch_sequence = Some(sequence);
             executor.dispatch_sequence = sequence;
         }
@@ -1307,13 +1523,79 @@ fn apply(
                 .ok_or(JournalError::Invalid)?;
             if !record.dispatch_started
                 || record.observation.is_some()
-                || record.permit.as_ref().is_none_or(|permit| {
+                || record.effect_permit().is_none_or(|permit| {
                     permit.execution_id != request.request.execution_id
                 })
             {
                 return Err(JournalError::Conflict);
             }
             record.observation = Some(request);
+        }
+        Transition::ChannelFacts(reply) => {
+            let ChannelStartReply::Facts {
+                ref receipt,
+                outcome,
+                target_failed_before_effect: ref target_fact,
+            } = reply
+            else {
+                return Err(JournalError::Invalid);
+            };
+            let record = snapshot
+                .records
+                .get(&receipt.operation_id)
+                .ok_or(JournalError::Invalid)?;
+            if !(matches!(
+                record.delivery.receipt.action,
+                Action::PlaySelected {
+                    target: StartTarget::FiniteChannel { .. }
+                        | StartTarget::PersonalChannel { .. },
+                    placement: Placement::Now
+                }
+            ) || record.replacement.is_some())
+                || target_fact.as_ref().is_some_and(|fact| {
+                    Some(fact.execution_id) != receipt.execution_id
+                        || record
+                            .replacement
+                            .as_ref()
+                            .map(|r| r.request.runtime().fence.clone())
+                            .or_else(|| record.retirement_fence())
+                            .is_none_or(|f| f != fact.expected)
+                        || matches!(
+                            receipt.observed,
+                            Some(ObservedEffect::Started { .. })
+                        )
+                })
+                || matches!(
+                    outcome,
+                    Some(
+                        ChannelStartOutcome::Waiting
+                            | ChannelStartOutcome::Exhausted
+                            | ChannelStartOutcome::NeedsAttention
+                    )
+                ) && (!record.admits_channel_no_load(receipt)
+                    || target_fact.is_some())
+                || record.channel_facts.as_ref().is_some_and(|old| {
+                    let ChannelStartReply::Facts {
+                        receipt: previous,
+                        outcome: old_outcome,
+                        target_failed_before_effect: old_fact,
+                    } = old
+                    else {
+                        return true;
+                    };
+                    previous.sequence > receipt.sequence
+                        || previous.sequence == receipt.sequence
+                            && old != &reply
+                        || old_outcome.is_some() && *old_outcome != outcome
+                        || old_fact.is_some() && old_fact != target_fact
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+            let operation = receipt.operation_id;
+            apply(snapshot, Transition::Receipt(receipt.clone()))?;
+            snapshot.records.get_mut(&operation).unwrap().channel_facts =
+                Some(reply);
         }
         Transition::Receipt(receipt) => {
             let record = snapshot
@@ -1330,13 +1612,17 @@ fn apply(
                         && receipt.observed.as_ref()
                             != Some(&report.request.effect)
                 })
-                || record.permit.as_ref().is_some_and(|permit| {
+                || record.effect_permit().is_some_and(|permit| {
                     matches!(
                         receipt.execution,
                         Execution::Authorized
                             | Execution::Observed
                             | Execution::Unknown
                     ) && receipt.execution_id != Some(permit.execution_id)
+                        && !record
+                            .replacement
+                            .as_ref()
+                            .is_some_and(|r| r.permit.is_none())
                 })
                 || receipt.action != record.delivery.receipt.action
                 || receipt.expected != record.delivery.receipt.expected

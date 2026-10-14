@@ -117,6 +117,16 @@ pub trait PlaybackUpdatePort {
         Task::none()
     }
 
+    /// The existing shell retains this original sealed EOF before its normal
+    /// SDK freezes the immutable request. Its receipt owner decides continuation.
+    fn supports_companion_eof_broker() -> bool {
+        false
+    }
+    fn companion_eof_boundary(
+        _eof: crate::companion_receiver::NativeEofBoundary,
+    ) -> Task<Self::AppMessage> {
+        Task::none()
+    }
     fn playback_message(message: PlayerMessage) -> Self::AppMessage;
     fn send_progress_update(
         media_id: MediaID,
@@ -494,8 +504,9 @@ where
     // correlated Started acknowledgement binds the prepared viewing. Preserve
     // this terminal snapshot for that owner instead of firing legacy EOF or a
     // fallback/second Begin while its service acknowledgement is uncertain.
-    if state.pending_identified_playback.is_some()
-        && state.identified_playback.is_none()
+    if state.companion_start_unconfirmed
+        || (state.pending_identified_playback.is_some()
+            && state.identified_playback.is_none())
     {
         return Some(Task::none());
     }
@@ -511,6 +522,7 @@ where
     if snapshot.state == PlaybackState::Ended
         && snapshot.end_reason == Some(EndReason::Eof)
     {
+        state.record_companion_eof_frame(snapshot);
         state.pending_eof = Some((state.playback_attempt, snapshot.clone()));
     }
 
@@ -997,8 +1009,9 @@ where
             generation,
             sequence,
         } => {
-            if state.pending_identified_playback.is_some()
-                && state.identified_playback.is_none()
+            if state.companion_start_unconfirmed
+                || (state.pending_identified_playback.is_some()
+                    && state.identified_playback.is_none())
             {
                 return DomainUpdateResult::task(Task::none());
             }
@@ -1017,6 +1030,32 @@ where
                 || snapshot.last_sequence.map_or(0, |s| s.get()) != sequence
             {
                 return DomainUpdateResult::task(Task::none());
+            }
+            if state.companion_eof_broker && P::supports_companion_eof_broker()
+            {
+                let eof = match state.capture_companion_eof() {
+                    Ok(eof)
+                        if eof.readback().snapshot.generation == generation
+                            && eof
+                                .readback()
+                                .snapshot
+                                .last_sequence
+                                .map_or(0, |s| s.get())
+                                == sequence =>
+                    {
+                        eof
+                    }
+                    _ => {
+                        context.ui.set_video_error("Playback ended. Queue completion needs reconciliation.".into());
+                        return DomainUpdateResult::task(Task::none());
+                    }
+                };
+                // This one event belongs to the retained broker. Normal EOF,
+                // watch completion and local auto-advance have not been issued.
+                state.delivered_eof = Some((attempt, generation));
+                return DomainUpdateResult::task(P::companion_eof_boundary(
+                    eof,
+                ));
             }
             let (_, snapshot) =
                 state.pending_eof.take().expect("checked pending EOF");
@@ -3175,7 +3214,7 @@ fn channel_snapshot_task<P: PlaybackUpdatePort + 'static>(
     snapshot: &PlaybackSnapshot,
     kind: ChannelObservationKind,
 ) -> Task<P::AppMessage> {
-    if state.channel_suspended {
+    if state.channel_suspended || state.companion_start_unconfirmed {
         return Task::none();
     }
     if state.channel_seek_after.is_some()
@@ -3689,6 +3728,47 @@ mod tests {
 
         drop(update_player::<RecordingPort>(&mut context, message));
         std::mem::take(&mut *RECORDS.lock().unwrap())
+    }
+
+    #[test]
+    fn selected_channel_terminal_before_started_ack_defers_original_eof_without_normal_report_or_fallback()
+     {
+        let _guard = RECORDING_TEST.lock().unwrap();
+        RECORDS.lock().unwrap().clear();
+        let mut state = PlayerDomainState {
+            companion_start_unconfirmed: true,
+            ..Default::default()
+        };
+        let mut ui = TestUi::default();
+        let mut eof = PlaybackSnapshot::new(
+            state.playback_generation,
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            Default::default(),
+        );
+        eof.state = PlaybackState::Ended;
+        eof.end_reason = Some(EndReason::Eof);
+        eof.last_sequence = Some(crate::contract::EventSequence::new(9));
+        drop(handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &eof,
+        ));
+        assert!(
+            state.terminal_generation_handled.is_none()
+                && state.pending_eof.is_none()
+        );
+        assert!(RECORDS.lock().unwrap().is_empty());
+        state.companion_start_unconfirmed = false;
+        drop(handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &eof,
+        ));
+        assert_eq!(
+            state.pending_eof.as_ref().map(|(_, snapshot)| snapshot),
+            Some(&eof)
+        );
+        assert_eq!(state.terminal_generation_handled, Some(eof.generation));
+        assert!(matches!(
+            RECORDS.lock().unwrap().as_slice(),
+            [RecordedMessage::Playback(_)]
+        ));
     }
 
     #[test]

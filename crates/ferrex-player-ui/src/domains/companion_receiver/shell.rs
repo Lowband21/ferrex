@@ -138,6 +138,177 @@ impl Coordinator {
             .as_mut()
             .and_then(Runtime::take_retired_executor)
     }
+    pub fn offer_eof(
+        &mut self,
+        input: runtime::EofInput,
+        player: &PlayerDomainState,
+    ) -> Result<(), runtime::EofInput> {
+        match self.runtime.as_mut() {
+            Some(runtime) => runtime.offer_eof(input, player),
+            None => Err(input),
+        }
+    }
+    pub fn source_observation_needed(
+        &self,
+    ) -> Option<&super::driver::PausedSource> {
+        self.runtime
+            .as_ref()
+            .and_then(Runtime::source_observation_needed)
+    }
+    pub fn transfer_source_observation_needed(
+        &self,
+    ) -> Option<&super::driver::PausedTransferSource> {
+        self.runtime
+            .as_ref()
+            .and_then(Runtime::transfer_source_observation_needed)
+    }
+    pub fn offer_transfer_checkpoint(
+        &mut self,
+        input: runtime::SourceObservationInput,
+        player: &mut PlayerDomainState,
+    ) -> Result<(), runtime::SourceObservationInput> {
+        match self.runtime.as_mut() {
+            Some(runtime) => runtime.offer_transfer_checkpoint(input, player),
+            None => Err(input),
+        }
+    }
+    pub fn take_accepted_transfer_source(
+        &mut self,
+    ) -> Option<runtime::AcceptedTransferSource> {
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::take_accepted_transfer_source)
+    }
+    pub fn take_transfer_source_idle(
+        &mut self,
+    ) -> Option<runtime::TransferSourceIdle> {
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::take_transfer_source_idle)
+    }
+    pub fn transfer_receipt(
+        &self,
+    ) -> Option<&ferrex_core::api::types::companion::connected::TransferReceipt>
+    {
+        self.runtime.as_ref().and_then(Runtime::transfer_receipt)
+    }
+    pub fn acknowledge_transfer_checkpoint(
+        &mut self,
+        operation: Uuid,
+        receipt: super::journal::NormalObservationReceipt,
+    ) -> Result<Task<Message>, super::journal::NormalObservationReceipt> {
+        match self.runtime.as_mut() {
+            Some(runtime) => runtime
+                .acknowledge_transfer_checkpoint(operation, receipt)
+                .map(|work| work.map(Message::Runtime)),
+            None => Err(receipt),
+        }
+    }
+    pub fn normal_boundary_reporters_installed(
+        &mut self,
+        player: &mut PlayerDomainState,
+    ) {
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.normal_boundary_reporters_installed(player);
+        }
+    }
+    pub fn take_accepted_source(&mut self) -> Option<runtime::AcceptedSource> {
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::take_accepted_source)
+    }
+    pub fn acknowledge_source_observation(
+        &mut self,
+        operation: Uuid,
+        receipt: super::journal::NormalEofReceipt,
+    ) -> Result<Task<Message>, super::journal::NormalEofReceipt> {
+        match self.runtime.as_mut() {
+            Some(runtime) => runtime
+                .acknowledge_source_observation(operation, receipt)
+                .map(|work| work.map(Message::Runtime)),
+            None => Err(receipt),
+        }
+    }
+    pub fn offer_source_observation(
+        &mut self,
+        input: runtime::SourceObservationInput,
+        player: &mut PlayerDomainState,
+    ) -> Result<(), runtime::SourceObservationInput> {
+        match self.runtime.as_mut() {
+            Some(runtime) => runtime.offer_source_observation(input, player),
+            None => Err(input),
+        }
+    }
+    pub fn take_normal_eof_delegate(
+        &mut self,
+    ) -> Option<super::driver::NormalEofDelegation> {
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::take_normal_eof_delegate)
+    }
+    pub fn take_normal_eof_continuation(
+        &mut self,
+        player: &PlayerDomainState,
+    ) -> Option<super::driver::NormalEofContinuation> {
+        self.runtime
+            .as_mut()
+            .and_then(|runtime| runtime.take_normal_eof_continuation(player))
+    }
+    pub fn acknowledge_normal_eof(
+        &mut self,
+        delegate: super::driver::NormalEofDelegation,
+        receipt: super::journal::NormalEofReceipt,
+    ) -> Result<
+        Task<Message>,
+        (
+            super::driver::NormalEofDelegation,
+            super::journal::NormalEofReceipt,
+        ),
+    > {
+        match self.runtime.as_mut() {
+            Some(runtime) => runtime
+                .acknowledge_normal_eof(delegate, receipt)
+                .map(|task| task.map(Message::Runtime)),
+            None => Err((delegate, receipt)),
+        }
+    }
+    pub fn take_accepted_eof(&mut self) -> Option<runtime::AcceptedEof> {
+        self.runtime.as_mut().and_then(Runtime::take_accepted_eof)
+    }
+    pub fn acknowledge_accepted_eof(
+        &mut self,
+        operation: Uuid,
+        receipt: super::journal::NormalObservationReceipt,
+    ) -> Result<Task<Message>, super::journal::NormalObservationReceipt> {
+        match self.runtime.as_mut() {
+            Some(runtime) => runtime
+                .acknowledge_accepted_eof(operation, receipt)
+                .map(|work| work.map(Message::Runtime)),
+            None => Err(receipt),
+        }
+    }
+    pub fn queue_boundary_receipt(
+        &self,
+    ) -> Option<
+        &ferrex_core::api::types::companion::connected::QueueBoundaryReceipt,
+    > {
+        self.runtime
+            .as_ref()
+            .and_then(Runtime::queue_boundary_receipt)
+    }
+    pub fn take_started_channel(
+        &mut self,
+    ) -> Option<super::runtime::StartedChannel> {
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::take_started_channel)
+    }
+    pub fn channel_start_facts(
+        &self,
+    ) -> Option<&ferrex_core::api::types::companion::connected::ChannelStartReply>
+    {
+        self.runtime.as_ref().and_then(Runtime::channel_start_facts)
+    }
     pub fn take_started_ordinary(
         &mut self,
     ) -> Option<runtime::StartedOrdinary> {

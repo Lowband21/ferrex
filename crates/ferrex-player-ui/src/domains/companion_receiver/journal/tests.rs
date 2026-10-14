@@ -637,6 +637,7 @@ fn selected_retirement_keeps_submitted_receipt_fence_and_actual_allocated_author
     receipt.execution_id = Some(Uuid::from_u128(21));
     receipt.sequence = 2;
     let recovery = RetiredCommandFacts {
+        channel_start_outcome: None,
         version: 1,
         original_auth_session_id: scope().auth_session_id,
         endpoint: RecoveredEndpoint::Receiver,
@@ -721,13 +722,17 @@ fn selected_retirement_keeps_submitted_receipt_fence_and_actual_allocated_author
 fn selected_target_no_load_fact_survives_reason_changes_and_cannot_be_downgraded()
  {
     let mut snapshot = Snapshot {
+        transfers: None,
+        transfer_cursor: None,
         scope: scope(),
         version: 0,
         cursor: 0,
         records: BTreeMap::new(),
+        boundaries: None,
         epoch: None,
         enrollment: None,
         executor: None,
+        closed_executors: None,
         registration: None,
         closed_registrations: None,
         reenrollment: None,
@@ -743,6 +748,7 @@ fn selected_target_no_load_fact_survives_reason_changes_and_cannot_be_downgraded
         },
     };
     let facts = RetiredCommandFacts {
+        channel_start_outcome: None,
         version: 1,
         original_auth_session_id: scope().auth_session_id,
         endpoint: RecoveredEndpoint::Receiver,
@@ -764,4 +770,284 @@ fn selected_target_no_load_fact_survives_reason_changes_and_cannot_be_downgraded
         record.permit.is_none(),
         "a typed target-stage fact supplies no execution authority"
     );
+}
+
+#[tokio::test]
+async fn executor_rotation_requires_original_close_and_keeps_operation_barriers_after_reopen()
+ {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("receiver");
+    let (journal, mut state) =
+        Journal::open(root.clone(), scope()).await.unwrap();
+    async fn write(
+        journal: &Journal,
+        state: &mut Snapshot,
+        transition: Transition,
+    ) {
+        *state = journal
+            .submit(state.version, transition)
+            .unwrap()
+            .finish()
+            .await
+            .unwrap()
+            .snapshot;
+    }
+    let first = ExecutorRecord {
+        instance_id: Uuid::from_u128(10),
+        native_owner_id: Uuid::from_u128(11),
+        local_generation: 1,
+        run_id: Uuid::from_u128(12),
+        client_device_id: Uuid::from_u128(13),
+        dispatch_sequence: 0,
+        closed_at: None,
+    };
+    let mut next = first.clone();
+    next.instance_id = Uuid::from_u128(20);
+    next.native_owner_id = Uuid::from_u128(21);
+    next.local_generation = 2;
+    write(
+        &journal,
+        &mut state,
+        Transition::AttachExecutor(first.clone()),
+    )
+    .await;
+    write(&journal, &mut state, Transition::Received(page())).await;
+    let operation = page().events[0].receipt.operation_id;
+    let snapshot = ReceiverSnapshot {
+        version: 1,
+        fence: page().events[0].receipt.expected.fence.clone(),
+        sequence: 1,
+        context: None,
+        state: RuntimeState::Idle,
+        position: None,
+        volume: None,
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        selected_audio: None,
+        selected_subtitle: None,
+        capabilities: ReceiverCapabilities::default(),
+    };
+    let request = AuthorizeCommand {
+        payload_digest: "server-supplied-digest".into(),
+        snapshot,
+    };
+    write(
+        &journal,
+        &mut state,
+        Transition::Authorization {
+            operation,
+            request: StoredRequest {
+                bytes: serde_json::to_vec(&request).unwrap(),
+                request,
+            },
+        },
+    )
+    .await;
+    let permit = ExecutionPermit {
+        execution_id: Uuid::from_u128(7),
+        operation_id: operation,
+        expires_at: Utc::now() + chrono::Duration::seconds(15),
+        expected: page().events[0].receipt.expected.clone(),
+        action: page().events[0].receipt.action.clone(),
+        prepared: None,
+    };
+    write(&journal, &mut state, Transition::Permit(permit.clone())).await;
+    write(
+        &journal,
+        &mut state,
+        Transition::Dispatch {
+            operation,
+            execution: permit.execution_id,
+        },
+    )
+    .await;
+    assert!(matches!(
+        journal
+            .submit(
+                state.version,
+                Transition::RotateExecutor {
+                    previous: first.instance_id,
+                    next: next.clone()
+                }
+            )
+            .unwrap()
+            .finish()
+            .await,
+        Err(JournalError::Conflict)
+    ));
+    write(
+        &journal,
+        &mut state,
+        Transition::CloseExecutor {
+            instance_id: first.instance_id,
+            dispatch_barrier: 1,
+        },
+    )
+    .await;
+    let original = state.records[&operation].clone();
+    write(
+        &journal,
+        &mut state,
+        Transition::RotateExecutor {
+            previous: first.instance_id,
+            next: next.clone(),
+        },
+    )
+    .await;
+    assert_eq!(state.records[&operation], original);
+    assert_eq!(
+        state.original_executor(&original).unwrap().closed_at,
+        Some(1)
+    );
+    assert_eq!(
+        state.executor.as_ref().unwrap().instance_id,
+        next.instance_id
+    );
+    assert!(
+        matches!(
+            journal
+                .submit(
+                    state.version,
+                    Transition::Dispatch {
+                        operation,
+                        execution: permit.execution_id
+                    }
+                )
+                .unwrap()
+                .finish()
+                .await,
+            Err(JournalError::Conflict)
+        ),
+        "old dispatch cannot adopt the newly opened native slot"
+    );
+    journal.close().await.unwrap();
+    let (journal, reopened) = Journal::open(root, scope()).await.unwrap();
+    assert_eq!(reopened, state);
+    assert_eq!(
+        reopened
+            .original_executor(&reopened.records[&operation])
+            .unwrap()
+            .native_owner_id,
+        first.native_owner_id
+    );
+    journal.close().await.unwrap();
+}
+
+#[test]
+fn companion_receiver_channel_facts_never_restore_permit_or_erase_original_target_no_effect()
+ {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut store =
+        Store::open(&temporary.path().join("receiver"), scope()).unwrap();
+    let mut event = page();
+    event.events[0].receipt.action = Action::PlaySelected {
+        target: StartTarget::FiniteChannel {
+            channel_id: Uuid::from_u128(19),
+        },
+        placement: Placement::Now,
+    };
+    let mut receipt = event.events[0].receipt.clone();
+    let operation = receipt.operation_id;
+    store.write(0, Transition::Received(event)).unwrap();
+    let snapshot = ReceiverSnapshot {
+        version: 1,
+        fence: ReceiverFence {
+            local_generation: 2,
+            ..receipt.expected.fence.clone()
+        },
+        sequence: 8,
+        context: None,
+        state: RuntimeState::Idle,
+        position: None,
+        volume: None,
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        selected_audio: None,
+        selected_subtitle: None,
+        capabilities: ReceiverCapabilities::default(),
+    };
+    let request = AuthorizeCommand {
+        payload_digest: "server-supplied-digest".into(),
+        snapshot: snapshot.clone(),
+    };
+    store
+        .write(
+            1,
+            Transition::Authorization {
+                operation,
+                request: StoredRequest {
+                    bytes: serde_json::to_vec(&request).unwrap(),
+                    request,
+                },
+            },
+        )
+        .unwrap();
+    receipt.sequence = 2;
+    receipt.execution = Execution::Unknown;
+    receipt.execution_id = Some(Uuid::from_u128(20));
+    let fact = ReplacementTargetBeforeEffect {
+        execution_id: receipt.execution_id.unwrap(),
+        expected: snapshot.fence.clone(),
+    };
+    let reply = ChannelStartReply::Facts {
+        receipt: receipt.clone(),
+        outcome: Some(ChannelStartOutcome::Prepared),
+        target_failed_before_effect: Some(fact.clone()),
+    };
+    store
+        .write(2, Transition::ChannelFacts(reply.clone()))
+        .unwrap();
+    assert!(store.snapshot.records[&operation].permit.is_none());
+    let attempted = ChannelStartReply::Prepare {
+        receipt: receipt.clone(),
+        permit: ExecutionPermit {
+            execution_id: fact.execution_id,
+            operation_id: operation,
+            expected: snapshot.expected(),
+            action: receipt.action.clone(),
+            expires_at: receipt.expires_at,
+            prepared: None,
+        },
+    };
+    assert_eq!(
+        store.write(3, Transition::ChannelFacts(attempted)),
+        Err(JournalError::Invalid)
+    );
+    let mut newer = receipt;
+    newer.sequence = 3;
+    newer.execution = Execution::Superseded;
+    let erased = ChannelStartReply::Facts {
+        receipt: newer.clone(),
+        outcome: Some(ChannelStartOutcome::Prepared),
+        target_failed_before_effect: None,
+    };
+    assert_eq!(
+        store.write(3, Transition::ChannelFacts(erased)),
+        Err(JournalError::Conflict)
+    );
+    assert_eq!(
+        store.snapshot.records[&operation].channel_facts.as_ref(),
+        Some(&reply)
+    );
+    store
+        .write(
+            3,
+            Transition::ChannelFacts(ChannelStartReply::Facts {
+                receipt: newer,
+                outcome: Some(ChannelStartOutcome::Prepared),
+                target_failed_before_effect: Some(fact),
+            }),
+        )
+        .unwrap();
+    drop(store);
+    let reopened =
+        Store::open(&temporary.path().join("receiver"), scope()).unwrap();
+    assert!(matches!(
+        reopened.snapshot.records[&operation].channel_facts,
+        Some(ChannelStartReply::Facts {
+            target_failed_before_effect: Some(_),
+            ..
+        })
+    ));
+    assert!(reopened.snapshot.records[&operation].permit.is_none());
 }

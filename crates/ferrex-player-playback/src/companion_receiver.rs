@@ -16,12 +16,16 @@ use crate::{
 use uuid::Uuid;
 
 mod controls;
+mod eof;
+pub use eof::NativeEofBoundary;
 pub(crate) mod selected_start;
 pub use selected_start::{
-    AllocatedNativeRuntime, ConfirmedNativeStart, EmptyRuntimeReadback,
-    NativeStartReadback, PendingNativeStart,
+    AllocatedNativeRuntime, ConfirmedNativeChannelStart, ConfirmedNativeStart,
+    EmptyRuntimeReadback, NativeChannelStartReadback, NativeStartReadback,
+    PendingNativeChannelStart, PendingNativeStart,
 };
 mod quiescence;
+pub(crate) mod worker_join;
 pub use quiescence::{
     ExecutorDrainFailure, ExecutorRetirementReadback, IdleCompanionQuiescence,
     NativeExecutorQuiescence, NativeOwnerIdentity, PendingExecutorRetirement,
@@ -201,7 +205,12 @@ impl PlayerDomainState {
         snapshot: &PlaybackSnapshot,
         session_revision: Option<u64>,
     ) -> Result<NativeBinding, ReceiverRejection> {
-        self.capture_companion_binding_inner(snapshot, session_revision, false)
+        self.capture_companion_binding_inner(
+            snapshot,
+            session_revision,
+            false,
+            false,
+        )
     }
 
     fn capture_companion_binding_inner(
@@ -209,6 +218,7 @@ impl PlayerDomainState {
         snapshot: &PlaybackSnapshot,
         session_revision: Option<u64>,
         allow_seek: bool,
+        allow_eof: bool,
     ) -> Result<NativeBinding, ReceiverRejection> {
         if self.companion_epoch == 0
             || self.companion_idle_retirement.is_some()
@@ -220,7 +230,12 @@ impl PlayerDomainState {
                 PlaybackState::Playing
                     | PlaybackState::Paused
                     | PlaybackState::Buffering
-            ) || (allow_seek && snapshot.state == PlaybackState::Seeking))
+            ) || (allow_seek && snapshot.state == PlaybackState::Seeking)
+                || (allow_eof
+                    && snapshot.state == PlaybackState::Ended
+                    && snapshot.end_reason
+                        == Some(crate::contract::EndReason::Eof)))
+            || self.companion_start_unconfirmed
             || self.pending_source_attempt.is_some()
             || self.pending_identified_playback.is_some()
             || self.is_resolving_stream_url

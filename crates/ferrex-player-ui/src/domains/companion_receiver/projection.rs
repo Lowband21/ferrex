@@ -6,7 +6,9 @@ use super::{
 use ferrex_core::api::types::companion::connected::*;
 use ferrex_player_playback::{
     companion_receiver::{
-        ConfirmedNativeControl, ConfirmedNativeStart, EmptyRuntimeReadback,
+        ConfirmedNativeChannelStart, ConfirmedNativeControl,
+        ConfirmedNativeStart, EmptyRuntimeReadback, NativeEofBoundary,
+        NativeOwnerIdentity, ReceiverPlaybackContext as NativeContext,
         ReceiverReadback,
     },
     contract::{
@@ -34,6 +36,19 @@ impl ProjectedSnapshot {
     }
 }
 #[derive(Debug)]
+pub struct ProjectedEof {
+    pub(super) native: NativeEofBoundary,
+    pub(super) snapshot: ReceiverSnapshot,
+}
+impl ProjectedEof {
+    pub fn snapshot(&self) -> &ReceiverSnapshot {
+        &self.snapshot
+    }
+    pub fn native(&self) -> &NativeEofBoundary {
+        &self.native
+    }
+}
+#[derive(Debug)]
 pub struct SnapshotProjector {
     identity: ReceiverIdentity,
     epoch: u64,
@@ -43,8 +58,12 @@ pub struct SnapshotProjector {
     gate: super::driver::EffectFence,
     last_correlated: Option<(SessionGeneration, EventSequence)>,
     first_sequence: u64,
+    boundary_reporters_bound: bool,
 }
 impl SnapshotProjector {
+    pub(super) fn bind_boundary_reporters(&mut self) {
+        self.boundary_reporters_bound = true;
+    }
     /// Epoch must be the service's acknowledged control epoch, never a guessed
     /// local intent count. Channel context revisions likewise come from its owner.
     pub fn new(
@@ -71,6 +90,7 @@ impl SnapshotProjector {
                 .map_or(Some(1), |sequence| sequence.checked_add(1))
                 .filter(|sequence| *sequence <= i64::MAX as u64)
                 .ok_or(DriverError::Unavailable)?,
+            boundary_reporters_bound: false,
         })
     }
     pub fn acknowledge_epoch(
@@ -127,9 +147,47 @@ impl SnapshotProjector {
             Some((witness.binding.generation, witness.event_sequence)),
         )
     }
+    pub fn project_eof(
+        &mut self,
+        native: NativeEofBoundary,
+        context: PlaybackContext,
+    ) -> Result<ProjectedEof, DriverError> {
+        let mut projected = self.project_inner(
+            native.readback().clone(),
+            context.clone(),
+            None,
+        )?;
+        if projected.snapshot.state != RuntimeState::Ended
+            || projected.snapshot.position.is_none()
+        {
+            return Err(DriverError::Invalid);
+        }
+        // This is the original actual terminal frame, not a later player read or
+        // a watch-counter substitution. Preserve its own native watermark and
+        // final optional duration, including a genuine unknown-duration EOF.
+        let raw = &native.readback().snapshot;
+        projected.snapshot.position = Some(ConfirmedPosition {
+            event_sequence: raw
+                .last_sequence
+                .ok_or(DriverError::Invalid)?
+                .get(),
+            position_ms: millis(raw.position)?,
+            duration_ms: raw.duration.map(millis).transpose()?,
+        });
+        projected.snapshot.capabilities = ReceiverCapabilities {
+            contexts: vec![context.kind()],
+            actions: vec![ActionKind::QueueMove, ActionKind::QueueRemove],
+        };
+        self.last = Some(projected.snapshot.clone());
+        Ok(ProjectedEof {
+            native,
+            snapshot: projected.snapshot,
+        })
+    }
     pub fn project_empty(
         &mut self,
         native: EmptyRuntimeReadback,
+        contexts: &[ContextKind],
     ) -> Result<ProjectedEmptyRuntime, DriverError> {
         let raw = native.snapshot();
         let stamp = native.local_control_stamp();
@@ -168,8 +226,12 @@ impl SnapshotProjector {
             selected_audio: None,
             selected_subtitle: None,
             capabilities: ReceiverCapabilities {
-                contexts: vec![ContextKind::Ordinary],
-                actions: vec![ActionKind::PlaySelected],
+                contexts: contexts.to_vec(),
+                actions: if self.boundary_reporters_bound {
+                    vec![ActionKind::PlaySelected, ActionKind::Transfer]
+                } else {
+                    vec![ActionKind::PlaySelected]
+                },
             },
         };
         self.advance_freshness(&mut snapshot, None)?;
@@ -182,12 +244,57 @@ impl SnapshotProjector {
         witness: &ConfirmedNativeStart,
         expected: &ExpectedPlayback,
     ) -> Result<ReceiverSnapshot, DriverError> {
-        let raw = witness.snapshot();
+        self.project_started_inner(
+            witness.snapshot(),
+            witness.owner(),
+            witness.local_control_stamp(),
+            PlaybackContext::Ordinary {
+                binding: witness.binding().clone(),
+            },
+            expected,
+        )
+    }
+    pub fn project_channel_started(
+        &mut self,
+        witness: &ConfirmedNativeChannelStart,
+        context: PlaybackContext,
+        expected: &ExpectedPlayback,
+    ) -> Result<ReceiverSnapshot, DriverError> {
+        let matches = match (witness.context(), &context) {
+            (
+                NativeContext::FiniteChannel(actual),
+                PlaybackContext::FiniteChannel { ticket, .. },
+            ) => *actual == ticket.clone().into(),
+            (
+                NativeContext::PersonalChannel(actual),
+                PlaybackContext::PersonalChannel { ticket, .. },
+            ) => actual == ticket,
+            _ => false,
+        };
+        if !matches {
+            return Err(DriverError::Fenced);
+        }
+        self.project_started_inner(
+            witness.snapshot(),
+            witness.owner(),
+            witness.local_control_stamp(),
+            context,
+            expected,
+        )
+    }
+    fn project_started_inner(
+        &mut self,
+        raw: &PlaybackSnapshot,
+        owner: NativeOwnerIdentity,
+        stamp: (u64, u64),
+        context: PlaybackContext,
+        expected: &ExpectedPlayback,
+    ) -> Result<ReceiverSnapshot, DriverError> {
         let sequence = raw.last_sequence.ok_or(DriverError::Unknown)?;
         if expected.fence.incarnation != self.identity.incarnation
             || expected.fence.control_epoch != self.epoch
             || expected.fence.local_generation != raw.generation.get()
-            || witness.owner().generation() != raw.generation
+            || owner.generation() != raw.generation
         {
             return Err(DriverError::Fenced);
         }
@@ -229,9 +336,7 @@ impl SnapshotProjector {
                 .last
                 .as_ref()
                 .map_or(self.first_sequence, |last| last.sequence),
-            context: Some(PlaybackContext::Ordinary {
-                binding: witness.binding().clone(),
-            }),
+            context: Some(context.clone()),
             state: runtime_state(raw.state),
             position,
             volume: None,
@@ -240,7 +345,7 @@ impl SnapshotProjector {
             selected_audio: None,
             selected_subtitle: None,
             capabilities: ReceiverCapabilities {
-                contexts: vec![ContextKind::Ordinary],
+                contexts: vec![context.kind()],
                 actions,
             },
         };
@@ -248,7 +353,7 @@ impl SnapshotProjector {
             &mut snapshot,
             Some((raw.generation, sequence)),
         )?;
-        self.local_stamp = Some(witness.local_control_stamp());
+        self.local_stamp = Some(stamp);
         self.remote_stamp = None;
         if snapshot.sequence <= expected.snapshot_sequence {
             return Err(DriverError::Fenced);
@@ -273,6 +378,35 @@ impl SnapshotProjector {
 
         let position = retain_position(raw, self.last.as_ref())?;
         let mut actions = Vec::new();
+        if self.boundary_reporters_bound
+            && native.correlated_pause
+            && position.is_some()
+            && raw.state.is_active()
+        {
+            actions.extend([
+                ActionKind::PlaySelected,
+                ActionKind::QueueMove,
+                ActionKind::QueueRemove,
+                ActionKind::Transfer,
+            ]);
+            match context.kind() {
+                ContextKind::Ordinary
+                    if matches!(
+                        context.media_id(),
+                        ferrex_core::player_prelude::MediaID::Episode(_)
+                    ) =>
+                {
+                    actions.push(ActionKind::NextEpisode)
+                }
+                ContextKind::FiniteChannel => {
+                    actions.push(ActionKind::NextItem)
+                }
+                ContextKind::PersonalChannel => {
+                    actions.push(ActionKind::NextTurn)
+                }
+                _ => {}
+            }
+        }
         if native.correlated_pause {
             actions.extend([
                 ActionKind::Play,

@@ -200,6 +200,7 @@ impl PlayerDomainState {
             session.snapshot(),
             session.companion_revision(),
             matches!(pending.action, NativeAction::Seek(_)),
+            false,
         );
         if Instant::now() >= pending.deadline
             || current.as_ref().map_or(true, |current| {

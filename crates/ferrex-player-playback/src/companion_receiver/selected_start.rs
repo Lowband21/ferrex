@@ -7,6 +7,11 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+mod channel;
+pub use channel::{
+    ConfirmedNativeChannelStart, NativeChannelStartReadback,
+    PendingNativeChannelStart,
+};
 
 #[derive(Debug)]
 pub(crate) struct EngineStartedWitness {
@@ -127,6 +132,7 @@ impl PlayerDomainState {
             deadline,
         )?;
         self.current_media_id = Some(binding.media_id);
+        self.companion_start_unconfirmed = true;
         self.set_playback_source(source);
         self.pending_identified_playback =
             Some(IdentifiedPlaybackBinding::Ordinary(binding.clone()));
@@ -212,6 +218,7 @@ impl PlayerDomainState {
         self.accepted_ordinary_deliveries
             .insert(binding.delivery_id);
         self.pending_identified_playback = None;
+        self.companion_start_unconfirmed = false;
         self.identified_playback =
             Some(IdentifiedPlaybackBinding::Ordinary(binding));
         self.last_valid_position = witness.snapshot.position.as_secs_f64();
@@ -290,6 +297,7 @@ impl PlayerDomainState {
                     .ok_or(ReceiverRejection::Unavailable)?,
             };
             self.video_opt = Some(session);
+            self.observe_companion_worker_join();
             Ok(ticket)
         }
     }
@@ -368,6 +376,28 @@ impl PlayerDomainState {
         self.invalidate_companion_execution();
         true
     }
+    /// A later explicit idle selection may replace a positively joined empty
+    /// native session. The consuming native witness comes from that actual
+    /// owner, never its durable archive or a synthetic missing-player branch.
+    pub fn release_closed_empty_companion_runtime(
+        &mut self,
+        native: &super::NativeExecutorQuiescence,
+    ) -> bool {
+        if !self.has_empty_selected_source()
+            || self.native_owner_identity() != Some(native.owner())
+        {
+            return false;
+        }
+        if !self.video_opt.as_ref().is_some_and(|session| {
+            session.is_empty_native_source()
+                && session.admits_companion_quiescence(native)
+        }) {
+            return false;
+        }
+        drop(self.video_opt.take());
+        self.invalidate_companion_execution();
+        true
+    }
     fn has_empty_selected_source(&self) -> bool {
         self.current_media.is_none()
             && self.current_media_id.is_none()
@@ -379,6 +409,7 @@ impl PlayerDomainState {
             && self.pending_channel_ticket.is_none()
             && !self.is_resolving_stream_url
             && !self.is_loading_video
+            && !self.companion_start_unconfirmed
     }
 }
 

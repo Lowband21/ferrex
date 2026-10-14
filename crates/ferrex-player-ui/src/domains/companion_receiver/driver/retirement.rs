@@ -24,23 +24,24 @@ impl Driver {
         {
             return Err(DriverError::Fenced);
         }
-        let executor = self
-            .durable
-            .executor
-            .as_ref()
-            .ok_or(DriverError::RecoveryRequired)?;
         let record = self
             .durable
             .records
             .get(&operation)
             .ok_or(DriverError::Invalid)?;
+        let executor = self
+            .durable
+            .original_executor(record)
+            .ok_or(DriverError::RecoveryRequired)?;
         if record.retirement.is_some()
             || executor.instance_id != proof.executor_instance_id()
             || executor.closed_at != Some(proof.dispatch_barrier())
             || executor.dispatch_sequence != proof.dispatch_barrier()
             || executor.native_owner_id != proof.native_owner().instance_id()
             || executor.run_id != self.identity.run_id
-            || self.live_owner != Some(proof.native_owner())
+            || (self.durable.executor.as_ref().is_some_and(|current| {
+                current.instance_id == executor.instance_id
+            }) && self.live_owner != Some(proof.native_owner()))
         {
             return Err(DriverError::RecoveryRequired);
         }
@@ -156,6 +157,16 @@ fn prepare(
 fn original_authorization(
     record: &Record,
 ) -> Result<(Uuid, ReceiverFence), DriverError> {
+    if record.replacement_target_known() {
+        let expected = record
+            .retirement_fence()
+            .ok_or(DriverError::RecoveryRequired)?;
+        let execution = record
+            .retirement_execution()
+            .filter(|id| !id.is_nil())
+            .ok_or(DriverError::RecoveryRequired)?;
+        return Ok((execution, expected));
+    }
     let original = record
         .authorization
         .as_ref()
@@ -186,7 +197,7 @@ fn original_authorization(
         .ok_or(DriverError::RecoveryRequired)?;
     Ok((execution, expected))
 }
-fn check_current_receiver(
+pub(super) fn check_current_receiver(
     scope: &journal::Scope,
     current: &CompanionSession,
 ) -> Result<(), DriverError> {
@@ -200,7 +211,7 @@ fn check_current_receiver(
     }
     current.check_current().map_err(DriverError::Transport)
 }
-async fn verify_server(
+pub(super) async fn verify_server(
     current: &CompanionSession,
     server_id: Uuid,
 ) -> Result<(), DriverError> {
