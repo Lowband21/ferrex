@@ -51,6 +51,10 @@ private class FeatureSources : ChannelSourceReader {
         ChannelResult.Success(ChannelSourcePage(binding, query, emptyList(), 0, null, ChannelSourceCoverage.CachedOnly))
     }
     override suspend fun read(binding: ChannelBinding, query: ChannelSourceQuery, refresh: Boolean): ChannelResult<ChannelSourcePage> { calls++; return answer(binding, query) }
+    var manualAnswer: suspend (ChannelBinding, ChannelManualMediaQuery) -> ChannelResult<ChannelManualMediaPage> = { _, _ ->
+        ChannelResult.Failure(ChannelFailure("channel_manual_source_catalog_unavailable", null, ChannelDelivery.ReadOnly))
+    }
+    override suspend fun readManualMedia(binding: ChannelBinding, query: ChannelManualMediaQuery, refresh: Boolean) = manualAnswer(binding, query)
 }
 private class FeatureRig(val scope: CoroutineScope) {
     val transport = FakeChannelTransport()
@@ -268,6 +272,43 @@ class ChannelFeatureAdapterTest {
         val fence = rig.fence(); rig.active = channelBinding(login = "new-login"); rig.bind(); runCurrent()
         assertNull(rig.adapter.snapshot().authoring); assertNull(rig.adapter.sourcePicker.value.page)
         assertFalse(rig.adapter.loadSources(fence, old)); assertFalse(rig.adapter.edit(form, ChannelFormEdit.Title("Late")))
+    }
+    @Test fun finiteManualMediaEnrollOnceAndLateRepliesCannotBecomePersonalOrCrossScopeSources() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        val draft = emptyFiniteManualDraft(CH_CHANNEL, FiniteChannelPolicy())
+        assertTrue(rig.new(draft)); val form = rig.key()
+        val query = ChannelManualMediaQuery(ChannelManualMediaKind.Movies, CH_CHANNEL)
+        val item = ChannelManualMediaOption("movie", CollectionMediaId("movie", CH_MEDIA), CH_CHANNEL, "Movie")
+        val blocked = CompletableDeferred<ChannelResult<ChannelManualMediaPage>>()
+        rig.sources.manualAnswer = { binding, q -> if (q.text == "old") withContext(NonCancellable) { blocked.await() }
+            else ChannelResult.Success(ChannelManualMediaPage(binding, q, listOf(item), 1, null)) }
+        assertTrue(rig.adapter.loadManualMedia(rig.fence(), query.copy(text = "old"))); runCurrent()
+        val oldKey = rig.adapter.manualMediaPicker.value.key!!
+        assertTrue(rig.adapter.loadManualMedia(rig.fence(), query)); runCurrent()
+        val currentKey = rig.adapter.manualMediaPicker.value.key!!
+        blocked.complete(ChannelResult.Success(ChannelManualMediaPage(rig.active, query.copy(text = "old"), listOf(item.copy(title = "Old")), 1, null))); runCurrent()
+        assertEquals("Movie", rig.adapter.manualMediaPicker.value.page!!.items.single().title)
+        assertFalse(rig.adapter.addPickedManualMedia(form, oldKey, item.key))
+        assertTrue(rig.adapter.addPickedManualMedia(form, currentKey, item.key))
+        assertFalse(rig.adapter.addPickedManualMedia(form, currentKey, item.key))
+        val selected = (rig.adapter.snapshot().authoring!!.form.draft as ChannelAuthoringDraft.Finite).request.source as FiniteSource.Manual
+        assertEquals(listOf(item.mediaId), selected.media_ids)
+        assertFalse(rig.adapter.loadManualMedia(rig.fence(), query.copy(libraryId = CH_SOURCE)))
+
+        assertTrue(rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+        assertFalse(rig.adapter.loadManualMedia(rig.fence(), query))
+        assertFalse(rig.adapter.addPickedManualMedia(rig.key(), currentKey, item.key))
+        assertTrue((rig.adapter.snapshot().authoring!!.form.draft as ChannelAuthoringDraft.Personal).request.draft.sources.isEmpty())
+        assertTrue(rig.new(draft))
+        val late = CompletableDeferred<ChannelResult<ChannelManualMediaPage>>()
+        rig.sources.manualAnswer = { _, _ -> withContext(NonCancellable) { late.await() } }
+        assertTrue(rig.adapter.loadManualMedia(rig.fence(), query)); runCurrent()
+        val lateKey = rig.adapter.manualMediaPicker.value.key!!; val oldBinding = rig.active
+        rig.active = channelBinding(login = "replaced"); rig.bind(); runCurrent()
+        late.complete(ChannelResult.Success(ChannelManualMediaPage(oldBinding, query, listOf(item), 1, null))); runCurrent()
+        assertNull(rig.adapter.manualMediaPicker.value.key); assertNull(rig.adapter.manualMediaPicker.value.page)
+        assertTrue(rig.new(draft)); assertFalse(rig.adapter.addPickedManualMedia(rig.key(), lateKey, item.key))
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
     }
     @Test fun nextTurnUsesTheCapturedActualRuntimeContextWithoutCreatingAnotherCommand() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()

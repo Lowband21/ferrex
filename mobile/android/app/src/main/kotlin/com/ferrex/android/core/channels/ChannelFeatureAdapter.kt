@@ -41,12 +41,15 @@ internal class ChannelFeatureAdapter(
     private val form = MutableStateFlow<ChannelAuthoringForm?>(null)
     private val picker = MutableStateFlow(ChannelSourcePickerState())
     val sourcePicker: StateFlow<ChannelSourcePickerState> = picker.asStateFlow()
+    private val manualPicker = MutableStateFlow(ChannelManualPickerState())
+    val manualMediaPicker: StateFlow<ChannelManualPickerState> = manualPicker.asStateFlow()
     private val saved = MutableSharedFlow<ChannelSavedEvent>(extraBufferCapacity = 4)
     val savedEvents: SharedFlow<ChannelSavedEvent> = saved.asSharedFlow()
-    val changes: Flow<Unit> = merge(controller.state.map { Unit }, form.map { Unit }, picker.map { Unit }, runtime.changes.map { Unit })
+    val changes: Flow<Unit> = merge(controller.state.map { Unit }, form.map { Unit }, picker.map { Unit }, manualPicker.map { Unit }, runtime.changes.map { Unit })
     private var formGeneration = 0L
     private var pickerGeneration = 0L
     private var sourceJob: Job? = null
+    private var manualJob: Job? = null
     private val names = linkedMapOf<String, ChannelSourceOption>()
     private data class SaveCapture(val binding: ChannelBinding, val generation: Long, val revision: Long,
         val previewId: String, val kind: ChannelMutationKind, val channelId: String?, val definitionRevision: Long?, var operationId: String? = null)
@@ -59,6 +62,7 @@ internal class ChannelFeatureAdapter(
                     if (active != null && active.key.binding != state.binding) form.value = null
                     if (saveCapture?.binding != state.binding) saveCapture = null
                     if (picker.value.key?.binding != state.binding) { sourceJob?.cancel(); picker.value = ChannelSourcePickerState(); names.clear() }
+                    if (manualPicker.value.key?.let { it.binding != state.binding || it.formGeneration != active?.key?.generation } == true) resetManualPicker()
                     val capture = saveCapture; val failure = state.failure
                     if (capture != null && capture.operationId != null && state.pending == null && failure != null && failure.operationId == capture.operationId &&
                         failure.delivery in setOf(ChannelDelivery.Rejected, ChannelDelivery.NotDispatched)) {
@@ -73,6 +77,7 @@ internal class ChannelFeatureAdapter(
         val options = names.values.takeIf { picker.value.key?.binding == state.binding }.orEmpty()
         channelFeatureReadModel(state, form.value, options.toList(), runtime.readState(), identityResolver, now())
     }
+    private fun resetManualPicker() { manualJob?.cancel(); manualPicker.value = ChannelManualPickerState() }
     private fun accepts(fence: ChannelFeatureFence) = controller.admittedState().let { it.binding == fence.binding && it.scene == fence.scene }
     fun open(fence: ChannelFeatureFence, id: String): Boolean = synchronized(lock) {
         if (!accepts(fence)) return false
@@ -82,7 +87,7 @@ internal class ChannelFeatureAdapter(
         val state = controller.admittedState()
         if (!accepts(fence) || !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
         // Incomplete/invalid inputs stay editable locally; they cannot enter preview/save admission.
-        formGeneration++; form.value = ChannelAuthoringForm(ChannelFormKey(fence.binding, formGeneration, 0), null, draft); true
+        formGeneration++; resetManualPicker(); form.value = ChannelAuthoringForm(ChannelFormKey(fence.binding, formGeneration, 0), null, draft); true
     }
     fun editSelected(fence: ChannelFeatureFence): Boolean = synchronized(lock) {
         val state = controller.admittedState(); val selected = state.selected ?: return false
@@ -91,7 +96,7 @@ internal class ChannelFeatureAdapter(
         if (existing?.key?.binding == fence.binding && existing.editingChannelId == selected.id) {
             form.value = existing.copy(visible = true, stagedScene = null, stagedDraftRevision = null, stagedFormRevision = null); return true
         }
-        formGeneration++; form.value = ChannelAuthoringForm(ChannelFormKey(fence.binding, formGeneration, 0), selected.id, channelDraftForDefinition(selected), expectedDefinitionRevision = selected.revision); true
+        formGeneration++; resetManualPicker(); form.value = ChannelAuthoringForm(ChannelFormKey(fence.binding, formGeneration, 0), selected.id, channelDraftForDefinition(selected), expectedDefinitionRevision = selected.revision); true
     }
     /** Apply native edits to the latest revision of the same form; do not drop rapid text edits. */
     fun edit(expected: ChannelFormKey, edit: ChannelFormEdit): Boolean = synchronized(lock) {
@@ -213,6 +218,48 @@ internal class ChannelFeatureAdapter(
                 edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + media))
             }
         }
+    }
+    /** Finite manual media have their own typed picker; Movies/Episodes cannot become personal sources. */
+    fun loadManualMedia(fence: ChannelFeatureFence, query: ChannelManualMediaQuery, refresh: Boolean = false): Boolean = synchronized(lock) {
+        val active = form.value ?: return false
+        val draft = (active.draft as? ChannelAuthoringDraft.Finite)?.request ?: return false
+        if (!accepts(fence) || !active.visible || active.key.binding != fence.binding || draft.source !is FiniteSource.Manual ||
+            (query.libraryId != draft.library_id && query.libraryId !in draft.additional_library_ids) || runCatching { query.validate(fence.binding) }.isFailure) return false
+        manualJob?.cancel(); pickerGeneration++
+        val key = ChannelManualPickerKey(fence.binding, active.key.generation, pickerGeneration)
+        manualPicker.value = ChannelManualPickerState(key, loading = true)
+        manualJob = scope.launch {
+            val result = try { sources.readManualMedia(fence.binding, query, refresh) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_manual_source_catalog_unavailable", null, ChannelDelivery.ReadOnly)) }
+            synchronized(lock) {
+                if (manualPicker.value.key != key || controller.admittedState().binding != key.binding || form.value?.key?.generation != key.formGeneration) return@launch
+                when (result) {
+                    is ChannelResult.Failure -> manualPicker.value = ChannelManualPickerState(key, failure = result.error)
+                    is ChannelResult.Success -> {
+                        val page = result.value
+                        val valid = runCatching {
+                            require(page.binding == key.binding && page.query == query && page.coverage == ChannelSourceCoverage.CachedOnly)
+                            require(page.items.size <= query.limit && page.matchingCount >= 0 && page.items.size <= (page.matchingCount.toLong() - query.offset).coerceAtLeast(0))
+                            val end = query.offset.toLong() + page.items.size
+                            require(page.nextOffset == end.toInt().takeIf { end < page.matchingCount })
+                            require(page.items.map { it.key }.distinct().size == page.items.size); page.items.forEach { it.validate(query) }
+                        }.isSuccess
+                        manualPicker.value = if (valid) ChannelManualPickerState(key, page = page) else ChannelManualPickerState(key,
+                            failure = ChannelFailure("channel_source_response_invalid", null, ChannelDelivery.ReadOnly))
+                    }
+                }
+            }
+        }; true
+    }
+    fun addPickedManualMedia(formKey: ChannelFormKey, pickerKey: ChannelManualPickerKey, optionKey: String): Boolean = synchronized(lock) {
+        if (manualPicker.value.key != pickerKey || pickerKey.binding != formKey.binding || pickerKey.formGeneration != formKey.generation) return false
+        val option = manualPicker.value.page?.items?.find { it.key == optionKey } ?: return false
+        val draft = (form.value?.draft as? ChannelAuthoringDraft.Finite)?.request ?: return false
+        val manual = draft.source as? FiniteSource.Manual ?: return false
+        if (option.libraryId != draft.library_id && option.libraryId !in draft.additional_library_ids) return false
+        if (manual.media_ids.size >= 50 || option.mediaId in manual.media_ids) return false
+        edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + option.mediaId))
     }
     /** Success reports local admission, never HTTP acknowledgement or observed native playback. */
     suspend fun playLocal(fence: ChannelFeatureFence): ApiResult<Unit> {

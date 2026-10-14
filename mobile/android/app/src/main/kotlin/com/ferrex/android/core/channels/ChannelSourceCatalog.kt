@@ -23,6 +23,8 @@ internal data class ChannelSourcePage(val binding: ChannelBinding, val query: Ch
     val matchingCount: Int, val nextOffset: Int?, val coverage: ChannelSourceCoverage)
 internal interface ChannelSourceReader {
     suspend fun read(binding: ChannelBinding, query: ChannelSourceQuery, refresh: Boolean = false): ChannelResult<ChannelSourcePage>
+    suspend fun readManualMedia(binding: ChannelBinding, query: ChannelManualMediaQuery, refresh: Boolean = false): ChannelResult<ChannelManualMediaPage> =
+        ChannelResult.Failure(ChannelFailure("channel_manual_source_catalog_unavailable", null, ChannelDelivery.ReadOnly))
 }
 
 /** Read-only adapter: existing complete collection directory plus authorized resident series bundles.
@@ -34,6 +36,8 @@ internal class ReadOnlyChannelSources(
     private val authorityCurrent: (ChannelBinding) -> Boolean,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : ChannelSourceReader {
+    private val manual = ReadOnlyChannelManualMedia(libraryState, authorityCurrent, io)
+    override suspend fun readManualMedia(binding: ChannelBinding, query: ChannelManualMediaQuery, refresh: Boolean) = manual.read(binding, query, refresh)
     private val reads = Mutex()
     private var collectionBinding: ChannelBinding? = null
     private var collectionOptions: List<ChannelSourceOption>? = null
