@@ -50,6 +50,7 @@ import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTreatment
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTypography
 
 @Composable
 fun PhoneDetailScreen(
@@ -106,130 +107,132 @@ fun PhoneDetailScreen(
     val episodeUnavailable = detailResult.episodeUnavailableNotice()
     val stageAnalyzer = remember { TheaterPlateAnalyzer() }
 
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = FerrexDesignTokens.Palette.SlateCanvas,
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val interactionMode = remember(maxWidth, maxHeight) {
-                if (maxWidth > maxHeight || maxWidth >= 700.dp) {
-                    DetailSurfaceInteractionMode.PhoneLandscapeTouch
-                } else {
-                    DetailSurfaceInteractionMode.PhoneTouch
-                }
-            }
-            val viewport = remember(maxWidth, maxHeight) {
-                TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value)
-            }
-            val stagePresentation = remember(page, imageResolutions, viewport) {
-                DetailTheaterPlateStagePresenter.stage(
-                    page = page,
-                    imageResolutions = imageResolutions,
-                    viewport = viewport,
-                )
-            }
-            val stageAnalysis = remember(stageAnalyzer, stagePresentation.context) {
-                stageAnalyzer.analyzeMissingBackdrop(stagePresentation.context).copy(context = stagePresentation.context)
-            }
-            val callbacks = DetailPrimitiveCallbacks(
-                onAction = { action ->
-                    action.dispatchPhoneDetailAction(
-                        page = page,
-                        onBack = onBack,
-                        onRetryCacheSync = onRetryCacheSync,
-                        onClearSelectedCache = onClearSelectedCache,
-                        onClearAllCache = onClearAllCache,
-                        onChangeServer = onChangeServer,
-                        onResetConnection = onResetConnection,
-                        onRetryWatch = onRetryWatch,
-                        onClearProgress = onClearProgress,
-                        onMarkMovieWatched = onMarkMovieWatched,
-                        onMarkEpisodeWatched = onMarkEpisodeWatched,
-                        onMarkSeriesWatched = onMarkSeriesWatched,
-                        onPlaybackContract = onPlaybackContract,
-                        onOpenDiagnostics = onOpenDiagnostics,
-                    )
-                },
-                onPlaybackContract = onPlaybackContract,
-                onRailItemActivated = { rail, item ->
-                    handleRailActivation(
-                        rail = rail,
-                        item = item,
-                        onPlaybackContract = onPlaybackContract,
-                        onOpenDetail = onOpenDetail,
-                    )
-                },
-            )
-
-            val compactPhone = interactionMode == DetailSurfaceInteractionMode.PhoneTouch &&
-                (page.kind == DetailPageKind.Movie || page.kind == DetailPageKind.Series)
-            val phoneComposition = if (compactPhone) PhoneDetailComposition(
-                callerLabel = callerLabel,
-                genres = when (detailResult) {
-                    is DetailLoadResult.Movie -> detailResult.detail.genres
-                    is DetailLoadResult.Series -> detailResult.detail.series.genres
-                    else -> emptyList()
-                },
-                onBack = onBack, onSave = onSave, saveEnabled = connectionStatus.networkActionsEnabled,
-                recovery = buildList {
-                    if (connectionStatus.visible) add(PhoneDetailRecovery(connectionStatus.title, "Retry", connectionStatus.retryEnabled, onRetryConnection))
-                    if (episodeUnavailable != null) add(PhoneDetailRecovery("Episodes unavailable", "Retry", connectionStatus.networkActionsEnabled, onRetryEpisodes))
-                    if (actionNotice != null) add(PhoneDetailRecovery("Action unavailable"))
-                },
-                technicalDetails = {
-                    PhoneDetailChrome(preparedPlaybackContract, connectionStatus, actionNotice, episodeUnavailable, interactionMode, onRetryConnection, onRetryEpisodes)
-                },
-            ) else null
-
-            TheaterPlateStage(
-                analysis = stageAnalysis,
-                adaptation = stagePresentation.adaptation,
-                density = interactionMode.density,
-                showStateLabel = false,
-                contentPadding = if (compactPhone) PaddingValues(0.dp) else null,
-                contentMaxWidth = if (compactPhone) maxWidth else null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag(page.phoneDetailRootTag()),
-                contentDescription = if (compactPhone) "${page.title} details" else stagePresentation.contentDescription,
-                backdrop = effectiveImageLoader?.let { loader ->
-                    {
-                        PhoneDetailStageBackdrop(
-                            stage = stagePresentation,
-                            imageResolutions = imageResolutions,
-                            imageLoader = loader,
-                            serverUrl = scope.canonicalServerUrl,
-                        )
+    ModernBrowseTypography {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = FerrexDesignTokens.Palette.SlateCanvas,
+        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val interactionMode = remember(maxWidth, maxHeight) {
+                    if (maxWidth > maxHeight || maxWidth >= 700.dp) {
+                        DetailSurfaceInteractionMode.PhoneLandscapeTouch
+                    } else {
+                        DetailSurfaceInteractionMode.PhoneTouch
                     }
-                },
-            ) {
-                FerrexDetailStage(
-                    page = page,
-                    imageResolutions = imageResolutions,
-                    imageLoader = effectiveImageLoader,
-                    serverUrl = scope.canonicalServerUrl,
-                    interactionMode = interactionMode,
-                    callbacks = callbacks,
-                    contentPadding = PaddingValues(0.dp),
-                    containerColor = Color.Transparent,
-                    phoneComposition = phoneComposition,
-                    header = {
-                        onSave?.let { save ->
-                            FerrexActionButton(label = "Save", role = FerrexActionRole.Primary,
-                                enabled = connectionStatus.networkActionsEnabled, onClick = save,
-                                testTag = "detail-save", modifier = Modifier.padding(horizontal = 12.dp))
-                        }
-                        PhoneDetailChrome(
-                            preparedPlaybackContract = preparedPlaybackContract,
-                            connectionStatus = connectionStatus,
-                            actionNotice = actionNotice,
-                            episodeUnavailable = episodeUnavailable,
-                            interactionMode = interactionMode,
-                            onRetryConnection = onRetryConnection,
-                            onRetryEpisodes = onRetryEpisodes,
+                }
+                val viewport = remember(maxWidth, maxHeight) {
+                    TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value)
+                }
+                val stagePresentation = remember(page, imageResolutions, viewport) {
+                    DetailTheaterPlateStagePresenter.stage(
+                        page = page,
+                        imageResolutions = imageResolutions,
+                        viewport = viewport,
+                    )
+                }
+                val stageAnalysis = remember(stageAnalyzer, stagePresentation.context) {
+                    stageAnalyzer.analyzeMissingBackdrop(stagePresentation.context).copy(context = stagePresentation.context)
+                }
+                val callbacks = DetailPrimitiveCallbacks(
+                    onAction = { action ->
+                        action.dispatchPhoneDetailAction(
+                            page = page,
+                            onBack = onBack,
+                            onRetryCacheSync = onRetryCacheSync,
+                            onClearSelectedCache = onClearSelectedCache,
+                            onClearAllCache = onClearAllCache,
+                            onChangeServer = onChangeServer,
+                            onResetConnection = onResetConnection,
+                            onRetryWatch = onRetryWatch,
+                            onClearProgress = onClearProgress,
+                            onMarkMovieWatched = onMarkMovieWatched,
+                            onMarkEpisodeWatched = onMarkEpisodeWatched,
+                            onMarkSeriesWatched = onMarkSeriesWatched,
+                            onPlaybackContract = onPlaybackContract,
+                            onOpenDiagnostics = onOpenDiagnostics,
+                        )
+                    },
+                    onPlaybackContract = onPlaybackContract,
+                    onRailItemActivated = { rail, item ->
+                        handleRailActivation(
+                            rail = rail,
+                            item = item,
+                            onPlaybackContract = onPlaybackContract,
+                            onOpenDetail = onOpenDetail,
                         )
                     },
                 )
+
+                val compactPhone = interactionMode == DetailSurfaceInteractionMode.PhoneTouch &&
+                    (page.kind == DetailPageKind.Movie || page.kind == DetailPageKind.Series)
+                val phoneComposition = if (compactPhone) PhoneDetailComposition(
+                    callerLabel = callerLabel,
+                    genres = when (detailResult) {
+                        is DetailLoadResult.Movie -> detailResult.detail.genres
+                        is DetailLoadResult.Series -> detailResult.detail.series.genres
+                        else -> emptyList()
+                    },
+                    onBack = onBack, onSave = onSave, saveEnabled = connectionStatus.networkActionsEnabled,
+                    recovery = buildList {
+                        if (connectionStatus.visible) add(PhoneDetailRecovery(connectionStatus.title, "Retry", connectionStatus.retryEnabled, onRetryConnection))
+                        if (episodeUnavailable != null) add(PhoneDetailRecovery("Episodes unavailable", "Retry", connectionStatus.networkActionsEnabled, onRetryEpisodes))
+                        if (actionNotice != null) add(PhoneDetailRecovery("Action unavailable"))
+                    },
+                    technicalDetails = {
+                        PhoneDetailChrome(preparedPlaybackContract, connectionStatus, actionNotice, episodeUnavailable, interactionMode, onRetryConnection, onRetryEpisodes)
+                    },
+                ) else null
+
+                TheaterPlateStage(
+                    analysis = stageAnalysis,
+                    adaptation = stagePresentation.adaptation,
+                    density = interactionMode.density,
+                    showStateLabel = false,
+                    contentPadding = if (compactPhone) PaddingValues(0.dp) else null,
+                    contentMaxWidth = if (compactPhone) maxWidth else null,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag(page.phoneDetailRootTag()),
+                    contentDescription = if (compactPhone) "${page.title} details" else stagePresentation.contentDescription,
+                    backdrop = effectiveImageLoader?.let { loader ->
+                        {
+                            PhoneDetailStageBackdrop(
+                                stage = stagePresentation,
+                                imageResolutions = imageResolutions,
+                                imageLoader = loader,
+                                serverUrl = scope.canonicalServerUrl,
+                            )
+                        }
+                    },
+                ) {
+                    FerrexDetailStage(
+                        page = page,
+                        imageResolutions = imageResolutions,
+                        imageLoader = effectiveImageLoader,
+                        serverUrl = scope.canonicalServerUrl,
+                        interactionMode = interactionMode,
+                        callbacks = callbacks,
+                        contentPadding = PaddingValues(0.dp),
+                        containerColor = Color.Transparent,
+                        phoneComposition = phoneComposition,
+                        header = {
+                            onSave?.let { save ->
+                                FerrexActionButton(label = "Save", role = FerrexActionRole.Primary,
+                                    enabled = connectionStatus.networkActionsEnabled, onClick = save,
+                                    testTag = "detail-save", modifier = Modifier.padding(horizontal = 12.dp))
+                            }
+                            PhoneDetailChrome(
+                                preparedPlaybackContract = preparedPlaybackContract,
+                                connectionStatus = connectionStatus,
+                                actionNotice = actionNotice,
+                                episodeUnavailable = episodeUnavailable,
+                                interactionMode = interactionMode,
+                                onRetryConnection = onRetryConnection,
+                                onRetryEpisodes = onRetryEpisodes,
+                            )
+                        },
+                    )
+                }
             }
         }
     }

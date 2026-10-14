@@ -1,13 +1,31 @@
 package com.ferrex.android.ui.detail
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -17,6 +35,8 @@ import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
+import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Explicit phone-only presentation. No membership/playback authority is stored here. */
 class PhoneDetailComposition(
@@ -46,61 +66,60 @@ internal fun PhoneCompactDetail(
     val playback = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume }
         ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play }
     val secondary = page.actions.filter { it.kind !in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume, DetailPageActionKind.RetryWatch, DetailPageActionKind.Back) }
+    val watchAction = secondary.firstOrNull { it.enabled && it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
+        ?: secondary.firstOrNull { it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
+    val overflowActions = secondary.filterNot { it === watchAction }
     var expanded by rememberSaveable(page.stableKey) { mutableStateOf(false) }
     LazyColumn(
         modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).testTag("phone-compact-detail"),
-        contentPadding = PaddingValues(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "caller") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = composition.onBack, modifier = Modifier.heightIn(min = 48.dp).testTag("phone-detail-back")) { Text("Back") }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                IconButton(onClick = composition.onBack, modifier = Modifier.size(48.dp).testTag("phone-detail-back")
+                    .semantics { contentDescription = "Back" }) { BrowseIcon("back") }
                 composition.callerLabel?.let { Text(it, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium) }
             }
         }
         item(key = "identity") {
-            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .28f)).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
-                    val art = page.hero.foreground ?: page.hero.background
-                    val media = if (page.hero.foreground != null) presentation.heroMedia.getOrNull(1) ?: presentation.heroMedia.first() else presentation.heroMedia.first()
-                    FerrexDetailMediaObject(
-                        art = art, presentation = media.copy(sizing = DetailMediaSizing(112.dp, 168.dp, 168.dp, 2f / 3f), badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
-                        imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
-                        modifier = Modifier.width(112.dp),
-                    )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(page.title, style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp), modifier = Modifier.testTag("phone-detail-title"))
-                        val metadata = page.metadata.filter { it.kind != DetailMetadataKind.Recovery && it.kind != DetailMetadataKind.WatchState }.map { it.label }.distinct()
-                        if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), modifier = Modifier.testTag("phone-detail-metadata"))
-                        if (composition.genres.isNotEmpty()) Text(composition.genres.joinToString(" · "), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), modifier = Modifier.testTag("phone-detail-genres"))
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = ModernBrowseTheme.Drawer.copy(alpha = .84f),
+                shadowElevation = 2.dp, border = BorderStroke(1.dp, Color(0xFF293C44))) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                        val art = page.hero.foreground ?: page.hero.background
+                        val media = if (page.hero.foreground != null) presentation.heroMedia.getOrNull(1) ?: presentation.heroMedia.first() else presentation.heroMedia.first()
+                        FerrexDetailMediaObject(
+                            art = art, presentation = media.copy(sizing = DetailMediaSizing(112.dp, 168.dp, 168.dp, 2f / 3f), badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
+                            imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
+                            modifier = Modifier.width(112.dp).clip(RoundedCornerShape(8.dp)),
+                            showPlaceholderText = false,
+                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(page.title, style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp), modifier = Modifier.testTag("phone-detail-title"))
+                            val metadata = page.metadata.filter { it.kind != DetailMetadataKind.Recovery && it.kind != DetailMetadataKind.WatchState }.map { it.label }.distinct()
+                            if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), modifier = Modifier.testTag("phone-detail-metadata"))
+                            if (composition.genres.isNotEmpty()) Text(composition.genres.joinToString(" · "), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), modifier = Modifier.testTag("phone-detail-genres"))
+                        }
                     }
+                    PhoneDetailActions(page.stableKey, playback, watchAction, overflowActions, composition, callbacks)
+                    if (playback != null && playback.playbackContract == null) Text("Playback unavailable", style = MaterialTheme.typography.bodySmall)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    playback?.let { action ->
-                        FerrexActionButton(label = action.label, role = FerrexActionRole.Primary, enabled = action.enabled && action.playbackContract != null,
-                            onClick = { callbacks.onAction(action) }, testTag = "phone-detail-playback", modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 112.dp))
-                    }
-                    composition.onSave?.let { save ->
-                        FerrexActionButton(label = "Save", role = if (playback?.enabled == true && playback.playbackContract != null) FerrexActionRole.Secondary else FerrexActionRole.Primary, enabled = composition.saveEnabled,
-                            onClick = save, testTag = "detail-save", modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 112.dp))
-                    }
-                }
-                if (playback != null && playback.playbackContract == null) Text("Playback unavailable", style = MaterialTheme.typography.bodySmall)
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .30f))
         }
         page.overview?.takeIf { it.isNotBlank() }?.let { synopsis ->
-            item(key = "synopsis") { Text(synopsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 16.dp).testTag("phone-detail-synopsis")) }
+            item(key = "synopsis") { Text(synopsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 12.dp).testTag("phone-detail-synopsis")) }
         }
         // Seasons, episodes and other media rails are user content, not diagnostics.
         page.rails.filter { it.items.isNotEmpty() }.forEach { rail ->
             item(key = "content-${rail.stableKey}") {
-                FerrexDetailRail(rail, presentation.rails.first { it.stableKey == rail.stableKey }, imageResolutions, imageLoader, serverUrl, mode, callbacks,
-                    modifier = Modifier.padding(horizontal = 16.dp), concise = true)
+                PhoneDetailRail(rail, presentation.rails.first { it.stableKey == rail.stableKey },
+                    imageResolutions, imageLoader, serverUrl, callbacks)
             }
         }
         item(key = "recovery") {
-            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 composition.recovery.forEach { notice -> CompactRecovery(notice) }
                 page.actions.firstOrNull { it.kind == DetailPageActionKind.RetryWatch }?.let { action ->
                     CompactRecovery(PhoneDetailRecovery("Progress unavailable", "Retry", action.enabled) { callbacks.onAction(action) })
@@ -113,12 +132,6 @@ internal fun PhoneCompactDetail(
                         DetailFreshnessKind.StaleOffline -> "Offline details"
                         else -> "Couldn't update details"
                     }, retry?.let { "Retry" }, retry?.enabled ?: false, retry?.let { { callbacks.onAction(it) } }))
-                }
-                if (secondary.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    secondary.forEach { action ->
-                        val item = DetailPrimitivePresenter.action(page.stableKey, action, mode)
-                        FerrexActionButton(label = action.label, role = if (action.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched)) FerrexActionRole.Secondary else item.role, enabled = action.enabled, onClick = { callbacks.onAction(action) }, testTag = item.testTag, modifier = Modifier.heightIn(min = 48.dp))
-                    }
                 }
                 TextButton(onClick = { expanded = !expanded }, modifier = Modifier.heightIn(min = 48.dp).testTag("phone-detail-details")) { Text(if (expanded) "Hide details" else "Details") }
                 if (expanded) {
@@ -144,5 +157,107 @@ private fun CompactRecovery(notice: PhoneDetailRecovery) {
     FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(notice.label, modifier = Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodyMedium)
         if (notice.actionLabel != null && notice.onAction != null) TextButton(onClick = notice.onAction, enabled = notice.enabled, modifier = Modifier.heightIn(min = 48.dp)) { Text(notice.actionLabel) }
+    }
+}
+
+
+@Composable
+private fun PhoneDetailActions(
+    pageKey: String,
+    playback: DetailPageAction?,
+    watch: DetailPageAction?,
+    overflow: List<DetailPageAction>,
+    composition: PhoneDetailComposition,
+    callbacks: DetailPrimitiveCallbacks,
+) {
+    var menuOpen by remember(pageKey) { mutableStateOf(false) }
+    val canPlay = playback?.enabled == true && playback.playbackContract != null
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        playback?.let { action ->
+            FerrexActionButton(label = action.label, role = FerrexActionRole.Primary, onClick = { callbacks.onAction(action) },
+                enabled = canPlay, testTag = "phone-detail-playback", modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+        }
+        composition.onSave?.let { save ->
+            if (!canPlay) FerrexActionButton(label = "Save", role = FerrexActionRole.Primary, onClick = save,
+                enabled = composition.saveEnabled, testTag = "detail-save", modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+            else IconButton(onClick = save, enabled = composition.saveEnabled,
+                modifier = Modifier.size(48.dp).testTag("detail-save").semantics { contentDescription = "Save to collection" }) {
+                BrowseIcon("collections", tint = if (composition.saveEnabled) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted)
+            }
+        }
+        watch?.let { action ->
+            IconButton(onClick = { callbacks.onAction(action) }, enabled = action.enabled,
+                modifier = Modifier.size(48.dp).testTag("phone-detail-watch").semantics { contentDescription = action.label }) {
+                PhoneDetailWatchIcon(checked = action.kind == DetailPageActionKind.MarkWatched,
+                    color = if (action.enabled) ModernBrowseTheme.Teal else ModernBrowseTheme.Muted)
+            }
+        }
+        if (overflow.isNotEmpty()) Box {
+            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp).testTag("phone-detail-more")
+                .semantics { contentDescription = "More detail actions" }) { BrowseIcon("more") }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                overflow.forEach { action ->
+                    DropdownMenuItem(text = { Text(action.label) }, enabled = action.enabled,
+                        onClick = { menuOpen = false; callbacks.onAction(action) },
+                        modifier = Modifier.testTag(DetailPrimitivePresenter.action(pageKey, action, DetailSurfaceInteractionMode.PhoneTouch).testTag))
+                }
+            }
+        }
+    }
+}
+
+/** Same 24-unit stroke language as the approved header icons. */
+@Composable
+private fun PhoneDetailWatchIcon(checked: Boolean, color: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        scale(size.width / 24f, size.height / 24f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+            drawCircle(color, radius = 9f, center = androidx.compose.ui.geometry.Offset(12f, 12f), style = Stroke(1.6f))
+            if (checked) drawPath(Path().apply { moveTo(7f, 12f); lineTo(10f, 15f); lineTo(17f, 8f) }, color,
+                style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
+/** Phone-only card material. Identity/order and activation stay with the shared page/presenter. */
+@Composable
+private fun PhoneDetailRail(
+    rail: DetailRail,
+    presentation: DetailRailPresentation,
+    resolutions: Map<ImageRequestKey, ImageResolution>,
+    loader: ImageLoader?,
+    serverUrl: String,
+    callbacks: DetailPrimitiveCallbacks,
+) {
+    Column(Modifier.fillMaxWidth().testTag(presentation.testTag), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(presentation.title, Modifier.padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold))
+        presentation.emptyOrUnavailableMessage?.let { Text(it, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall) }
+        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(rail.items.zip(presentation.items), key = { (_, itemPresentation) -> itemPresentation.renderKey }) { (item, view) ->
+                Surface(
+                    modifier = Modifier.width(view.media.sizing.width).testTag(view.testTag)
+                        .semantics(mergeDescendants = true) { contentDescription = view.contentDescription }
+                        .then(if (view.activatable) Modifier.clickable(role = Role.Button) { callbacks.onRailItemActivated(rail, item) } else Modifier),
+                    shape = RoundedCornerShape(10.dp), color = ModernBrowseTheme.Drawer.copy(alpha = .84f),
+                    shadowElevation = 2.dp, border = BorderStroke(1.dp, Color(0xFF293C44)),
+                ) {
+                    Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
+                            resolutions, loader, serverUrl, modifier = Modifier.clip(RoundedCornerShape(7.dp)), showPlaceholderText = false)
+                        Text(item.title, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        item.subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = ModernBrowseTheme.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                        item.badge?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = ModernBrowseTheme.Teal) }
+                        item.progress?.let { progress ->
+                            LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(3.dp).semantics { contentDescription = view.progressLabel ?: "${item.title} progress" },
+                                color = ModernBrowseTheme.Teal, trackColor = Color(0xFF293C44))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
