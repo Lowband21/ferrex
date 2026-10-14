@@ -54,10 +54,11 @@ class CompanionRemotePlayer(
         if (observation?.durationMillis != null && available(CompanionCommand.Seek(observation.positionMillis ?: 0))) {
             commands.add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
         }
-        if (observation?.next?.let { available(CompanionCommand.Next(it)) } == true) commands.add(Player.COMMAND_SEEK_TO_NEXT)
-        if (observation?.volume?.let { available(CompanionCommand.Volume(it)) } == true) {
-            commands.add(Player.COMMAND_GET_VOLUME).add(Player.COMMAND_SET_VOLUME)
-        }
+        // BasePlayer's final seekToNext needs another timeline item (or a live window). The
+        // server owns semantic Episode/Item/Turn advancement; request(Next) carries that exact
+        // action through the existing host bridge without inventing a second playlist item.
+        if (observation?.volume != null) commands.add(Player.COMMAND_GET_VOLUME)
+        if (observation?.volume?.let { available(CompanionCommand.Volume(it)) } == true) commands.add(Player.COMMAND_SET_VOLUME)
         val builder = State.Builder().setAvailableCommands(commands.build())
         if (observation == null || observation.sessionId == null) return builder.build()
         val identity = listOfNotNull(observation.subtitle?.takeIf { it.isNotBlank() }, observation.title).joinToString(" · ")
@@ -89,9 +90,8 @@ class CompanionRemotePlayer(
     override fun handleSetVolume(volume: Float): ListenableFuture<*> = dispatch(CompanionCommand.Volume(volume))
 
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
-        val observation = controller.state.value.observation
-        val command = if (seekCommand == Player.COMMAND_SEEK_TO_NEXT) observation?.next?.let(CompanionCommand::Next)
-            else if (mediaItemIndex == 0 && positionMs != C.TIME_UNSET) CompanionCommand.Seek(positionMs) else null
+        val command = if (seekCommand == Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM && mediaItemIndex == 0 && positionMs != C.TIME_UNSET)
+            CompanionCommand.Seek(positionMs) else null
         return command?.let(::dispatch) ?: Futures.immediateFailedFuture<Unit>(IllegalStateException("Seek unavailable"))
     }
 
@@ -102,6 +102,15 @@ class CompanionRemotePlayer(
     fun request(command: CompanionCommand): ListenableFuture<*> {
         verifyApplicationThread()
         return dispatch(command)
+    }
+
+    /** Actual context-specific action for the existing host's notification/session controls. */
+    fun nextCommand(): CompanionCommand.Next? {
+        verifyApplicationThread()
+        if (closed) return null
+        val state = controller.state.value
+        return state.observation?.next?.let(CompanionCommand::Next)
+            ?.takeIf { CompanionController.canRequest(state, it, nowMillis()) }
     }
 
     private fun dispatch(command: CompanionCommand): ListenableFuture<*> {

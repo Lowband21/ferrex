@@ -42,6 +42,36 @@ class CompanionControllerTest {
         assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
     }
 
+    @Test fun displayedActionsNeverRetargetAfterDeviceContextOrQueueChangesButPassiveSamplesRemainUsable() {
+        ready()
+        val displayedA = CompanionActionFence.capture(controller.state.value)!!
+        val commands = listOf(CompanionCommand.Pause, CompanionCommand.Seek(25_000), CompanionCommand.AudioTrack("audio"),
+            CompanionCommand.SubtitleTrack("sub"), CompanionCommand.RemoveOneOff("once"), CompanionCommand.MoveOneOff("once", null))
+        // Same track/entry IDs and capable playback on B must not make an old A callback applicable.
+        ready(iced)
+        commands.forEach { assertTrue(controller.request(CompanionDisplayedCommand(it, displayedA)).isCompletedExceptionally) }
+        assertTrue(submitted.isEmpty())
+        ready(tv) // Even returning to the same A grant/identity is a new explicit choice.
+        assertTrue(controller.request(CompanionDisplayedCommand(CompanionCommand.Pause, displayedA)).isCompletedExceptionally)
+        val displayedContext = CompanionActionFence.capture(controller.state.value)!!
+        val fence = controller.readFence()!!
+        assertTrue(controller.publishObservation(fence, observation(sequence = 2).copy(localGeneration = 7, sessionRevision = 2)))
+        commands.forEach { assertTrue(controller.request(CompanionDisplayedCommand(it, displayedContext)).isCompletedExceptionally) }
+        assertTrue(submitted.isEmpty())
+        val displayedQueue = CompanionActionFence.capture(controller.state.value)!!
+        assertTrue(controller.publishQueue(fence, tv.key, "session", 2, observation().oneOffs))
+        assertTrue(controller.request(CompanionDisplayedCommand(CompanionCommand.RemoveOneOff("once"), displayedQueue)).isCompletedExceptionally)
+        assertTrue(submitted.isEmpty())
+        // Ordinary playback progress may advance without turning a callback into another context.
+        val displayedPassive = CompanionActionFence.capture(controller.state.value)!!
+        assertTrue(controller.publishObservation(fence, controller.state.value.observation!!.copy(sequence = 3, positionMillis = 28_000)))
+        controller.request(CompanionDisplayedCommand(CompanionCommand.Seek(25_000), displayedPassive))
+        assertEquals(1, submitted.size)
+        assertEquals(tv.key, submitted.single().first.selection.target.key)
+        assertEquals(7L, submitted.single().first.expectedObservation!!.localGeneration)
+        assertEquals(CompanionCommand.Seek(25_000), submitted.single().first.command)
+    }
+
     @Test fun anyPairCompletionFollowsReceiverWhileNormalDestinationIsDifferentAndFencesLaterChoice() {
         ready(phone)
         val source = grant(tv)

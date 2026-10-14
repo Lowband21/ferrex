@@ -2,29 +2,38 @@ package com.ferrex.android.ui.companion
 
 import com.ferrex.android.core.companion.*
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class PhonePlayChoice(val target: CompanionStartTarget, val destination: String, val currentTitle: String?,
     val nowAvailable: Boolean, val nextAvailable: Boolean, internal val fence: CompanionReadFence,
-    internal val source: CompanionObservation)
+    internal val source: CompanionObservation, val title: String? = null, internal val actionFence: CompanionActionFence? = null)
 data class PhoneTransferChoice(val from: CompanionPairEndpoint, val to: CompanionPairEndpoint,
     val replacesPlayback: Boolean, internal val fence: CompanionReadFence)
+data class PhoneTransferDraft(val from: ReceiverKey? = null, val to: ReceiverKey? = null)
 
-/** Controlled actions for approved future leaves. Closing a choice never cancels/forgets a dispatched intent. */
+/** Retain beside the existing Gateway. Closing a sheet never forgets a dispatched intent. */
 class PhoneCompanionActions(private val gateway: CompanionGateway, private val nowMillis: () -> Long) {
     private val mutablePlay = MutableStateFlow<PhonePlayChoice?>(null)
     val playChoice: StateFlow<PhonePlayChoice?> = mutablePlay.asStateFlow()
     private val mutableTransfer = MutableStateFlow<PhoneTransferChoice?>(null)
     val transferChoice: StateFlow<PhoneTransferChoice?> = mutableTransfer.asStateFlow()
+    private val transferGeneration = AtomicLong()
+    private val mutableDraft = MutableStateFlow(PhoneTransferDraft())
+    val transferDraft: StateFlow<PhoneTransferDraft> = mutableDraft.asStateFlow()
+    private val mutablePreparing = MutableStateFlow(false)
+    val transferPreparing: StateFlow<Boolean> = mutablePreparing.asStateFlow()
+    private val mutableTransferProblem = MutableStateFlow<String?>(null)
+    val transferProblem: StateFlow<String?> = mutableTransferProblem.asStateFlow()
 
     fun chooseDestination(key: ReceiverKey): Boolean {
         closeChoices()
         return gateway.chooseDestination(key)
     }
     /** Busy target shows explicit Now/Next/Cancel before either new playback intent is dispatched. */
-    fun stagePlay(target: CompanionStartTarget): Boolean {
+    fun stagePlay(target: CompanionStartTarget, title: String? = null): Boolean {
         gateway.tick()
         val fence = gateway.controller.readFence() ?: return false
         val state = gateway.controller.state.value
@@ -32,48 +41,86 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         val next = CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())
         if (!now && !next) return false
         mutablePlay.value = PhonePlayChoice(target, state.destination?.label ?: return false,
-            state.observation?.takeIf { it.sessionId != null }?.title, now, next, fence, state.observation ?: return false)
+            state.observation?.takeIf { it.sessionId != null }?.let { listOfNotNull(it.subtitle, it.title).joinToString(" · ") },
+            now, next, fence, state.observation ?: return false, title, CompanionActionFence.capture(state) ?: return false)
         return true
     }
     fun choosePlacement(placement: Placement): CompletableFuture<CompanionReceipt>? {
         val choice = playChoice.value ?: return null
-        val current = gateway.controller.state.value.observation
-        if (choice.fence != gateway.controller.readFence() || current == null ||
-            current.receiver != choice.source.receiver || current.sessionId != choice.source.sessionId ||
-            current.sessionRevision != choice.source.sessionRevision || current.controlEpoch != choice.source.controlEpoch ||
-            current.localGeneration != choice.source.localGeneration || current.contextKind != choice.source.contextKind) {
-            mutablePlay.value = null; return null
-        }
+        return choosePlacement(choice, placement)
+    }
+    fun choosePlacement(choice: PhonePlayChoice, placement: Placement): CompletableFuture<CompanionReceipt>? {
+        if (mutablePlay.value !== choice) return null
+        if (!current(choice)) { mutablePlay.value = null; return null }
         val command = CompanionCommand.PlayItem(choice.target, placement)
         if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return null
-        mutablePlay.value = null
-        return gateway.request(command)
+        val result = gateway.request(CompanionDisplayedCommand(command, choice.actionFence ?: return null), choice.fence) { mutablePlay.value === choice }
+        mutablePlay.compareAndSet(choice, null)
+        return result
+    }
+    fun placementAvailable(placement: Placement): Boolean {
+        val choice = playChoice.value ?: return false
+        val command = CompanionCommand.PlayItem(choice.target, placement)
+        return current(choice) && choice.actionFence?.matches(gateway.controller.state.value, command) == true &&
+            CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())
+    }
+    private fun current(choice: PhonePlayChoice): Boolean {
+        val current = gateway.controller.state.value.observation
+        return choice.fence == gateway.controller.readFence() && current != null &&
+            current.receiver == choice.source.receiver && current.sessionId == choice.source.sessionId &&
+            current.sessionRevision == choice.source.sessionRevision && current.controlEpoch == choice.source.controlEpoch &&
+            current.localGeneration == choice.source.localGeneration && current.contextKind == choice.source.contextKind
     }
     /** Explicit pair choices acquire authority without selecting either endpoint as normal Play destination. */
     suspend fun stageTransfer(from: ReceiverKey, to: ReceiverKey): Boolean {
         if (from == to) return false
         val fence = gateway.controller.readFence() ?: return false
-        val source = gateway.acquirePairEndpoint(from) ?: return false
-        val destination = gateway.acquirePairEndpoint(to) ?: return false
-        if (gateway.controller.readFence() != fence) return false
-        val busy = destination.observation.sessionId != null
-        val command = CompanionCommand.Transfer(destination.selection, source.selection, source.observation, busy, busy)
-        if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return false
-        mutableTransfer.value = PhoneTransferChoice(source, destination, busy, fence)
-        return true
+        val generation = transferGeneration.incrementAndGet()
+        mutableTransfer.value = null; mutablePreparing.value = true; mutableTransferProblem.value = null
+        fun current() = transferGeneration.get() == generation && gateway.controller.readFence() == fence
+        try {
+            val source = gateway.acquirePairEndpoint(from) ?: return false
+            if (!current()) return false
+            val destination = gateway.acquirePairEndpoint(to) ?: return false
+            if (!current()) return false
+            val busy = destination.observation.sessionId != null
+            val command = CompanionCommand.Transfer(destination.selection, source.selection, source.observation, busy, busy)
+            if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return false
+            mutableTransfer.value = PhoneTransferChoice(source, destination, busy, fence)
+            return true
+        } finally {
+            if (transferGeneration.get() == generation) {
+                mutablePreparing.value = false
+                if (mutableTransfer.value == null && current()) mutableTransferProblem.value = "These destinations are unavailable. Check devices."
+            }
+        }
+    }
+    fun setTransferDraft(draft: PhoneTransferDraft) {
+        transferGeneration.incrementAndGet()
+        mutableTransfer.value = null; mutablePreparing.value = false; mutableTransferProblem.value = null
+        mutableDraft.value = draft
     }
     fun confirmTransfer(replaceBusyDestination: Boolean): CompletableFuture<CompanionReceipt>? {
         val choice = transferChoice.value ?: return null
+        return confirmTransfer(choice, replaceBusyDestination)
+    }
+    fun confirmTransfer(choice: PhoneTransferChoice, replaceBusyDestination: Boolean): CompletableFuture<CompanionReceipt>? {
+        if (mutableTransfer.value !== choice) return null
         if (choice.fence != gateway.controller.readFence()) { mutableTransfer.value = null; return null }
         if (choice.replacesPlayback && !replaceBusyDestination) return null
         val command = CompanionCommand.Transfer(choice.to.selection, choice.from.selection, choice.from.observation,
             choice.replacesPlayback, replaceBusyDestination)
         if (!CompanionController.canRequest(gateway.controller.state.value, command, nowMillis())) return null
-        mutableTransfer.value = null
-        return gateway.request(command)
+        val result = gateway.request(command, choice.fence) { mutableTransfer.value === choice }
+        mutableTransfer.compareAndSet(choice, null)
+        return result
     }
-    fun request(command: CompanionCommand): CompletableFuture<CompanionReceipt> = gateway.request(command)
+    fun request(displayed: CompanionDisplayedCommand): CompletableFuture<CompanionReceipt> = gateway.request(displayed)
     fun checkStatus(operationId: String? = null): Boolean = gateway.checkStatus(operationId)
     suspend fun checkHistory(): Boolean = gateway.reconcileHistory()
-    fun closeChoices() { mutablePlay.value = null; mutableTransfer.value = null }
+    fun closeChoices() {
+        transferGeneration.incrementAndGet()
+        mutablePlay.value = null; mutableTransfer.value = null; mutablePreparing.value = false
+        mutableTransferProblem.value = null; mutableDraft.value = PhoneTransferDraft()
+    }
 }

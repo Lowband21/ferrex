@@ -289,7 +289,8 @@ class CompanionGateway(
         captureConnectedCommand(operation, sample.snapshot.expected(), issued.issuedAt,
             java.time.Instant.parse(issued.issuedAt).plusMillis(expiry - issued.monotonicMillis).toString())
     }
-    fun request(command: CompanionCommand): CompletableFuture<CompanionReceipt> { tick(); return controller.request(command) }
+    fun request(command: CompanionCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(command, expectedChoice, stillChosen) }
+    fun request(displayed: CompanionDisplayedCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(displayed, expectedChoice, stillChosen) }
     fun close() { stopUpdates(); bind(null) }
     fun checkStatus(operationId: String? = null): Boolean = controller.readback(operationId)
 

@@ -33,7 +33,8 @@ class CompanionController(
         val previous = state.value
         val retained = previous.destination.takeIf { authority != null && previous.authority?.recoveryScope == authority.recoveryScope }
         mutable.value = CompanionState(authority = authority, generation = previous.generation + 1,
-            destination = retained, destinationStatus = if (retained == null) DestinationStatus.None else DestinationStatus.Unavailable)
+            destination = retained, destinationStatus = if (retained == null) DestinationStatus.None else DestinationStatus.Unavailable,
+            selectionSequence = selectionSequence)
     }
 
     fun readFence(): CompanionReadFence? = synchronized(lock) {
@@ -60,7 +61,7 @@ class CompanionController(
         val target = state.value.targets.singleOrNull { it.key == key } ?: return@synchronized null
         detachPending()
         selectionSequence++
-        mutable.value = state.value.copy(destination = DestinationIntent(key, target.label),
+        mutable.value = state.value.copy(destination = DestinationIntent(key, target.label), selectionSequence = selectionSequence,
             destinationStatus = DestinationStatus.Selecting, selection = null, observation = null, observationFresh = false, operation = null, problem = null)
         readFence()
     }
@@ -120,9 +121,16 @@ class CompanionController(
     }
 
     /** Use for an explicitly chosen source; the command's destination is a separately reviewed grant. */
-    fun request(command: CompanionCommand): CompletableFuture<CompanionReceipt> = synchronized(lock) {
+    fun request(command: CompanionCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> =
+        captureRequest(command, null, expectedChoice, stillChosen)
+    fun request(displayed: CompanionDisplayedCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> =
+        captureRequest(displayed.command, displayed.fence, expectedChoice, stillChosen)
+    private fun captureRequest(command: CompanionCommand, displayed: CompanionActionFence?, expectedChoice: CompanionReadFence?, stillChosen: () -> Boolean): CompletableFuture<CompanionReceipt> = synchronized(lock) {
         expireLocked()
         val s = state.value
+        if ((displayed != null && (!current(displayed.readFence) || !displayed.matches(s, command))) ||
+            (expectedChoice != null && !current(expectedChoice)) || !runCatching(stillChosen).getOrDefault(false))
+            return@synchronized failedFuture(IllegalStateException("Displayed companion context changed"))
         val selected = (command as? CompanionCommand.Transfer)?.source ?: s.selection
         if (selected == null || s.operationJournal.count { it.status in unsettled } >= 64 || !canRequest(s, command, nowMillis()) || s.operation?.status in unsettled) {
             return@synchronized failedFuture(IllegalStateException("Companion command unavailable"))
@@ -164,7 +172,7 @@ class CompanionController(
         pendingCompletion = null
         record(pending.copy(status = CompanionOperationStatus.Observed))
         selectionSequence++
-        mutable.value = state.value.copy(destination = DestinationIntent(destination.target.key, destination.target.label),
+        mutable.value = state.value.copy(destination = DestinationIntent(destination.target.key, destination.target.label), selectionSequence = selectionSequence,
             destinationStatus = DestinationStatus.Selected, selection = destination, observation = destinationObservation,
             observationFresh = true, problem = null)
         true
@@ -223,7 +231,7 @@ class CompanionController(
     private fun loseSelectionLocked() {
         detachPending()
         selectionSequence++
-        mutable.value = state.value.copy(selection = null, observationFresh = false, destinationStatus = if (state.value.destination == null)
+        mutable.value = state.value.copy(selection = null, selectionSequence = selectionSequence, observationFresh = false, destinationStatus = if (state.value.destination == null)
             DestinationStatus.None else DestinationStatus.Unavailable,
             operation = state.value.operation,
             problem = "Selected destination unavailable. Choose or reconnect explicitly.")

@@ -19,7 +19,7 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class CompanionRemotePlayerTest {
-    private class Fixture {
+    private class Fixture(val next: CompanionNext? = null) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var now = 100L
         var complete: ((CompanionReceipt) -> Unit)? = null
@@ -30,7 +30,8 @@ class CompanionRemotePlayerTest {
         }, { now })
         val authority = CompanionAuthority("https://server.test", "account", "login")
         val key = ReceiverKey("tv", "inc")
-        val caps = setOf(CompanionCapability.Play, CompanionCapability.Pause, CompanionCapability.Seek)
+        val caps = setOf(CompanionCapability.Play, CompanionCapability.Pause, CompanionCapability.Seek) +
+            if (next == CompanionNext.Item) setOf(CompanionCapability.NextItem, CompanionCapability.Volume) else emptySet()
         val target = CompanionTarget(key, "Living room", CompanionPlatform.AndroidTv, 1000, caps)
         val fence: CompanionReadFence
         val player: CompanionRemotePlayer
@@ -39,12 +40,46 @@ class CompanionRemotePlayerTest {
             fence = controller.chooseDestination(key)!!
             controller.publishSelection(fence, CompanionSelection(authority, target, "grant", 1, 1000, caps))
             controller.publishObservation(fence, CompanionObservation(key, 1, "session", 1, 1, "context", "Movie", status = CompanionPlaybackStatus.Playing,
-                positionMillis = 20_000, durationMillis = 100_000, observedAtMillis = 90, freshUntilMillis = 500, capabilities = caps))
+                positionMillis = 20_000, durationMillis = 100_000, observedAtMillis = 90, freshUntilMillis = 500, capabilities = caps,
+                next = next, volume = if (next == CompanionNext.Item) .45f else null,
+                contextKind = if (next == CompanionNext.Item) CompanionContextKind.FiniteChannel else CompanionContextKind.OrdinaryEpisode))
             player = CompanionRemotePlayer(controller, scope, Looper.getMainLooper(), { now })
         }
         fun receipt(index: Int, status: CompanionOperationStatus) { complete!!(CompanionReceipt(sent[index].id, status)); idle() }
         fun idle() { shadowOf(Looper.getMainLooper()).idle() }
         fun close() { player.release(); scope.cancel() }
+    }
+
+    @Test fun semanticNextUsesTheReportedContextWithoutInventingAnotherPlaylistItem() {
+        val f = Fixture(CompanionNext.Item)
+        with(f) {
+            try {
+                assertEquals(1, player.mediaItemCount)
+                assertFalse(player.availableCommands.contains(Player.COMMAND_SEEK_TO_NEXT))
+                assertFalse(player.availableCommands.contains(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+                assertEquals(CompanionCommand.Next(CompanionNext.Item), player.nextCommand())
+                player.seekToNext()
+                assertTrue(sent.isEmpty())
+                assertTrue(player.request(CompanionCommand.Next(CompanionNext.Item)).isDone)
+                assertEquals(CompanionCommand.Next(CompanionNext.Item), sent.single().command)
+                assertEquals(20_000, player.currentPosition)
+                assertEquals("Movie", player.currentMediaItem?.mediaMetadata?.title)
+                receipt(0, CompanionOperationStatus.Accepted)
+                assertNull(player.nextCommand())
+                assertTrue(player.availableCommands.contains(Player.COMMAND_GET_VOLUME))
+                assertFalse(player.availableCommands.contains(Player.COMMAND_SET_VOLUME))
+                assertEquals(.45f, player.volume, 0f)
+                assertEquals("Movie", player.currentMediaItem?.mediaMetadata?.title)
+                assertTrue(controller.publishObservation(fence, controller.state.value.observation!!.copy(
+                    sequence = 2, sessionId = "next-session", sessionRevision = 2, title = "Next actual item", positionMillis = 250,
+                    causedByOperationId = sent.single().id)))
+                idle()
+                receipt(0, CompanionOperationStatus.Observed)
+                assertEquals(250, player.currentPosition)
+                assertEquals("Next actual item", player.currentMediaItem?.mediaMetadata?.title)
+                assertEquals(1, sent.size)
+            } finally { close() }
+        }
     }
 
     @Test fun pendingPauseAndSeekNeverPublishRequestedStateAndReleaseNeverStopsReceiver() {

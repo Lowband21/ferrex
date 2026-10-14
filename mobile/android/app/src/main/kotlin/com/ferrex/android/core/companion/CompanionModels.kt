@@ -142,4 +142,45 @@ data class CompanionState(
     val operation: CompanionPendingOperation? = null,
     val problem: String? = null,
     val operationJournal: List<CompanionPendingOperation> = emptyList(),
+    /** Actual explicit-choice fence published in the same state as its displayed observation. */
+    val selectionSequence: Long = 0,
 )
+
+/** Immutable rendered identity. Passive sample/position updates do not refresh this action. */
+@kotlin.ConsistentCopyVisibility
+data class CompanionActionFence private constructor(
+    val readFence: CompanionReadFence, val receiver: ReceiverKey, val grantId: String, val grantRevision: Long,
+    val sessionId: String?, val sessionRevision: Long, val controlEpoch: Long, val localGeneration: Long,
+    val contextReference: String?, val contextKind: CompanionContextKind?, val queueRevision: Long,
+) {
+    internal fun matches(state: CompanionState, command: CompanionCommand): Boolean {
+        val selection = state.selection ?: return false
+        val observation = state.observation ?: return false
+        if (state.authority != readFence.authority || state.generation != readFence.generation ||
+            state.selectionSequence != readFence.selectionSequence || state.destination?.key != receiver ||
+            selection.target.key != receiver || selection.grantId != grantId || selection.grantRevision != grantRevision ||
+            observation.receiver != receiver || observation.sessionId != sessionId || observation.sessionRevision != sessionRevision ||
+            observation.controlEpoch != controlEpoch || observation.localGeneration != localGeneration ||
+            observation.contextReference != contextReference || observation.contextKind != contextKind) return false
+        return when (command) {
+            is CompanionCommand.RemoveOneOff, is CompanionCommand.MoveOneOff -> observation.queueRevision == queueRevision
+            is CompanionCommand.PlayItem -> command.placement != Placement.Next || observation.queueRevision == queueRevision
+            is CompanionCommand.Transfer -> false // Explicit pair has its separately captured choice fence.
+            else -> true
+        }
+    }
+    companion object {
+        fun capture(displayed: CompanionState): CompanionActionFence? {
+            val authority = displayed.authority ?: return null
+            val selection = displayed.selection ?: return null
+            val observation = displayed.observation ?: return null
+            if (selection.authority != authority || selection.target.key != observation.receiver ||
+                displayed.destination?.key != observation.receiver) return null
+            return CompanionActionFence(CompanionReadFence(authority, displayed.generation, displayed.selectionSequence),
+                observation.receiver, selection.grantId, selection.grantRevision, observation.sessionId, observation.sessionRevision,
+                observation.controlEpoch, observation.localGeneration, observation.contextReference, observation.contextKind, observation.queueRevision)
+        }
+    }
+}
+/** Feature callbacks carry their rendered identity all the way to atomic command capture. */
+data class CompanionDisplayedCommand internal constructor(val command: CompanionCommand, val fence: CompanionActionFence)

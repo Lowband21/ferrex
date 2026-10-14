@@ -57,10 +57,19 @@ class ConnectedOrdinaryStartClientTest {
             withTimeout(5000) { while (gateway.controller.state.value.observation == null) delay(10) }
             val actions = PhoneCompanionActions(gateway, { 1000 })
             assertTrue(actions.stagePlay(CompanionStartTarget.Movie(target.mediaId.id.value, CompanionStartIntent.Resume)))
+            assertTrue(actions.placementAvailable(com.ferrex.android.core.companion.Placement.Now))
+            val firstChoice = actions.playChoice.value!!
+            assertTrue(actions.stagePlay(CompanionStartTarget.Movie(wireId(404).value, CompanionStartIntent.Resume)))
+            val replacementChoice = actions.playChoice.value!!
+            val beforeLateChoice = server.requestCount
+            assertNull(actions.choosePlacement(firstChoice, com.ferrex.android.core.companion.Placement.Now))
+            assertSame(replacementChoice, actions.playChoice.value)
+            assertEquals(beforeLateChoice, server.requestCount)
             val sameChoice = gateway.controller.readFence()
             generation.set(17); assertTrue(gateway.refresh())
             assertEquals(sameChoice, gateway.controller.readFence()) // Device choice unchanged, actual source replaced.
             val count = server.requestCount
+            assertFalse(actions.placementAvailable(com.ferrex.android.core.companion.Placement.Now))
             assertNull(actions.choosePlacement(com.ferrex.android.core.companion.Placement.Now))
             assertNull(actions.playChoice.value)
             assertEquals(count, server.requestCount)

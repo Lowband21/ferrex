@@ -1,0 +1,43 @@
+package com.ferrex.android.ui.companion
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+
+/** Companion glyphs follow the existing 24-unit native header stroke system. */
+@Composable internal fun CompanionIcon(name: String, modifier: Modifier = Modifier, tint: Color = ModernBrowseTheme.Text) {
+    val data = when (name) {
+        "phone" -> "M7 2h10v20H7ZM10 18h4"
+        "tv" -> "M3 5h18v14H3ZM8 2l4 3 4-3M8 22h8"
+        "desktop" -> "M2 3h20v14H2ZM12 17v4M7 21h10"
+        "pause" -> "M8 4v16M16 4v16"
+        "play" -> "M7 3l13 9L7 21Z"
+        "next" -> "M4 4l12 8L4 20ZM20 4v16"
+        "volume" -> "M3 9h4l5-5v16l-5-5H3ZM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"
+        "muted" -> "M3 9h4l5-5v16l-5-5H3ZM16 9l6 6M22 9l-6 6"
+        "queue" -> "M4 5h16M4 11h16M4 17h10M18 15l4 3-4 3Z"
+        "up" -> "m5 15 7-7 7 7"
+        "down" -> "m5 9 7 7 7-7"
+        "check" -> "m4 12 5 5L20 6"
+        "close" -> "m5 5 14 14M19 5 5 19"
+        "transfer" -> "M3 7h17l-4-4M21 17H4l4 4"
+        else -> "M4 4h16v16H4ZM8 16l3-4 3 2 2-3"
+    }
+    val path = remember(data) { androidx.core.graphics.PathParser.createPathFromPathData(data)!!.asComposePath() }
+    Canvas(modifier.size(22.dp)) {
+        scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
+            drawPath(path, tint, style = Stroke(1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
