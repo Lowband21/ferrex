@@ -10,10 +10,16 @@ import kotlin.math.roundToInt
 class ConnectedOperationTransport(
     private val serviceScope: CoroutineScope,
     private val client: ConnectedCompanionClient,
+    /** Supplied only by the exact released transfer adapter; the generic command wire has no Transfer action. */
+    private val transfer: CompanionOperationTransport? = null,
     private val capture: (CompanionOperation) -> SubmitCommand?,
 ) : CompanionOperationTransport {
     private val originals = ConcurrentHashMap<String, PreparedConnectedCommand>()
     override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+        if (operation.command is CompanionCommand.Transfer) {
+            if (transfer == null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)) else transfer.submit(operation, complete)
+            return
+        }
         // Capture synchronously once. A later readback must never call this factory again.
         val request = runCatching { capture(operation) }.getOrNull()
         if (operation.authority != client.authority || request == null || request.operationId.value != operation.id) {
@@ -30,6 +36,10 @@ class ConnectedOperationTransport(
         }.invokeOnCompletion { error -> if (error != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) }
     }
     override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+        if (operation.command is CompanionCommand.Transfer) {
+            if (transfer == null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) else transfer.readback(operation, complete)
+            return
+        }
         if (operation.authority.recoveryScope != client.authority.recoveryScope) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return }
         serviceScope.launch {
             val original = originals[operation.id]
@@ -91,6 +101,7 @@ fun captureConnectedCommand(operation: CompanionOperation, expected: ExpectedPla
             Action.PlaySelected(target, if (command.placement == Placement.Now) com.ferrex.android.core.companion.wire.Placement.Now else com.ferrex.android.core.companion.wire.Placement.Next)
         }
         is CompanionCommand.RemoveOneOff -> Action.QueueRemove(WireUuid(command.id), operation.expectedQueueRevision ?: return null)
+        is CompanionCommand.MoveOneOff -> Action.QueueMove(WireUuid(command.id), command.beforeId?.let(::WireUuid), operation.expectedQueueRevision ?: return null)
         is CompanionCommand.Transfer -> return null // No released transfer wire/body/hook; never invent one.
     }
     return SubmitCommand(1, WireUuid(operation.id), issuedAt, expiresAt, WireUuid(operation.selection.grantId), operation.selection.grantRevision, expected, action)

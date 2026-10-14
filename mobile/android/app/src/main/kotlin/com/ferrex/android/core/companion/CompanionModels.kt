@@ -18,7 +18,7 @@ data class CompanionAuthority(
 }
 data class ReceiverKey(val deviceSessionId: String, val incarnation: String)
 enum class CompanionPlatform { AndroidPhone, AndroidTv, Iced }
-enum class CompanionCapability { Play, Pause, Seek, NextEpisode, NextItem, NextTurn, Volume, Mute, AudioTrack, SubtitleTrack, PlayNow, PlayNext, RemoveOneOff, Transfer }
+enum class CompanionCapability { Play, Pause, Seek, NextEpisode, NextItem, NextTurn, Volume, Mute, AudioTrack, SubtitleTrack, PlayNow, PlayNext, RemoveOneOff, MoveOneOff, Transfer }
 
 data class CompanionTarget(
     val key: ReceiverKey,
@@ -51,14 +51,14 @@ data class CompanionOneOff(val id: String, val title: String)
 data class CompanionObservation(
     val receiver: ReceiverKey,
     val sequence: Long,
-    val sessionId: String,
+    val sessionId: String?,
     val sessionRevision: Long,
     val controlEpoch: Long,
-    val contextReference: String,
+    val contextReference: String?,
     val title: String,
     val subtitle: String? = null,
     val status: CompanionPlaybackStatus,
-    val positionMillis: Long,
+    val positionMillis: Long?,
     val durationMillis: Long?,
     val observedAtMillis: Long,
     val freshUntilMillis: Long,
@@ -72,7 +72,7 @@ data class CompanionObservation(
     val oneOffs: List<CompanionOneOff> = emptyList(),
     val causedByOperationId: String? = null,
     val localGeneration: Long = 1,
-    val contextKind: CompanionContextKind = CompanionContextKind.OrdinaryEpisode,
+    val contextKind: CompanionContextKind? = CompanionContextKind.OrdinaryEpisode,
 )
 
 sealed interface CompanionCommand {
@@ -87,8 +87,15 @@ sealed interface CompanionCommand {
     /** Reference is obtained from the current authorized media owner; never a title/URL surrogate. */
     data class PlayItem(val target: CompanionStartTarget, val placement: Placement) : CompanionCommand
     data class RemoveOneOff(val id: String) : CompanionCommand
+    data class MoveOneOff(val id: String, val beforeId: String?) : CompanionCommand
     /** Source can be any explicitly selected eligible receiver, including TV -> Iced. */
-    data class Transfer(val destination: CompanionSelection) : CompanionCommand
+    data class Transfer(
+        val destination: CompanionSelection,
+        val source: CompanionSelection? = null,
+        val sourceObservation: CompanionObservation? = null,
+        val destinationBusy: Boolean = false,
+        val replaceBusyDestination: Boolean = false,
+    ) : CompanionCommand
 }
 enum class Placement { Now, Next }
 enum class CompanionStartIntent { Resume, ReplayFromBeginning }
@@ -112,6 +119,7 @@ data class CompanionOperation(
     val command: CompanionCommand,
     val expectedObservation: CompanionObservation?,
     val selectionSequence: Long,
+    val normalDestination: ReceiverKey? = null,
 )
 
 enum class CompanionOperationStatus { Sending, Accepted, Observed, Rejected, Unknown, Superseded }

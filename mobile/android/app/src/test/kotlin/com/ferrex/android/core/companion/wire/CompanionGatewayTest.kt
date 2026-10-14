@@ -1,0 +1,168 @@
+package com.ferrex.android.core.companion.wire
+
+import com.ferrex.android.core.companion.*
+import java.time.Instant
+import java.time.Duration
+import java.util.UUID
+import kotlinx.serialization.json.*
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.*
+import kotlinx.serialization.encodeToString
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class CompanionGatewayTest {
+    @get:Rule val temporary = TemporaryFolder()
+    private val base = Instant.parse("2026-10-14T02:00:00Z")
+    private fun presence(time: String) = PresenceCapabilities(1, true, true, emptyList(), false, false, 10, 30, 300, 16, 64, 30, 256, time)
+    private fun service() = ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), listOf(ActionKind.Pause, ActionKind.Seek), true, true, false, false, 64, 64, 30, 15)
+    private fun target() = ReceiverPresence(wireId(22), wireId(60), wireId(61), "Living room", ReceiverPlatform.AndroidTv, 1, base.plusSeconds(300).toString(), PresenceState.Fresh)
+    private fun selected() = SelectionGrant(wireId(70), 1, target(), emptyList(), base.plusSeconds(300).toString(), SelectionState.Active)
+    private fun connected() = ConnectedGrant(wireId(71), 1, wireId(70), wireId(22), base.plusSeconds(300).toString(), listOf(ActionKind.Pause, ActionKind.Seek))
+    private inline fun <reified T> reply(value: T) = MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(value)}}""")
+    private fun authority(server: MockWebServer, session: Int) = CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login", "pub-$session",
+        wireId(session).value, wireId(91).value, wireId(92).value)
+    private suspend fun eventually(predicate: () -> Boolean) = withTimeout(5000) { while (!predicate()) delay(10) }
+
+    @Test fun defaultIdsAndIssueClockPassRealAdmissionAfterDelayedCapabilitiesWithDeviceClockSkew() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val now = AtomicLong(1000)
+        val snapshot = snapshot().copy(position = null, capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.Pause, ActionKind.Seek)))
+        val calls = CopyOnWriteArrayList<RecordedRequest>()
+        val admitted = CopyOnWriteArrayList<String>()
+        val deviceWall = base.plusSeconds(7 * 86400)
+        val delayed = AtomicBoolean()
+        try {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    calls += request
+                    if (request.method in setOf("POST", "PUT")) {
+                        val body = connectedJson.parseToJsonElement(request.body.clone().readUtf8()).jsonObject
+                        val id = (body["request_id"] ?: body.getValue("operation_id")).jsonPrimitive.content
+                        val issued = Instant.parse(body.getValue("issued_at").jsonPrimitive.content)
+                        val uuid = UUID.fromString(id)
+                        // Actual repository receipt admission requires v7 and timestamp within1s of issued_at.
+                        if (uuid.version() != 7 || uuid.variant() != 2 ||
+                            Duration.between(Instant.ofEpochMilli(uuid.mostSignificantBits ushr 16), issued).toMillis().let { kotlin.math.abs(it) > 1000 } ||
+                            issued.isAfter(base.plusMillis(now.get() - 1000)) ||
+                            !issued.isAfter(base.plusMillis(now.get() - 1000).minusSeconds(30)))
+                            return MockResponse().setResponseCode(400)
+                        check(Duration.between(issued, deviceWall).toDays() >= 6)
+                        admitted += id
+                    }
+                    return when (request.path) {
+                        "/api/v1/companion/capabilities" -> {
+                            // Model5s before the request reaches the server, then a fast response/selection.
+                            if (delayed.compareAndSet(false, true)) now.addAndGet(5000)
+                            reply(presence(base.plusMillis(now.get() - 1000).toString()))
+                        }
+                        "/api/v1/companion/connected/capabilities" -> reply(service())
+                        "/api/v1/companion/targets" -> reply(listOf(target()))
+                        "/api/v1/companion/grants" -> reply(selected())
+                        "/api/v1/companion/grants/${wireId(70).value}" -> reply(selected().copy(revision = 2))
+                        "/api/v1/companion/connected/grants" -> {
+                            val input = connectedJson.decodeFromString<ConnectSelection>(request.body.clone().readUtf8())
+                            reply(connected().copy(revision = input.expectedRevision))
+                        }
+                        "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot)
+                        "/api/v1/companion/connected/commands" -> {
+                            val sent = connectedJson.decodeFromString<SubmitCommand>(request.body.clone().readUtf8())
+                            reply(CommandReceipt(1, sent.operationId, 1, sent.issuedAt, sent.expiresAt, sent.expected, sent.action, Execution.Pending, null, null, null))
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 90), server.url("/").toString(), "fixture", { true }), OkHttpClient(), CompanionCommandJournal(temporary.newFolder()))
+            val gateway = CompanionGateway(scope, now::get, CompanionDisplayCache { CompanionDisplay("Series", "S02 E03 · Episode") })
+            gateway.bind(client)
+            assertEquals(0, calls.size)
+            assertTrue(gateway.refresh())
+            assertTrue(calls.all { it.method == "GET" })
+            assertNull(gateway.controller.state.value.destination)
+            val key = ReceiverKey(wireId(60).value, wireId(22).value)
+            assertTrue(gateway.chooseDestination(key))
+            eventually { gateway.controller.state.value.observation != null }
+            val state = gateway.controller.state.value
+            assertNull(state.observation!!.positionMillis)
+            assertEquals("S02 E03 · Episode", state.observation!!.subtitle)
+            assertFalse(CompanionController.canRequest(state, CompanionCommand.Seek(1), now.get()))
+            val firstDeadline = state.observation!!.freshUntilMillis
+            assertTrue(gateway.renewSelected())
+            assertEquals(CompanionOperationStatus.Accepted, gateway.request(CompanionCommand.Pause).get(5, java.util.concurrent.TimeUnit.SECONDS).status)
+            assertEquals(CompanionPlaybackStatus.Playing, gateway.controller.state.value.observation!!.status)
+            val sent = connectedJson.decodeFromString<SubmitCommand>(calls.single { it.path == "/api/v1/companion/connected/commands" }.body.clone().readUtf8())
+            assertEquals(snapshot.expected(), sent.expected)
+            assertEquals(Action.Pause, sent.action)
+            assertEquals(5, admitted.size) // selection, connection, renewal, upgraded connection, command.
+            assertEquals(5, admitted.distinct().size)
+            assertEquals(Instant.parse(sent.issuedAt).toEpochMilli(), CompanionRequestIdentity.timestamp(sent.operationId.value).toEpochMilli())
+            now.set(firstDeadline + 1)
+            assertTrue(gateway.refresh())
+            gateway.tick()
+            assertEquals(firstDeadline, gateway.controller.state.value.observation!!.freshUntilMillis)
+            assertFalse(gateway.controller.state.value.observationFresh)
+            assertEquals(DestinationStatus.Selected, gateway.controller.state.value.destinationStatus)
+            assertEquals(1, calls.count { it.path == "/api/v1/companion/connected/commands" })
+            gateway.bind(ConnectedCompanionClient(CompanionHttpBinding(authority(server, 93), server.url("/").toString(), "new", { true }), OkHttpClient(), CompanionCommandJournal(temporary.newFolder())))
+            assertEquals(key, gateway.controller.state.value.destination!!.key)
+            assertEquals(DestinationStatus.Unavailable, gateway.controller.state.value.destinationStatus)
+            assertNull(gateway.controller.state.value.selection)
+            assertNull(gateway.controller.state.value.observation)
+        } finally { scope.cancel(); server.shutdown() }
+    }
+
+    @Test fun coldUnknownBlocksOriginalIncarnationUntilExplicitRetiredFactsWithoutReplayOrTargetChoice() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val calls = CopyOnWriteArrayList<RecordedRequest>()
+        try {
+            val root = temporary.newFolder()
+            val journal = CompanionCommandJournal(root)
+            val old = authority(server, 90)
+            val original = request()
+            journal.prepare(old, connectedJson.encodeToString(original), original)
+            journal.transition(old, original.operationId, CompanionJournalPhase.Uncertain)
+            val facts = RetiredCommandFacts(1, wireId(90), RecoveredEndpoint.Controller, true, true,
+                CommandReceipt(1, original.operationId, 2, original.issuedAt, original.expiresAt, original.expected, original.action, Execution.Unknown, wireId(80), null, null), true)
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    calls += request
+                    return when (request.path) {
+                        "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
+                        "/api/v1/companion/connected/capabilities" -> reply(service())
+                        "/api/v1/companion/targets" -> reply(listOf(target()))
+                        "/api/v1/companion/grants" -> reply(selected())
+                        "/api/v1/companion/connected/grants" -> reply(connected())
+                        "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot().copy(capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.Pause))))
+                        "/api/v1/companion/connected/commands/${original.operationId.value}/recovery?original_auth_session_id=${wireId(90).value}" -> reply(facts)
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            val gateway = CompanionGateway(scope, { 1000 })
+            val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 93), server.url("/").toString(), "new", { true }), OkHttpClient(), CompanionCommandJournal(root))
+            gateway.bind(client)
+            assertTrue(gateway.refresh())
+            assertNull(gateway.controller.state.value.destination)
+            assertTrue(gateway.chooseDestination(ReceiverKey(wireId(60).value, wireId(22).value)))
+            eventually { gateway.controller.state.value.observation != null }
+            assertFalse(CompanionController.canRequest(gateway.controller.state.value, CompanionCommand.Pause, 1000))
+            assertTrue(gateway.request(CompanionCommand.Pause).isCompletedExceptionally)
+            assertTrue(calls.none { it.path == "/api/v1/companion/connected/commands" })
+            assertTrue(gateway.reconcileHistory())
+            assertEquals(facts, gateway.state.value.history.single().retiredFacts)
+            assertEquals(CompanionJournalPhase.Retired, gateway.state.value.history.single().phase)
+            assertTrue(calls.filter { it.path!!.contains("/commands/") }.all { it.method == "GET" && it.path!!.contains("/recovery?") })
+            assertEquals(DestinationStatus.Selected, gateway.controller.state.value.destinationStatus)
+            assertEquals(CompanionPlaybackStatus.Playing, gateway.controller.state.value.observation!!.status)
+        } finally { scope.cancel(); server.shutdown() }
+    }
+}

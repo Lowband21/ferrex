@@ -51,7 +51,7 @@ class CompanionRemotePlayer(
             .add(Player.COMMAND_GET_METADATA).add(Player.COMMAND_RELEASE)
         fun available(command: CompanionCommand) = !closed && CompanionController.canRequest(s, command, now)
         if (available(CompanionCommand.Play) || available(CompanionCommand.Pause)) commands.add(Player.COMMAND_PLAY_PAUSE)
-        if (observation?.durationMillis != null && available(CompanionCommand.Seek(observation.positionMillis))) {
+        if (observation?.durationMillis != null && available(CompanionCommand.Seek(observation.positionMillis ?: 0))) {
             commands.add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
         }
         if (observation?.next?.let { available(CompanionCommand.Next(it)) } == true) commands.add(Player.COMMAND_SEEK_TO_NEXT)
@@ -59,12 +59,12 @@ class CompanionRemotePlayer(
             commands.add(Player.COMMAND_GET_VOLUME).add(Player.COMMAND_SET_VOLUME)
         }
         val builder = State.Builder().setAvailableCommands(commands.build())
-        if (observation == null) return builder.build()
+        if (observation == null || observation.sessionId == null) return builder.build()
         val item = MediaItem.Builder().setMediaId(observation.sessionId)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(observation.title)
                 .setSubtitle(s.destination?.label).setDescription(observation.subtitle).build()).build()
         val data = MediaItemData.Builder(observation.sessionId).setMediaItem(item)
-            .setIsSeekable(available(CompanionCommand.Seek(observation.positionMillis)))
+            .setIsSeekable(available(CompanionCommand.Seek(observation.positionMillis ?: 0)))
             .setIsDynamic(false)
         observation.durationMillis?.takeIf { it <= Long.MAX_VALUE / 1000 }?.let { data.setDurationUs(it * 1000) }
         val playbackState = if (!usable) Player.STATE_IDLE else when (observation.status) {
@@ -77,8 +77,8 @@ class CompanionRemotePlayer(
             .setPlaybackState(playbackState)
             .setPlayWhenReady(usable && observation.status == CompanionPlaybackStatus.Playing, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
             // Fixed observed position: never extrapolate disconnected viewing or fabricate seek completion.
-            .setContentPositionMs(PositionSupplier.getConstant(observation.positionMillis))
-            .setContentBufferedPositionMs(PositionSupplier.getConstant(observation.positionMillis))
+            .setContentPositionMs(PositionSupplier.getConstant(observation.positionMillis ?: C.TIME_UNSET))
+            .setContentBufferedPositionMs(PositionSupplier.getConstant(observation.positionMillis ?: C.TIME_UNSET))
             .setVolume(observation.volume ?: 1f).build()
     }
 

@@ -92,6 +92,7 @@ class ConnectedCompanionClient(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val authority: CompanionAuthority get() = binding.authority
+    fun isCurrent(): Boolean = binding.current()
     private val client = http.newBuilder().apply {
         interceptors().clear(); networkInterceptors().clear()
         authenticator(Authenticator.NONE); proxyAuthenticator(Authenticator.NONE); cookieJar(CookieJar.NO_COOKIES)
@@ -109,6 +110,24 @@ class ConnectedCompanionClient(
         return result
     }
     suspend fun targets(): CompanionHttpResult<List<ReceiverPresence>> = get("$C1/targets")
+    suspend fun presenceCapabilities(): CompanionHttpResult<PresenceCapabilities> = get("$C1/capabilities") {
+        it.version == 1 && it.targetPresence && it.presenceSeconds in 1..3600 && it.heartbeatSeconds in 1..3600 && it.grantSeconds in 1..3600
+    }
+    /** Device-scoped CAS input may describe an old revoked incarnation, not executable authority. */
+    suspend fun currentReceiver(): CompanionHttpResult<ReceiverPresence?> = get("$C1/receivers/current") { it == null || ownReceiver(it) }
+    suspend fun registration(requestId: WireUuid): CompanionHttpResult<ReceiverPresence> = get("$C1/registrations/${requestId.value}") { ownReceiver(it) }
+    suspend fun register(request: RegisterReceiver): CompanionHttpResult<ReceiverPresence> {
+        if (request.protocolVersion != 1 || request.supportedActions.isNotEmpty() || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$C1/receivers", connectedJson.encodeToString(request)) { ownReceiver(it) && it.platform == request.platform }
+    }
+    suspend fun heartbeat(incarnation: WireUuid, request: ReceiverHeartbeat): CompanionHttpResult<ReceiverPresence> =
+        post("$C1/receivers/${incarnation.value}/heartbeat", connectedJson.encodeToString(request)) { ownReceiver(it) && it.incarnation == incarnation }
+    suspend fun renew(grantId: WireUuid, request: RenewSelection): CompanionHttpResult<SelectionGrant> =
+        execute("$C1/grants/${grantId.value}", connectedJson.encodeToString(request), { it.grantId == grantId }, method = "PUT")
+    private fun ownReceiver(presence: ReceiverPresence): Boolean =
+        presence.deviceSessionId.value == authority.controllerDeviceSessionId && presence.clientDeviceId.value == authority.controllerClientDeviceId
+
     /** Caller invokes only for an explicit target/pair choice. An uncertain result is never retried here. */
     suspend fun select(request: SelectTarget): CompanionHttpResult<SelectionGrant> = post<SelectionGrant>("$C1/grants", connectedJson.encodeToString(request)) { grant ->
         grant.target.deviceSessionId == request.targetDeviceSessionId && grant.target.incarnation == request.expectedIncarnation
@@ -121,10 +140,19 @@ class ConnectedCompanionClient(
         it == null || runCatching { it.validate(); it.fence.incarnation == grant.targetIncarnation }.getOrDefault(false)
     }
 
+    suspend fun publish(incarnation: WireUuid, snapshot: ReceiverSnapshot): CompanionHttpResult<ReceiverSnapshot> {
+        if (snapshot.fence.incarnation != incarnation || runCatching { snapshot.validate() }.isFailure)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return execute("$CONNECTED/receivers/${incarnation.value}/state", connectedJson.encodeToString(snapshot),
+            { it == snapshot }, method = "PUT")
+    }
+    suspend fun localEvent(incarnation: WireUuid, request: LocalSupersession): CompanionHttpResult<Long> =
+        post("$CONNECTED/receivers/${incarnation.value}/local-events", connectedJson.encodeToString(request)) { it >= 0 }
+
     /** Own-session factual counters only; never an executable incarnation restore or Play. */
     suspend fun enrollment(incarnation: WireUuid): CompanionHttpResult<ReceiverEnrollment> =
         get("$CONNECTED/receivers/${incarnation.value}/enrollment") {
-            it.version == 1 && it.receiver.incarnation == incarnation && it.controlEpoch >= 0 && it.localSequence >= 0 &&
+            it.version == 1 && ownReceiver(it.receiver) && it.receiver.incarnation == incarnation && it.controlEpoch >= 0 && it.localSequence >= 0 &&
                 (it.snapshotSequence == null || it.snapshotSequence > 0)
         }
 
@@ -234,18 +262,19 @@ class ConnectedCompanionClient(
         execute(path, null, valid)
     private suspend inline fun <reified T> post(path: String, body: String, crossinline valid: (T) -> Boolean): CompanionHttpResult<T> =
         execute(path, body, valid)
-    private suspend inline fun <reified T> execute(path: String, body: String?, crossinline valid: (T) -> Boolean): CompanionHttpResult<T> = withContext(io) {
+    private suspend inline fun <reified T> execute(path: String, body: String?, crossinline valid: (T) -> Boolean,
+                                                method: String = if (body == null) "GET" else "POST"): CompanionHttpResult<T> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
-        val after = if (body == null) CompanionDelivery.ReadOnly else CompanionDelivery.Uncertain
+        val after = if (method == "GET") CompanionDelivery.ReadOnly else CompanionDelivery.Uncertain
         try {
             val builder = binding.request(path)
-            if (body != null) builder.post(body.toRequestBody(JSON_MEDIA)) else builder.get()
+            builder.method(method, body?.toRequestBody(JSON_MEDIA))
             val request = builder.build()
             if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
             client.newCall(request).execute().use { response ->
                 if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, after)
                 if (!response.isSuccessful) {
-                    val delivery = if (body != null && response.code in setOf(400,401,403,404,405,409,410,413,422,429)) CompanionDelivery.Rejected else after
+                    val delivery = if (method != "GET" && response.code in setOf(400,401,403,404,405,409,410,413,422,429)) CompanionDelivery.Rejected else after
                     return@withContext CompanionHttpResult.Failure(if (response.isRedirect) CompanionHttpFailure.RedirectRefused else CompanionHttpFailure.Http, delivery, response.code)
                 }
                 val responseBody = response.body ?: return@withContext failure(CompanionHttpFailure.InvalidResponse, after)

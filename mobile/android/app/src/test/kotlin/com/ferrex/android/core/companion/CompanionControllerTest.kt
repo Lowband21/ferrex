@@ -34,6 +34,28 @@ class CompanionControllerTest {
         val (op, callback) = submitted[index]; callback(CompanionReceipt(op.id, status))
     }
 
+    @Test fun freshPresenceExtendsTargetWithoutChangingSelectionOrOperationIdentity() {
+        ready(); val fence = controller.readFence()!!
+        assertTrue(controller.publishTargets(fence, listOf(tv.copy(eligibleUntilMillis = 30_000), iced, phone)))
+        assertEquals(30_000, controller.state.value.selection!!.target.eligibleUntilMillis)
+        assertEquals(fence, controller.readFence())
+        assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
+    }
+
+    @Test fun anyPairCompletionFollowsReceiverWhileNormalDestinationIsDifferentAndFencesLaterChoice() {
+        ready(phone)
+        val source = grant(tv)
+        val command = CompanionCommand.Transfer(grant(iced), source, observation(tv))
+        assertTrue(CompanionController.canRequest(controller.state.value, command, now))
+        controller.request(command)
+        val op = submitted.single().first
+        assertEquals(phone.key, op.normalDestination)
+        assertEquals(tv.key, op.selection.target.key)
+        assertTrue(controller.publishCompletedTransfer(op.id, observation(iced)))
+        assertEquals(iced.key, controller.state.value.destination!!.key)
+        assertFalse(controller.publishCompletedTransfer(op.id, observation(iced, 2)))
+    }
+
     @Test fun accountAndLoginReplacementInvalidateTargetsAndEveryDelayedCallback() {
         ready(); val fence = controller.readFence()!!
         val completion = controller.request(CompanionCommand.Pause)
