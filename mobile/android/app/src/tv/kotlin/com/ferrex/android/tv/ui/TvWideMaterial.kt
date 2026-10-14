@@ -28,7 +28,7 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
                 }
             }
         }
-        Box {
+        Box(Modifier.fillMaxWidth()) {
             TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.matchParentSize(), reflection = true, shape = RectangleShape)
             Box(Modifier.matchParentSize().background(Color(0xB80A1117)))

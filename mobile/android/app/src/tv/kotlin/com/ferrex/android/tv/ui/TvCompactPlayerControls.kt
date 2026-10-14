@@ -1,0 +1,119 @@
+package com.ferrex.android.tv.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ferrex.android.tv.ui.channels.TvChannelPlayerPresentation
+import com.ferrex.android.ui.theme.ModernBrowseTypography
+
+/** Rendering only: the existing overlay owns visibility, remote input, attachment and every effect. */
+@Composable
+internal fun TvCompactPlayerControls(positionMs: Long, durationMs: Long, isPlaying: Boolean,
+    audioSummary: String, subtitleSummary: String, safeFocus: FocusRequester,
+    onBack: () -> Unit, onSeekBack: () -> Unit, onPlayPause: () -> Unit, onSeekForward: () -> Unit,
+    onAudio: () -> Unit, onSubtitle: () -> Unit, channelNext: TvChannelPlayerPresentation? = null,
+    modifier: Modifier = Modifier) {
+    ModernBrowseTypography {
+        Column(modifier.fillMaxWidth().height(92.dp).background(Brush.verticalGradient(
+            listOf(Color.Transparent, Color(0xD60A1117), Color(0xED0A1117)))).padding(horizontal = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Spacer(Modifier.height(7.dp))
+            val progress = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+            Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = .33f))) {
+                Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xFF85C6C8)))
+            }
+            Row(Modifier.fillMaxWidth().height(17.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                PlayerTime(playerTime(positionMs))
+                PlayerTime(if (durationMs > 0) playerTime(durationMs) else "—:—")
+            }
+            Row(Modifier.height(58.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlayerIconControl("back", "Back", onBack)
+                PlayerIconControl("backward", "Seek back 10 seconds", onSeekBack, badge = "10")
+                PlayerIconControl(if (isPlaying) "pause" else "play", if (isPlaying) "Pause playback" else "Play playback", onPlayPause, safeFocus)
+                PlayerIconControl("forward", "Seek forward 30 seconds", onSeekForward, badge = "30")
+                PlayerDivider()
+                PlayerIconControl("audio", "Audio track picker. Current audio: $audioSummary", onAudio)
+                PlayerIconControl("subtitle", "Subtitle track picker. Current subtitles: $subtitleSummary", onSubtitle)
+                channelNext?.let { next ->
+                    PlayerDivider()
+                    PlayerIconControl("next", next.nextLabel, next.next, enabled = next.nextEnabled)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerTime(text: String) = androidx.compose.material3.Text(text,
+    style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp), color = Color(0xCFF2F2EB), maxLines = 1)
+
+@Composable
+private fun PlayerDivider() = Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(18.dp).background(Color(0x33F2F2EB)))
+
+@Composable
+private fun PlayerIconControl(glyph: String, label: String, onClick: () -> Unit,
+    focus: FocusRequester? = null, badge: String? = null, enabled: Boolean = true) {
+    var focused by remember { mutableStateOf(false) }
+    Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+        TvCompactButton(label, onClick, modifier = Modifier.fillMaxSize().onFocusChanged { focused = it.isFocused }, enabled = enabled,
+            focusRequester = focus, contentDescription = label, testTag = "tv-player:$glyph",
+            onFocused = { focused = true }, containerColor = Color.Transparent) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                PlayerGlyph(glyph, enabled)
+                badge?.let { androidx.compose.material3.Text(it, Modifier.offset(2.dp, 2.dp).clearAndSetSemantics {},
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize = 9.sp), color = Color(0xFFF2F2EB)) }
+            }
+        }
+        if (focused && enabled) Box(Modifier.offset(y = (-43).dp).wrapContentSize(unbounded = true).widthIn(max = 280.dp).background(Color(0xE80A1117)).padding(horizontal = 6.dp, vertical = 3.dp)) {
+            TvCompactText(label, TvCompactTextRole.Control, maxLines = 1, color = Color(0xFFF2F2EB))
+        }
+    }
+}
+
+@Composable
+private fun PlayerGlyph(kind: String, enabled: Boolean) {
+    Canvas(Modifier.size(24.dp)) {
+        val c = Color(0xFFF2F2EB).copy(alpha = if (enabled) 1f else .4f)
+        val scale = size.width / 24f
+        fun point(x: Float, y: Float) = Offset(x * scale, y * scale)
+        fun line(x: Float, y: Float, x2: Float, y2: Float) = drawLine(c, point(x,y), point(x2,y2), 2f * scale)
+        fun triangle() = drawPath(Path().apply { moveTo(6f*scale,5f*scale);lineTo(16f*scale,12f*scale);lineTo(6f*scale,19f*scale);close() },c,style=Stroke(2f*scale))
+        when (kind) {
+            "back" -> { line(19f,12f,5f,12f);line(5f,12f,12f,5f);line(5f,12f,12f,19f) }
+            "pause" -> { line(8f,5f,8f,19f);line(16f,5f,16f,19f) }
+            "play" -> triangle()
+            "next" -> { triangle();line(19f,5f,19f,19f) }
+            "backward", "forward" -> {
+                drawArc(c, if(kind=="backward") -140f else -40f, if(kind=="backward") -290f else 290f, false,
+                    point(4f,4f), Size(16f*scale,16f*scale),style=Stroke(2f*scale))
+                if(kind=="backward") {line(4f,3f,4f,8f);line(4f,8f,9f,8f)} else {line(20f,3f,20f,8f);line(20f,8f,15f,8f)}
+            }
+            "subtitle" -> { drawRect(c,point(3f,5f),Size(18f*scale,14f*scale),style=Stroke(2f*scale));line(6f,10f,11f,10f);line(13f,10f,18f,10f);line(6f,14f,9f,14f);line(11f,14f,18f,14f) }
+            "audio" -> {
+                drawPath(Path().apply {moveTo(3f*scale,9f*scale);lineTo(7f*scale,9f*scale);lineTo(12f*scale,5f*scale);lineTo(12f*scale,19f*scale);lineTo(7f*scale,15f*scale);lineTo(3f*scale,15f*scale);close()},c,style=Stroke(2f*scale))
+                drawArc(c,-55f,110f,false,point(10f,4f),Size(10f*scale,16f*scale),style=Stroke(2f*scale))
+                drawArc(c,-55f,110f,false,point(11f,1f),Size(12f*scale,22f*scale),style=Stroke(2f*scale))
+            }
+        }
+    }
+}
+
+private fun playerTime(ms: Long): String {
+    val total = ms.coerceAtLeast(0) / 1000
+    return if (total >= 3600) "%d:%02d:%02d".format(total/3600,total/60%60,total%60)
+        else "%d:%02d".format(total/60,total%60)
+}

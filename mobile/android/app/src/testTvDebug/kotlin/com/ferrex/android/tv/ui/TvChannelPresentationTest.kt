@@ -82,6 +82,26 @@ class TvChannelPresentationTest {
         assertFalse(active.actions.nextTurn()); assertEquals(1, calls)
     }
 
+    @Test fun nativeNextMatchesTheDisplayedTicketAndCannotAdvanceAfterViewRetirement() {
+        var state = finite(); var visible = true; var advances = 0
+        fun view() = tvChannelPresentation({ state }, { model(state, ChannelRuntimeReadState(true, owned(state))) },
+            TvChannelPlaybackActions(nextTurn = { advances++; true }), { visible }, { _, _ -> true }, { true }, { false }, {})
+        val finiteContext = owned(state) as ChannelPlaybackContext.Finite
+        val finiteNext = tvChannelPlayerPresentation(view(), finiteContext)!!
+        assertEquals("Next item", finiteNext.nextLabel); assertTrue(finiteNext.nextEnabled)
+        finiteNext.next(); assertEquals(1, advances)
+        assertNull(tvChannelPlayerPresentation(view(), finiteContext.copy(binding = finiteContext.binding.copy(policyRevision = 99))))
+        state = personal()
+        assertNull(tvChannelPlayerPresentation(view(), finiteContext))
+        val personalContext = owned(state) as ChannelPlaybackContext.Personal
+        val personalNext = tvChannelPlayerPresentation(view(), personalContext)!!
+        assertEquals("Next turn", personalNext.nextLabel); assertTrue(personalNext.nextEnabled)
+        assertNull(tvChannelPlayerPresentation(view(), personalContext.copy(ticket = personalContext.ticket.copy(
+            ticket = personalContext.ticket.ticket.copy(server_generation = 99)))))
+        visible = false
+        personalNext.next(); finiteNext.next(); assertEquals(1, advances)
+    }
+
     @Test fun capturedRefusedLaunchRetryCannotBecomeANewResumeCommand() {
         val state = personal(); var refused: ChannelPlaybackContext? = owned(state); var calls = 0
         fun view() = tvChannelPresentation({ state }, { model(state, ChannelRuntimeReadState(true, refusedLaunchContext = refused)) },

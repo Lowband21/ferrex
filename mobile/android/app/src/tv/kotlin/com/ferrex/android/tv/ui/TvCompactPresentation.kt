@@ -39,6 +39,8 @@ internal object TvCompactGeometry {
     val focusViewportInset = 4.5.dp
     val artShape = RoundedCornerShape(4.dp)
     const val posterColumns = 10
+    const val wideColumns = 4
+    const val continueColumns = 3
     const val inspectionColumns = 3
     const val directoryPreviewColumns = 2
     val directoryWidth = 260.dp

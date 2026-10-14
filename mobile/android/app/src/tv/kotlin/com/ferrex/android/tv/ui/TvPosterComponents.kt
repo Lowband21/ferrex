@@ -105,12 +105,18 @@ internal fun TvPosterRow(
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
         val posterWidth = (maxWidth - TvCompactGeometry.gridGap * 9 - TvCompactGeometry.focusGutter * 2) / 10
+        val railPadding = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset
+        // Three existing 200dp Resume cards; further entries remain in the retained horizontal rail.
+        val railWidth = if (wide) minOf(maxWidth, TvCompactGeometry.continueWidth * TvCompactGeometry.continueColumns +
+            TvCompactGeometry.gridGap * (TvCompactGeometry.continueColumns - 1) + railPadding * 2) else maxWidth
+        val resumeWidth = (railWidth - TvCompactGeometry.gridGap * (TvCompactGeometry.continueColumns - 1) - railPadding * 2) /
+            TvCompactGeometry.continueColumns
         LazyRow(
             state = listState,
             horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
-            contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset),
+            contentPadding = PaddingValues(railPadding),
             modifier = Modifier
-                .fillMaxWidth()
+                .width(railWidth)
                 .tvCompactFocusViewport()
                 .testTag(FerrexQaTags.Tv.surface(surfaceKey))
                 .focusGroup(),
@@ -127,7 +133,7 @@ internal fun TvPosterRow(
                     semanticLabel = railItem.identity.semanticLabel(entry.title),
                     onFocused = { focusRestorer.record(surfaceKey, itemKey) },
                     onSelect = { onSelect(entry) },
-                    modifier = Modifier.width(if (wide) (maxWidth - TvCompactGeometry.gridGap * 4 - TvCompactGeometry.focusGutter * 2) / 5 else posterWidth),
+                    modifier = Modifier.width(if (wide) resumeWidth else posterWidth),
                     density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
                     testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
                 )

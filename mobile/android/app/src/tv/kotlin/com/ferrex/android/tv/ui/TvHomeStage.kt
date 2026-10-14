@@ -305,6 +305,7 @@ internal fun TvShelfSection(
         surfaceKey = shelfSurfaceKey(shelf),
         autoFocus = autoFocus,
         onSelect = onSelect,
+        wide = false,
         listState = listState,
     )
     Spacer(Modifier.height(12.dp))
