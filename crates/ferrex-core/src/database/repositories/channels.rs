@@ -5,6 +5,7 @@ mod connected_hook_tests;
 pub(crate) mod continuation;
 mod personal;
 mod personal_source;
+mod standard_desktop;
 use crate::database::repositories::content_access::PostgresContentAccessRepository;
 use crate::database::repository_ports::content_access::ContentAccessRepository;
 use crate::{

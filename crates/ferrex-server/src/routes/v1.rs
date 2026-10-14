@@ -203,6 +203,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         // Private optional channel endpoints, behind the same authentication layer.
         .route("/api/v1/channels", get(channels::list).post(channels::save))
         .route("/api/v1/channels/capabilities", get(channels::capabilities))
+        .route(v1::channels::STANDARD_DESKTOP_CAPABILITIES, get(channels::standard_desktop_capabilities))
+        .route(v1::channels::HOME_SUMMARIES, post(channels::home_summaries))
         .route("/api/v1/channels/preview", post(channels::preview))
         .route(v1::channels::COLLECTION_PREVIEW, post(channels::collection_preview))
         .route(v1::channels::PERSONAL_PREVIEW, post(channels::personal_preview))

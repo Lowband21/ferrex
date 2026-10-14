@@ -1,4 +1,5 @@
 //! Authenticated channel transport; owner identity never comes from a payload.
+mod standard_desktop;
 use crate::infra::{app_state::AppState, errors::AppError};
 use axum::response::{IntoResponse, Response};
 use axum::{
@@ -14,6 +15,7 @@ use ferrex_core::{
     domain::users::user::User,
 };
 use serde_json::{Value, json};
+pub use standard_desktop::{home_summaries, standard_desktop_capabilities};
 use uuid::Uuid;
 fn repo(state: &AppState) -> PostgresChannelRepository {
     PostgresChannelRepository::new(state.postgres().pool().clone())
