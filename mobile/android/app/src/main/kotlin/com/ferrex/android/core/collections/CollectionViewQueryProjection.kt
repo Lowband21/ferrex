@@ -41,7 +41,8 @@ internal fun projectCollectionViewQuery(
     admitted: Boolean,
     savedOrder: Boolean = false,
 ): CollectionViewProjection {
-    if (index.mediaType !in setOf(null, BrowseMediaType.Movie, BrowseMediaType.Series) || !admitted || !index.complete || index.binding != binding.index || !base.complete ||
+    // Executed once per query on the owner's Default dispatcher, never during card composition.
+    if (runCatching { base.validate(binding) }.isFailure || index.mediaType !in setOf(null, BrowseMediaType.Movie, BrowseMediaType.Series) || !admitted || !index.complete || index.binding != binding.index || !base.complete ||
         base.state.authority != binding.observationAuthority || base.observation.authority != binding.observationAuthority ||
         base.observation.definition_revision != base.state.definition_revision ||
         index.stamp.account_id != binding.scope.account || index.stamp.server_id != binding.scope.server ||

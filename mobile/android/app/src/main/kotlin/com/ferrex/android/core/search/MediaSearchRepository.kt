@@ -281,11 +281,13 @@ class MediaSearchRepository(
         is CachedMediaReference.Episode -> SearchResultRow.Resolved(
             sourceId = sourceId,
             title = title,
-            subtitle = "S$seasonNumber E$episodeNumber • Episode",
+            subtitle = listOfNotNull(seriesTitle?.takeIf { it.isNotBlank() },
+                "S${seasonNumber.toString().padStart(2, '0')} E${episodeNumber.toString().padStart(2, '0')} • Episode").joinToString(" • "),
             libraryId = libraryId,
             imageKey = imageKey,
             publicFallbackPath = publicFallbackPath,
             target = SearchDetailTarget(SearchMediaType.Episode, id, libraryId),
+            seriesTitle = seriesTitle?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -394,6 +396,7 @@ sealed interface SearchResultRow {
         val isEpisodeMatch: Boolean = false,
         val discoveryFacts: List<String> = emptyList(),
         val discoveryInterpretation: String? = null,
+        val seriesTitle: String? = null,
     ) : SearchResultRow
 
     data class CacheMiss(

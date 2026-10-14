@@ -35,6 +35,8 @@ class CollectionViewQueryProjectionTest {
             index.copy(mediaType = BrowseMediaType.Episode, items = emptyList()))
         invalid.forEach { assertTrue(projectCollectionViewQuery(binding, base, it, admitted = true) is CollectionViewProjection.Unavailable) }
         assertTrue(projectCollectionViewQuery(binding, base, index, admitted = false) is CollectionViewProjection.Unavailable)
+        assertTrue(projectCollectionViewQuery(binding, base.copy(observation = base.observation.copy(member_count = 1)), index, admitted = true) is CollectionViewProjection.Unavailable)
+        assertTrue(projectCollectionViewQuery(binding, base.copy(observation = base.observation.copy(ordered_membership_hash = hash("wrong"))), index, admitted = true) is CollectionViewProjection.Unavailable)
     }
 
     private fun fixture(): Pair<CollectionAuthoringBinding, CollectionEditableSnapshot> {
