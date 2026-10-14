@@ -1,14 +1,30 @@
-use super::*;
+use super::{
+    CardStatus, Message, Prepared, Status, action, card, card_status, data,
+    demand, entries, reconcile, retry, status, update,
+};
 use crate::domains::ui::{
-    channels as channel_owner,
+    channels::{self as channel_owner, authoring::personal},
+    home_rows::{ChannelAction, ChannelKey, ChannelKind},
+    library_ui::LibraryUiMessage,
+    messages::UiMessage,
     shell_ui::Scope,
     tabs::{TabId, TabState},
+    types::ViewState,
+    windows::WindowKind,
 };
-use ferrex_core::api::types::channels::*;
-use ferrex_model::{LibraryId, MediaID, MovieID};
+use ferrex_core::api::types::channels::{
+    ChannelCommand, ChannelDefinition, ChannelDocument, ChannelEntry,
+    ChannelLineup, ChannelMode, ChannelPolicy, ChannelPreview,
+    ChannelPreviewRequest, ChannelSession, ChannelSessionDocument,
+    ChannelSessionStatus, ChannelSource, NegotiatedChannelModeResponse,
+    PersonalSessionStatus,
+};
+use ferrex_model::{LibraryId, MediaID, MovieID, SeriesID};
 use ferrex_player_api::channels::{
     ChannelSummaryItemV1, ChannelSummaryKindV1, ChannelSummaryServerStateV1,
+    HomeChannelSummariesV1, HomeChannelSummaryV1,
 };
+use uuid::Uuid;
 
 fn bound(message: UiMessage) -> Message {
     let UiMessage::Library(LibraryUiMessage::HomeRows(
@@ -186,7 +202,19 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         let desktop_scroll = home.focus.scrollable_id.clone();
         let tenfoot_scroll =
             state.domains.ui.state.tenfoot_home.scrollable_id.clone();
-        let history = state.domains.ui.state.navigation_history.clone();
+        let history_movie = MovieID(Uuid::from_u128(7));
+        let history_series = SeriesID(Uuid::from_u128(20));
+        state.domains.ui.state.navigation_history = vec![
+            ViewState::Library,
+            ViewState::MovieDetail {
+                movie_id: history_movie,
+                backdrop_handle: None,
+            },
+            ViewState::SeriesDetail {
+                series_id: history_series,
+                backdrop_handle: None,
+            },
+        ];
         drop(update(&mut state, body));
         assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
         assert_eq!(
@@ -213,7 +241,23 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         drop(super::super::reconcile(&mut state));
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
         assert_eq!(state.domains.ui.state.scope, Scope::Home);
-        assert_eq!(state.domains.ui.state.navigation_history, history);
+        let [
+            ViewState::Library,
+            ViewState::MovieDetail {
+                movie_id,
+                backdrop_handle: movie_backdrop,
+            },
+            ViewState::SeriesDetail {
+                series_id,
+                backdrop_handle: series_backdrop,
+            },
+        ] = state.domains.ui.state.navigation_history.as_slice()
+        else {
+            panic!("exact Library, Movie, Series history order must return");
+        };
+        assert_eq!(*movie_id, history_movie);
+        assert_eq!(*series_id, history_series);
+        assert!(movie_backdrop.is_none() && series_backdrop.is_none());
         assert_eq!(
             state.domains.ui.state.tenfoot_home.scrollable_id,
             tenfoot_scroll

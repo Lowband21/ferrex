@@ -914,10 +914,13 @@ fn open(state: &mut State, action: Action) -> Task<DomainMessage> {
     .task;
     let open = match action.key.kind {
         ChannelKind::Personal => {
-            crate::domains::ui::channels::personal_root::update(
+            crate::domains::ui::channels::update(
                 state,
-                personal::Message::Open(action.key.channel_id),
+                crate::domains::ui::channels::ChannelsMessage::Personal(
+                    personal::Message::Open(action.key.channel_id),
+                ),
             )
+            .task
         }
         ChannelKind::Finite => {
             state.domains.ui.state.channels.personal_finite = true;
