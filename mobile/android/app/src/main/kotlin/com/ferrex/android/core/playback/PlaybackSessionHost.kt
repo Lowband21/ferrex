@@ -65,10 +65,12 @@ internal class PlaybackSessionHost(
     private val _updates = MutableStateFlow(0L)
     val updates = _updates.asStateFlow()
     private var live: Live? = null
+    private var allocated: SessionPlayer? = null
+    private var allocationPending = false
     private var attachmentSequence = 0L
     private var currentAttachment: Long? = null
     private var cleared = false
-    val player: Player? get() = live?.player?.media3
+    val player: Player? get() = live?.player?.media3 ?: allocated?.media3
     val screenPlayer: Player? get() = live?.screenPlayer
     val context: PlaybackContext? get() = live?.context
     private var companion: CompanionSessionBridge? = null
@@ -95,6 +97,8 @@ internal class PlaybackSessionHost(
         var player: SessionPlayer?,
         val scope: CoroutineScope,
         val controller: PlaybackController,
+        val allocatedGeneration: Long? = null,
+        val initialPreparationAuthorized: () -> Boolean = { true },
     ) {
         var screenPlayer: Player? = null
         var preparation = -1L
@@ -118,17 +122,45 @@ internal class PlaybackSessionHost(
         return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes)
     }
 
+    /** Real empty player allocation before idle authorization. No media item/prepare or counter prediction. */
+    suspend fun allocateIdleReceiverRuntime(expectedGeneration: Long, isCurrent: () -> Boolean): Long? {
+        if (cleared || live != null || allocated != null || allocationPending || nativeGeneration != expectedGeneration || !isCurrent() || !requestService()) return null
+        allocationPending = true
+        try {
+            readiness.await()
+            if (cleared || live != null || allocated != null || nativeGeneration != expectedGeneration || !isCurrent()) return null
+            val empty = makePlayer()
+            rotateNativeOwnership()
+            allocated = empty
+            _updates.value++
+            onLocalPlayerChanged(empty.media3); onPlaybackChanged()
+            return nativeGeneration
+        } finally { allocationPending = false }
+    }
+
+    /** Uses precisely the allocated actual engine/generation; only its first load keeps that generation. */
+    fun launchAllocatedExecution(execution: PlaybackExecution, generation: Long, isAuthorized: () -> Boolean): Boolean {
+        if (allocated == null || live != null || nativeGeneration != generation || !readiness.isCompleted ||
+            !isAuthorized() || execution.binding.preparationSource == null) return false
+        return launchBound(execution.route, null, execution.binding, execution.context, execution.changes, generation, isAuthorized)
+    }
+
     private fun launchBound(
         route: PlaybackRouteContract, caller: PlaybackReturnSurface?, dependencies: BoundPlaybackSession,
-        context: PlaybackContext?, changes: Flow<*>,
+        context: PlaybackContext?, changes: Flow<*>, allocatedGeneration: Long? = null,
+        initialPreparationAuthorized: () -> Boolean = { true },
     ): Boolean {
-        if (cleared || !dependencies.isCurrent() || !requestService()) return false
+        if (cleared || !dependencies.isCurrent() || (allocatedGeneration == null && !requestService())) return false
+        val reserved = if (allocatedGeneration != null) {
+            if (allocated == null || live != null || nativeGeneration != allocatedGeneration || !initialPreparationAuthorized()) return false
+            allocated.also { allocated = null }
+        } else null
         finish()
         transferSuspended = false
         muted = false
         volumeBeforeMute = 1f
         val id = ++launchId
-        rotateNativeOwnership()
+        if (reserved == null) rotateNativeOwnership()
         val scope = CoroutineScope(ownerScope.coroutineContext + SupervisorJob(ownerScope.coroutineContext[Job]))
         val controller = PlaybackController(
             route = route,
@@ -148,7 +180,7 @@ internal class PlaybackSessionHost(
             onProgressCommitted = dependencies.onProgress,
             isCurrent = { live?.id == id && dependencies.isCurrent() },
         )
-        val session = Live(id, context, dependencies, null, scope, controller)
+        val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized)
         live = session
         activeRoute = route
         returnSurface = caller
@@ -168,7 +200,7 @@ internal class PlaybackSessionHost(
         scope.launch {
             readiness.await()
             if (!accepts(id)) return@launch
-            val player = makePlayer()
+            val player = reserved ?: makePlayer()
             session.player = player
             session.screenPlayer = player.media3?.let { actual ->
                 FencedPlaybackPlayer(actual, {
@@ -215,8 +247,14 @@ internal class PlaybackSessionHost(
                 controller.state.collect { state ->
                     if (!accepts(id)) return@collect
                     if (state is PlaybackPlayerState.Ready && state.preparationId != session.preparation) {
+                        val first = session.preparation < 0
+                        if (first && session.allocatedGeneration != null &&
+                            (nativeGeneration != session.allocatedGeneration || !session.initialPreparationAuthorized())) {
+                            finish(id, authorized = false)
+                            return@collect
+                        }
                         session.preparation = state.preparationId
-                        rotateNativeOwnership() // Same player/context can still replace the native preparation.
+                        if (!(first && session.allocatedGeneration != null)) rotateNativeOwnership()
                         player.prepare(state.prepared)
                     }
                     _state.value = state
@@ -253,7 +291,14 @@ internal class PlaybackSessionHost(
     internal fun attached(token: Long) = !transferSuspended && currentAttachment == token && live?.dependencies?.isCurrent() == true
 
     fun finish(id: Long = launchId, authorized: Boolean = true) {
-        val session = live?.takeIf { it.id == id } ?: return
+        val session = live?.takeIf { it.id == id }
+        if (session == null) {
+            if (live == null) allocated?.let { empty ->
+                allocated = null; rotateNativeOwnership(); _updates.value++
+                onLocalPlayerChanged(null); empty.release(); onPlaybackChanged()
+            }
+            return
+        }
         live = null // Revoke every callback before cancelling or releasing.
         rotateNativeOwnership()
         currentAttachment = null

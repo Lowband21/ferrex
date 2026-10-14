@@ -46,20 +46,45 @@ internal class ReceiverNativeSnapshotOwner(
     processScope: CoroutineScope,
     // Retain across authority reenrollment when native owner/generation is unchanged.
     private val positions: ReceiverActualPosition = host.receiverActualPositions,
+    private val idleOrdinaryStartAvailable: () -> Boolean = { false },
 ) {
     private val localMutationSequence = host.localMutationSequence
     private var sequence = facts.snapshotSequence ?: 0L // null fact explicitly means no prior published snapshot.
     private var last: ReceiverSnapshot? = null
     private var addresses = emptyMap<String, ReceiverTrackAddress>()
     private var closed = false
+    private var pendingStartedFence: ReceiverFence? = null
     private val monitor: Job
     init {
         require(facts.endpoint == scope.endpoint && facts.receiver.incarnation == scope.incarnation && facts.controlEpoch == scope.controlEpoch)
-        monitor = processScope.launch { combine(host.engine, host.state) { _, _ -> Unit }.collect { capture(null, confirmed = false) } }
+        monitor = processScope.launch { combine(host.engine, host.state, host.updates) { _, _, _ -> Unit }.collect { capture(null, confirmed = false) } }
     }
     fun close() { closed = true; monitor.cancel() }
     fun snapshot(): ReceiverSnapshot? = last?.takeIf {
-        !closed && host.localMutationSequence == localMutationSequence && it.fence.localGeneration == host.nativeGeneration && it.context == host.context?.toReceiverWireContext()
+        !closed && pendingStartedFence == null && host.localMutationSequence == localMutationSequence && it.fence.localGeneration == host.nativeGeneration && it.context == host.context?.toReceiverWireContext()
+    }
+    fun captureAllocation(): ReceiverSnapshot? = capture(null, confirmed = false)
+    fun beginPreparedStart(expected: ExpectedPlayback): Boolean {
+        val current = snapshot() ?: return false
+        if (current.context != null || current.state != RuntimeState.Idle || current.fence != expected.fence ||
+            current.sequence < expected.snapshotSequence || pendingStartedFence != null) return false
+        pendingStartedFence = expected.fence
+        return true
+    }
+    fun completedPreparedStart(player: Player, expected: ExpectedPlayback, prepared: PlaybackContext): ReceiverSnapshot? {
+        if (pendingStartedFence != expected.fence || host.player !== player || host.nativeGeneration != expected.fence.localGeneration ||
+            host.context?.toReceiverWireContext() != prepared || host.localMutationSequence != localMutationSequence) return null
+        return capture(player, confirmed = true)?.takeIf { it.fence == expected.fence && it.context == prepared &&
+            it.state in setOf(RuntimeState.Playing, RuntimeState.Paused) && it.sequence > expected.snapshotSequence }
+    }
+    /** Only an exact current server Observed reply opens passive publication; GET/recovered facts cannot call this. */
+    fun confirmStarted(packet: ReceiverObservedPacket, receipt: CommandReceipt): Boolean {
+        if (closed || pendingStartedFence != packet.snapshot.fence || host.nativeGeneration != packet.snapshot.fence.localGeneration ||
+            host.localMutationSequence != localMutationSequence || receipt.execution != Execution.Observed ||
+            receipt.executionId != packet.execution_id || receipt.observed != packet.effect || receipt.expected.fence != packet.snapshot.fence) return false
+        pendingStartedFence = null
+        last = packet.snapshot
+        return true
     }
     fun address(id: String): ReceiverTrackAddress? = addresses[id]
 
@@ -71,6 +96,7 @@ internal class ReceiverNativeSnapshotOwner(
     }
     private fun capture(expectedPlayer: Player?, confirmed: Boolean): ReceiverSnapshot? {
         if (host.localMutationSequence != localMutationSequence) { last = null; addresses = emptyMap(); return null }
+        if (!confirmed && pendingStartedFence != null) return null // A passive event cannot bind empty -> prepared context.
         val nativeGeneration = host.nativeGeneration
         val actual = host.player
         if (expectedPlayer != null && actual !== expectedPlayer) return null
@@ -116,6 +142,7 @@ internal class ReceiverNativeSnapshotOwner(
         }?.id
         addresses = tracks
         val actions = buildList {
+            if (context == null && idleOrdinaryStartAvailable()) add(ActionKind.PlaySelected)
             if (context != null && actual != null && state in setOf(RuntimeState.Playing, RuntimeState.Paused)) {
                 if (available(Player.COMMAND_PLAY_PAUSE)) { add(ActionKind.Play); add(ActionKind.Pause) }
                 if (position != null && available(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) add(ActionKind.Seek)
@@ -130,7 +157,7 @@ internal class ReceiverNativeSnapshotOwner(
         return ReceiverSnapshot(1, ReceiverFence(scope.incarnation, scope.controlEpoch, nativeGeneration), ++sequence,
             context, state, position,
             actual?.volume?.takeIf { available(Player.COMMAND_GET_VOLUME) }?.let { PlayerVolume((it * 1000).roundToInt().coerceIn(0,1000), host.muted) },
-            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(listOfNotNull(context?.contextKind()), actions))
+            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(if (context == null && idleOrdinaryStartAvailable()) listOf(ContextKind.Ordinary) else listOfNotNull(context?.contextKind()), actions))
             .also { it.validate(); last = it }
     }
 }

@@ -179,7 +179,8 @@ class FerrexPlaybackService : MediaSessionService() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(selected?.mediaMetadata?.title ?: "Ferrex")
-            .setContentText(if (owner.remoteControlSelected) "Remote playback controls" else "Playback")
+            .setContentText(if (owner.remoteControlSelected) selected?.mediaMetadata?.subtitle
+                ?.takeIf { it.isNotBlank() }?.let { "Controls on $it" } ?: "Remote playback controls" else "Playback")
             .setStyle(Notification.MediaStyle().setMediaSession(mediaSession.platformToken))
             .setOnlyAlertOnce(true)
             .setOngoing(needsForeground)

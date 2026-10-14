@@ -21,7 +21,7 @@ import java.util.UUID
 @Serializable internal enum class OrdinaryJournalPhase { Prepared, DispatchIntent, Uncertain, Issued, Installed, Closed, Rejected }
 @Serializable internal data class OrdinaryPendingObservation(val body: String, val uncertain: Boolean = false)
 @Serializable internal data class OrdinaryTerminalIntent(val commandId: WireUuid, val generation: Long, val eventSequence: Long,
-    val positionMs: Long, val durationMs: Long?, val terminal: OrdinaryTerminal)
+    val positionMs: Long, val durationMs: Long?, val terminal: OrdinaryTerminal, val serviceBoundaryId: WireUuid? = null)
 @Serializable internal data class OrdinaryViewingRecord(
     val version: Int = 1,
     val scope: ReceiverEndpointIdentity,
@@ -36,18 +36,32 @@ import java.util.UUID
     val terminalIntent: OrdinaryTerminalIntent? = null,
     val lastReceipt: OrdinaryViewingReceipt? = null,
     val lastDispatchEndpoint: ReceiverEndpointIdentity? = null,
+    /** Original fresh authorization permit, instead of a fabricated Begin for a Services-issued viewing. */
+    val preparedPermitJson: String? = null,
+    val serviceEofFactJson: String? = null,
 ) {
     fun validate() {
         require(version == 1 && beginBody.toByteArray().size <= 65536 && eventSequence >= 0)
-        val request = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(beginBody)
-        require(request.commandId == operationId && request.mediaId.playable)
+        val media = if (preparedPermitJson == null) {
+            val request = connectedJson.decodeFromString<BeginOrdinaryViewingRequest>(beginBody)
+            require(request.commandId == operationId && request.mediaId.playable)
+            request.mediaId
+        } else {
+            require(beginBody.isEmpty() && preparedPermitJson.toByteArray().size <= 131072)
+            val permit = connectedJson.decodeFromString<ExecutionPermit>(preparedPermitJson)
+            val prepared = permit.prepared as? PreparedPlayback.Ordinary ?: error("Ordinary prepared context required")
+            require(permit.operationId == operationId && prepared.initialViewingRevision >= 0 && prepared.resumePositionMs >= 0)
+            require(prepared.binding == binding && reporterRevision != null && reporterRevision >= prepared.initialViewingRevision)
+            prepared.binding.mediaId
+        }
         if (binding != null) {
             PlaybackContext.Ordinary(binding).validate()
-            require(binding.deviceId == scope.clientDeviceId && binding.mediaId == request.mediaId && reporterRevision != null && reporterRevision >= binding.revision)
+            require(binding.deviceId == scope.clientDeviceId && binding.mediaId == media && reporterRevision != null && reporterRevision >= binding.revision)
         }
         require(phase !in setOf(OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Installed, OrdinaryJournalPhase.Closed) || binding != null)
         require(reporterGeneration == null || reporterGeneration > 0)
         require(lastDispatchEndpoint == null || scope.sameNativePlaybackOwner(lastDispatchEndpoint))
+        require(serviceEofFactJson == null || (serviceEofFactJson.toByteArray().size <= 131072 && phase == OrdinaryJournalPhase.Closed && terminalIntent?.serviceBoundaryId != null))
         pending?.let {
             require(it.body.toByteArray().size <= 65536)
             val observation = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body)
@@ -89,8 +103,9 @@ internal class OrdinaryViewingFileStore(private val directory: () -> Path, priva
             val file = path(root, record.scope, record.operationId)
             if (Files.exists(file)) {
                 val old = connectedJson.decodeFromString<OrdinaryViewingRecord>(readText(file))
-                require(old.scope == record.scope && old.operationId == record.operationId && old.beginBody == record.beginBody)
+                require(old.scope == record.scope && old.operationId == record.operationId && old.beginBody == record.beginBody && old.preparedPermitJson == record.preparedPermitJson)
                 require(old.binding == null || old.binding == record.binding)
+                require(old.terminalIntent == null || old.terminalIntent == record.terminalIntent)
                 require(record.eventSequence >= old.eventSequence && (old.reporterRevision == null || (record.reporterRevision ?: -1) >= old.reporterRevision))
                 val allowed = when (old.phase) {
                     OrdinaryJournalPhase.Prepared -> setOf(OrdinaryJournalPhase.DispatchIntent, OrdinaryJournalPhase.Rejected)
@@ -101,7 +116,10 @@ internal class OrdinaryViewingFileStore(private val directory: () -> Path, priva
                     OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected -> emptySet()
                 }
                 require(record == old || record.phase in allowed)
-                require(old.pending == null || (record.pending?.body == old.pending.body && (!old.pending.uncertain || record.pending.uncertain)) || record.lastReceipt?.commandId == connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(old.pending.body).commandId)
+                require(old.pending == null || (record.pending?.body == old.pending.body && (!old.pending.uncertain || record.pending.uncertain)) || record.lastReceipt?.commandId == connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(old.pending.body).commandId ||
+                    (record.serviceEofFactJson != null && record.terminalIntent?.serviceBoundaryId?.let { id ->
+                        connectedJson.parseToJsonElement(record.serviceEofFactJson).let { it as? kotlinx.serialization.json.JsonObject }?.acceptedServiceEof(id)
+                    } == true))
             }
             val bytes = connectedJson.encodeToString(record).toByteArray()
             require(bytes.size <= 262144)

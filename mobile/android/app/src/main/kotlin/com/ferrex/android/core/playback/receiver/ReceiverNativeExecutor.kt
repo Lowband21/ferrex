@@ -116,13 +116,17 @@ internal class ReceiverNativeExecutor(
             store.write(record); return record
         }
         try {
-            val task = native.dispatch(permit)
+            val task = native.dispatchAuthorized(envelope) {
+                open && epoch == capturedEpoch && authorityCurrent() && native.localMutationSequence() == envelope.localMutationSequence &&
+                    nowMillis() < envelope.expiresAtMonotonicMillis
+            }
             // Retiring authority/cancelling a consumer cannot cancel the native join or create a drain witness.
             val observed = withContext(NonCancellable) { task.join() }
             record = if (observed != null) {
                 val baseline = connectedJson.decodeFromString<AuthorizeCommand>(envelope.authorizationJson).snapshot
+                val selectedContext = (permit.prepared as? PreparedPlayback.Ordinary)?.let { PlaybackContext.Ordinary(it.binding) }
                 require(observed.execution_id == permit.executionId && observed.snapshot.fence == baseline.fence &&
-                    observed.snapshot.context == baseline.context && observed.snapshot.sequence > baseline.sequence)
+                    observed.snapshot.context == (selectedContext ?: baseline.context) && observed.snapshot.sequence > baseline.sequence)
                 observed.snapshot.validate()
                 // Preserve the actual sample watermark through gaps, including non-seek effects.
                 baseline.position?.let { previous ->
@@ -165,7 +169,16 @@ internal class ReceiverNativeExecutor(
         is Action.SetMuted -> (packet.effect as? ObservedEffect.Volume)?.volume?.let { it.muted == action.muted && it == packet.snapshot.volume } == true
         is Action.SelectAudio -> packet.effect == ObservedEffect.Audio(action.trackId) && packet.snapshot.selectedAudio == action.trackId
         is Action.SelectSubtitle -> packet.effect == ObservedEffect.Subtitle(action.trackId) && packet.snapshot.selectedSubtitle == action.trackId
-        else -> false // Prepared starts/queue/transfer bind the forthcoming acknowledged reporter-seed contract.
+        is Action.PlaySelected -> {
+            val prepared = permit.prepared as? PreparedPlayback.Ordinary
+            val expected = prepared?.let { PlaybackContext.Ordinary(it.binding) }
+            val started = packet.effect as? ObservedEffect.Started
+            action.placement == Placement.Now && (action.target as? StartTarget.OrdinaryMedia)?.mediaId == prepared?.binding?.mediaId &&
+                baseline.context == null && baseline.state == RuntimeState.Idle && expected != null &&
+                prepared.initialViewingRevision > 0 && started?.context == expected && packet.snapshot.context == expected &&
+                started.firstPosition == packet.snapshot.position && packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
+        }
+        else -> false // Busy/channel replacement, queue-boundary load and transfer bind their exact successor bodies.
     }
 
     /** Synchronous native dispatch closure. Does not claim native tasks have completed. */

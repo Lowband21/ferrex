@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
 import org.junit.*
 import org.junit.Assert.*
 import java.nio.file.Files
@@ -90,6 +91,66 @@ class OrdinaryPlaybackOwnerTest {
             { true }, { _, _ -> nativeOwned }, { issued, offset -> ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(issued.route, "https://example.test/unused", offset ?: 12000, 60)) },
             { 60000 }, {}, {}, { rxId(id++) })
         suspend fun start(): IssuedOrdinaryPlayback = (owner.begin(route) as OrdinaryStartResult.Issued).playback.also { assertTrue(owner.launch(it)) }
+    }
+
+    @Test fun servicesEofRetainsOneOwnerThroughUncertaintyAndNeverPostsAnOrdinaryEof() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            val submitted = mutableListOf<OrdinaryViewingObservationRequest>()
+            var unconfirmed = true
+            val services = object : OrdinaryServiceEofPort {
+                override val operationId = rxId(50)
+                override val endpoint get() = f.endpoint
+                override fun current() = true
+                override suspend fun submit(original: OrdinaryViewingObservationRequest): OrdinaryHttpResult<JsonObject> {
+                    submitted += original
+                    if (unconfirmed) { unconfirmed = false; return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain) }
+                    return OrdinaryHttpResult.Success(buildJsonObject { put("version", 1); put("operation_id", operationId.value); put("eof_accepted", true) })
+                }
+            }
+            assertTrue(f.owner.installServiceEofOwner(issued.operationId, issued.context, services))
+            f.events.ended(); runCurrent()
+            assertEquals(1, submitted.size)
+            assertTrue(f.observations.isEmpty())
+            assertNotNull(f.owner.recoverFacts(issued.operationId)!!.pending)
+            f.position = 99
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.Success); runCurrent()
+            assertEquals(submitted[0], submitted[1])
+            assertEquals(100000L, submitted[1].positionMs)
+            assertTrue(f.observations.isEmpty())
+            val fact = f.owner.recoverFacts(issued.operationId)!!
+            assertEquals(OrdinaryJournalPhase.Closed, fact.phase)
+            assertNotNull(fact.serviceEofFactJson)
+            assertNull(fact.lastReceipt) // A Services boundary fact cannot fabricate an ordinary watch receipt.
+        } finally { f.host.close(); process.cancel() }
+    }
+
+    @Test fun freshPreparedUsesItsExplicitReporterSeedAndNeverBeginsOrLoadsFromColdFacts() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val prepared = com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary(binding = f.binding, initialViewingRevision = 13, resumePositionMs = 60000)
+            val original = rxEnvelope()
+            val permit = original.permit.copy(action = Action.PlaySelected(StartTarget.OrdinaryMedia(f.binding.mediaId, StartIntent.Resume),
+                com.ferrex.android.core.companion.wire.Placement.Now), prepared = prepared)
+            val envelope = original.copy(permit = permit, originalJson = connectedJson.encodeToString(permit))
+            val issued = (f.owner.acceptFreshPrepared(envelope, f.route) as OrdinaryStartResult.Issued).playback
+            assertTrue(f.beginBodies.isEmpty())
+            assertEquals(0, f.preparations)
+            assertEquals(13L, issued.context.initialViewingRevision)
+            assertEquals(60000L, issued.route.initialStartPositionMs)
+            assertTrue(f.owner.launch(issued)); runCurrent()
+            advanceTimeBy(10000); runCurrent()
+            assertEquals(13L, f.observations.single().expectedViewingRevision)
+            assertEquals(7L, f.observations.single().binding.revision)
+            assertEquals(envelope.originalJson, f.owner.recoverFacts(issued.operationId)!!.preparedPermitJson)
+            val cold = f.makeOwner(process)
+            assertTrue(cold.acceptFreshPrepared(envelope, f.route) is OrdinaryStartResult.Refused)
+            assertEquals(1, f.preparations)
+            assertTrue(f.beginBodies.isEmpty())
+        } finally { f.host.close(); process.cancel() }
     }
 
     @Test fun failedTerminalIntentWriteRetriesTheCapturedEofWithoutALaterSampleOrNewIdentity() = runTest(dispatcher) {

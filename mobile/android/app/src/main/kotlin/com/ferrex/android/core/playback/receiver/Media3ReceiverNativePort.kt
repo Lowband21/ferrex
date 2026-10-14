@@ -5,15 +5,22 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.android.core.playback.ordinary.OrdinaryPlaybackOwner
+import com.ferrex.android.core.playback.ordinary.OrdinaryStartResult
 import com.ferrex.android.core.companion.wire.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /** Existing service engine only. A setter/seek submission never serves as its completion witness. */
 internal class Media3ReceiverNativePort(
     private val host: PlaybackSessionHost,
     private val snapshots: ReceiverNativeSnapshotOwner,
+    private val ordinary: OrdinaryPlaybackOwner? = null,
+    private val resolvePreparedRoute: (MediaId) -> PlaybackRouteContract? = { null },
 ) : ReceiverNativePort {
     private data class Pending(val player: ExoPlayer, val queue: Media3NativeQueue)
     private val pending = mutableListOf<Pending>()
@@ -33,6 +40,68 @@ internal class Media3ReceiverNativePort(
             barrier.join()
             snapshots.completed(player, expected)
         } finally { host.endNativeObservation(token) }
+    }
+
+    /** Delivery owner calls before Authorize, never after receiving a permit or from factual recovery. */
+    suspend fun allocateIdleAuthorization(delivery: CommandDelivery, authorityCurrent: () -> Boolean): ReceiverSnapshot? {
+        if (ordinary == null) return null
+        val action = delivery.receipt.action as? Action.PlaySelected ?: return null
+        if (action.placement != Placement.Now || action.target !is StartTarget.OrdinaryMedia || delivery.receipt.expected.context != null) return null
+        val before = snapshot() ?: return null
+        if (before.context != null || before.state != RuntimeState.Idle || before.fence != delivery.receipt.expected.fence ||
+            before.sequence < delivery.receipt.expected.snapshotSequence) return null
+        val generation = host.allocateIdleReceiverRuntime(before.fence.localGeneration) {
+            authorityCurrent() && snapshot()?.fence == before.fence && host.context == null
+        } ?: return null
+        return snapshots.captureAllocation()?.takeIf { it.fence.localGeneration == generation && it.sequence > before.sequence && it.context == null }
+    }
+
+    override fun dispatchAuthorized(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
+        if (envelope.permit.prepared == null) return dispatch(envelope.permit)
+        val prepared = envelope.permit.prepared as? PreparedPlayback.Ordinary ?: return completedUnknown()
+        val owner = ordinary ?: return completedUnknown()
+        val player = host.player as? ExoPlayer ?: return completedUnknown()
+        val route = resolvePreparedRoute(prepared.binding.mediaId) ?: return completedUnknown()
+        if (!beforeEffectCurrent() || host.nativeGeneration != envelope.permit.expected.fence.localGeneration ||
+            !snapshots.beginPreparedStart(envelope.permit.expected)) return completedUnknown()
+        val initial = try { Media3NativeQueue.after(player) } catch (failure: Exception) { brokenQueue = true; throw failure }
+        pending += Pending(player, initial)
+        return object : ReceiverNativeTask {
+            override suspend fun join(): ReceiverObservedPacket? = withContext(NonCancellable + Dispatchers.Main.immediate) {
+                initial.join()
+                if (!beforeEffectCurrent()) return@withContext null
+                val issued = (owner.acceptFreshPrepared(envelope, route) as? OrdinaryStartResult.Issued)?.playback ?: return@withContext null
+                if (!owner.launchAllocated(issued, envelope.permit.expected.fence.localGeneration, beforeEffectCurrent)) return@withContext null
+                // Real native readiness/error/replacement, rather than controller Ready or requested offset.
+                combine(host.engine, host.state) { _, state -> state }.first { state ->
+                    host.player !== player || state is com.ferrex.android.core.playback.PlaybackPlayerState.Error ||
+                        state is com.ferrex.android.core.playback.PlaybackPlayerState.Idle || player.playerError != null ||
+                        player.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED)
+                }
+                if (host.player !== player || player.playbackState != Player.STATE_READY) return@withContext null
+                val context = host.context ?: return@withContext null
+                val token = host.beginNativeObservation(host.launchId, context) ?: return@withContext null
+                try {
+                    val queue = try { Media3NativeQueue.after(player) } catch (failure: Exception) { brokenQueue = true; throw failure }
+                    pending += Pending(player, queue)
+                    queue.join()
+                    val wire = PlaybackContext.Ordinary(prepared.binding)
+                    val actual = snapshots.completedPreparedStart(player, envelope.permit.expected, wire) ?: return@withContext null
+                    ReceiverObservedPacket(envelope.permit.executionId, effect = ObservedEffect.Started(wire, actual.position), snapshot = actual)
+                } finally { host.endNativeObservation(token) }
+            }
+        }
+    }
+
+    /** Correlated current-scope fact opens publication only for this journal's already observed native packet. */
+    fun confirmStarted(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean {
+        if (record.scope != snapshots.scope || record.observedPacketJson == null) return false
+        val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
+        val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson)
+        if (receipt.operationId != record.operationId || receipt.executionId != record.executionId ||
+            receipt.expected != permit.expected || receipt.action != permit.action || packet.execution_id != record.executionId ||
+            packet.effect !is ObservedEffect.Started) return false
+        return snapshots.confirmStarted(packet, receipt)
     }
 
     override fun dispatch(permit: ExecutionPermit): ReceiverNativeTask {

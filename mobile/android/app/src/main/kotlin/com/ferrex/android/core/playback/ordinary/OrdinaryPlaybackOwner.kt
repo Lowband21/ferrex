@@ -6,6 +6,7 @@ import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.companion.wire.PlaybackContext as WirePlaybackContext
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import com.ferrex.android.core.playback.receiver.ReceiverAuthorizedPermit
 import com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext
 import com.ferrex.android.core.playback.receiver.receiverUuidV7
 import kotlinx.coroutines.*
@@ -28,6 +29,9 @@ internal class IssuedOrdinaryPlayback private constructor(val context: ServiceIs
             // This exact fresh Begin SQL returns the new row revision and identical delivery revision in one transaction.
             // Hold mutable reporter revision separately afterward; this rule never applies to replay/transfer Prepared.
             IssuedOrdinaryPlayback(ServiceIssuedPlaybackContext(WirePlaybackContext.Ordinary(binding), binding.revision), route, owner, operationId)
+        internal fun fromFreshPrepared(prepared: com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary,
+            route: PlaybackRouteContract, owner: Any, operationId: WireUuid) =
+            IssuedOrdinaryPlayback(ServiceIssuedPlaybackContext(WirePlaybackContext.Ordinary(prepared.binding), prepared.initialViewingRevision), route, owner, operationId)
     }
 }
 internal sealed interface OrdinaryStartResult {
@@ -62,6 +66,8 @@ internal class OrdinaryPlaybackOwner(
         var staged: OrdinaryViewingRecord? = null
         var writer = transport
         var streamPreparation = prepareStream
+        var serviceEof: OrdinaryServiceEofPort? = null
+        var capturedServiceEof: OrdinaryServiceEofPort? = null
         fun nativeCurrent() = nativeOwnerCurrent(endpoint, issued.route) && record.phase !in setOf(OrdinaryJournalPhase.Closed, OrdinaryJournalPhase.Rejected)
         fun current() = nativeCurrent() && writer.current() && authorized(issued.route)
     }
@@ -77,6 +83,38 @@ internal class OrdinaryPlaybackOwner(
         pendingStart = record; pendingRoute = route
         dispatchBegin(record, route)
     }
+    /** Native port only, after existing executor's durable fresh authorization admission. No Begin/network call. */
+    suspend fun acceptFreshPrepared(envelope: ReceiverAuthorizedPermit, resolvedRoute: PlaybackRouteContract): OrdinaryStartResult = starts.withLock {
+        val prepared = envelope.permit.prepared as? com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary
+            ?: return@withLock failure("ordinary_prepared_context_required")
+        val actionMatches = when (val action = envelope.permit.action) {
+            is Action.PlaySelected -> action.placement == com.ferrex.android.core.companion.wire.Placement.Now &&
+                (action.target as? StartTarget.OrdinaryMedia)?.mediaId == prepared.binding.mediaId
+            Action.NextEpisode -> (envelope.permit.expected.context as? WirePlaybackContext.Ordinary)?.binding?.mediaId?.kind == MediaId.Kind.Episode
+            Action.NextItem, Action.NextTurn -> true // Server's fresh prepared result selects the one-off under its domain phase.
+            else -> false
+        }
+        if (!actionMatches || connectedJson.decodeFromString<ExecutionPermit>(envelope.originalJson) != envelope.permit)
+            return@withLock failure("ordinary_prepared_action_changed")
+        if (envelope.scope.endpoint != endpoint || !transport.current() || !authorized(resolvedRoute) || !nativeOwnerCurrent(endpoint, resolvedRoute))
+            return@withLock failure("ordinary_prepared_authority_changed")
+        val expectedKind = when (resolvedRoute.mediaType.routeValue) { "movie" -> MediaId.Kind.Movie; "episode" -> MediaId.Kind.Episode; else -> return@withLock failure("ordinary_media_not_playable") }
+        if (prepared.binding.mediaId != MediaId(expectedKind, WireUuid(resolvedRoute.logicalMediaId)) ||
+            prepared.binding.deviceId != endpoint.clientDeviceId || prepared.resumePositionMs < 0 || prepared.initialViewingRevision < 0)
+            return@withLock failure("ordinary_prepared_route_changed")
+        if (sessions.containsKey(envelope.permit.operationId) || store.read(endpoint, envelope.permit.operationId) != null)
+            return@withLock failure("ordinary_prepared_already_consumed")
+        val route = resolvedRoute.copy(startPositionSeconds = prepared.resumePositionMs / 1000.0, startOver = false)
+        val record = OrdinaryViewingRecord(scope = endpoint, operationId = envelope.permit.operationId, beginBody = "",
+            phase = OrdinaryJournalPhase.Issued, binding = prepared.binding, reporterRevision = prepared.initialViewingRevision,
+            preparedPermitJson = envelope.originalJson)
+        try { store.write(record) } catch (_: Exception) { return@withLock failure("ordinary_journal_unavailable") }
+        if (!transport.current() || !nativeOwnerCurrent(endpoint, route)) return@withLock failure("ordinary_prepared_authority_changed")
+        val issued = IssuedOrdinaryPlayback.fromFreshPrepared(prepared, route, this, record.operationId)
+        sessions[record.operationId] = Session(issued, record); mutable.value = record
+        OrdinaryStartResult.Issued(issued)
+    }
+
     /** Explicit same-process reconciliation only; no new request ID/body and no second Begin on stream retry. */
     suspend fun retryBegin(id: WireUuid): OrdinaryStartResult = starts.withLock {
         val record = pendingStart?.takeIf { it.operationId == id } ?: return@withLock failure("ordinary_begin_not_pending")
@@ -123,7 +161,10 @@ internal class OrdinaryPlaybackOwner(
         }
     }
 
-    fun launch(issued: IssuedOrdinaryPlayback): Boolean {
+    fun launch(issued: IssuedOrdinaryPlayback): Boolean = launchOwned(issued, null) { true }
+    fun launchAllocated(issued: IssuedOrdinaryPlayback, generation: Long, isAuthorized: () -> Boolean): Boolean =
+        launchOwned(issued, generation, isAuthorized)
+    private fun launchOwned(issued: IssuedOrdinaryPlayback, allocatedGeneration: Long?, isAuthorized: () -> Boolean): Boolean {
         val session = sessions[issued.operationId] ?: return false
         if (issued.owner !== this || session.issued !== issued || issued.installed || !session.current()) return false
         val binding = BoundPlaybackSession(ticket = null, streamUrl = null, resume = null,
@@ -146,7 +187,10 @@ internal class OrdinaryPlaybackOwner(
                 }
             }, flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
             ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) })
-        if (!host.launchExecution(PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit })))) return false
+        val execution = PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit }))
+        val admitted = if (allocatedGeneration == null) host.launchExecution(execution)
+            else host.launchAllocatedExecution(execution, allocatedGeneration, isAuthorized)
+        if (!admitted) return false
         issued.installed = true
         return true
     }
@@ -154,11 +198,13 @@ internal class OrdinaryPlaybackOwner(
         // Captured before any asynchronous hop/replacement. EOF/Stop has one terminal slot.
         val generation = session.record.reporterGeneration ?: return
         val commandId = newId()
+        val serviceOwner = session.serviceEof.takeIf { terminal == OrdinaryTerminal.Eof }
         processScope.launch(start = CoroutineStart.UNDISPATCHED) {
             session.serial.withLock {
                 if (!session.nativeCurrent() || session.record.terminalIntent != null || session.record.phase == OrdinaryJournalPhase.Closed) return@withLock
                 val basis = session.staged ?: session.record
-                val intent = OrdinaryTerminalIntent(commandId, generation, basis.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal)
+                val intent = OrdinaryTerminalIntent(commandId, generation, basis.eventSequence + 1, position.coerceAtLeast(0), duration.takeIf { it > 0 }, terminal, serviceOwner?.operationId)
+                session.capturedServiceEof = serviceOwner
                 try {
                     persist(session, basis.copy(eventSequence = intent.eventSequence, terminalIntent = intent))
                     if (session.record.pending == null) sendTerminal(session)
@@ -185,7 +231,7 @@ internal class OrdinaryPlaybackOwner(
     suspend fun retryObservation(beginOperationId: WireUuid): ApiResult<Unit> {
         val session = sessions[beginOperationId] ?: return stale()
         return try { session.serial.withLock {
-            if (!session.current()) return@withLock stale()
+            if (!session.nativeCurrent()) return@withLock stale()
             session.staged?.let { persist(session, it) }
             if (session.record.pending == null) return@withLock when {
                 session.record.phase == OrdinaryJournalPhase.Closed -> ApiResult.Success(Unit)
@@ -199,6 +245,22 @@ internal class OrdinaryPlaybackOwner(
     private suspend fun sendPending(session: Session): ApiResult<Unit> {
         val pending = session.record.pending ?: return stale()
         val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(pending.body)
+        if (request.terminal == OrdinaryTerminal.Eof && session.record.terminalIntent?.serviceBoundaryId != null) {
+            val owner = session.capturedServiceEof ?: return ApiResult.NetworkError("Services EOF needs its original captured owner")
+            if (!session.nativeCurrent() || !owner.current() || owner.operationId != session.record.terminalIntent?.serviceBoundaryId ||
+                !endpoint.sameNativePlaybackOwner(owner.endpoint)) return ApiResult.NetworkError("Services EOF authority needs reconciliation")
+            persist(session, session.record.copy(lastDispatchEndpoint = owner.endpoint))
+            val result = withContext(NonCancellable) { owner.submit(request) }
+            val fact = (result as? OrdinaryHttpResult.Success)?.value
+            if (fact == null || !fact.acceptedServiceEof(owner.operationId)) {
+                persist(session, session.record.copy(pending = pending.copy(uncertain = true)))
+                return ApiResult.NetworkError("Services EOF is unconfirmed; keep its original operation")
+            }
+            // Closed is positively reported by Services. Do not fabricate a watch receipt/revision or post normal EOF.
+            persist(session, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null, serviceEofFactJson = fact.toString()))
+            if (owner.current() && nativeOwnerCurrent(owner.endpoint, session.issued.route)) progressCommitted()
+            return ApiResult.Success(Unit)
+        }
         if (!session.current()) return stale()
         // Reconfirm even a recovered/retried pending body before HTTP; never trust an unconfirmed draft.
         val sender = session.writer // Capture this exact authority before any persistence/dispatcher hop.
@@ -222,6 +284,15 @@ internal class OrdinaryPlaybackOwner(
         if (session.writer.current() && nativeOwnerCurrent(session.writer.scope, session.issued.route) && authorized(session.issued.route)) progressCommitted()
         return ApiResult.Success(Unit)
     }
+    /** Before EOF only. Normal EOF already captured cannot be converted into a Services disposition. */
+    fun installServiceEofOwner(beginOperationId: WireUuid, expected: ServiceIssuedPlaybackContext, owner: OrdinaryServiceEofPort): Boolean {
+        val session = sessions[beginOperationId] ?: return false
+        if (session.issued.context != expected || !session.nativeCurrent() || !owner.current() ||
+            !endpoint.sameNativePlaybackOwner(owner.endpoint) || session.record.terminalIntent != null || session.staged?.terminalIntent != null) return false
+        session.serviceEof = owner
+        return true
+    }
+
     /** Explicit same-native-owner binding after Foundation verifies current identity/family. No effects or automatic replay. */
     fun rebindReporter(beginOperationId: WireUuid, replacement: OrdinaryViewingTransport,
         replacementStream: suspend (IssuedOrdinaryPlayback, Long?) -> ApiResult<com.ferrex.android.core.playback.PreparedPlayback>): Boolean {

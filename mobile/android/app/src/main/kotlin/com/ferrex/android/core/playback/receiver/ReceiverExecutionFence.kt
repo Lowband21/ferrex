@@ -23,6 +23,7 @@ internal interface ReceiverNativePort {
     fun localMutationSequence(): Long = 0
     /** Called once after durable DispatchIntent. Every native subtask belongs to this returned handle. */
     fun dispatch(permit: ExecutionPermit): ReceiverNativeTask
+    fun dispatchAuthorized(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask = dispatch(envelope.permit)
     /** Must join native queue work; a requested pause or a coroutine future cancellation is insufficient. */
     suspend fun joinDispatchBarrier()
 }
