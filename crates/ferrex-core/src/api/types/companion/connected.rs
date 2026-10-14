@@ -251,6 +251,11 @@ pub enum Execution {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ObservedEffect {
+    /// Server-confirmed queue mutation; it does not certify native playback.
+    QueueChanged {
+        revision: u64,
+        entry_id: Uuid,
+    },
     PlaybackState {
         playing: bool,
     },
@@ -369,6 +374,8 @@ pub enum PreparedPlayback {
 
 mod recovery;
 pub use recovery::*;
+mod queue;
+pub use queue::*;
 /// Link the exact normal reporter request, preserving generation, terminal intent
 /// and the ordinary watch-row revision separately from its binding delivery fence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

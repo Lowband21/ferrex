@@ -69,6 +69,7 @@ pub struct PostgresCompanionRepository {
     // Deliberately empty in new(). Integration enables only composed receivers.
     connected_controls:
         Vec<crate::api::types::companion::connected::ActionKind>,
+    connected_queue_enabled: bool,
 }
 
 impl PostgresCompanionRepository {
@@ -76,6 +77,7 @@ impl PostgresCompanionRepository {
         Self {
             pool,
             connected_controls: vec![],
+            connected_queue_enabled: false,
         }
     }
 
@@ -395,6 +397,7 @@ impl PostgresCompanionRepository {
             .ok_or(CompanionError::Invalid("platform"))?
             .to_owned();
         sqlx::query!("INSERT INTO companion_receivers(incarnation,owner_id,device_session_id,auth_session_id,client_device_id,device_name,platform,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",id,actor.owner_id,a.device,actor.auth_session_id,a.client,a.name,platform,expires).execute(&mut *tx).await?;
+        Self::initialize_connected_queue(&mut tx, actor.owner_id, id).await?;
         let row = Self::receiver(&mut tx, actor.owner_id, id).await?;
         let result = Self::presence(&mut tx, actor.owner_id, &row).await?;
         Self::save_receipt(

@@ -3,6 +3,9 @@ use crate::api::types::channels::{CanonicalMediaKey, CanonicalProvider};
 use crate::domain::watch::OrdinaryViewingBinding;
 use ferrex_model::MovieID;
 
+#[path = "connected_queue_tests.rs"]
+mod queue;
+
 fn snapshot() -> ReceiverSnapshot {
     ReceiverSnapshot {
         version: 1,
@@ -389,4 +392,25 @@ fn connected_freshness_seek_requires_actual_authorization_baseline() {
         Err(ConnectedError::ObservationMismatch)
     );
     assert_eq!(op.observe(report).unwrap().execution, Execution::Observed);
+}
+
+#[test]
+fn connected_review_elapsed_authority_cannot_mint_execution() {
+    let s = snapshot();
+    let now = Utc::now();
+    let caps = s.capabilities.clone();
+    let mut operation = ConnectedOperation::accept(
+        request(&s, Action::Pause, now),
+        &s,
+        &caps,
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        operation.authorize_until(Uuid::new_v4(), &s, &caps, now, now),
+        Err(ConnectedError::Expired)
+    );
+    assert_eq!(operation.receipt().execution, Execution::Pending);
+    assert!(operation.receipt().execution_id.is_none());
+    assert!(operation.execution_deadline.is_none());
 }

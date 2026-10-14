@@ -1,4 +1,6 @@
 //! Real PostgreSQL connected service controls; no native adapter or real account.
+#[path = "companion_connected_commands/queue_storage.rs"]
+mod queue_storage;
 #[path = "companion_connected_commands/recovery.rs"]
 mod recovery;
 use anyhow::Result;
@@ -614,6 +616,12 @@ async fn connected_commands_observation_hook_and_receipt_commit_or_rollback_toge
             .is_err()
     );
     assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    let phases: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2")
+        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
+    assert_eq!(
+        phases, 0,
+        "late caller failure must roll back phase capture and first fact"
+    );
     assert_eq!(
         f.repo
             .connected_command_receipt(f.controller, request.operation_id)
@@ -635,6 +643,21 @@ async fn connected_commands_observation_hook_and_receipt_commit_or_rollback_toge
         Execution::Observed
     );
     let committed = watch_snapshot(&pool, f.owner).await?;
+    let phase: (Uuid, serde_json::Value, serde_json::Value) = sqlx::query_as("SELECT domain_command_id,request,first_fact FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='observe'")
+        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
+    assert_eq!(phase.0, progress.command_id);
+    assert_eq!(
+        phase.1,
+        serde_json::json!({"kind":"observe","request": progress})
+    );
+    let fact: OrdinaryViewingReceipt = serde_json::from_value(phase.2.clone())?;
+    assert_eq!(fact.command_id, progress.command_id);
+    assert!(sqlx::query("UPDATE companion_connected_domain_attempts SET request=jsonb_set(request,'{request,event_sequence}','999') WHERE owner_id=$1 AND operation_id=$2")
+        .bind(f.owner).bind(request.operation_id).execute(&pool).await.is_err());
+    assert!(sqlx::query("UPDATE companion_connected_domain_attempts SET first_fact='{}'::jsonb WHERE owner_id=$1 AND operation_id=$2")
+        .bind(f.owner).bind(request.operation_id).execute(&pool).await.is_err());
+    assert!(sqlx::query("DELETE FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2")
+        .bind(f.owner).bind(progress.command_id).execute(&pool).await.is_err());
     let watch = PostgresWatchStatusRepository::new(pool.clone());
     watch
         .observe_ordinary_viewing_authorized(
@@ -692,6 +715,9 @@ async fn connected_commands_observation_hook_and_receipt_commit_or_rollback_toge
         )
         .await?;
     assert_eq!(watch_snapshot(&pool, f.owner).await?, normal_committed);
+    let phase_count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_domain_attempts WHERE owner_id=$1 AND phase='observe' AND first_fact IS NOT NULL")
+        .bind(f.owner).fetch_one(&pool).await?;
+    assert_eq!(phase_count, 2);
     Ok(())
 }
 

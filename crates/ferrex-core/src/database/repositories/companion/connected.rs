@@ -316,3 +316,9 @@ impl PostgresCompanionRepository {
 
 #[path = "connected_commands.rs"]
 mod commands;
+
+#[path = "connected_queue.rs"]
+mod queue;
+
+#[path = "connected_phases.rs"]
+mod phases;

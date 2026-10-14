@@ -16,6 +16,9 @@ pub const MAX_QUEUE_ENTRIES: u16 = 64;
 pub const MAX_EVENT_PAGE: u16 = 64;
 const MAX_WIRE_INTEGER: u64 = i64::MAX as u64;
 
+#[path = "connected_queue.rs"]
+pub(crate) mod queue;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectedError {
     #[error("invalid_request")]
@@ -390,6 +393,8 @@ pub struct ConnectedOperation {
     authorization_snapshot: Option<ReceiverSnapshot>,
     execution_deadline: Option<DateTime<Utc>>,
     report: Option<ObservedCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retirement: Option<RetireReceiverCommand>,
 }
 impl ConnectedOperation {
     pub fn accept(
@@ -439,10 +444,133 @@ impl ConnectedOperation {
             authorization_snapshot: None,
             execution_deadline: None,
             report: None,
+            retirement: None,
         })
+    }
+    pub(crate) fn request(&self) -> &SubmitCommand {
+        &self.request
+    }
+    pub(crate) fn fail(
+        &mut self,
+        report: &ReportFailure,
+    ) -> Result<&CommandReceipt> {
+        if self.receipt.execution_id != Some(report.execution_id) {
+            return Err(ConnectedError::ObservationMismatch);
+        }
+        let state = match report.kind {
+            FailureKind::BeforeEffect => Execution::FailedBeforeEffect,
+            FailureKind::Unknown => Execution::Unknown,
+        };
+        if self.receipt.execution == state {
+            return Ok(&self.receipt);
+        }
+        if !matches!(
+            self.receipt.execution,
+            Execution::Authorized | Execution::Unknown
+        ) {
+            return Err(ConnectedError::NotPending);
+        }
+        self.advance(state)?;
+        Ok(&self.receipt)
+    }
+    pub(crate) fn invalidate(
+        &mut self,
+        local_control: bool,
+    ) -> Result<&CommandReceipt> {
+        let next = match self.receipt.execution {
+            Execution::Pending => Some(Execution::Superseded),
+            Execution::Authorized | Execution::Unknown if local_control => {
+                Some(Execution::Superseded)
+            }
+            Execution::Authorized => Some(Execution::Unknown),
+            _ => None,
+        };
+        if let Some(next) = next {
+            self.advance(next)?;
+            self.receipt.reason = Some(
+                if self.receipt.execution_id.is_some() {
+                    "authority_or_local_control_effect_unknown"
+                } else {
+                    "authority_or_local_control_changed"
+                }
+                .into(),
+            );
+        }
+        Ok(&self.receipt)
     }
     pub fn receipt(&self) -> &CommandReceipt {
         &self.receipt
+    }
+    pub(crate) fn retirement(&self) -> Option<&RetireReceiverCommand> {
+        self.retirement.as_ref()
+    }
+    /// Records future-executor quiescence without deciding its past effect.
+    /// Repository authority proves the retired receiver endpoint separately.
+    pub(crate) fn retire_receiver(
+        &mut self,
+        request: RetireReceiverCommand,
+    ) -> Result<bool> {
+        if let Some(first) = &self.retirement {
+            return if first == &request {
+                Ok(false)
+            } else {
+                Err(ConnectedError::CommandIdReused)
+            };
+        }
+        require(
+            request.version == VERSION
+                && request.request_id.get_version_num() == 7
+                && !request.original_auth_session_id.is_nil()
+                && !request.execution_id.is_nil()
+                && request.quiescence.witness_id.get_version_num() == 7
+                && !request.quiescence.executor_instance_id.is_nil()
+                && number(request.quiescence.dispatch_barrier)
+                && request.quiescence.drained_through
+                    == request.quiescence.dispatch_barrier,
+        )?;
+        if self.receipt.execution_id != Some(request.execution_id)
+            || self
+                .authorization_snapshot
+                .as_ref()
+                .is_none_or(|s| s.fence != request.expected)
+        {
+            return Err(ConnectedError::ObservationMismatch);
+        }
+        if !matches!(
+            self.receipt.execution,
+            Execution::Observed | Execution::FailedBeforeEffect
+        ) {
+            self.advance(Execution::Superseded)?;
+            self.receipt.reason =
+                Some("retired_authority_effect_unknown".into());
+        }
+        self.retirement = Some(request);
+        Ok(true)
+    }
+    pub(crate) fn record_queue_fact(
+        &mut self,
+        revision: u64,
+        entry_id: Uuid,
+    ) -> Result<()> {
+        require(revision > 0 && number(revision) && !entry_id.is_nil())?;
+        if self.receipt.execution != Execution::Pending
+            || self.receipt.execution_id.is_some()
+            || !matches!(
+                self.request.action,
+                Action::PlaySelected {
+                    placement: Placement::Next,
+                    ..
+                } | Action::QueueRemove { .. }
+                    | Action::QueueMove { .. }
+            )
+        {
+            return Err(ConnectedError::NotPending);
+        }
+        self.advance(Execution::Observed)?;
+        self.receipt.observed =
+            Some(ObservedEffect::QueueChanged { revision, entry_id });
+        self.receipt.reason = Some("queue_updated".into());
+        Ok(())
     }
     pub fn replay(&self, request: &SubmitCommand) -> Result<&CommandReceipt> {
         if request != &self.request {
@@ -467,6 +595,23 @@ impl ConnectedOperation {
         snapshot: &ReceiverSnapshot,
         service: &ReceiverCapabilities,
         now: DateTime<Utc>,
+    ) -> Result<ExecutionPermit> {
+        self.authorize_until(
+            execution_id,
+            snapshot,
+            service,
+            now,
+            self.request.expires_at,
+        )
+    }
+    /// Repository authorization supplies current effective grant/authority expiry.
+    pub(crate) fn authorize_until(
+        &mut self,
+        execution_id: Uuid,
+        snapshot: &ReceiverSnapshot,
+        service: &ReceiverCapabilities,
+        now: DateTime<Utc>,
+        authority_expires_at: DateTime<Utc>,
     ) -> Result<ExecutionPermit> {
         if self.receipt.execution_id.is_some() {
             return Err(ConnectedError::AlreadyAuthorized);
@@ -496,7 +641,11 @@ impl ConnectedOperation {
             return Err(ConnectedError::UnsupportedAction);
         }
         let deadline = (now + Duration::seconds(EXECUTION_SECONDS))
-            .min(self.request.expires_at);
+            .min(self.request.expires_at)
+            .min(authority_expires_at);
+        if deadline <= now {
+            return Err(ConnectedError::Expired);
+        }
         self.advance(Execution::Authorized)?;
         self.receipt.execution_id = Some(execution_id);
         self.authorization_snapshot = Some(snapshot.clone());

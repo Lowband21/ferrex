@@ -14,8 +14,15 @@ use axum::{
 use ferrex_core::api::{ApiResponse, types::companion::connected::*};
 use uuid::Uuid;
 
+#[path = "connected_queue.rs"]
+mod queue;
+#[path = "connected_retirement.rs"]
+mod retirement;
+
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .merge(queue::routes())
+        .merge(retirement::routes())
         .route(
             "/api/v1/companion/connected/capabilities",
             get(capabilities),

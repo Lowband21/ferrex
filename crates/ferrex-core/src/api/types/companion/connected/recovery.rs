@@ -1,5 +1,6 @@
 //! Factual reconciliation after a Full-session replacement. Never executable.
-use super::CommandReceipt;
+use super::{CommandReceipt, ReceiverFence};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -32,4 +33,40 @@ pub struct RetiredCommandFacts {
     pub last_receipt: CommandReceipt,
     /// False only for a persisted Observed or positively FailedBeforeEffect fact.
     pub effect_unknown: bool,
+}
+
+/// Constructed by a cooperating receiver only after its original durable
+/// dispatcher and actual native executor have both positively joined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredExecutorQuiescence {
+    pub witness_id: Uuid,
+    pub executor_instance_id: Uuid,
+    pub dispatch_barrier: u64,
+    pub drained_through: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetireReceiverCommand {
+    pub version: u16,
+    pub request_id: Uuid,
+    pub issued_at: DateTime<Utc>,
+    pub original_auth_session_id: Uuid,
+    pub execution_id: Uuid,
+    pub expected: ReceiverFence,
+    pub quiescence: RetiredExecutorQuiescence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredReceiverFacts {
+    pub version: u16,
+    pub operation_id: Uuid,
+    pub request_id: Uuid,
+    pub witness_id: Uuid,
+    pub authority_retired: bool,
+    pub requires_fresh_selection: bool,
+    pub effect_unknown: bool,
+    pub receipt: CommandReceipt,
 }

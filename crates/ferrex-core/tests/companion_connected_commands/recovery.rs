@@ -8,6 +8,9 @@ use ferrex_core::domain::users::auth::{
 };
 use std::sync::Arc;
 
+#[path = "retirement.rs"]
+mod retirement;
+
 fn crypto() -> Result<Arc<AuthCrypto>> {
     Ok(Arc::new(AuthCrypto::new(
         "connected-fixture-pepper",
