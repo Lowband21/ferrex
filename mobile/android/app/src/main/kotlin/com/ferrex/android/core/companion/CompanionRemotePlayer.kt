@@ -60,8 +60,9 @@ class CompanionRemotePlayer(
         }
         val builder = State.Builder().setAvailableCommands(commands.build())
         if (observation == null || observation.sessionId == null) return builder.build()
+        val identity = listOfNotNull(observation.subtitle?.takeIf { it.isNotBlank() }, observation.title).joinToString(" · ")
         val item = MediaItem.Builder().setMediaId(observation.sessionId)
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(observation.title)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(identity).setArtist(s.destination?.label)
                 .setSubtitle(s.destination?.label).setDescription(observation.subtitle).build()).build()
         val data = MediaItemData.Builder(observation.sessionId).setMediaItem(item)
             .setIsSeekable(available(CompanionCommand.Seek(observation.positionMillis ?: 0)))

@@ -212,6 +212,33 @@ class ConnectedCompanionClient(
                 it.execution == if (kind == FailureKind.BeforeEffect) Execution.FailedBeforeEffect else Execution.Unknown
         }
     }
+    /** Exact-session receiver readback of Runtime's retained immutable permit identity; no execution handoff. */
+    suspend fun receiverReceipt(originalServerOrigin: String, originalAuthSessionId: WireUuid,
+                                originalPermit: ExecutionPermit): CompanionHttpResult<CommandReceipt> {
+        if (originalServerOrigin.trimEnd('/') != authority.serverOrigin.trimEnd('/') || originalAuthSessionId.value != authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        return get("$CONNECTED/commands/${originalPermit.operationId.value}") { matchesOriginalReceiverPermit(originalPermit, it) }
+    }
+    /** Distinct Full-family factual route after receiver session replacement, never a permit/regrant/replay. */
+    suspend fun retiredReceiverFacts(originalServerOrigin: String, originalAuthSessionId: WireUuid,
+                                     originalPermit: ExecutionPermit): CompanionHttpResult<RetiredCommandFacts> {
+        if (originalServerOrigin.trimEnd('/') != authority.serverOrigin.trimEnd('/'))
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        if (authority.serverAuthSessionId == null) return failure(CompanionHttpFailure.MissingIdentity, CompanionDelivery.ReadOnly)
+        if (originalAuthSessionId.value == authority.serverAuthSessionId) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        return get("$CONNECTED/commands/${originalPermit.operationId.value}/recovery?original_auth_session_id=${originalAuthSessionId.value}") {
+            runCatching {
+                it.validate()
+                require(it.originalAuthSessionId == originalAuthSessionId && it.endpoint == RecoveredEndpoint.Receiver &&
+                    matchesOriginalReceiverPermit(originalPermit, it.lastReceipt))
+            }.isSuccess
+        }
+    }
+    private fun matchesOriginalReceiverPermit(permit: ExecutionPermit, receipt: CommandReceipt): Boolean =
+        receipt.version == 1 && receipt.sequence > 0 && receipt.operationId == permit.operationId && receipt.executionId == permit.executionId &&
+            receipt.action == permit.action && receipt.expected.fence == permit.expected.fence && receipt.expected.context == permit.expected.context &&
+            receipt.expected.snapshotSequence in 1..permit.expected.snapshotSequence && receipt.observedWitnessPresent()
+
     /**
      * Factual retirement transport only. Runtime supplies bytes already captured/fsynced in its sole
      * journal after its approved physical drain. No constructor, native witness, retry or new journal here.
