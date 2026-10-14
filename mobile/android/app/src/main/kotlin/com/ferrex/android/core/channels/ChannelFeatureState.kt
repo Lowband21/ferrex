@@ -47,6 +47,8 @@ internal data class ChannelFeatureState(
     val draftRevision: Long = 0,
     val preview: ChannelAuthoringPreview? = null,
     val pending: ChannelPendingRecord? = null,
+    val recoveryRestored: Boolean = false,
     val sending: Boolean = false,
     val failure: ChannelFailure? = null,
+    val forecastFailure: ChannelFailure? = null,
 )

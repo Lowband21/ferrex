@@ -1,0 +1,233 @@
+package com.ferrex.android.core.channels
+
+import kotlinx.serialization.decodeFromString
+
+internal fun validMode(mode: ChannelMode): Boolean = runCatching {
+    require(mode.revision >= 0 && mode.generation >= 0); mode.active_channel_id?.let(::channelUuid); mode.device_id?.let(::channelUuid)
+    require(mode.active_channel_id == null || mode.device_id != null)
+}.isSuccess
+internal fun validDefinition(document: ChannelDocument): Boolean = runCatching {
+    channelUuid(document.id); require(document.revision >= 0)
+    when (document) {
+        is ChannelDocument.Finite -> { require(document.definition.schema_version == 1 && document.definition.preview.schema_version == 1 && document.definition.preview.entries.size <= 50); document.definition.preview.entries.forEach { validEntry(it) } }
+        is ChannelDocument.Personal -> { require(document.definition.schema_version == 2); validateSources(document.definition.sources) }
+    }
+}.isSuccess
+private fun validEntry(entry: FiniteEntry) {
+    channelUuid(entry.occurrence_id); require(entry.media_id.kind in setOf("movie", "episode")); require(entry.resume_position_ms >= 0)
+    require(entry.duration_ms == null || entry.duration_ms > 0)
+}
+private fun validateSources(sources: List<ChannelSourceEntry>) {
+    require(sources.size in 1..50 && sources.map { it.source_id }.distinct().size == sources.size)
+    sources.forEach { source ->
+        channelUuid(source.source_id)
+        when (val locator = source.source) {
+            is PersonalSource.Collection -> channelUuid(locator.collection_id)
+            is PersonalSource.Series -> require(locator.media_id.kind == "series")
+        }
+        if (source.progress_policy == ProgressPolicy.Ordinary) require(source.independent_start == null && source.caught_up == CaughtUp.Wait)
+    }
+}
+internal fun validSession(document: ChannelSessionDocument): Boolean = runCatching {
+    channelUuid(document.channelId); require(document.revision >= 0)
+    when (document) {
+        is ChannelSessionDocument.Finite -> document.session.let {
+            channelUuid(it.id); channelUuid(it.lineup.id); require(it.position_ms >= 0 && it.lineup.entries.size <= 50 && it.cursor in 0..it.lineup.entries.size)
+            it.lineup.entries.forEach(::validEntry); it.ticket?.validate()
+        }
+        is ChannelSessionDocument.Personal -> document.session.let {
+            channelUuid(it.id); require(it.schema_version == 2 && it.position_ms >= 0 && it.definition_revision >= 0 && it.scheduler_revision >= 0 && it.source_states.size <= 50)
+            channelUuid(it.round.round_id); require(it.round.number >= 0 && it.round.source_ids.size <= 50 && it.round.source_ids.distinct().size == it.round.source_ids.size)
+            require(it.round.next_index in 0..it.round.source_ids.size); it.round.source_ids.forEach(::channelUuid)
+            it.current_turn?.let { turn ->
+                channelUuid(turn.turn_id); channelUuid(turn.source_id); channelUuid(turn.round_id_at_commit)
+                require(turn.items.size in 1..50 && it.item_index in 0..turn.items.size)
+                turn.items.forEach { item ->
+                    channelUuid(item.occurrence_id); channelUuid(item.viewing_id); item.canonical_media_key.validate()
+                    require(item.media_id.kind in setOf("movie", "episode") && item.progress_policy == turn.progress_policy && item.initial_position_ms >= 0)
+                }
+            }
+            it.ticket?.validate()
+        }
+    }
+}.isSuccess
+internal fun validForecast(binding: ChannelBinding, forecast: ChannelForecast, definitionRevision: Long): Boolean = runCatching {
+    require(forecast.definition_revision == definitionRevision && forecast.scheduler_revision >= 0 && forecast.watch_revision >= 0 &&
+        forecast.policy_revision == binding.policyRevision && forecast.corpus_revision == binding.corpusRevision && forecast.refresh_after_ms > 0)
+    require(forecast.turns.size <= 50 && forecast.turns.sumOf { it.items.size } <= 50)
+    forecast.turns.forEach { turn ->
+        channelUuid(turn.source_id); require(turn.preview_turn_key.isNotBlank())
+        turn.items.forEach { item -> item.canonical_media_key.validate(); require(item.media_id.kind in setOf("movie", "episode") && item.resume_position_ms >= 0) }
+    }
+}.isSuccess
+internal fun validDraft(draft: ChannelAuthoringDraft, capabilities: ChannelCapabilities): Boolean = runCatching {
+    require(capabilities.finiteSupported)
+    fun policy(value: FiniteChannelPolicy) { require(value.max_entries in 1..capabilities.max_entries && value.repeat in capabilities.repeat) }
+    fun title(value: String) { require(value.isNotBlank() && value.toByteArray().size <= 1024) }
+    when (draft) {
+        is ChannelAuthoringDraft.Finite -> draft.request.let {
+            title(it.title); policy(it.policy); channelUuid(it.library_id); require(it.additional_library_ids.size <= 49); it.additional_library_ids.forEach(::channelUuid)
+            when (val source = it.source) {
+                is FiniteSource.Manual -> require(source.media_ids.size in 1..50)
+                is FiniteSource.Filter -> require(source.rule.isNotEmpty())
+                is FiniteSource.Proposal -> { require(capabilities.proposal_authoring); channelUuid(source.proposal_id) }
+                is FiniteSource.Collection -> error("Use negotiated collection preview")
+            }
+        }
+        is ChannelAuthoringDraft.Collection -> draft.request.let { require(capabilities.collectionSupported); title(it.title); policy(it.policy); channelUuid(it.collection_id) }
+        is ChannelAuthoringDraft.Personal -> draft.request.let {
+            require(capabilities.personalSupported); title(it.draft.title)
+            require((it.channel_id == null) == (it.expected_definition_revision == null)); it.channel_id?.let(::channelUuid)
+            require(it.expected_definition_revision == null || it.expected_definition_revision >= 0)
+            val capability = capabilities.personal_channels!!; val program = it.draft
+            validateSources(program.sources); require(program.sources.size <= capability.max_sources)
+            require(program.source_order in capability.source_orders && program.turn_length.wireKind in capability.turn_lengths)
+            when (val length = program.turn_length) {
+                is TurnLength.EpisodeCount -> require(length.episodes in 1..capability.max_turn_items)
+                is TurnLength.ApproximateTime -> require(length.target_ms > 0)
+                TurnLength.OneItem -> Unit
+            }
+            program.sources.forEach { source ->
+                require(source.collection_processing in capability.collection_processing && source.progress_policy in capability.progress_policies && source.caught_up in capability.caught_up)
+                require(source.independent_start == null || source.independent_start in capability.independent_start)
+                if (source.source is PersonalSource.Collection) require(capabilities.collectionSupported)
+            }
+        }
+    }
+}.isSuccess
+internal fun validPreview(binding: ChannelBinding, draft: ChannelAuthoringDraft, preview: ChannelAuthoringPreview): Boolean = runCatching {
+    channelUuid(preview.id); require(preview.expiresAt > 0)
+    when (preview) {
+        is ChannelAuthoringPreview.Finite -> {
+            val value = preview.value; require(value.schema_version == 1 && value.entries.size <= 50); value.entries.forEach(::validEntry)
+            when (draft) {
+                is ChannelAuthoringDraft.Finite -> require(value.request == draft.request.copy(title = draft.request.title.trim()))
+                is ChannelAuthoringDraft.Collection -> {
+                    val evidence = requireNotNull(value.collection_source)
+                    require(value.request.title == draft.request.title.trim() && value.request.policy == draft.request.policy &&
+                        value.request.source == FiniteSource.Collection(draft.request.collection_id) && evidence.collection_id == draft.request.collection_id)
+                    validCollectionEvidence(binding, evidence)
+                }
+                is ChannelAuthoringDraft.Personal -> error("Unexpected finite preview")
+            }
+        }
+        is ChannelAuthoringPreview.Personal -> {
+            val request = (draft as ChannelAuthoringDraft.Personal).request; val value = preview.value
+            require(value.schema_version == 2 && value.channel_id == request.channel_id && value.expected_definition_revision == request.expected_definition_revision && value.draft == request.draft)
+            val expectedRevision = Math.addExact(request.expected_definition_revision ?: 0, 1)
+            require(validForecast(binding, value.forecast, expectedRevision))
+            value.source_evidence.forEach { e ->
+                require(e.source_id in request.draft.sources.map { it.source_id } && e.complete && e.policy_revision == binding.policyRevision && e.corpus_revision == binding.corpusRevision)
+                e.collection_evidence?.let { validCollectionEvidence(binding, it) }
+            }
+            require(value.initialization.all { it.source_id in request.draft.sources.map { source -> source.source_id } })
+        }
+    }
+}.isSuccess
+private fun validCollectionEvidence(binding: ChannelBinding, evidence: CollectionSourceEvidence) {
+    require(evidence.version == 1 && evidence.complete && evidence.server_id == binding.route.identity.serverId && evidence.owner_id == binding.route.identity.accountId &&
+        evidence.policy_revision == binding.policyRevision && evidence.corpus_revision == binding.corpusRevision && evidence.libraries.all { it in binding.route.permittedLibraries })
+}
+internal fun finiteCommandCurrent(id: String, command: FiniteCommand, session: FiniteChannelSession?): Boolean = runCatching {
+    channelUuid(id); command.validate()
+    fun ticket(ticket: FinitePlaybackTicket) { require(ticket.channel_id == id && ticket == session?.ticket) }
+    when (command) {
+        is FiniteCommand.Start -> require(command.channel_id == id)
+        is FiniteCommand.Resume -> require(command.channel_id == id)
+        is FiniteCommand.Switch -> {
+            require(command.channel_id == id && session != null && session.channel_id != id)
+            command.observation?.let { require(it.ticket == session.ticket) }
+        }
+        is FiniteCommand.Exit -> command.observation?.let { ticket(it.ticket) }
+        is FiniteCommand.Checkpoint -> ticket(command.observation.ticket)
+        is FiniteCommand.Pause -> ticket(command.observation.ticket)
+        is FiniteCommand.Advance -> ticket(command.ticket)
+        is FiniteCommand.LoadFailed -> ticket(command.ticket)
+        is FiniteCommand.ApplyUpcoming -> require(command.channel_id == id && session != null)
+    }
+}.isSuccess
+internal fun personalCommandCurrent(id: String, command: PersonalCommand, session: PersonalChannelSession?): Boolean = runCatching {
+    channelUuid(id); command.validate()
+    fun ticket(ticket: PersonalPlaybackTicket) { require(ticket.ticket.channel_id == id && ticket == session?.ticket) }
+    when (command) {
+        is PersonalCommand.Start -> require(command.channel_id == id)
+        is PersonalCommand.Resume -> require(command.channel_id == id)
+        is PersonalCommand.Switch -> {
+            require(command.channel_id == id && session != null && session.channel_id != id)
+            command.observation?.let { require(it.ticket == session.ticket) }
+        }
+        is PersonalCommand.Exit -> command.observation?.let { ticket(it.ticket) }
+        is PersonalCommand.Checkpoint -> ticket(command.observation.ticket)
+        is PersonalCommand.Pause -> ticket(command.observation.ticket)
+        is PersonalCommand.CompleteItem -> ticket(command.ticket)
+        is PersonalCommand.SkipTurn -> ticket(command.ticket)
+        is PersonalCommand.RetryCurrent -> ticket(command.ticket)
+        is PersonalCommand.LoadFailed -> ticket(command.ticket)
+    }
+}.isSuccess
+internal fun validAcknowledgement(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue): Boolean = runCatching {
+    when (value) {
+        is ChannelMutationValue.Definition -> {
+            require(mutation.kind in setOf(ChannelMutationKind.SaveFinite, ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal))
+            require(validDefinition(value.value) && (mutation.channelId == null || value.value.id == mutation.channelId))
+            require((value.value is ChannelDocument.Personal) == (mutation.kind in setOf(ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdatePersonal)))
+            if (mutation.kind in setOf(ChannelMutationKind.UpdateFinite, ChannelMutationKind.UpdatePersonal)) {
+                val request = channelRequestJson.decodeFromString<ChannelUpdateRequest>(mutation.body)
+                require(value.value.revision > request.expected_revision)
+            }
+        }
+        is ChannelMutationValue.Archive -> {
+            require(mutation.kind == ChannelMutationKind.Archive && value.value.channel_id == mutation.channelId)
+            val request = channelRequestJson.decodeFromString<ChannelArchiveRequest>(mutation.body)
+            require(value.value.archived == request.archived && value.value.revision > request.expected_revision)
+        }
+        is ChannelMutationValue.LegacyArchive -> {
+            require(mutation.kind == ChannelMutationKind.Archive && mutation.archiveTarget == ChannelArchiveTarget.Finite)
+            val request = channelRequestJson.decodeFromString<ChannelArchiveRequest>(mutation.body)
+            require(value.value.id == mutation.channelId && value.value.archived == request.archived && value.value.revision > request.expected_revision && validDefinition(ChannelDocument.Finite(value.value)))
+        }
+        is ChannelMutationValue.Command -> {
+            require(mutation.kind in setOf(ChannelMutationKind.FiniteCommand, ChannelMutationKind.PersonalCommand))
+            val response = value.value; require(validMode(response.mode)); response.session?.let { require(validSession(it)) }
+            val finite = if (mutation.kind == ChannelMutationKind.FiniteCommand) channelRequestJson.decodeFromString<FiniteCommandRequest>(mutation.body) else null
+            val personal = if (mutation.kind == ChannelMutationKind.PersonalCommand) channelRequestJson.decodeFromString<PersonalCommandRequest>(mutation.body) else null
+            require(response.mode.revision >= (finite?.expected_mode_revision ?: personal!!.expected_mode_revision))
+            if (mutation.personalNegotiated) {
+                val receipt = requireNotNull(response.receipt)
+                require(receipt.command_id == mutation.operationId && receipt.mode_revision >= (finite?.expected_mode_revision ?: personal!!.expected_mode_revision))
+                if (receipt.mode_revision == response.mode.revision) {
+                    response.session?.let { require(receipt.session_revision == it.revision) }
+                } else {
+                    // A superseded replay settles its original receipt and supplies current mode only.
+                    require(receipt.mode_revision < response.mode.revision && receipt.replayed && !receipt.directive_current &&
+                        response.session == null && response.directive == null)
+                }
+            }
+            response.session?.let { require(it.channelId == mutation.channelId && (it is ChannelSessionDocument.Personal) == (personal != null)) }
+            if (response.receipt?.directive_current == false) require(response.directive == null)
+            response.directive?.let { directive ->
+                require(finite?.command?.mayLoad == true || personal?.command?.mayLoad == true)
+                require(directive.channelId == mutation.channelId && response.mode.active_channel_id == directive.channelId && response.mode.device_id == binding.deviceId)
+                when (directive) {
+                    is ChannelDirective.Finite -> {
+                        require(finite != null); val ticket = directive.ticket; ticket.validate()
+                        val session = (response.session as ChannelSessionDocument.Finite).session
+                        val entry = session.lineup.entries[session.cursor]
+                        require(session.ticket == ticket && session.id == ticket.session_id && response.mode.generation == ticket.server_generation &&
+                            entry.occurrence_id == ticket.occurrence_id && entry.media_id == ticket.media_id)
+                    }
+                    is ChannelDirective.Personal -> {
+                        require(personal != null); val wrapper = directive.ticket; wrapper.validate(); val ticket = wrapper.ticket; val viewing = wrapper.viewing_binding
+                        val session = (response.session as ChannelSessionDocument.Personal).session
+                        val turn = requireNotNull(session.current_turn); val item = turn.items[session.item_index]
+                        require(session.ticket == wrapper && session.id == ticket.session_id && response.mode.generation == ticket.server_generation &&
+                            turn.turn_id == viewing.turn_id && turn.source_id == viewing.source_id && turn.progress_policy == viewing.progress_policy &&
+                            item.occurrence_id == ticket.occurrence_id && item.media_id == ticket.media_id && item.viewing_id == viewing.viewing_id &&
+                            item.canonical_media_key == viewing.canonical_media_key && item.progress_policy == viewing.progress_policy &&
+                            item.cursor_id == viewing.cursor_id && item.cursor_cycle == viewing.cursor_cycle)
+                    }
+                }
+            }
+        }
+    }
+}.isSuccess

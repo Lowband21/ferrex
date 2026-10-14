@@ -1,0 +1,42 @@
+package com.ferrex.android.core.channels
+
+/** Pure projection shared by phone/TV; list positions never become playable identities. */
+internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): ChannelBoardPresentation? {
+    val binding = binding ?: return null; val document = selected ?: return null
+    if (scene.channelId != document.id || scene.surface != ChannelSurface.TurnBoard) return null
+    val enabled = recoveryRestored && pending == null && !sending && status == ChannelFeatureStatus.Ready
+    return when (document) {
+        is ChannelDocument.Finite -> {
+            val session = (session as? ChannelSessionDocument.Finite)?.session
+            fun item(entry: FiniteEntry) = channelItemPresentation(binding, entry.occurrence_id, entry.media_id, entry.title, null, null,
+                entry.duration_ms, entry.resume_position_ms, ProgressPolicy.Ordinary, resolver)
+            val current = session?.lineup?.entries?.getOrNull(session.cursor)?.let { entry ->
+                ChannelTurnPresentation(entry.occurrence_id, null, ProgressPolicy.Ordinary, listOf(item(entry).copy(positionMs = session.position_ms)), false)
+            }
+            val future = session?.lineup?.entries?.drop(session.cursor + 1).orEmpty().map { entry ->
+                ChannelTurnPresentation(entry.occurrence_id, null, ProgressPolicy.Ordinary, listOf(item(entry)), false)
+            }
+            ChannelBoardPresentation(document.id, document.title, current, future, emptyList(), false, false,
+                enabled && session != null, enabled && session?.ticket != null, enabled)
+        }
+        is ChannelDocument.Personal -> {
+            val session = (session as? ChannelSessionDocument.Personal)?.session
+            val current = session?.current_turn?.let { turn ->
+                ChannelTurnPresentation(turn.turn_id, turn.source_id, turn.progress_policy, turn.items.drop(session.item_index).mapIndexed { index, item ->
+                    channelItemPresentation(binding, item.occurrence_id, item.media_id, item.title, item.canonical_media_key, item.canonical_series_key,
+                        item.duration_ms, if (index == 0) session.position_ms else item.initial_position_ms, item.progress_policy, resolver)
+                }, false)
+            }
+            val forecast = (forecast ?: session?.future)?.takeIf { validForecast(binding, it, document.revision) }
+            val future = forecast?.turns.orEmpty().map { turn ->
+                ChannelTurnPresentation(turn.preview_turn_key, turn.source_id, turn.progress_policy, turn.items.mapIndexed { index, item ->
+                    channelItemPresentation(binding, "${turn.preview_turn_key}:$index", item.media_id, item.title, item.canonical_media_key,
+                        (item.canonical_media_key as? CanonicalMediaKey.Episode)?.let { CanonicalSeriesKey(it.provider, it.series_id) },
+                        item.duration_ms, item.resume_position_ms, turn.progress_policy, resolver)
+                }, turn.partial)
+            }
+            ChannelBoardPresentation(document.id, document.title, current, future, forecast?.notices.orEmpty(), forecast?.stale ?: true,
+                forecast?.has_more ?: false, enabled && session != null, enabled && session?.ticket != null, enabled)
+        }
+    }
+}

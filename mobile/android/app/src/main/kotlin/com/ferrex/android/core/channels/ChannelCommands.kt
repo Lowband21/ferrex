@@ -73,7 +73,7 @@ internal val PersonalCommand.mayLoad get() = this is PersonalCommand.Start || th
 @Serializable internal enum class ChannelArchiveTarget { Finite, Personal }
 @Serializable internal enum class ChannelMutationKind { SaveFinite, SavePersonal, UpdateFinite, UpdatePersonal, FiniteCommand, PersonalCommand, Archive }
 /** Immutable exact request bytes. The operation ID for Archive is local correlation only. */
-@Serializable internal data class ChannelMutation private constructor(
+@Serializable internal class ChannelMutation private constructor(
     val kind: ChannelMutationKind, val operationId: String, val channelId: String?,
     val body: String, val personalNegotiated: Boolean, val collectionNegotiated: Boolean,
     val archiveTarget: ChannelArchiveTarget? = null,
