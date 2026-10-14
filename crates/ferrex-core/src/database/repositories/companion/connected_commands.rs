@@ -93,7 +93,15 @@ impl PostgresCompanionRepository {
             actions.extend([ActionKind::QueueRemove, ActionKind::QueueMove]);
         }
         ReceiverCapabilities {
-            contexts: vec![ContextKind::Ordinary],
+            contexts: if self.connected_queue_enabled {
+                vec![
+                    ContextKind::Ordinary,
+                    ContextKind::FiniteChannel,
+                    ContextKind::PersonalChannel,
+                ]
+            } else {
+                vec![ContextKind::Ordinary]
+            },
             actions,
         }
     }
@@ -120,10 +128,18 @@ impl PostgresCompanionRepository {
             actions.push(ActionKind::PlaySelected);
         }
         if self.connected_queue_enabled
-            && matches!(
-                snapshot.context,
-                Some(PlaybackContext::Ordinary { .. })
-            )
+            && snapshot.context.is_some()
+            && snapshot
+                .capabilities
+                .contexts
+                .contains(&ContextKind::Ordinary)
+            && [
+                ActionKind::PlaySelected,
+                ActionKind::QueueMove,
+                ActionKind::QueueRemove,
+            ]
+            .iter()
+            .all(|a| snapshot.capabilities.actions.contains(a))
         {
             actions.extend([
                 ActionKind::PlaySelected,
@@ -161,7 +177,7 @@ impl PostgresCompanionRepository {
             .await?;
         Self::begin_on(tx, actor).await
     }
-    async fn snapshot_on(
+    pub(super) async fn snapshot_on(
         tx: &mut Tx<'_>,
         owner: Uuid,
         incarnation: Uuid,
@@ -177,6 +193,7 @@ impl PostgresCompanionRepository {
         Ok(snapshot)
     }
     async fn ordinary_control_authority(
+        &self,
         tx: &mut Tx<'_>,
         actor: CompanionActor,
         corpus: &AuthorizedCorpus,
@@ -231,7 +248,7 @@ impl PostgresCompanionRepository {
         if key != binding.canonical_media_key {
             return Err(CompanionError::Conflict("context_changed"));
         }
-        Self::connected_context(
+        self.connected_context(
             tx,
             actor.owner_id,
             receiver,
@@ -522,7 +539,7 @@ impl PostgresCompanionRepository {
                 ) {
                     return Err(CompanionError::Conflict("context_changed"));
                 }
-                Self::ordinary_control_authority(
+                self.ordinary_control_authority(
                     &mut tx, actor, corpus, &receiver, &snapshot, true,
                 )
                 .await?;
@@ -545,8 +562,24 @@ impl PostgresCompanionRepository {
                 )
                 .await?;
             }
+        } else if queue_command
+            && matches!(
+                snapshot.context,
+                Some(
+                    PlaybackContext::FiniteChannel { .. }
+                        | PlaybackContext::PersonalChannel { .. }
+                )
+            )
+        {
+            self.connected_context(
+                &mut tx,
+                actor.owner_id,
+                &receiver,
+                snapshot.context.as_ref(),
+            )
+            .await?;
         } else {
-            Self::ordinary_control_authority(
+            self.ordinary_control_authority(
                 &mut tx, actor, corpus, &receiver, &snapshot, true,
             )
             .await?;
@@ -737,7 +770,7 @@ impl PostgresCompanionRepository {
                 if !self.connected_ordinary_replacements {
                     return Err(CompanionError::Conflict("unsupported_action"));
                 }
-                Self::ordinary_control_authority(
+                self.ordinary_control_authority(
                     &mut tx,
                     actor,
                     corpus,
@@ -776,7 +809,7 @@ impl PostgresCompanionRepository {
                 .await?
             }
         } else {
-            Self::ordinary_control_authority(
+            self.ordinary_control_authority(
                 &mut tx,
                 actor,
                 corpus,
@@ -837,7 +870,7 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("selection_changed"));
         }
-        Self::ordinary_control_authority(
+        self.ordinary_control_authority(
             &mut tx,
             actor,
             corpus,
@@ -888,7 +921,7 @@ impl PostgresCompanionRepository {
                         "unsupported_context",
                     ));
                 };
-                if &request.binding!=binding || request.local_engine_generation!=report.snapshot.fence.local_generation || report.snapshot.position.as_ref().is_none_or(|p| request.event_sequence!=p.event_sequence || request.position_ms!=p.position_ms || request.duration_ms!=p.duration_ms)
+                if &request.binding!=binding || report.snapshot.position.as_ref().is_none_or(|p| request.position_ms!=p.position_ms || request.duration_ms!=p.duration_ms)
                     || request.terminal!=crate::domain::watch::OrdinaryViewingTerminal::Heartbeat {
                     return Err(CompanionError::Conflict("observation_mismatch"));
                 }

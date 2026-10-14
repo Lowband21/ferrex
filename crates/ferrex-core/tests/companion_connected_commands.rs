@@ -1,4 +1,6 @@
 //! Real PostgreSQL connected service controls; no native adapter or real account.
+#[path = "companion_connected_commands/boundary.rs"]
+mod boundary;
 #[path = "companion_connected_commands/ordinary_replacement.rs"]
 mod ordinary_replacement;
 #[path = "companion_connected_commands/queue_storage.rs"]

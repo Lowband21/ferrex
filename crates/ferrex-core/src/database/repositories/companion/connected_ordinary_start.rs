@@ -212,11 +212,24 @@ impl PostgresCompanionRepository {
         operation: Uuid,
         phase: &OrdinaryStartPhase,
     ) -> Result<Option<PreparedPlayback>> {
-        if Self::capture_connected_phase(
+        Self::apply_connected_ordinary_start_with_origin(
+            tx, corpus, operation, phase, None,
+        )
+        .await
+    }
+    pub(crate) async fn apply_connected_ordinary_start_with_origin(
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        operation: Uuid,
+        phase: &OrdinaryStartPhase,
+        origin: Option<Uuid>,
+    ) -> Result<Option<PreparedPlayback>> {
+        if Self::capture_connected_phase_with_origin(
             tx,
             corpus.account_id(),
             operation,
             phase,
+            origin,
         )
         .await?
         .is_some()

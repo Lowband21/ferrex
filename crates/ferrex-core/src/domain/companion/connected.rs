@@ -22,6 +22,9 @@ pub(crate) mod queue;
 #[path = "connected_selected.rs"]
 mod selected;
 
+#[path = "connected_boundary.rs"]
+pub(crate) mod boundary;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ConnectedError {
     #[error("invalid_request")]
@@ -353,6 +356,22 @@ pub fn admit_action(
             }))?
         }
         Action::PlaySelected { target, placement } => {
+            if *placement == Placement::Next
+                && (!snapshot
+                    .capabilities
+                    .contexts
+                    .contains(&ContextKind::Ordinary)
+                    || !snapshot
+                        .capabilities
+                        .actions
+                        .contains(&ActionKind::QueueMove)
+                    || !snapshot
+                        .capabilities
+                        .actions
+                        .contains(&ActionKind::QueueRemove))
+            {
+                return Err(ConnectedError::UnsupportedAction);
+            }
             if *placement == Placement::Next
                 && !matches!(target, StartTarget::OrdinaryMedia { .. })
             {

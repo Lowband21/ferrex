@@ -246,12 +246,13 @@ impl ConnectedOperation {
         };
         require(
             &stopped.binding == binding
-                && stopped.local_engine_generation
-                    == baseline.fence.local_generation
+                && stopped.local_engine_generation > 0
+                && number(stopped.local_engine_generation)
+                && stopped.event_sequence > 0
+                && number(stopped.event_sequence)
                 && stopped.terminal == OrdinaryViewingTerminal::Stop
                 && source.position.as_ref().is_some_and(|p| {
-                    p.event_sequence == stopped.event_sequence
-                        && p.position_ms == stopped.position_ms
+                    p.position_ms == stopped.position_ms
                         && p.duration_ms == stopped.duration_ms
                 }),
         )?;

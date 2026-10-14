@@ -117,7 +117,7 @@ pub(crate) enum PhaseOutcome {
         receipt: DomainReceipt,
     },
 }
-fn domain_failure(error: DomainHookError) -> CompanionError {
+pub(crate) fn domain_failure(error: DomainHookError) -> CompanionError {
     match error {
         DomainHookError::Superseded => {
             CompanionError::Conflict("domain_phase_superseded")

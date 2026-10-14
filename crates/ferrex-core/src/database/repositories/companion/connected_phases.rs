@@ -7,6 +7,7 @@ use crate::domain::watch::{
 
 #[path = "connected_domain.rs"]
 mod domain;
+pub(super) use domain::{PhaseOutcome, domain_failure};
 
 #[path = "connected_ordinary_start.rs"]
 mod ordinary_start;

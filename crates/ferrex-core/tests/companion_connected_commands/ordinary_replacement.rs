@@ -1,4 +1,146 @@
 use super::recovery::{crypto, refresh_token, rotate};
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_selected_ordinary_replacement_distinct_watch_and_native_counters_keep_original_stop(
+    pool: PgPool,
+) -> Result<()> {
+    let (f, request, quiesce) = busy(&pool).await?;
+    let Some(PlaybackContext::Ordinary { binding }) =
+        f.snapshot.context.as_ref()
+    else {
+        unreachable!()
+    };
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
+    PostgresWatchStatusRepository::new(pool.clone())
+        .observe_ordinary_viewing_authorized(
+            &f.corpus,
+            binding.device_id,
+            binding.viewing_id,
+            &OrdinaryViewingObservationRequest {
+                command_id: Uuid::now_v7(),
+                binding: binding.clone(),
+                local_engine_generation: 3,
+                event_sequence: 40,
+                position_ms: 42_000,
+                duration_ms: Some(100_000),
+                terminal: OrdinaryViewingTerminal::Heartbeat,
+                expected_viewing_revision: revision as u64,
+            },
+        )
+        .await?;
+    let mut packet = closed(&pool, &f, &quiesce).await?;
+    let IdentifiedObservation::Ordinary { request: stopped } =
+        &mut packet.stopped
+    else {
+        unreachable!()
+    };
+    stopped.local_engine_generation = 3;
+    stopped.event_sequence = 41;
+    let original = stopped.clone();
+    let before = watch_snapshot(&pool, f.owner).await?;
+    for field in 0..4 {
+        let mut invalid = packet.clone();
+        let IdentifiedObservation::Ordinary { request: stopped } =
+            &mut invalid.stopped
+        else {
+            unreachable!()
+        };
+        match field {
+            0 => stopped.expected_viewing_revision -= 1,
+            1 => stopped.event_sequence = 40,
+            2 => stopped.binding.delivery_id = Uuid::now_v7(),
+            _ => stopped.position_ms += 1,
+        }
+        assert!(
+            f.repo
+                .authorize_connected_ordinary_replacement(
+                    f.receiver,
+                    &f.corpus,
+                    request.operation_id,
+                    invalid
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    }
+    let reply = f
+        .repo
+        .authorize_connected_ordinary_replacement(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            packet.clone(),
+        )
+        .await?;
+    let OrdinaryReplacementReply::Prepare { permit, .. } = reply else {
+        unreachable!()
+    };
+    let saved: serde_json::Value = sqlx::query_scalar("SELECT request#>'{request,request}' FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='finish'")
+        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
+    assert_eq!(saved, serde_json::to_value(original)?);
+    let Some(PreparedPlayback::Ordinary {
+        binding,
+        initial_viewing_revision,
+        ..
+    }) = &permit.prepared
+    else {
+        unreachable!()
+    };
+    let mut snapshot = packet.runtime.clone();
+    snapshot.sequence += 1;
+    snapshot.context = Some(PlaybackContext::Ordinary {
+        binding: binding.clone(),
+    });
+    snapshot.state = RuntimeState::Playing;
+    snapshot.position = Some(ConfirmedPosition {
+        event_sequence: 1,
+        position_ms: 12_345,
+        duration_ms: Some(200_000),
+    });
+    let progress = OrdinaryViewingObservationRequest {
+        command_id: Uuid::now_v7(),
+        binding: binding.clone(),
+        local_engine_generation: 5,
+        event_sequence: 10,
+        position_ms: 12_345,
+        duration_ms: Some(200_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+        expected_viewing_revision: *initial_viewing_revision,
+    };
+    let observed = f
+        .repo
+        .observe_connected_command(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            ObservedCommand {
+                execution_id: permit.execution_id,
+                effect: ObservedEffect::Started {
+                    context: snapshot.context.clone().unwrap(),
+                    first_position: snapshot.position.clone(),
+                },
+                snapshot,
+                progress: Some(IdentifiedObservation::Ordinary {
+                    request: progress.clone(),
+                }),
+            },
+        )
+        .await?;
+    assert_eq!(observed.execution, Execution::Observed);
+    let committed = watch_snapshot(&pool, f.owner).await?;
+    PostgresWatchStatusRepository::new(pool.clone())
+        .observe_ordinary_viewing_authorized(
+            &f.corpus,
+            binding.device_id,
+            binding.viewing_id,
+            &progress,
+        )
+        .await?;
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, committed);
+    Ok(())
+}
 use super::*;
 
 pub(super) async fn busy(

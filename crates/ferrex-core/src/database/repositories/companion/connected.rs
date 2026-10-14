@@ -83,6 +83,7 @@ impl PostgresCompanionRepository {
     /// from begin excludes the watch writer's owner-share lock. No watch write,
     /// count, initialization or copied channel context is performed here.
     async fn connected_context(
+        &self,
         tx: &mut Tx<'_>,
         owner: Uuid,
         receiver: &ReceiverRow,
@@ -92,7 +93,76 @@ impl PostgresCompanionRepository {
             return Ok(());
         };
         let PlaybackContext::Ordinary { binding } = context else {
-            return Err(CompanionError::Conflict("unsupported_context"));
+            use crate::database::repositories::channels::{
+                PostgresChannelRepository, continuation::DomainContext,
+            };
+            // Context publication is a domain-linked read. Lock all sources
+            // before current_domain_context, which also takes watch-account.
+            sqlx::query("SELECT document FROM channel_modes WHERE owner_id=$1 FOR UPDATE")
+                .bind(owner).fetch_optional(&mut **tx).await?;
+            let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut **tx, owner)
+                .await.map_err(commands::domain_error)?;
+            let channel = match context {
+                PlaybackContext::FiniteChannel { ticket, .. } => {
+                    ticket.channel_id
+                }
+                PlaybackContext::PersonalChannel { ticket, .. } => {
+                    ticket.ticket.channel_id
+                }
+                _ => unreachable!(),
+            };
+            let repository = PostgresChannelRepository::new(self.pool.clone());
+            repository
+                .lock_connected_sources_in_transaction(
+                    tx,
+                    &corpus,
+                    &[channel],
+                    &[],
+                )
+                .await
+                .map_err(phases::domain_failure)?;
+            let expected = Self::domain_context_on(tx, owner, context).await?;
+            let actual = repository
+                .current_domain_context_in_transaction(
+                    tx,
+                    &corpus,
+                    receiver.client_device_id,
+                    &expected,
+                )
+                .await
+                .map_err(phases::domain_failure)?;
+            let revisions_valid = match (&expected, &actual) {
+                (
+                    DomainContext::Finite {
+                        mode_revision: m,
+                        session_revision: s,
+                        ..
+                    },
+                    DomainContext::Finite {
+                        mode_revision: a,
+                        session_revision: b,
+                        ..
+                    },
+                )
+                | (
+                    DomainContext::Personal {
+                        mode_revision: m,
+                        session_revision: s,
+                        ..
+                    },
+                    DomainContext::Personal {
+                        mode_revision: a,
+                        session_revision: b,
+                        ..
+                    },
+                ) => m <= a && s <= b,
+                _ => false,
+            };
+            return if revisions_valid {
+                Ok(())
+            } else {
+                Err(CompanionError::Conflict("context_changed"))
+            };
         };
         let readable: bool =
             sqlx::query_scalar("SELECT content_account_can_read_media($1,$2)")
@@ -122,7 +192,7 @@ impl PostgresCompanionRepository {
         if snapshot.fence.incarnation != incarnation {
             return Err(CompanionError::Invalid("receiver_identity_mismatch"));
         }
-        let mut tx = self.begin(actor).await?;
+        let mut tx = self.connected_command_tx(actor).await?;
         let receiver =
             Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
         let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
@@ -130,7 +200,7 @@ impl PostgresCompanionRepository {
         if snapshot.fence.control_epoch != epoch as u64 {
             return Err(CompanionError::Conflict("context_changed"));
         }
-        Self::connected_context(
+        self.connected_context(
             &mut tx,
             actor.owner_id,
             &receiver,
@@ -266,7 +336,7 @@ impl PostgresCompanionRepository {
         actor: CompanionActor,
         grant_id: Uuid,
     ) -> Result<Option<ReceiverSnapshot>> {
-        let mut tx = self.begin(actor).await?;
+        let mut tx = self.connected_command_tx(actor).await?;
         let grant = self.connected_grant_on(&mut tx, actor, grant_id).await?;
         let row =
             Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
@@ -281,7 +351,7 @@ impl PostgresCompanionRepository {
             if s.fence.control_epoch != epoch as u64 {
                 return Err(CompanionError::Conflict("context_changed"));
             }
-            Self::connected_context(
+            self.connected_context(
                 &mut tx,
                 actor.owner_id,
                 &row,
@@ -307,3 +377,6 @@ mod queue;
 
 #[path = "connected_phases.rs"]
 mod phases;
+
+#[path = "connected_boundary.rs"]
+mod boundary;

@@ -1,6 +1,6 @@
 use super::*;
 
-async fn idle_fixture(pool: &PgPool) -> Result<(Fixture, MediaID)> {
+pub(super) async fn idle_fixture(pool: &PgPool) -> Result<(Fixture, MediaID)> {
     let mut f = fixture(pool).await?;
     let Some(PlaybackContext::Ordinary { binding }) =
         f.snapshot.context.clone()
