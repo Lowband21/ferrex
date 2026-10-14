@@ -43,8 +43,11 @@ pub mod collection_authoring;
 /// Server-prepared combined Browse transport.
 pub mod catalog_indices;
 
-pub mod media_cards;
 /// Captured bounded Home row windows, independent of full catalogue readiness.
 pub mod home_rows;
+pub mod media_cards;
 /// Bounded current-authority reference hydration.
 pub mod media_references;
+
+/// Captured read-only personalized Home layout and enrolled rows.
+pub mod home_layout;
