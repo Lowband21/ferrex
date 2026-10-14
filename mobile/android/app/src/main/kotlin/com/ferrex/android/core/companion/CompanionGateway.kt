@@ -27,7 +27,7 @@ class CompanionTransferFrame internal constructor(val source: CompanionPairEndpo
 fun capturedTransferCommand(from: CompanionPairEndpoint, to: CompanionPairEndpoint, replaceBusy: Boolean): CompanionCommand.Transfer =
     CompanionCommand.Transfer(to.selection, from.selection, from.observation, to.observation.sessionId != null, replaceBusy, CompanionTransferFrame(from, to))
 data class CompanionQueueFacts(val expected: ExpectedPlayback, val revision: Long, val entries: List<CompanionOneOff>,
-    val continuation: CompanionContinuation? = null, val boundaryPending: Boolean = false)
+    val continuation: CompanionContinuation? = null, val boundaryPending: Boolean = false, internal val originalQueue: QueueSnapshot? = null)
 data class CompanionPlayAvailability(val now: Boolean = false, val next: Boolean = false) { val available get() = now || next }
 /** Bound only to a released server/channel queue adapter; no queue protocol is serialized here. */
 fun interface CompanionQueuePort { suspend fun read(grant: ConnectedGrant, snapshot: ReceiverSnapshot): CompanionQueueFacts? }
@@ -57,6 +57,7 @@ class CompanionGateway(
         @Volatile var unresolvedOperations = emptyMap<String, Set<String>>()
         @Volatile var recoverableChannels = emptyList<CompanionChannelRecoveryOrigin>()
         val samples = ConcurrentHashMap<ReceiverKey, Sample>()
+        val queueFrames = ConcurrentHashMap<ReceiverKey, CompanionQueueFacts>()
         val commandIssues = ConcurrentHashMap<String, CompanionRequestIdentity>()
         lateinit var transport: ConnectedOperationTransport
     }
@@ -278,7 +279,8 @@ class CompanionGateway(
         val queueFacts = p.queue?.read(grant, snapshot)
         if (current(p, fence) && queueFacts != null && queueFacts.expected == snapshot.expected() && queueFacts.revision >= 0 &&
             queueFacts.entries.size <= (p.service?.maxQueueEntries ?: 0) && queueFacts.entries.all { runCatching { WireUuid(it.id) }.isSuccess })
-            controller.publishQueue(fence, observation.receiver, observation.sessionId, queueFacts.revision, queueFacts.entries, queueFacts.continuation, queueFacts.boundaryPending)
+            if (controller.publishQueue(fence, observation.receiver, observation.sessionId, queueFacts.revision, queueFacts.entries, queueFacts.continuation, queueFacts.boundaryPending))
+                p.queueFrames[observation.receiver] = queueFacts
     }
     private fun admitSample(p: Publication, key: ReceiverKey, snapshot: ReceiverSnapshot): CompanionObservation? = synchronized(p) {
         if (!current(p) || snapshot.fence.incarnation.value != key.incarnation || runCatching { snapshot.validate() }.isFailure) return@synchronized null
@@ -312,6 +314,14 @@ class CompanionGateway(
         val issued = p.commandIssues.remove(operation.id) ?: return@run null
         val sample = p.samples[operation.selection.target.key] ?: return@run null
         val recovery = (operation.command as? CompanionCommand.PlayItem)?.recovery
+        val queueReturn = (operation.command as? CompanionCommand.PlayItem)?.queueReturn
+        if (queueReturn != null && (queueReturn.authority != operation.authority || queueReturn.receiver != operation.selection.target.key ||
+                queueReturn.expected != sample.snapshot.expected() || queueReturn.queue.revision != operation.expectedQueueRevision ||
+                p.queueFrames[queueReturn.receiver]?.originalQueue != queueReturn.queue)) return@run null
+        val queued = (operation.command as? CompanionCommand.PlayItem)?.queuedRecovery
+        if (queued != null && (queued.authority != operation.authority || queued.receiver != operation.selection.target.key ||
+                queued.expected != sample.snapshot.expected() || queued.queue.revision != operation.expectedQueueRevision ||
+                p.queueFrames[queued.receiver]?.originalQueue != queued.queue)) return@run null
         val unresolved = p.unresolvedOperations[operation.selection.target.key.incarnation] ?: emptySet()
         if (unresolved.isNotEmpty() && (recovery == null || unresolved != setOf(recovery.operationId.value))) return@run null
         if (recovery != null && p.recoverableChannels.none { it.operationId == recovery.operationId && it.sequence == recovery.sequence &&
@@ -398,12 +408,12 @@ class CompanionGateway(
     fun request(command: CompanionCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(command, expectedChoice, stillChosen) }
     /** Pure cached query for the original rendered target/frame; no tick, IO, staging or operation capture. */
     fun displayedPlayAvailability(target: CompanionStartTarget, displayed: CompanionActionFence): CompanionPlayAvailability =
-        displayedPlayAvailability(target, displayed, null)
+        displayedPlayAvailability(target, displayed, null, null)
     internal fun displayedPlayAvailability(target: CompanionStartTarget, displayed: CompanionActionFence,
-        recovery: CompanionChannelRecoveryOrigin?): CompanionPlayAvailability {
+        recovery: CompanionChannelRecoveryOrigin?, queueReturn: CompanionQueueReturnFrame?, queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null): CompanionPlayAvailability {
         val p = publication ?: return CompanionPlayAvailability()
         val state = controller.state.value
-        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery)
+        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery, queueReturn, queuedRecovery)
         if (!current(p, displayed.readFence) || !displayed.matches(state, nowCommand)) return CompanionPlayAvailability()
         val sample = p.samples[displayed.receiver] ?: return CompanionPlayAvailability()
         val observation = state.observation ?: return CompanionPlayAvailability()
@@ -421,12 +431,74 @@ class CompanionGateway(
             ActionKind.PlaySelected !in service.actions || ActionKind.PlaySelected !in snapshot.capabilities.actions) return CompanionPlayAvailability()
         val idle = snapshot.state == RuntimeState.Idle && snapshot.context == null
         val channel = kind != ContextKind.Ordinary
-        val nowSource = idle || !channel && recovery == null && snapshot.context is PlaybackContext.Ordinary &&
+        val nowSource = idle || !channel && recovery == null && queueReturn == null && queuedRecovery == null && snapshot.context is PlaybackContext.Ordinary &&
             snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
         val now = nowSource && CompanionController.canRequest(state, nowCommand, nowMillis())
-        val next = !channel && recovery == null && service.queue && p.queue != null &&
+        val next = !channel && recovery == null && queueReturn == null && queuedRecovery == null && service.queue && p.queue != null &&
             CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())
         return CompanionPlayAvailability(now, next)
+    }
+    fun captureDisplayedQueueReturn(target: CompanionStartTarget, displayed: CompanionActionFence): CompanionQueueReturnFrame? {
+        return captureDisplayedQueuePlaybackResume(target, displayed, false)
+    }
+    /** Explicit restoration request. Target comes from the authorized card; server resolves the exact retained ref. */
+    fun captureDisplayedRetiredQueuePlaybackResume(origin: CompanionRetiredWaitingOrigin, target: CompanionStartTarget,
+        displayed: CompanionActionFence): CompanionQueueReturnFrame? {
+        val p = publication ?: return null
+        if (origin.scope != p.client.authority.recoveryScope || origin.receiver.deviceSessionId != displayed.receiver.deviceSessionId ||
+            origin.receiver.incarnation == displayed.receiver.incarnation || !current(p, displayed.readFence) ||
+            !displayed.matches(controller.state.value, CompanionCommand.PlayItem(target, Placement.Now))) return null
+        val sample = p.samples[displayed.receiver] ?: return null
+        val facts = p.queueFrames[displayed.receiver] ?: return null
+        val queue = facts.originalQueue ?: return null
+        if (facts.expected != sample.snapshot.expected() || facts.revision != displayed.queueRevision || sample.snapshot.state != RuntimeState.Idle ||
+            sample.snapshot.context != null || queue.revision <= 0 || queue.boundaryPending || queue.entries.isNotEmpty() || queue.continuation != null) return null
+        val frame = CompanionQueueReturnFrame(p.client.authority, displayed.receiver, sample.snapshot.expected(), queue,
+            origin.queue.entries.isNotEmpty(), origin)
+        return frame.takeIf { it.matchesTarget(target) }
+    }
+    fun captureDisplayedQueuePlaybackResume(target: CompanionStartTarget, displayed: CompanionActionFence): CompanionQueueReturnFrame? =
+        captureDisplayedQueuePlaybackResume(target, displayed, true)
+    private fun captureDisplayedQueuePlaybackResume(target: CompanionStartTarget, displayed: CompanionActionFence, allowHead: Boolean): CompanionQueueReturnFrame? {
+        val p = publication ?: return null
+        if (!current(p, displayed.readFence) || !displayed.matches(controller.state.value, CompanionCommand.PlayItem(target, Placement.Now))) return null
+        val sample = p.samples[displayed.receiver] ?: return null
+        val facts = p.queueFrames[displayed.receiver] ?: return null
+        val queue = facts.originalQueue ?: return null
+        if (facts.expected != sample.snapshot.expected() || facts.revision != displayed.queueRevision || sample.snapshot.state != RuntimeState.Idle ||
+            sample.snapshot.context != null || queue.boundaryPending || queue.revision <= 0) return null
+        if (queue.entries.isNotEmpty()) {
+            val selected = runCatching { target.wireTarget() }.getOrNull() ?: return null
+            if (!allowHead || selected != queue.entries.first().target || queue.entries.first().entryId in queue.unavailableEntryIds) return null
+            return CompanionQueueReturnFrame(p.client.authority, displayed.receiver, sample.snapshot.expected(), queue, true)
+        }
+        val kind = when (target) { is CompanionStartTarget.FiniteChannel -> ContextKind.FiniteChannel; is CompanionStartTarget.PersonalChannel -> ContextKind.PersonalChannel; else -> return null }
+        if (queue.continuation != kind) return null
+        return CompanionQueueReturnFrame(p.client.authority, displayed.receiver, sample.snapshot.expected(), queue)
+    }
+    fun captureDisplayedQueuedRecovery(origin: CompanionQueuedPlaybackRecoveryOrigin, displayed: CompanionActionFence,
+                                      explicitRetiredCarry: Boolean = false): CompanionQueuedPlaybackRecoveryFrame? {
+        val p = publication ?: return null
+        if (!current(p, displayed.readFence) || origin.scope != p.client.authority.recoveryScope ||
+            origin.receiver.deviceSessionId != displayed.receiver.deviceSessionId ||
+            !displayed.matches(controller.state.value, CompanionCommand.PlayItem(origin.target, Placement.Now))) return null
+        val sample = p.samples[displayed.receiver] ?: return null
+        val facts = p.queueFrames[displayed.receiver] ?: return null
+        val queue = facts.originalQueue ?: return null
+        if (facts.expected != sample.snapshot.expected() || facts.revision != displayed.queueRevision || sample.snapshot.state != RuntimeState.Idle ||
+            sample.snapshot.context != null || queue.boundaryPending || queue.revision <= 0) return null
+        var retiredRevision: Long? = null
+        if (explicitRetiredCarry) {
+            val old = origin.retiredBoundary ?: return null
+            if (origin.receiver.incarnation == displayed.receiver.incarnation || origin.originalReceiverAuthSessionId?.value == p.client.authority.serverAuthSessionId ||
+                old.loadEffectUnknown || old.lastReceipt.targetFailedBeforeEffect != origin.targetFailure || old.lastReceipt.sequence != origin.sequence ||
+                old.queue.boundaryPending || old.queue.revision <= 0 || queue.entries.isNotEmpty() || queue.continuation != null) return null
+            retiredRevision = old.queue.revision
+        } else if (origin.receiver.incarnation != displayed.receiver.incarnation && !origin.oldQueueKnownEmpty) return null
+        val native = sample.snapshot.fence; val failed = origin.targetFailure.expected
+        if (native.incarnation == failed.incarnation && (native.controlEpoch < failed.controlEpoch ||
+                native.controlEpoch == failed.controlEpoch && native.localGeneration <= failed.localGeneration)) return null
+        return CompanionQueuedPlaybackRecoveryFrame(origin, p.client.authority, displayed.receiver, sample.snapshot.expected(), queue, retiredRevision)
     }
     fun request(displayed: CompanionDisplayedCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(displayed, expectedChoice, stillChosen) }
     fun close() { stopUpdates(); bind(null) }

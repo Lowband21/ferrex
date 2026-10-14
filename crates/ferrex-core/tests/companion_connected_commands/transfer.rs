@@ -194,7 +194,7 @@ async fn heartbeat(
     })
 }
 
-async fn authorize_pair(
+pub(super) async fn authorize_pair(
     pool: &PgPool,
     f: &Fixture,
     pair: &Pair,
@@ -229,7 +229,14 @@ async fn authorize_pair(
     paused.sequence += 1;
     paused.state = RuntimeState::Paused;
     paused.position.as_mut().unwrap().event_sequence += 1;
-    let original = heartbeat(pool, f, &paused).await?;
+    let original = match paused.context.as_ref() {
+        Some(PlaybackContext::Ordinary { .. }) => {
+            IdentifiedObservation::Ordinary {
+                request: heartbeat(pool, f, &paused).await?,
+            }
+        }
+        _ => super::channel_source::channel_checkpoint(f, &paused).await?,
+    };
     let source = QuiescedTransferSource {
         request_id: Uuid::now_v7(),
         issued_at: Utc::now(),
@@ -242,7 +249,7 @@ async fn authorize_pair(
             dispatch_barrier: 1,
             drained_through: 1,
         },
-        heartbeat: IdentifiedObservation::Ordinary { request: original },
+        heartbeat: original,
     };
     f.repo
         .observe_connected_transfer_source(

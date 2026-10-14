@@ -3,6 +3,7 @@ package com.ferrex.android.core.channels
 import com.ferrex.android.core.collections.CollectionMediaId
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
+import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -76,6 +77,169 @@ internal class FakeChannelTransport : ChannelTransport {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelControllerTest {
+    @Test fun liveSourceEofRetrySettlesOriginalReplayWithoutReusingItsFirstContinuation() = runTest {
+        val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects()
+        val context = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket())
+        val controller = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { it == context })
+        val outcomes = mutableListOf<ChannelSourceOutcome>(); backgroundScope.launch { controller.sourceOutcomes.collect { outcomes += it } }
+        controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        val original = (controller.captureSource(context, ChannelSourceSample.Personal(PersonalObservation(context.ticket, 6, 8, 950, 1000)), ChannelSourcePurpose.Eof, CH_SOURCE) as ChannelResult.Success).value
+        controller.forceSourceDispatched(original)
+        transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
+        controller.delegateSourceEof(original, """{"version":1,"operation_id":"$CH_SOURCE"}""", { true }, { true }); runCurrent()
+        assertTrue(outcomes.isEmpty()); assertEquals(original.mutation.operationId, controller.admittedState().pending!!.mutation.operationId)
+        transport.answer = { command ->
+            val value = (transport.acknowledge(command, directive = true) as ChannelResult.Success).value as ChannelMutationValue.Command
+            ChannelResult.Success(value.copy(value = value.value.copy(receipt = value.value.receipt!!.copy(replayed = true))))
+        }
+        assertTrue(controller.retryPending()); runCurrent()
+        assertEquals(2, transport.mutations.size); assertEquals(original.mutation.operationId, transport.mutations.last().operationId)
+        assertEquals(original.mutation.body, transport.mutations.last().body)
+        val replay = outcomes.single() as ChannelSourceOutcome.NormalAcknowledged
+        assertTrue(replay.response.receipt!!.replayed); assertNull(replay.continuation); assertNull(replay.original.context)
+        assertTrue(effects.playback.isEmpty()); assertTrue(store.records.isEmpty())
+    }
+    @Test fun finiteSourceCheckpointAndEofRetainLegacyTicketAndDistinctTerminalReason() = runTest {
+        val binding = channelBinding(); val ticket = finiteTicket(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects(); val delegate = FakeChannelTransport()
+        val entry = FiniteEntry(CH_OCCURRENCE, ticket.media_id, "Derek", 1000, 700, CollectionMediaId("series", CH_MEDIA))
+        val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL,
+            source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
+        val definition = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1, preview, false))
+        val session = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 1, "hash", listOf(entry)), 0, false, 700, 1000, FiniteSessionStatus.Playing, ticket)
+        val transport = object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(definition))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(definition)
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(
+                ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Finite(session))))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelSessionDocument.Finite(session))
+            override suspend fun mutate(binding: ChannelBinding, mutation: ChannelMutation): ChannelResult<ChannelMutationValue> {
+                delegate.mutations += mutation
+                val request = channelRequestJson.decodeFromString<FiniteCommandRequest>(mutation.body)
+                return ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(ChannelMode(4, CH_CHANNEL, CH_DEVICE, 3),
+                    ChannelSessionDocument.Finite(session.copy(revision = 3, cursor = 1, position_ms = 1000, status = FiniteSessionStatus.Exhausted, ticket = null)),
+                    receipt = ChannelCommandReceipt(request.command_id, 4, 3, false, false))))
+            }
+        }
+        val context = ChannelPlaybackContext.Finite(binding, 3, 2, ticket)
+        val controller = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { it == context })
+        val outcomes = mutableListOf<ChannelSourceOutcome>(); backgroundScope.launch { controller.sourceOutcomes.collect { outcomes += it } }
+        controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        val checkpoint = (controller.captureSource(context, ChannelSourceSample.Finite(FiniteObservation(ticket, 7, 8, 800, 1000)), ChannelSourcePurpose.Checkpoint, CH_SOURCE) as ChannelResult.Success).value
+        assertTrue(channelRequestJson.decodeFromString<FiniteCommandRequest>(checkpoint.mutation.body).command is FiniteCommand.Checkpoint)
+        assertTrue(checkpoint.identifiedObservationJson.contains("\"kind\":\"finite_channel\""))
+        controller.forceSourceDispatched(checkpoint)
+        assertTrue(controller.acceptCanonicalSource(checkpoint, """{"version":1,"operation_id":"$CH_SOURCE","state":"source_quiesced"}""") { _, _ -> true } is ChannelResult.Success)
+        runCurrent(); assertTrue(delegate.mutations.isEmpty())
+        val eof = (controller.captureSource(context, ChannelSourceSample.Finite(FiniteObservation(ticket, 7, 9, 1000, 1000)), ChannelSourcePurpose.Eof, CH_OPERATION) as ChannelResult.Success).value
+        val advance = channelRequestJson.decodeFromString<FiniteCommandRequest>(eof.mutation.body).command as FiniteCommand.Advance
+        assertEquals(FiniteAdvanceReason.Eof, advance.reason); assertEquals(ticket, advance.ticket); assertEquals(ticket, advance.observation!!.ticket)
+        controller.forceSourceDispatched(eof)
+        controller.delegateSourceEof(eof, """{"version":1,"operation_id":"$CH_OPERATION"}""", { true }, { true }); runCurrent()
+        assertEquals(1, delegate.mutations.size); assertEquals(eof.mutation.body, delegate.mutations.single().body)
+        val accepted = outcomes.last() as ChannelSourceOutcome.NormalAcknowledged
+        assertNull(accepted.continuation); assertEquals(FiniteSessionStatus.Exhausted, (accepted.response.session as ChannelSessionDocument.Finite).session.status)
+        assertTrue(effects.playback.isEmpty()); assertTrue(store.records.isEmpty())
+    }
+    @Test fun sourceEofCapturesOriginalViewingAndDelegatesOnlyItsFirstNormalDecision() = runTest {
+        val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects()
+        val context = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket())
+        val controller = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { it == context })
+        val outcomes = mutableListOf<ChannelSourceOutcome>(); backgroundScope.launch { controller.sourceOutcomes.collect { outcomes += it } }
+        controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        val sample = ChannelSourceSample.Personal(PersonalObservation(context.ticket, 9, 15, 950, 1000))
+        val captured = (controller.captureSource(context, sample, ChannelSourcePurpose.Eof, CH_SOURCE) as ChannelResult.Success).value
+        val again = (controller.captureSource(context, sample, ChannelSourcePurpose.Eof, CH_SOURCE) as ChannelResult.Success).value
+        assertSame(captured, again); assertTrue(transport.mutations.isEmpty()); assertFalse(controller.retryPending())
+        val body = channelRequestJson.decodeFromString<PersonalCommandRequest>(captured.mutation.body)
+        assertEquals(3L, body.expected_mode_revision); assertEquals(2L, body.expected_session_revision)
+        val eof = body.command as PersonalCommand.CompleteItem
+        assertEquals(context.ticket, eof.ticket); assertEquals(sample.observation, eof.observation)
+        assertEquals(context.ticket.viewing_binding, eof.ticket.viewing_binding)
+        assertTrue(controller.forceSourceDispatched(captured) is ChannelResult.Success); assertFalse(controller.retryPending())
+        val decision = """{"version":1,"operation_id":"$CH_SOURCE","state":"normal_advance_selected"}"""
+        var claims = 0; transport.answer = { transport.acknowledge(it, directive = true) }
+        assertTrue(controller.delegateSourceEof(captured, decision, { original -> claims++; original == captured.identifiedObservationJson }, { true }) is ChannelResult.Success)
+        assertTrue(controller.delegateSourceEof(captured, decision, { claims++; true }, { true }) is ChannelResult.Failure)
+        runCurrent()
+        assertEquals(1, claims); assertEquals(1, transport.mutations.size); assertEquals(captured.mutation.body, transport.mutations.single().body)
+        assertEquals(captured.mutation.operationId, transport.mutations.single().operationId)
+        val accepted = outcomes.single() as ChannelSourceOutcome.NormalAcknowledged
+        assertSame(captured, accepted.original); assertNotNull(accepted.continuation)
+        assertEquals(context.ticket.viewing_binding, (accepted.continuation as ChannelPlaybackContext.Personal).ticket.viewing_binding)
+        assertTrue(effects.playback.isEmpty()) // Sole native owner consumes the source outcome, not ordinary/local fallback.
+        assertTrue(store.records.isEmpty()); assertNull(controller.sourceRecovery())
+    }
+    @Test fun canonicalSourceEofForcesAcceptanceAndRetriesOnlyLocalCleanup() = runTest {
+        val binding = channelBinding(); val transport = FakeChannelTransport(); val base = MemoryChannelStore(); var rejectCanonical = true
+        val store = object : ChannelPendingStore by base {
+            override suspend fun write(record: ChannelPendingRecord) {
+                if (record.source?.phase == ChannelSourcePhase.Canonical && rejectCanonical) error("canonical force unavailable")
+                base.write(record)
+            }
+        }
+        val context = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket()); val effects = RecordingChannelEffects()
+        val controller = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { it == context })
+        val outcomes = mutableListOf<ChannelSourceOutcome>(); backgroundScope.launch { controller.sourceOutcomes.collect { outcomes += it } }
+        controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        val committed = (controller.admittedState().session as ChannelSessionDocument.Personal).session.current_turn
+        val original = (controller.captureSource(context, ChannelSourceSample.Personal(PersonalObservation(context.ticket, 7, 12, 1000, 1000)), ChannelSourcePurpose.Eof, CH_SOURCE) as ChannelResult.Success).value
+        controller.forceSourceDispatched(original)
+        val fact = """{"version":1,"operation_id":"$CH_SOURCE","eof_accepted":true}"""
+        assertTrue(controller.acceptCanonicalSource(original, fact.replace(CH_SOURCE, CH_OPERATION)) { _, _ -> true } is ChannelResult.Failure)
+        assertTrue(controller.acceptCanonicalSource(original, fact) { _, _ -> false } is ChannelResult.Failure)
+        assertTrue(controller.acceptCanonicalSource(original, fact) { action, _ -> action.key == original.key } is ChannelResult.Failure)
+        assertEquals(ChannelSourcePhase.Canonical, controller.admittedState().pending!!.source!!.phase)
+        assertTrue(outcomes.isEmpty()); assertTrue(transport.mutations.isEmpty()); assertTrue(effects.playback.isEmpty())
+        rejectCanonical = false
+        assertTrue(controller.retryPending()); runCurrent()
+        assertEquals(1, outcomes.size); assertTrue(outcomes.single() is ChannelSourceOutcome.CanonicalCommitted)
+        assertTrue(transport.mutations.isEmpty()); assertTrue(effects.playback.isEmpty()); assertTrue(base.records.isEmpty())
+        assertEquals(committed, (controller.admittedState().session as ChannelSessionDocument.Personal).session.current_turn)
+    }
+    @Test fun sourceLostReplyAndRestartKeepOriginalBytesButCannotRecreateNormalContinuation() = runTest {
+        val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects()
+        val context = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket())
+        val first = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { it == context })
+        first.bind(binding); runCurrent(); first.open(CH_CHANNEL); runCurrent()
+        val captured = (first.captureSource(context, ChannelSourceSample.Personal(PersonalObservation(context.ticket, 3, 8, 999, 1000)), ChannelSourcePurpose.Eof, CH_SOURCE) as ChannelResult.Success).value
+        first.forceSourceDispatched(captured)
+        transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
+        val decision = """{"version":1,"operation_id":"$CH_SOURCE"}"""
+        first.delegateSourceEof(captured, decision, { true }, { true }); runCurrent()
+        val original = transport.mutations.single(); assertEquals(ChannelSourcePhase.NormalDelegated, store.records.values.single().source!!.phase)
+        val restored = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { true })
+        val outcomes = mutableListOf<ChannelSourceOutcome>(); backgroundScope.launch { restored.sourceOutcomes.collect { outcomes += it } }
+        restored.bind(binding); runCurrent(); restored.open(CH_CHANNEL); runCurrent()
+        val recovered = restored.sourceRecovery()!!
+        assertNull(recovered.context); assertEquals(original.body, recovered.mutation.body); assertEquals(captured.key, recovered.key)
+        assertTrue(restored.delegateSourceEof(recovered, decision, { error("Cold read cannot claim a first decision") }, { true }) is ChannelResult.Failure)
+        transport.answer = { transport.acknowledge(it, directive = true) }
+        assertTrue(restored.retryPending()); runCurrent()
+        assertEquals(2, transport.mutations.size); assertEquals(original.operationId, transport.mutations.last().operationId); assertEquals(original.body, transport.mutations.last().body)
+        val settled = outcomes.single() as ChannelSourceOutcome.NormalAcknowledged
+        assertNull(settled.continuation); assertNull(settled.original.context); assertTrue(effects.playback.isEmpty()); assertTrue(store.records.isEmpty())
+    }
+    @Test fun sourceCheckpointKeepsChannelPolicyAndCannotBecomeSkipOrOrdinaryCompletion() = runTest {
+        val binding = channelBinding(); val transport = FakeChannelTransport(); val store = MemoryChannelStore(); val effects = RecordingChannelEffects()
+        val context = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket())
+        val controller = ChannelController(transport, store, backgroundScope, { it == binding }, effects, { it == context })
+        controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        val sample = ChannelSourceSample.Personal(PersonalObservation(context.ticket, 8, 9, 654, 1000))
+        assertTrue(controller.captureSource(context, ChannelSourceSample.Personal(sample.observation.copy(ticket = context.ticket.copy(
+            viewing_binding = context.ticket.viewing_binding.copy(viewing_id = CH_OPERATION)))), ChannelSourcePurpose.Checkpoint, CH_SOURCE) is ChannelResult.Failure)
+        assertTrue(controller.captureSource(context, ChannelSourceSample.Finite(FiniteObservation(context.ticket.ticket, 8, 9, 654, 1000)), ChannelSourcePurpose.Checkpoint, CH_SOURCE) is ChannelResult.Failure)
+        val captured = (controller.captureSource(context, sample, ChannelSourcePurpose.Checkpoint, CH_SOURCE) as ChannelResult.Success).value
+        val body = channelRequestJson.decodeFromString<PersonalCommandRequest>(captured.mutation.body)
+        assertEquals(sample.observation, (body.command as PersonalCommand.Checkpoint).observation)
+        assertTrue(captured.identifiedObservationJson.contains("\"kind\":\"personal_channel\""))
+        controller.forceSourceDispatched(captured)
+        assertTrue(controller.delegateSourceEof(captured, """{"version":1,"operation_id":"$CH_SOURCE"}""", { true }, { true }) is ChannelResult.Failure)
+        val skip = ChannelMutation.personal(CH_CHANNEL, body.copy(command = PersonalCommand.SkipTurn(context.ticket, sample.observation)), captured.mutation.negotiation)
+        assertFalse(validSourceAdmission(captured.record.copy(mutation = skip)))
+        val fact = """{"version":1,"operation_id":"$CH_SOURCE","state":"source_quiesced"}"""
+        assertTrue(controller.acceptCanonicalSource(captured, fact) { original, _ -> original.mutation.body == captured.mutation.body } is ChannelResult.Success)
+        runCurrent(); assertTrue(transport.mutations.isEmpty()); assertTrue(effects.playback.isEmpty()); assertTrue(store.records.isEmpty())
+    }
     @Test fun thresholdCheckpointAndSkipAndEofUseTheirOwnSingleCommandAndKeepTheBinding() = runTest {
         val transport = FakeChannelTransport(); val effects = RecordingChannelEffects()
         val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { true }, effects)

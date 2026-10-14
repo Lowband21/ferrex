@@ -111,6 +111,27 @@ pub struct RetiredWaitingQueue {
     pub expected_queue_revision: u64,
 }
 
+/// Factual lookup only; a retired locator is the original known Waiting operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadQueueReturnTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_operation_id: Option<Uuid>,
+}
+
+/// Authorized channel identity and exact resume CAS; never native authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QueueReturnTargetFacts {
+    pub version: u16,
+    /// Destination revision before any explicit carry, as in the resume DTO.
+    pub queue_revision: u64,
+    /// Only finite_channel/personal_channel are produced by this endpoint.
+    pub target: StartTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_queue: Option<RetiredWaitingQueue>,
+}
+
 /// Fresh explicit retry of an originally queued ordinary issue that the original
 /// receiver positively proved unused and whose ordinary cleanup is complete.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

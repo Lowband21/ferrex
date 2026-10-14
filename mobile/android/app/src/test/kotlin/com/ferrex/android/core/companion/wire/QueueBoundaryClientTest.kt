@@ -66,6 +66,61 @@ class QueueBoundaryClientTest {
         return (client.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single { it.operationId == original.operationId } to permit
     }
 
+    @Test fun lostFirstPreparationCanRetireOnlyFactualExecutionWithOriginalAllocationAndSeparateJoinedTarget() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val root = temporary.newFolder(); val active = client(server, root); negotiate(server, active)
+            val original = boundary(12)
+            val choice = QueueBoundaryChoice.StartEntry(QueueEntry(wireId(40), wireId(41), StartTarget.OrdinaryMedia(ordinary().binding.mediaId, StartIntent.Resume)))
+            val captured = (active.prepareQueueBoundary(receiver(), original) as CompanionHttpResult.Success).value
+            val selected = receipt(original, choice)
+            server.enqueue(reply<QueueBoundaryReply>(QueueBoundaryReply.AwaitRuntime(selected)))
+            val decision = ((active.submitQueueBoundary(captured) as CompanionHttpResult.Success).value as QueueBoundaryDecisionResult.AwaitRuntime).decision
+            server.takeRequest(1, TimeUnit.SECONDS)
+            assertNotNull(decision.takeForRuntime { true })
+            val preparation = PrepareQueueBoundary(1, id(42), at, runtime())
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertEquals(CompanionDelivery.Uncertain, (active.prepareQueueBoundaryRuntime(decision,
+                connectedJson.encodeToString(preparation)) as CompanionHttpResult.Failure).delivery)
+            assertEquals(connectedJson.encodeToString(preparation), server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+            val saved = (active.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single()
+            assertEquals(preparation, saved.preparation)
+            val refreshed = client(server, root, session = wireId(99))
+            val factual = selected.copy(sequence = 3, queueRevision = 3, state = QueueBoundaryState.Superseded, executionId = wireId(62))
+            val oldQueue = QueueSnapshot(1, 3, listOf(choice.entry), emptyList(), null, false)
+            val oldFacts = RetiredQueueBoundaryFacts(1, wireId(90), true, true, factual, oldQueue, true)
+            server.enqueue(reply(oldFacts)); assertEquals(oldFacts, (refreshed.retiredQueueBoundaryFacts(saved) as CompanionHttpResult.Success).value)
+            assertEquals("GET", server.takeRequest(1, TimeUnit.SECONDS)!!.method)
+            val known = (refreshed.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single()
+            val targetClosure = RetiredExecutorQuiescence(id(92), wireId(78), 0, 0)
+            val retirement = RetireQueueBoundary(1, id(91), at, wireId(90), factual.executionId, preparation.runtime.fence, targetClosure)
+            val before = server.requestCount
+            assertEquals(CompanionDelivery.NotDispatched, (refreshed.retireQueueBoundary(known, null,
+                connectedJson.encodeToString(retirement)) as CompanionHttpResult.Failure).delivery)
+            for (bad in listOf(retirement.copy(executionId = wireId(999)), retirement.copy(expected = original.snapshot.fence),
+                retirement.copy(quiescence = original.closedExecutor!!), retirement.copy(quiescence = targetClosure.copy(drainedThrough = 1)))) {
+                assertEquals(CompanionDelivery.NotDispatched, (refreshed.retireQueueBoundaryMetadata(known,
+                    connectedJson.encodeToString(bad)) as CompanionHttpResult.Failure).delivery)
+            }
+            val withoutAllocation = RecoveredCompanionBoundary(known.operationId, known.authority, known.originalAuthSessionId,
+                known.originalClientDeviceId, known.receiver, known.phase, known.original, String(known.originalBytes(), Charsets.UTF_8), known.lastReceipt)
+            assertEquals(CompanionDelivery.NotDispatched, (refreshed.retireQueueBoundaryMetadata(withoutAllocation,
+                connectedJson.encodeToString(retirement)) as CompanionHttpResult.Failure).delivery)
+            assertEquals(before, server.requestCount)
+            val retired = oldFacts.copy(lastReceipt = factual.copy(sequence = 4), retirementRequestId = retirement.requestId, witnessId = targetClosure.witnessId)
+            server.enqueue(reply(retired))
+            val exactBody = "\n " + connectedJson.encodeToString(retirement)
+            assertEquals(retired, (refreshed.retireQueueBoundaryMetadata(known, exactBody) as CompanionHttpResult.Success).value)
+            val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("/api/v1/companion/connected/queue-boundaries/${original.operationId.value}/retire", sent.path)
+            assertEquals(exactBody, sent.body.readUtf8()); assertTrue(retired.loadEffectUnknown)
+            val count = server.requestCount
+            val cold = client(server, root, session = wireId(99))
+            assertEquals(retired, (cold.recoverQueueBoundaries() as CompanionHttpResult.Success).value.single().retiredFacts)
+            assertEquals(count, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
     @Test fun targetNoDispatchRemainsSeparateFromAcceptedEofAcrossFailureRefreshAndColdRetiredFacts() = runBlocking {
         val server = MockWebServer(); server.start()
         try {

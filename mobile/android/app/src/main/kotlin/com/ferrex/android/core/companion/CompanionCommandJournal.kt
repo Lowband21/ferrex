@@ -27,6 +27,8 @@ class RecoveredCompanionCommand internal constructor(
     val channelFacts: ChannelStartReply.Facts? = null,
     val recoveryIntent: SubmitChannelRecovery? = null,
     val originalReceiverDeviceSessionId: WireUuid? = null,
+    val queueReturnIntent: SubmitQueueReturnResume? = null,
+    val queuedRecoveryIntent: SubmitQueuedPlaybackRecovery? = null,
 ) {
     override fun toString() = "RecoveredCompanionCommand(operationId=${operationId.value}, phase=$phase)"
 }
@@ -62,7 +64,8 @@ internal fun CommandReceipt.definiteTerminal(): Boolean = execution in setOf(Exe
     val retiredBoundaryFacts: RetiredQueueBoundaryFacts? = null,
     val transferReceipt: TransferReceipt? = null, val retiredTransferFacts: RetiredTransferFacts? = null,
     val channelFacts: ChannelStartReply.Facts? = null, val channelRecoveryJson: String? = null,
-    val selectedReceiverDeviceSessionId: WireUuid? = null)
+    val selectedReceiverDeviceSessionId: WireUuid? = null, val queueReturnResumeJson: String? = null,
+    val queuedPlaybackRecoveryJson: String? = null)
 
 /** One service writer, private app storage supplied by Foundation. Never contains credentials. */
 class CompanionCommandJournal(private val privateRoot: File) {
@@ -70,17 +73,19 @@ class CompanionCommandJournal(private val privateRoot: File) {
     // atomic-write lock by canonical storage root, including across journal instances.
     private val lock by lazy { locks.computeIfAbsent(privateRoot.canonicalPath) { Any() } }
     internal fun prepare(authority: CompanionAuthority, body: String, request: SubmitCommand, recoveryBody: String? = null,
-                         receiver: ReceiverKey? = null) = synchronized(lock) {
+                         receiver: ReceiverKey? = null, queueResumeBody: String? = null, queuedRecoveryBody: String? = null) = synchronized(lock) {
         require(receiver == null || receiver.incarnation == request.expected.fence.incarnation.value)
+        require(listOfNotNull(recoveryBody, queueResumeBody, queuedRecoveryBody).size <= 1)
         val file = path(authority, request.operationId)
         require(!file.exists()) { "Operation already journaled" }
         val entries = file.parentFile!!.listFiles { f -> f.extension == "json" } ?: emptyArray()
         require(entries.size < 256) { "Companion journal capacity reached" }
-        write(file, JournalRecord(if (recoveryBody == null) 2 else 6, authority.serverOrigin, authority.accountId, authority.loginGeneration, body, CompanionJournalPhase.Prepared,
+        write(file, JournalRecord(if (queuedRecoveryBody != null) 8 else if (queueResumeBody != null) 7 else if (recoveryBody != null) 6 else 2, authority.serverOrigin, authority.accountId, authority.loginGeneration, body, CompanionJournalPhase.Prepared,
             originalAuthSessionId = authority.serverAuthSessionId?.let(::WireUuid),
             originalDeviceSessionId = authority.controllerDeviceSessionId?.let(::WireUuid),
             originalClientDeviceId = authority.controllerClientDeviceId?.let(::WireUuid), channelRecoveryJson = recoveryBody,
-            selectedReceiverDeviceSessionId = receiver?.deviceSessionId?.let(::WireUuid)))
+            selectedReceiverDeviceSessionId = receiver?.deviceSessionId?.let(::WireUuid), queueReturnResumeJson = queueResumeBody,
+            queuedPlaybackRecoveryJson = queuedRecoveryBody))
     }
     internal fun transition(authority: CompanionAuthority, id: WireUuid, phase: CompanionJournalPhase,
                             receipt: CommandReceipt? = null): CompanionJournalState = synchronized(lock) {
@@ -111,7 +116,8 @@ class CompanionCommandJournal(private val privateRoot: File) {
             // Definitive terminal facts cannot turn back into Pending/Unknown or another outcome.
             if (prior.definiteTerminal() && prior.copy(sequence = receipt.sequence) != receipt) return old
             old.retiredFacts?.targetFailedBeforeEffect?.validateFor(receipt)
-            if (prior.executionId != null && receipt.executionId != prior.executionId && !receipt.advancesOrdinaryReplacement(prior)) throw CompanionJournalConflict()
+            if (prior.executionId != null && receipt.executionId != prior.executionId &&
+                !receipt.advancesOrdinaryReplacement(prior) && !receipt.advancesChannelSourceReplacement(prior)) throw CompanionJournalConflict()
         } else if (old.phase == CompanionJournalPhase.Settled) {
             return old // An already definite local rejection cannot be reopened by a delayed reply.
         }
@@ -156,10 +162,24 @@ class CompanionCommandJournal(private val privateRoot: File) {
             if (record.kind != CompanionJournalKind.Command) return@mapNotNull null
             val request = connectedJson.decodeFromString<SubmitCommand>(record.requestJson)
             require(file.nameWithoutExtension == request.operationId.value)
+            recoveredCommand(authority, record, request)
+        }.filter { it.phase != CompanionJournalPhase.Settled }
+    }
+    private fun recoveredCommand(authority: CompanionAuthority, record: JournalRecord, request: SubmitCommand) =
             RecoveredCompanionCommand(request.operationId, authority, record.phase, request, record.originalAuthSessionId,
                 record.originalDeviceSessionId, record.originalClientDeviceId, record.receipt, record.retiredFacts, record.channelFacts,
-                record.channelRecoveryJson?.let { connectedJson.decodeFromString<SubmitChannelRecovery>(it) }, record.selectedReceiverDeviceSessionId)
-        }.filter { it.phase != CompanionJournalPhase.Settled }
+                record.channelRecoveryJson?.let { connectedJson.decodeFromString<SubmitChannelRecovery>(it) }, record.selectedReceiverDeviceSessionId,
+                record.queueReturnResumeJson?.let { connectedJson.decodeFromString<SubmitQueueReturnResume>(it) },
+                record.queuedPlaybackRecoveryJson?.let { connectedJson.decodeFromString<SubmitQueuedPlaybackRecovery>(it) })
+    /** Explicit immutable factual lookup, including definite historical failure; no submission constructor. */
+    internal fun recoverCommandFacts(authority: CompanionAuthority, id: WireUuid): RecoveredCompanionCommand? = synchronized(lock) {
+        val file = path(authority, id)
+        if (!file.exists()) return@synchronized null
+        val record = read(file, authority)
+        if (record.kind != CompanionJournalKind.Command) return@synchronized null
+        val request = connectedJson.decodeFromString<SubmitCommand>(record.requestJson)
+        require(request.operationId == id)
+        recoveredCommand(authority, record, request)
     }
     internal fun recordChannelFacts(authority: CompanionAuthority, original: SubmitCommand, facts: ChannelStartReply.Facts): CommandReceipt = synchronized(lock) {
         require(facts.validFor(original.operationId, original.expected, original.action))
@@ -180,6 +200,14 @@ class CompanionCommandJournal(private val privateRoot: File) {
     internal fun prepareChannelRecovery(authority: CompanionAuthority, intent: SubmitChannelRecovery, body: String, receiver: ReceiverKey) = synchronized(lock) {
         require(connectedJson.decodeFromString<SubmitChannelRecovery>(body) == intent)
         prepare(authority, connectedJson.encodeToString(intent.command), intent.command, body, receiver)
+    }
+    internal fun prepareQueueReturnResume(authority: CompanionAuthority, intent: SubmitQueueReturnResume, body: String, receiver: ReceiverKey) = synchronized(lock) {
+        require(connectedJson.decodeFromString<SubmitQueueReturnResume>(body) == intent)
+        prepare(authority, connectedJson.encodeToString(intent.command), intent.command, receiver = receiver, queueResumeBody = body)
+    }
+    internal fun prepareQueuedPlaybackRecovery(authority: CompanionAuthority, intent: SubmitQueuedPlaybackRecovery, body: String, receiver: ReceiverKey) = synchronized(lock) {
+        require(connectedJson.decodeFromString<SubmitQueuedPlaybackRecovery>(body) == intent)
+        prepare(authority, connectedJson.encodeToString(intent.command), intent.command, receiver = receiver, queuedRecoveryBody = body)
     }
     /** Same private store/lock/fsync, distinct receiver-owned kind with no controller grant. */
     internal fun prepareBoundary(authority: CompanionAuthority, receiver: ReceiverKey, original: SubmitQueueBoundary, body: String) = synchronized(lock) {
@@ -371,7 +399,7 @@ class CompanionCommandJournal(private val privateRoot: File) {
     private fun read(file: File, authority: CompanionAuthority): JournalRecord {
         require(file.length() in 1..131_072) { "Invalid companion journal" }
         val record = connectedJson.decodeFromString<JournalRecord>(file.readText(Charsets.UTF_8))
-        require(record.schema in 1..6 && record.serverOrigin == authority.serverOrigin && record.accountId == authority.accountId &&
+        require(record.schema in 1..8 && record.serverOrigin == authority.serverOrigin && record.accountId == authority.accountId &&
             record.loginGeneration == authority.loginGeneration) { "Companion journal scope mismatch" }
         return record
     }

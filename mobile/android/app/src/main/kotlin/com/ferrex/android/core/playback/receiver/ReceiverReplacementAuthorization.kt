@@ -21,6 +21,8 @@ internal data class ReceiverReplacementAuthorizationRequest(
     val originalExpected: ExpectedPlayback,
     val body: String,
     val localMutationSequence: Long,
+    val firstResult: ReceiverReplacementFirstResult? = null,
+    val retirement: ReceiverReplacementMetadataRetirement? = null,
 ) {
     fun request() = connectedJson.decodeFromString<AuthorizeOrdinaryReplacement>(body)
     fun validate() {
@@ -30,9 +32,7 @@ internal data class ReceiverReplacementAuthorizationRequest(
         val permit = connectedJson.decodeFromString<ExecutionPermit>(sourcePermitJson)
         val closure = connectedJson.decodeFromString<ReceiverOrdinarySourceClosure>(sourceClosureJson)
         val request = request()
-        val action = permit.action as? Action.PlaySelected
-        require(permit.operationId == operationId && permit.executionId == sourceExecutionId && permit.prepared == null &&
-            action?.placement == Placement.Now && action.target is StartTarget.OrdinaryMedia && permit.expected.context is PlaybackContext.Ordinary)
+        require(permit.operationId == operationId && permit.executionId == sourceExecutionId && permit.ordinarySourceQuiesce())
         require(originalExpected.fence == permit.expected.fence && originalExpected.context == permit.expected.context &&
             originalExpected.snapshotSequence in 1..permit.expected.snapshotSequence)
         require(request.version == 1 && request.sourceExecutionId == sourceExecutionId && closure.source_execution_id == sourceExecutionId &&
@@ -56,5 +56,65 @@ internal data class ReceiverReplacementAuthorizationRequest(
             request.runtime.fence.localGeneration > request.sourceSnapshot.fence.localGeneration && request.runtime.sequence > request.sourceSnapshot.sequence &&
             ContextKind.Ordinary in request.runtime.capabilities.contexts && ActionKind.PlaySelected in request.runtime.capabilities.actions)
         require(request.validFor(permit)) // The admitted Companion predicate consumes these same retained native/watch facts.
+        firstResult?.validate(this, permit)
+        retirement?.validate(this)
     }
+}
+
+/** Original first response retained as facts, never a constructor for a fresh/cold execution capability. */
+@Serializable
+internal data class ReceiverReplacementFirstResult(val permitJson: String, val receiptJson: String) {
+    fun validate(original: ReceiverReplacementAuthorizationRequest, source: ExecutionPermit) {
+        require(permitJson.toByteArray().size in 1..131072 && receiptJson.toByteArray().size in 1..131072)
+        val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
+        val receipt = connectedJson.decodeFromString<CommandReceipt>(receiptJson)
+        val prepared = permit.prepared as? PreparedPlayback.Ordinary ?: error("Original Prepared is required")
+        prepared.validateIssued()
+        require(permit.operationId == original.operationId && permit.executionId != source.executionId && permit.action == source.action &&
+            permit.expected == original.request().runtime.expected() && prepared.matchesCommand(permit.action, ReceiverAuthorizationKind.OrdinaryReplacement,
+                original.originalExpected, original.scope.endpoint))
+        require(receipt.version == 1 && receipt.sequence > 0 && receipt.operationId == permit.operationId && receipt.executionId == permit.executionId &&
+            receipt.expected == original.originalExpected && receipt.action == permit.action && receipt.execution == Execution.Authorized &&
+            receipt.reason == "replacement_source_closed_before_load" && receipt.observed == null)
+        Instant.parse(permit.expiresAt)
+    }
+}
+
+/** Original target never admitted to this native inventory; its own positive closure remains distinct from the source. */
+@Serializable
+internal data class ReceiverReplacementMetadataRetirement(val body: String, val facts: RetiredReceiverFacts? = null) {
+    fun request() = connectedJson.decodeFromString<RetireReceiverCommand>(body)
+    fun validate(original: ReceiverReplacementAuthorizationRequest) {
+        require(body.toByteArray().size in 1..65536)
+        val permit = connectedJson.decodeFromString<ExecutionPermit>(requireNotNull(original.firstResult).permitJson)
+        val request = request()
+        val source = original.request().closedExecutor
+        require(request.version == 1 && boundaryIdentityValid(request.requestId, request.issuedAt) &&
+            request.originalAuthSessionId == original.scope.endpoint.serverAuthSessionId && request.executionId == permit.executionId && request.expected == permit.expected.fence &&
+            UUID.fromString(request.quiescence.witnessId.value).version() == 7 && request.quiescence.dispatchBarrier >= 0 &&
+            request.quiescence.dispatchBarrier == request.quiescence.drainedThrough && request.quiescence.witnessId != source.witnessId &&
+            request.quiescence.executorInstanceId != source.executorInstanceId)
+        facts?.let { validateFacts(original, it) }
+    }
+    fun validateFacts(original: ReceiverReplacementAuthorizationRequest, value: RetiredReceiverFacts) {
+        value.validate()
+        val permit = connectedJson.decodeFromString<ExecutionPermit>(requireNotNull(original.firstResult).permitJson)
+        val request = request()
+        val receipt = value.receipt
+        require(value.operationId == original.operationId && value.requestId == request.requestId && value.witnessId == request.quiescence.witnessId &&
+            receipt.version == 1 && receipt.sequence > 0 && receipt.executionId == permit.executionId && receipt.expected == original.originalExpected && receipt.action == permit.action &&
+            receipt.execution !in setOf(Execution.Observed, Execution.FailedBeforeEffect))
+        value.targetFailedBeforeEffect?.let { require(it.executionId == permit.executionId && it.expected == permit.expected.fence) }
+    }
+}
+
+internal fun mergeReplacementMetadataFacts(original: ReceiverReplacementAuthorizationRequest, old: RetiredReceiverFacts?, incoming: RetiredReceiverFacts): RetiredReceiverFacts {
+    val retirement = requireNotNull(original.retirement)
+    retirement.validateFacts(original, incoming)
+    if (old == null) return incoming
+    retirement.validateFacts(original, old)
+    if (old.receipt.sequence == incoming.receipt.sequence) require(old.receipt == incoming.receipt)
+    if (old.targetFailedBeforeEffect != null && incoming.targetFailedBeforeEffect != null) require(old.targetFailedBeforeEffect == incoming.targetFailedBeforeEffect)
+    return incoming.copy(receipt = if (incoming.receipt.sequence > old.receipt.sequence) incoming.receipt else old.receipt,
+        targetFailedBeforeEffect = old.targetFailedBeforeEffect ?: incoming.targetFailedBeforeEffect).also { retirement.validateFacts(original, it) }
 }

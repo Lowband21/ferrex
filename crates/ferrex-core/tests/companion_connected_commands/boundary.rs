@@ -1037,3 +1037,322 @@ async fn connected_queue_boundary_retirement_before_target_authorization_preserv
     assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_eof_canonical_issuance9_row9_ack10_keeps_original_sdk_binding_and_cas(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let Some(PlaybackContext::Ordinary { binding }) = &mut f.snapshot.context
+    else {
+        unreachable!()
+    };
+    // A controlled coherent redelivery state: delivery9/current row9, never the
+    // malformed synthetic delivery9/row0 producer state. Normal ledger owns CAS.
+    binding.revision = 9;
+    let issued = binding.clone();
+    sqlx::query("UPDATE watch_viewings SET delivery_revision=9,revision=9 WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(issued.viewing_id).execute(&pool).await?;
+    f.snapshot.fence.local_generation += 1;
+    f.snapshot.sequence += 1;
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    enable(&mut f).await?;
+    let target = movie(&pool, &f, 576).await?;
+    enqueue(&f, target).await?;
+    let sdk = PostgresWatchStatusRepository::new(pool.clone());
+    let heartbeat = OrdinaryViewingObservationRequest {
+        command_id: Uuid::now_v7(),
+        binding: issued.clone(),
+        local_engine_generation: 5,
+        event_sequence: 40,
+        position_ms: 42_000,
+        duration_ms: Some(200_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+        expected_viewing_revision: 9,
+    };
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let mut malformed = heartbeat.clone();
+    malformed.command_id = Uuid::now_v7();
+    malformed.expected_viewing_revision = 0;
+    assert!(
+        sdk.observe_ordinary_viewing_authorized(
+            &f.corpus,
+            issued.device_id,
+            issued.viewing_id,
+            &malformed
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    let ack = sdk
+        .observe_ordinary_viewing_authorized(
+            &f.corpus,
+            issued.device_id,
+            issued.viewing_id,
+            &heartbeat,
+        )
+        .await?;
+    assert_eq!(ack.viewing_revision, 10);
+    assert_eq!(heartbeat.binding.revision, 9);
+    let boundary = eof(&pool, &f).await?;
+    let IdentifiedObservation::Ordinary {
+        request: original_sdk,
+    } = &boundary.eof
+    else {
+        unreachable!()
+    };
+    assert_eq!(original_sdk.binding, issued);
+    assert_eq!(original_sdk.expected_viewing_revision, ack.viewing_revision);
+    assert_eq!(original_sdk.event_sequence, 41);
+    let queue_before = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    let mut stale = boundary.clone();
+    stale.operation_id = Uuid::now_v7();
+    let IdentifiedObservation::Ordinary { request: stale_sdk } = &mut stale.eof
+    else {
+        unreachable!()
+    };
+    stale_sdk.command_id = Uuid::now_v7();
+    stale_sdk.expected_viewing_revision = 9;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    assert!(
+        Box::pin(f.repo.submit_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            f.incarnation,
+            stale
+        ))
+        .await
+        .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    assert_eq!(
+        f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?,
+        queue_before
+    );
+    assert!(matches!(
+        Box::pin(f.repo.submit_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            f.incarnation,
+            boundary.clone()
+        ))
+        .await?,
+        QueueBoundaryReply::AwaitRuntime {
+            receipt: QueueBoundaryReceipt {
+                eof_accepted: true,
+                ..
+            }
+        }
+    ));
+    let stored: serde_json::Value = sqlx::query_scalar("SELECT request FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='finish'")
+        .bind(f.owner).bind(boundary.operation_id).fetch_one(&pool).await?;
+    assert_eq!(
+        stored["request"]["request"]["eof"]["request"],
+        serde_json::to_value(original_sdk)?
+    );
+    assert_eq!(
+        f.snapshot.context,
+        Some(PlaybackContext::Ordinary { binding: issued })
+    );
+    let committed = watch_snapshot(&pool, f.owner).await?;
+    assert!(matches!(
+        Box::pin(f.repo.submit_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            f.incarnation,
+            boundary.clone()
+        ))
+        .await?,
+        QueueBoundaryReply::Facts { .. }
+    ));
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, committed);
+    let (runtime, reply) = Box::pin(prepare(&f, &boundary)).await?;
+    let QueueBoundaryReply::Prepare { permit, .. } = reply else {
+        unreachable!()
+    };
+    assert_eq!(permit.prepared.context().media_id(), target);
+    Box::pin(started(&mut f, permit, runtime.runtime)).await?;
+    Ok(())
+}
+
+async fn channel_only_eof_case(
+    pool: PgPool,
+    personal_source: bool,
+) -> Result<()> {
+    let (mut f, target) = if personal_source {
+        let (f, _, channel_id) =
+            Box::pin(super::personal::personal_fixture(&pool)).await?;
+        (f, StartTarget::PersonalChannel { channel_id })
+    } else {
+        let (f, _, definition, _) =
+            Box::pin(super::channel_start::finite(&pool)).await?;
+        (
+            f,
+            StartTarget::FiniteChannel {
+                channel_id: definition.id,
+            },
+        )
+    };
+    f.repo = f.repo.clone().with_connected_queue();
+    let start = command(
+        &f,
+        Action::PlaySelected {
+            target,
+            placement: Placement::Now,
+        },
+    );
+    Box::pin(f.repo.submit_connected_command(
+        f.controller,
+        &f.corpus,
+        start.clone(),
+    ))
+    .await?;
+    let packet = super::channel_start::packet(&f, &start).await?;
+    let ChannelStartReply::Prepare { permit, .. } =
+        Box::pin(f.repo.authorize_connected_channel_start(
+            f.receiver,
+            &f.corpus,
+            start.operation_id,
+            packet.clone(),
+        ))
+        .await?
+    else {
+        unreachable!()
+    };
+    Box::pin(super::personal::started(
+        &mut f,
+        start.operation_id,
+        &permit,
+        packet.snapshot,
+    ))
+    .await?;
+    let library = f.corpus.library_ids().first().unwrap().0;
+    let media = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'movie',$4,'channel-eof.mkv',100)")
+        .bind(file).bind(library).bind(media).bind(format!("/fixture/channel-eof/{media}.mkv")).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,577,'Channel-only EOF one-off',1)")
+        .bind(media).bind(library).bind(file).execute(&pool).await?;
+    let media = MediaID::Movie(MovieID(media));
+    enable(&mut f).await?;
+    Box::pin(enqueue(&f, media)).await?;
+    let kind = f.snapshot.context.as_ref().unwrap().kind();
+    f.snapshot.capabilities.contexts = vec![kind];
+    f.snapshot.capabilities.actions = vec![
+        ActionKind::Play,
+        ActionKind::Pause,
+        ActionKind::Seek,
+        ActionKind::QueueMove,
+        ActionKind::QueueRemove,
+    ];
+    f.snapshot.sequence += 1;
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let boundary = eof(&pool, &f).await?;
+    assert!(
+        !boundary
+            .snapshot
+            .capabilities
+            .contexts
+            .contains(&ContextKind::Ordinary)
+    );
+    assert!(
+        !boundary
+            .snapshot
+            .capabilities
+            .actions
+            .contains(&ActionKind::PlaySelected)
+    );
+    let queue = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let mut uninstalled = boundary.clone();
+    uninstalled.operation_id = Uuid::now_v7();
+    uninstalled
+        .snapshot
+        .capabilities
+        .actions
+        .retain(|action| *action != ActionKind::QueueRemove);
+    assert!(matches!(
+        Box::pin(f.repo.submit_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            f.incarnation,
+            uninstalled
+        ))
+        .await,
+        Err(CompanionError::Conflict("unsupported_action"))
+    ));
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    assert_eq!(
+        f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?,
+        queue
+    );
+    Box::pin(f.repo.submit_connected_queue_boundary(
+        f.receiver,
+        &f.corpus,
+        f.incarnation,
+        boundary.clone(),
+    ))
+    .await?;
+    let queue = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    assert_eq!(queue.continuation, Some(kind));
+    // Only the new, empty native allocation advertises ordinary start support.
+    // The factual source never needed that unrelated capability.
+    let mut runtime = boundary.snapshot.clone();
+    runtime.fence.local_generation += 1;
+    runtime.sequence += 1;
+    runtime.context = None;
+    runtime.position = None;
+    runtime.state = RuntimeState::Idle;
+    runtime.capabilities.contexts.push(ContextKind::Ordinary);
+    runtime.capabilities.actions.push(ActionKind::PlaySelected);
+    let prepare = PrepareQueueBoundary {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        runtime: runtime.clone(),
+    };
+    let QueueBoundaryReply::Prepare { permit, .. } =
+        Box::pin(f.repo.prepare_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            boundary.operation_id,
+            prepare,
+        ))
+        .await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(permit.prepared.context().media_id(), media);
+    Box::pin(started(&mut f, permit, runtime)).await?;
+    Ok(())
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_eof_finite_source_needs_only_finite_and_installed_boundary_capabilities(
+    pool: PgPool,
+) -> Result<()> {
+    Box::pin(channel_only_eof_case(pool, false)).await
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_eof_personal_source_needs_only_personal_and_installed_boundary_capabilities(
+    pool: PgPool,
+) -> Result<()> {
+    Box::pin(channel_only_eof_case(pool, true)).await
+}

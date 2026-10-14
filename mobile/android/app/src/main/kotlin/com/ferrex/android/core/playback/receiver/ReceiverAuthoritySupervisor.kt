@@ -54,6 +54,7 @@ internal class ReceiverAuthoritySupervisor(
     private var pendingEnrollment: Pair<Long, ReceiverExecutionScope>? = null
     private var predecessorClosure: ReceiverExecutorDrain? = null
     private var endedPredecessor: ReceiverEndedSourceClosure? = null
+    private var transferPredecessor: ReceiverTransferClosedSource? = null
 
     /** Main-looper call; fencing occurs synchronously, before any drain/IO/registration hop. */
     fun publish(next: ReceiverEndpointIdentity?) {
@@ -127,6 +128,29 @@ internal class ReceiverAuthoritySupervisor(
         } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, scope); null }
         finally { completion.complete(Unit); if (retiring === completion) retiring = null }
     }
+    suspend fun closeTransferSource(executionId: WireUuid): ReceiverTransferClosedSource? {
+        val active = executor ?: return null
+        val scope = executionScope ?: return null
+        val record = active.factualRecord(executionId) ?: return null
+        if (record.authorizationKind != ReceiverAuthorizationKind.TransferSource || record.stage != ReceiverExecutionStage.Observed ||
+            record.sourceClosureJson == null || executor !== active || executionScope != scope) return null
+        val source = connectedJson.decodeFromString<ReceiverTransferSourceClosure>(record.sourceClosureJson)
+        active.fence(); executor = null; executionScope = null; generation++; pendingEnrollment = null
+        val completion = CompletableDeferred<Unit>(); retiring = completion
+        mutable.value = ReceiverAuthorityState.Draining(endpoint, scope)
+        val closingGeneration = generation
+        return try {
+            val closed = active.drain()
+            val unchanged = endpoint == scope.endpoint && generation == closingGeneration
+            val sealed = closed.records.single { it.executionId == executionId }
+            require(sealed.sameImmutableRequest(record) && sealed.stage == record.stage && sealed.observedPacketJson == record.observedPacketJson && sealed.sourceClosureJson == record.sourceClosureJson)
+            val result = if (unchanged) ReceiverTransferClosedSource(closed, sealed, source) else null
+            if (result != null) { predecessorClosure = closed; transferPredecessor = result }
+            mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, closed) } ?: ReceiverAuthorityState.Detached
+            result
+        } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, scope); null }
+        finally { completion.complete(Unit); if (retiring === completion) retiring = null }
+    }
 
     /** Called synchronously by host.onLocalMutation before the human's setter. No invented server epoch. */
     fun localMutation(sequence: Long) {
@@ -178,7 +202,7 @@ internal class ReceiverAuthoritySupervisor(
             mutable.value = ReceiverAuthorityState.Recovering(facts.endpoint, scope)
             return false
         }
-        executor = created; executionScope = scope; localFencedScope = null; predecessorClosure = null; endedPredecessor = null
+        executor = created; executionScope = scope; localFencedScope = null; predecessorClosure = null; endedPredecessor = null; transferPredecessor = null
         mutable.value = ReceiverAuthorityState.Enrolled(facts)
         return true
     }
@@ -188,5 +212,16 @@ internal class ReceiverAuthoritySupervisor(
     fun endedSourcePredecessor(scope: ReceiverExecutionScope): ReceiverEndedSourceClosure? = endedPredecessor?.takeIf {
         scope.predecessorClosureWitness == it.closed.witnessId && scope.endpoint == it.closed.scope.endpoint &&
             scope.incarnation == it.closed.scope.incarnation && scope.controlEpoch == it.closed.scope.controlEpoch
+    }
+    fun transferSourcePredecessor(scope: ReceiverExecutionScope): ReceiverTransferClosedSource? = transferPredecessor?.takeIf {
+        scope.predecessorClosureWitness == it.closed.witnessId && scope.endpoint == it.closed.scope.endpoint &&
+            scope.incarnation == it.closed.scope.incarnation && scope.controlEpoch == it.closed.scope.controlEpoch
+    }
+    fun ordinarySourcePredecessor(scope: ReceiverExecutionScope): Pair<ReceiverExecutorDrain, WireUuid>? = predecessorClosure?.takeIf {
+        scope.predecessorClosureWitness == it.witnessId && scope.endpoint == it.scope.endpoint &&
+            scope.incarnation == it.scope.incarnation && scope.controlEpoch == it.scope.controlEpoch
+    }?.let { closed ->
+        closed.records.singleOrNull { it.authorizationKind == ReceiverAuthorizationKind.Standard && it.stage == ReceiverExecutionStage.Unknown && it.sourceClosureJson != null }
+            ?.let { closed to it.executionId }
     }
 }

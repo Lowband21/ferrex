@@ -31,8 +31,43 @@ impl PostgresCompanionRepository {
             }
             return Ok((queue, receiver.incarnation));
         };
+        if retired.origin_operation_id == intent.command.operation_id {
+            return Err(CompanionError::Conflict("retired_queue_unavailable"));
+        }
+        let (_, origin) = Box::pin(self.retired_waiting_queue(
+            tx,
+            actor,
+            corpus,
+            receiver,
+            retired.origin_operation_id,
+        ))
+        .await?;
+        let queue = self
+            .carry_retired_queue_for_recovery(
+                tx,
+                actor,
+                corpus,
+                receiver,
+                origin,
+                Some(retired.expected_queue_revision),
+                intent.expected_queue_revision,
+                channels,
+            )
+            .await?;
+        Ok((queue, origin))
+    }
+    /// Pure origin/Full-family/Waiting proof shared by factual reads and carry.
+    /// It takes no queue ownership or dispatch authority and writes no facts.
+    pub(super) async fn retired_waiting_queue(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        receiver: &ReceiverRow,
+        origin_operation_id: Uuid,
+    ) -> Result<(ConnectedQueue, Uuid)> {
         let row = sqlx::query("SELECT kind,document,receiver_session_id,incarnation,endpoint_identity_version,origin_server_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2 FOR UPDATE")
-            .bind(actor.owner_id).bind(retired.origin_operation_id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+            .bind(actor.owner_id).bind(origin_operation_id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
         if row.try_get::<Option<i16>, _>("endpoint_identity_version")?
             != Some(1)
             || row.try_get::<Option<Uuid>, _>("origin_server_id")?
@@ -46,9 +81,7 @@ impl PostgresCompanionRepository {
         }
         let original_auth: Uuid = row.try_get("receiver_session_id")?;
         let origin: Uuid = row.try_get("incarnation")?;
-        if origin == receiver.incarnation
-            || retired.origin_operation_id == intent.command.operation_id
-        {
+        if origin == receiver.incarnation {
             return Err(CompanionError::Conflict("retired_queue_unavailable"));
         }
         if original_auth != receiver.auth_session_id
@@ -60,7 +93,7 @@ impl PostgresCompanionRepository {
                         auth_session_id: receiver.auth_session_id,
                     },
                     corpus,
-                    retired.origin_operation_id,
+                    origin_operation_id,
                     original_auth,
                 )
                 .await?
@@ -98,7 +131,7 @@ impl PostgresCompanionRepository {
             .retained_token_id()
             .ok_or(CompanionError::Conflict("continuation_unavailable"))?;
         let phase: Option<(Uuid, Option<Value>, Option<Uuid>)> = sqlx::query_as("SELECT domain_command_id,first_fact,output_token_id FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='resume' FOR UPDATE")
-            .bind(actor.owner_id).bind(retired.origin_operation_id).fetch_optional(&mut **tx).await?;
+            .bind(actor.owner_id).bind(origin_operation_id).fetch_optional(&mut **tx).await?;
         let Some((command_id, Some(fact), Some(output))) = phase else {
             return Err(CompanionError::Conflict("queue_evidence_unavailable"));
         };
@@ -114,19 +147,7 @@ impl PostgresCompanionRepository {
                 "known_waiting_return_required",
             ));
         }
-        let queue = self
-            .carry_retired_queue_for_recovery(
-                tx,
-                actor,
-                corpus,
-                receiver,
-                origin,
-                Some(retired.expected_queue_revision),
-                intent.expected_queue_revision,
-                channels,
-            )
-            .await?;
-        Ok((queue, origin))
+        Ok((source, origin))
     }
     pub(super) async fn carry_retired_queue_for_recovery(
         &self,

@@ -256,6 +256,16 @@ impl PostgresCompanionRepository {
                 &stored.operation,
             )
             .await?
+        } else if stored.operation.transfer_recovery().is_some() {
+            self.apply_connected_transfer_recovery(
+                &mut tx,
+                actor,
+                corpus,
+                &receiver,
+                &stored.operation,
+                &packet.snapshot,
+            )
+            .await?
         } else if stored.operation.channel_recovery().is_some() {
             self.apply_connected_channel_recovery(
                 &mut tx,

@@ -230,6 +230,7 @@ impl PostgresCompanionRepository {
         tx: &mut Tx<'_>,
         owner: Uuid,
     ) -> Result<()> {
+        Box::pin(Self::retain_queued_recovery_consumption(tx, owner)).await?;
         // Keep all immutable phases of a pending/unknown chain, as well as any
         // token still unconsumed or referenced by a live queue/phase elsewhere.
         sqlx::query("DELETE FROM companion_connected_domain_attempts a USING companion_connected_operations o WHERE a.owner_id=$1 AND o.owner_id=a.owner_id AND o.id=a.operation_id AND o.retained_until<clock_timestamp() AND o.execution NOT IN ('pending','authorized','unknown') AND a.first_fact IS NOT NULL AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts b WHERE b.owner_id=a.owner_id AND b.operation_id=a.operation_id AND b.first_fact IS NULL) AND NOT EXISTS(SELECT 1 FROM companion_connected_domain_attempts b WHERE b.owner_id=a.owner_id AND b.origin_operation_id=a.operation_id) AND NOT companion_connected_operation_in_queue(a.owner_id,a.operation_id) AND NOT companion_connected_token_live(a.owner_id,a.input_token_id) AND NOT companion_connected_token_live(a.owner_id,a.output_token_id)")

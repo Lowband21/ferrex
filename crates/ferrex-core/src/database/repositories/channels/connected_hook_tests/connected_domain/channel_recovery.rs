@@ -1,6 +1,7 @@
 //! Exact unused-delivery retention and permanent-return supersession.
 //! Reuses accepted disposable fixtures; Services proves receiver/outer phases.
 use super::*;
+mod connected_followup;
 
 async fn definition(f: &Fixture, personal: bool) -> Result<(Uuid, u64)> {
     let repo = PostgresChannelRepository::new(f.pool.clone());

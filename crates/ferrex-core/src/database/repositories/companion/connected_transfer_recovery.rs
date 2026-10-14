@@ -19,6 +19,240 @@ fn role(
 }
 
 impl PostgresCompanionRepository {
+    async fn retain_unused_transfer_destination(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        stored: &mut StoredTransfer,
+    ) -> Result<bool> {
+        use super::super::phases::domain::NegotiatedPhase;
+        use crate::{
+            database::repositories::channels::continuation::{
+                ChannelIssueDispatchEvidence, ChannelNoDispatchProof,
+                DomainOutcome, RetainNoDispatchTransferRequest,
+            },
+            domain::companion::connected::transfer::TransferNoDispatchHold,
+        };
+        if stored.operation.no_dispatch_hold.is_some() {
+            return Ok(false);
+        }
+        let proof = stored
+            .operation
+            .receipt
+            .target_failed_before_effect
+            .as_ref()
+            .ok_or(CompanionError::Conflict("positive_no_dispatch_required"))?;
+        let (origin, fact) =
+            Self::load_connected_phase::<NegotiatedPhase<TransferRequest>>(
+                tx,
+                stored.owner,
+                stored.accepted.request.operation_id,
+            )
+            .await?;
+        let fact = fact.ok_or(CompanionError::Conflict(
+            "domain_phase_evidence_unavailable",
+        ))?;
+        if fact.outcome != DomainOutcome::Transferred || fact.issued.is_none() {
+            return Err(CompanionError::Conflict("domain_phase_fact_changed"));
+        }
+        let prepared = stored.operation.prepared_target().ok_or(
+            CompanionError::Conflict("domain_phase_evidence_unavailable"),
+        )?;
+        let context = prepared.context();
+        let source_queue = Self::queue_preflight(
+            tx,
+            stored.owner,
+            stored.accepted.source.incarnation,
+        )
+        .await?;
+        let destination_queue = Self::queue_preflight(
+            tx,
+            stored.owner,
+            stored.accepted.destination.incarnation,
+        )
+        .await?;
+        let mut ids =
+            channels(stored.accepted.request.source.expected.context.as_ref());
+        ids.extend(channels(Some(&context)));
+        ids.sort();
+        ids.dedup();
+        PostgresChannelRepository::new(self.pool.clone())
+            .lock_connected_sources_in_transaction(
+                tx,
+                corpus,
+                &ids,
+                &tokens(&source_queue, &destination_queue),
+            )
+            .await
+            .map_err(domain_failure)?;
+        let expected =
+            Self::domain_context_on(tx, stored.owner, &context).await?;
+        let request = RetainNoDispatchTransferRequest {
+            command_id: Uuid::now_v7(),
+            device_id: stored.accepted.destination.client,
+            origin: origin.request,
+            expected,
+            dispatch_evidence: ChannelIssueDispatchEvidence::NoDispatchProven {
+                proof: ChannelNoDispatchProof {
+                    operation_id: stored.accepted.destination_operation_id,
+                    execution_id: proof.execution_id,
+                    receiver_incarnation: proof.expected.incarnation,
+                    control_epoch: proof.expected.control_epoch,
+                    local_generation: proof.expected.local_generation,
+                },
+            },
+        };
+        let result = self
+            .apply_connected_domain_phase(
+                tx,
+                corpus,
+                stored.accepted.destination_operation_id,
+                &request,
+                Some(stored.accepted.request.operation_id),
+                origin.negotiation,
+            )
+            .await?;
+        let receipt = match result {
+            PhaseOutcome::Applied {
+                receipt,
+                prepared: None,
+            }
+            | PhaseOutcome::Replayed { receipt } => receipt,
+            _ => {
+                return Err(CompanionError::Conflict(
+                    "domain_phase_fact_changed",
+                ));
+            }
+        };
+        if receipt.outcome != DomainOutcome::Retained
+            || receipt.continuation.is_none()
+            || receipt.issued.is_some()
+            || receipt.observation_command_id.is_some()
+        {
+            return Err(CompanionError::Conflict("domain_phase_fact_changed"));
+        }
+        stored.operation.no_dispatch_hold =
+            Some(Box::new(TransferNoDispatchHold {
+                request,
+                negotiation: origin.negotiation,
+                retained: receipt,
+            }));
+        Ok(true)
+    }
+
+    pub(in super::super) async fn connected_transfer_recovery_evidence(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        receiver: &ReceiverRow,
+        origin: Uuid,
+        sequence: u64,
+    ) -> Result<TransferRecoveryEvidence> {
+        let mut stored =
+            Self::load_transfer(tx, actor.owner_id, origin).await?;
+        if stored.accepted.request.operation_id != origin
+            || stored.accepted.destination.device_session
+                != receiver.device_session_id
+            || stored.accepted.destination.client != receiver.client_device_id
+        {
+            return Err(CompanionError::NotFound);
+        }
+        let server: Option<Uuid> = sqlx::query_scalar("SELECT origin_server_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+            .bind(actor.owner_id).bind(origin).fetch_one(&mut **tx).await?;
+        if server != Some(corpus.server_id()) {
+            return Err(CompanionError::NotFound);
+        }
+        if stored.accepted.destination.auth != receiver.auth_session_id {
+            let (recovered, role) = self
+                .retired_transfer_authority(
+                    tx,
+                    CompanionActor {
+                        owner_id: actor.owner_id,
+                        auth_session_id: receiver.auth_session_id,
+                    },
+                    corpus,
+                    origin,
+                    stored.accepted.destination.auth,
+                )
+                .await?;
+            if role != TransferEndpointRole::Destination {
+                return Err(CompanionError::NotFound);
+            }
+            stored = recovered;
+        }
+        if stored.operation.receipt.sequence != sequence {
+            return Err(CompanionError::Conflict("operation_changed"));
+        }
+        if stored.operation.recovery_successor.is_some() {
+            return Err(CompanionError::Conflict(
+                "transfer_recovery_origin_consumed",
+            ));
+        }
+        if stored
+            .operation
+            .receipt
+            .target_failed_before_effect
+            .is_none()
+            || !stored.operation.receipt.ownership_committed
+        {
+            return Err(CompanionError::Conflict(
+                "positive_no_dispatch_required",
+            ));
+        }
+        Self::transfer_content(tx, corpus, &stored).await?;
+        let retained = self
+            .retain_unused_transfer_destination(tx, corpus, &mut stored)
+            .await?;
+        let superseded = stored
+            .operation
+            .select_explicit_recovery()
+            .map_err(admission)?;
+        if retained || superseded {
+            Self::save_transfer(tx, actor.owner_id, &stored).await?;
+        }
+        let hold = stored.operation.no_dispatch_hold.clone().ok_or(
+            CompanionError::Conflict("domain_phase_evidence_unavailable"),
+        )?;
+        let target = target(
+            &stored
+                .operation
+                .prepared_target()
+                .ok_or(CompanionError::Conflict(
+                    "domain_phase_evidence_unavailable",
+                ))?
+                .context(),
+        );
+        Ok(TransferRecoveryEvidence {
+            destination_operation_id: stored.accepted.destination_operation_id,
+            incarnation: stored.accepted.destination.incarnation,
+            target,
+            hold,
+        })
+    }
+
+    pub(in super::super) async fn claim_transfer_recovery_origin(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        parent: Uuid,
+        child: Uuid,
+        successor: Uuid,
+    ) -> Result<()> {
+        let mut stored = Self::load_transfer(tx, owner, parent).await?;
+        if stored.accepted.destination_operation_id != child
+            || stored.operation.recovery_successor.is_some()
+        {
+            return Err(CompanionError::Conflict(
+                "transfer_recovery_origin_consumed",
+            ));
+        }
+        stored.operation.recovery_successor = Some(successor);
+        // Private tombstone only; immutable public receipts/requests do not change.
+        sqlx::query("UPDATE companion_connected_operations SET document=$3 WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND kind='transfer'")
+            .bind(owner).bind(vec![parent, child]).bind(serde_json::to_value(&stored.operation)?).execute(&mut **tx).await?;
+        Ok(())
+    }
+
     async fn verify_transfer_source_ownership(
         &self,
         tx: &mut Tx<'_>,

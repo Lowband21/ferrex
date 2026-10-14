@@ -8,6 +8,9 @@ import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
 import com.ferrex.android.core.playback.receiver.ReceiverAuthorizedPermit
 import com.ferrex.android.core.playback.receiver.ReceiverAuthorizedBoundary
+import com.ferrex.android.core.playback.receiver.ReceiverAuthorizedTransferDestination
+import com.ferrex.android.core.playback.receiver.ReceiverTransferSourceClosure
+import com.ferrex.android.core.playback.receiver.ReceiverOrdinarySourceClosure
 import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 import com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext
 import com.ferrex.android.core.playback.receiver.receiverUuidV7
@@ -97,7 +100,8 @@ internal class OrdinaryPlaybackOwner(
         val actionMatches = when (val action = envelope.permit.action) {
             is Action.PlaySelected -> action.placement == com.ferrex.android.core.companion.wire.Placement.Now &&
                 (action.target as? StartTarget.OrdinaryMedia)?.mediaId == prepared.binding.mediaId
-            Action.NextEpisode -> (envelope.permit.expected.context as? WirePlaybackContext.Ordinary)?.binding?.mediaId?.kind == MediaId.Kind.Episode
+            Action.NextEpisode -> envelope.authorizationKind == com.ferrex.android.core.playback.receiver.ReceiverAuthorizationKind.OrdinaryReplacement &&
+                prepared.validForNextEpisode(envelope.originalExpected?.context, endpoint.clientDeviceId.value)
             Action.NextItem, Action.NextTurn -> true // Server's fresh prepared result selects the one-off under its domain phase.
             else -> false
         }
@@ -113,6 +117,16 @@ internal class OrdinaryPlaybackOwner(
             envelope.request.scope != envelope.scope || envelope.request.operationId != envelope.permit.operationId)
             return@withLock failure("ordinary_boundary_identity_changed")
         installFreshPrepared(prepared, resolvedRoute, envelope.scope.endpoint, envelope.permit.operationId, envelope.permitJson, OrdinaryPreparedKind.QueueBoundary)
+    }
+    suspend fun acceptFreshTransferPrepared(envelope: ReceiverAuthorizedTransferDestination, resolvedRoute: PlaybackRouteContract): OrdinaryStartResult = starts.withLock {
+        val prepared = envelope.permit.prepared as? com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary
+            ?: return@withLock failure("ordinary_prepared_context_required")
+        if (connectedJson.decodeFromString<TransferDestinationPermit>(envelope.permitJson) != envelope.permit ||
+            envelope.request.scope != envelope.scope || envelope.request.endpointOperationId != envelope.permit.destinationOperationId ||
+            !prepared.validForTransfer(envelope.request.delivery().request.source.expected.context, endpoint.clientDeviceId.value))
+            return@withLock failure("ordinary_transfer_identity_changed")
+        installFreshPrepared(prepared, resolvedRoute, envelope.scope.endpoint, envelope.permit.destinationOperationId,
+            envelope.permitJson, OrdinaryPreparedKind.TransferDestination)
     }
     private suspend fun installFreshPrepared(prepared: com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary,
         resolvedRoute: PlaybackRouteContract, preparedEndpoint: ReceiverEndpointIdentity, operationId: WireUuid,
@@ -301,6 +315,7 @@ internal class OrdinaryPlaybackOwner(
             }
         }
         if (session.record.replacementSourceExecutionId != null) return ApiResult.NetworkError("Source Stop belongs to its original coupled replacement phase")
+        if (session.record.transferSourceExecutionId != null) return ApiResult.NetworkError("Source Heartbeat belongs to its original paired transfer phase")
         if (!session.current()) return stale()
         // Reconfirm even a recovered/retried pending body before HTTP; never trust an unconfirmed draft.
         val sender = session.writer // Capture this exact authority before any persistence/dispatcher hop.
@@ -357,6 +372,28 @@ internal class OrdinaryPlaybackOwner(
         }
     }
 
+    /** The coupled transaction accepted this original Stop, independently of the target's native outcome. */
+    suspend fun confirmReplacementSourceClosed(receipt: CommandReceipt, closure: ReceiverOrdinarySourceClosure): Boolean {
+        val context = closure.source_snapshot.context as? WirePlaybackContext.Ordinary ?: return false
+        if (receipt.expected.fence != closure.source_snapshot.fence || receipt.expected.context != context ||
+            receipt.executionId == null || receipt.executionId == closure.source_execution_id || receipt.reason !in ordinaryReplacementReasons ||
+            receipt.execution !in setOf(Execution.Authorized, Execution.Unknown, Execution.Observed) || !receipt.observedWitnessPresent()) return false
+        val session = sessions.values.singleOrNull { it.issued.context.issued == context } ?: return false
+        return session.serial.withLock {
+            session.staged?.let { persist(session, it) }
+            session.record.replacementSourceFact?.let { known ->
+                return@withLock known.sourceExecutionId == closure.source_execution_id && known.receipt.operationId == receipt.operationId &&
+                    known.receipt.executionId == receipt.executionId && known.receipt.expected == receipt.expected && known.receipt.action == receipt.action
+            }
+            if (session.record.replacementSourceExecutionId != closure.source_execution_id || session.record.terminalIntent?.terminal != OrdinaryTerminal.Stop ||
+                session.record.pending?.body != connectedJson.encodeToString(closure.stopped)) return@withLock false
+            persist(session, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null,
+                replacementSourceFact = OrdinaryReplacementSourceFact(closure.source_execution_id, receipt)))
+            if (transport.current() && nativeOwnerCurrent(endpoint, session.issued.route)) progressCommitted()
+            true
+        }
+    }
+
     /** Before EOF only. Normal EOF already captured cannot be converted into a Services disposition. */
     fun installServiceEofOwner(beginOperationId: WireUuid, expected: ServiceIssuedPlaybackContext, owner: OrdinaryServiceEofPort): Boolean {
         val session = sessions[beginOperationId] ?: return false
@@ -364,6 +401,48 @@ internal class OrdinaryPlaybackOwner(
             !endpoint.sameNativePlaybackOwner(owner.endpoint) || session.record.terminalIntent != null || session.staged?.terminalIntent != null) return false
         session.serviceEof = owner
         return true
+    }
+    /** Exact normal producer/counter/CAS for an actual paused source. Held for the paired service hook, never normal HTTP. */
+    suspend fun captureTransferHeartbeat(executionId: WireUuid, source: ReceiverSnapshot): OrdinaryViewingObservationRequest? {
+        val context = source.context as? WirePlaybackContext.Ordinary ?: return null
+        val session = sessions.values.singleOrNull { it.issued.context.issued == context } ?: return null
+        return session.serial.withLock {
+            session.staged?.let { persist(session, it) }
+            if (session.record.transferSourceExecutionId == executionId) return@withLock session.record.pending?.let {
+                connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body)
+            }
+            val sample = source.position ?: return@withLock null
+            if (!session.current() || session.record.pending != null || session.record.terminalIntent != null || source.state != RuntimeState.Paused ||
+                host.context !== session.issued.context || host.nativeGeneration != source.fence.localGeneration) return@withLock null
+            val generation = session.record.reporterGeneration ?: return@withLock null
+            val request = OrdinaryViewingObservationRequest(newId(), requireNotNull(session.record.binding), generation,
+                session.record.eventSequence + 1, sample.positionMs, sample.durationMs, OrdinaryTerminal.Heartbeat, requireNotNull(session.record.reporterRevision))
+            persist(session, session.record.copy(eventSequence = request.eventSequence,
+                pending = OrdinaryPendingObservation(connectedJson.encodeToString(request)), transferSourceExecutionId = executionId))
+            request
+        }
+    }
+    /** Canonical ownership moved, even when target native state remains Unknown. Close the held original writer without Stop/EOF. */
+    suspend fun confirmTransferredOwnership(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
+        val context = closure.snapshot.context as? WirePlaybackContext.Ordinary ?: return false
+        val session = sessions.values.singleOrNull { it.issued.context.issued == context } ?: return false
+        return session.serial.withLock {
+            session.staged?.let { persist(session, it) }
+            val fact = OrdinaryTransferOwnershipFact(original, receipt)
+            session.record.transferOwnershipFact?.let { known ->
+                return@withLock known.original == original && receipt.ownershipCommitted && known.receipt.sourceExecutionId == receipt.sourceExecutionId
+            }
+            val pending = session.record.pending ?: return@withLock false
+            val heartbeat = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(pending.body)
+            val node = closure.heartbeat as? kotlinx.serialization.json.JsonObject ?: return@withLock false
+            if (session.record.transferSourceExecutionId != closure.executionId || receipt.sourceExecutionId != closure.executionId ||
+                !receipt.ownershipCommitted || heartbeat.terminal != OrdinaryTerminal.Heartbeat ||
+                node["request"] != connectedJson.encodeToJsonElement(OrdinaryViewingObservationRequest.serializer(), heartbeat)) return@withLock false
+            try {
+                persist(session, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null, transferOwnershipFact = fact))
+                true
+            } catch (_: Exception) { false }
+        }
     }
 
     /** Explicit same-native-owner binding after Foundation verifies current identity/family. No effects or automatic replay. */

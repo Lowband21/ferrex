@@ -22,6 +22,9 @@ pub(crate) struct BoundaryOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg(feature = "database")]
     pub channel_no_dispatch: Option<ChannelNoDispatchHold>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    pub queued_recovery_successor: Option<Uuid>,
 }
 
 pub(crate) fn fresh_id(
@@ -173,18 +176,23 @@ impl BoundaryOperation {
         now: DateTime<Utc>,
     ) -> Result<Self> {
         fresh_id(request.operation_id, request.issued_at, now)?;
+        let source = request
+            .snapshot
+            .context
+            .as_ref()
+            .ok_or(ConnectedError::UnsupportedContext)?;
+        // QueueMove/QueueRemove are the installed boundary signal in v1. A
+        // factual channel EOF does not imply ordinary or selected-start support.
         if !request
             .snapshot
             .capabilities
             .contexts
-            .contains(&ContextKind::Ordinary)
-            || [
-                ActionKind::PlaySelected,
-                ActionKind::QueueMove,
-                ActionKind::QueueRemove,
-            ]
-            .iter()
-            .any(|a| !request.snapshot.capabilities.actions.contains(a))
+            .contains(&source.kind())
+            || [ActionKind::QueueMove, ActionKind::QueueRemove].iter().any(
+                |action| {
+                    !request.snapshot.capabilities.actions.contains(action)
+                },
+            )
         {
             return Err(ConnectedError::UnsupportedAction);
         }
@@ -239,6 +247,8 @@ impl BoundaryOperation {
             retirement: None,
             #[cfg(feature = "database")]
             channel_no_dispatch: None,
+            #[cfg(feature = "database")]
+            queued_recovery_successor: None,
         })
     }
     fn validate_eof(request: &SubmitQueueBoundary) -> Result<()> {

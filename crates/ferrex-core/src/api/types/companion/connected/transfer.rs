@@ -177,3 +177,15 @@ pub struct RetiredTransferFacts {
     pub source_retirement_witness_id: Option<Uuid>,
     pub destination_retirement_witness_id: Option<Uuid>,
 }
+
+/// New explicit destination intent after its original positive unused transfer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SubmitTransferRecovery {
+    pub command: SubmitCommand,
+    pub origin_operation_id: Uuid,
+    pub expected_origin_sequence: u64,
+    pub expected_queue_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_queue_revision: Option<u64>,
+}

@@ -2,6 +2,10 @@ package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.companion.wire.ReceiverSnapshot
+import com.ferrex.android.core.companion.wire.RuntimeState
+import com.ferrex.android.core.companion.wire.WireUuid
+import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.Flow
@@ -47,7 +51,9 @@ internal class ChannelPlaybackExecutionAdapter(
         var generation: Long? = null
         var sequence = 0L
         var steeringConsumed = false
+        var serviceCheckpoint: ServiceCheckpoint? = null
     }
+    private data class ServiceCheckpoint(val executionId: WireUuid, val source: ReceiverSnapshot, val command: ChannelRuntimeCommand)
     private var active: Attempt? = null
 
     fun launch(context: ChannelPlaybackContext): Boolean = launch(context, null, null) { true }
@@ -131,6 +137,27 @@ internal class ChannelPlaybackExecutionAdapter(
     fun ownsPlayback(context: ChannelPlaybackContext): Boolean = active?.let {
         it.context.channel == context && it.generation == host.launchId && host.context == it.context
     } == true
+
+    /** Actual paused native sample, using this SAME reporter generation/counter. Controller still owns staging/CAS/HTTP. */
+    fun captureServiceCheckpoint(executionId: WireUuid, source: ReceiverSnapshot): ChannelRuntimeCommand? {
+        val attempt = active ?: return null
+        val context = attempt.context.channel
+        val generation = attempt.generation ?: return null
+        val position = source.position ?: return null
+        if (!ownsPlayback(context) || !port.isCurrent(context) || source.state != RuntimeState.Paused ||
+            source.fence.localGeneration != host.nativeGeneration || host.context?.toReceiverWireContext() != source.context) return null
+        attempt.serviceCheckpoint?.let { return it.command.takeIf { _ -> it.executionId == executionId && it.source == source } }
+        if (attempt.steeringConsumed || attempt.sequence == Long.MAX_VALUE) return null
+        val sequence = ++attempt.sequence
+        val command = when (context) {
+            is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Checkpoint(
+                FiniteObservation(context.ticket, generation, sequence, position.positionMs, position.durationMs)))
+            is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Checkpoint(
+                PersonalObservation(context.ticket, generation, sequence, position.positionMs, position.durationMs)))
+        }
+        attempt.serviceCheckpoint = ServiceCheckpoint(executionId, source, command)
+        return command
+    }
 
     fun canSteer(context: ChannelPlaybackContext): Boolean = active?.let {
         it.context.channel == context && !it.steeringConsumed && it.generation?.let { generation ->

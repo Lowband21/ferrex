@@ -89,6 +89,7 @@ internal fun PhoneDetailScreen(
     manualWatch: GlobalWatchPresentation? = null,
     onManualWatch: ((() -> Deferred<ManualWatchOutcome>) -> Unit)? = null,
     seriesFollow: PhoneDetailFollow? = null,
+    onOpenNowPlaying: (() -> Unit)? = null,
 ) {
     val surfacedFreshness = remember(libraryFreshness) {
         libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
@@ -202,7 +203,8 @@ internal fun PhoneDetailScreen(
                     recovery = buildList {
                         if (connectionStatus.visible) add(PhoneDetailRecovery(connectionStatus.title, "Retry", connectionStatus.retryEnabled, onRetryConnection))
                         if (episodeUnavailable != null) add(PhoneDetailRecovery("Episodes unavailable", "Retry", connectionStatus.networkActionsEnabled, onRetryEpisodes))
-                        if (actionNotice != null) add(PhoneDetailRecovery("Action unavailable"))
+                        if (actionNotice != null) add(PhoneDetailRecovery(actionNotice,
+                            actionLabel = onOpenNowPlaying?.let { "Now Playing" }, onAction = onOpenNowPlaying))
                         manualRecovery?.let(::add)
                         seriesFollow?.recovery?.let(::add)
                     },

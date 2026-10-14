@@ -25,6 +25,43 @@ fn channels(context: Option<&PlaybackContext>) -> Vec<Uuid> {
     }
 }
 impl PostgresCompanionRepository {
+    async fn queued_recovery_origin_available(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        origin: Uuid,
+    ) -> Result<()> {
+        let consumed: bool = sqlx::query_scalar("SELECT o.document->>'queued_recovery_successor' IS NOT NULL OR EXISTS(SELECT 1 FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=o.owner_id AND a.origin_operation_id=o.id AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=o.id::text) FROM companion_connected_operations o WHERE o.owner_id=$1 AND o.id=$2 FOR UPDATE OF o")
+            .bind(owner).bind(origin).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
+        if consumed {
+            return Err(CompanionError::Conflict(
+                "queued_recovery_origin_consumed",
+            ));
+        }
+        Ok(())
+    }
+    async fn claim_queued_recovery_origin(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        origin: Uuid,
+        successor: Uuid,
+    ) -> Result<()> {
+        Self::queued_recovery_origin_available(tx, owner, origin).await?;
+        // The first actual Begin/permit and this private origin tombstone commit
+        // together. It survives successor pruning without rewriting old facts.
+        sqlx::query("UPDATE companion_connected_operations SET document=jsonb_set(document,'{queued_recovery_successor}',to_jsonb($3::uuid)) WHERE owner_id=$1 AND id=$2")
+            .bind(owner).bind(origin).bind(successor).execute(&mut **tx).await?;
+        Ok(())
+    }
+    pub(in super::super) async fn retain_queued_recovery_consumption(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+    ) -> Result<()> {
+        // Older issued successors may predate the private marker. Seal that
+        // evidence before pruning any first fact that currently proves it.
+        sqlx::query("UPDATE companion_connected_operations origin SET document=jsonb_set(origin.document,'{queued_recovery_successor}',to_jsonb(issued.successor)) FROM (SELECT DISTINCT ON(a.owner_id,a.origin_operation_id) a.owner_id,a.origin_operation_id,a.operation_id AS successor FROM companion_connected_domain_attempts a JOIN companion_connected_operations child ON child.owner_id=a.owner_id AND child.id=a.operation_id WHERE a.owner_id=$1 AND a.origin_operation_id IS NOT NULL AND a.phase='start' AND a.first_fact IS NOT NULL AND child.kind='command' AND child.document#>>'{queued_playback_recovery,intent,origin_operation_id}'=a.origin_operation_id::text ORDER BY a.owner_id,a.origin_operation_id,a.operation_id) issued WHERE origin.owner_id=issued.owner_id AND origin.id=issued.origin_operation_id AND origin.kind IN ('command','queue_boundary') AND origin.document->>'queued_recovery_successor' IS NULL")
+            .bind(owner).execute(&mut **tx).await?;
+        Ok(())
+    }
     async fn queued_recovery_preflight(
         &self,
         tx: &mut Tx<'_>,
@@ -245,6 +282,12 @@ impl PostgresCompanionRepository {
                 c.execution_id == proof.execution_id && c.receipt.is_some()
             })
             .ok_or(CompanionError::Conflict("ordinary_cleanup_required"))?;
+        Self::queued_recovery_origin_available(
+            &mut tx,
+            actor.owner_id,
+            intent.origin_operation_id,
+        )
+        .await?;
         let Action::PlaySelected {
             target:
                 StartTarget::OrdinaryMedia {
@@ -410,6 +453,13 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("context_changed"));
         }
+        Self::claim_queued_recovery_origin(
+            tx,
+            actor.owner_id,
+            selection.intent.origin_operation_id,
+            stored.operation.request().operation_id,
+        )
+        .await?;
         self.queued_recovery_preflight(tx, corpus, receiver, &selection)
             .await?;
         Self::idle_selected_authority(

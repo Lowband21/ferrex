@@ -19,10 +19,12 @@ import java.nio.file.StandardOpenOption.*
 import java.util.UUID
 
 @Serializable internal enum class OrdinaryJournalPhase { Prepared, DispatchIntent, Uncertain, Issued, Installed, Closed, Rejected }
-@Serializable internal enum class OrdinaryPreparedKind { Command, QueueBoundary }
+@Serializable internal enum class OrdinaryPreparedKind { Command, QueueBoundary, TransferDestination }
 @Serializable internal data class OrdinaryPendingObservation(val body: String, val uncertain: Boolean = false)
 @Serializable internal data class OrdinaryTerminalIntent(val commandId: WireUuid, val generation: Long, val eventSequence: Long,
     val positionMs: Long, val durationMs: Long?, val terminal: OrdinaryTerminal, val serviceBoundaryId: WireUuid? = null)
+@Serializable internal data class OrdinaryTransferOwnershipFact(val original: SubmitTransfer, val receipt: TransferReceipt)
+@Serializable internal data class OrdinaryReplacementSourceFact(val sourceExecutionId: WireUuid, val receipt: CommandReceipt)
 @Serializable internal data class OrdinaryViewingRecord(
     val version: Int = 1,
     val scope: ReceiverEndpointIdentity,
@@ -43,6 +45,9 @@ import java.util.UUID
     val replacementSourceExecutionId: WireUuid? = null,
     val preparedKind: OrdinaryPreparedKind = OrdinaryPreparedKind.Command,
     val normalEofDecisionJson: String? = null,
+    val transferSourceExecutionId: WireUuid? = null,
+    val transferOwnershipFact: OrdinaryTransferOwnershipFact? = null,
+    val replacementSourceFact: OrdinaryReplacementSourceFact? = null,
 ) {
     fun validate() {
         require(version == 1 && beginBody.toByteArray().size <= 65536 && eventSequence >= 0)
@@ -55,6 +60,7 @@ import java.util.UUID
             val (preparedOperation, issued) = when (preparedKind) {
                 OrdinaryPreparedKind.Command -> connectedJson.decodeFromString<ExecutionPermit>(preparedPermitJson).let { it.operationId to it.prepared }
                 OrdinaryPreparedKind.QueueBoundary -> connectedJson.decodeFromString<QueueBoundaryPermit>(preparedPermitJson).let { it.operationId to it.prepared }
+                OrdinaryPreparedKind.TransferDestination -> connectedJson.decodeFromString<TransferDestinationPermit>(preparedPermitJson).let { it.destinationOperationId to it.prepared }
             }
             val prepared = issued as? PreparedPlayback.Ordinary ?: error("Ordinary prepared context required")
             require(preparedOperation == operationId && prepared.initialViewingRevision > 0 && prepared.resumePositionMs >= 0)
@@ -69,6 +75,20 @@ import java.util.UUID
         require(reporterGeneration == null || reporterGeneration > 0)
         require(lastDispatchEndpoint == null || scope.sameNativePlaybackOwner(lastDispatchEndpoint))
         require(replacementSourceExecutionId == null || terminalIntent?.terminal == OrdinaryTerminal.Stop)
+        replacementSourceFact?.let {
+            require(phase == OrdinaryJournalPhase.Closed && pending == null && replacementSourceExecutionId == it.sourceExecutionId &&
+                it.receipt.version == 1 && it.receipt.sequence > 0 && it.receipt.executionId != null && it.receipt.executionId != it.sourceExecutionId &&
+                it.receipt.reason in ordinaryReplacementReasons && it.receipt.execution in setOf(Execution.Authorized, Execution.Unknown, Execution.Observed) &&
+                (it.receipt.expected.context as? PlaybackContext.Ordinary)?.binding == binding && it.receipt.observedWitnessPresent())
+        }
+        require(transferSourceExecutionId == null || (replacementSourceExecutionId == null && terminalIntent == null && (transferOwnershipFact != null || pending?.let {
+            connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body).terminal == OrdinaryTerminal.Heartbeat
+        } == true)))
+        transferOwnershipFact?.let {
+            it.original.validate(); it.receipt.validateFor(it.original)
+            require(phase == OrdinaryJournalPhase.Closed && pending == null && transferSourceExecutionId == it.receipt.sourceExecutionId &&
+                it.receipt.ownershipCommitted && (it.original.source.expected.context as? PlaybackContext.Ordinary)?.binding == binding)
+        }
         require(serviceEofFactJson == null || (serviceEofFactJson.toByteArray().size <= 131072 && phase == OrdinaryJournalPhase.Closed && terminalIntent?.serviceBoundaryId != null))
         normalEofDecisionJson?.let {
             require(it.toByteArray().size in 1..131072 && serviceEofFactJson == null && terminalIntent?.terminal == OrdinaryTerminal.Eof)
@@ -123,6 +143,10 @@ internal class OrdinaryViewingFileStore(private val directory: () -> Path, priva
                 require(old.binding == null || old.binding == record.binding)
                 require(old.terminalIntent == null || old.terminalIntent == record.terminalIntent)
                 require(old.normalEofDecisionJson == null || old.normalEofDecisionJson == record.normalEofDecisionJson)
+                require(old.replacementSourceExecutionId == null || old.replacementSourceExecutionId == record.replacementSourceExecutionId)
+                require(old.replacementSourceFact == null || old.replacementSourceFact == record.replacementSourceFact)
+                require(old.transferSourceExecutionId == null || old.transferSourceExecutionId == record.transferSourceExecutionId)
+                require(old.transferOwnershipFact == null || old.transferOwnershipFact == record.transferOwnershipFact)
                 require(record.eventSequence >= old.eventSequence && (old.reporterRevision == null || (record.reporterRevision ?: -1) >= old.reporterRevision))
                 val allowed = when (old.phase) {
                     OrdinaryJournalPhase.Prepared -> setOf(OrdinaryJournalPhase.DispatchIntent, OrdinaryJournalPhase.Rejected)
@@ -134,6 +158,8 @@ internal class OrdinaryViewingFileStore(private val directory: () -> Path, priva
                 }
                 require(record == old || record.phase in allowed)
                 require(old.pending == null || (record.pending?.body == old.pending.body && (!old.pending.uncertain || record.pending.uncertain)) || record.lastReceipt?.commandId == connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(old.pending.body).commandId ||
+                    record.transferOwnershipFact != null || (record.replacementSourceFact != null && old.replacementSourceExecutionId != null &&
+                        connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(old.pending.body).terminal == OrdinaryTerminal.Stop) ||
                     (record.serviceEofFactJson != null && record.terminalIntent?.serviceBoundaryId?.let { id ->
                         connectedJson.parseToJsonElement(record.serviceEofFactJson).let { it as? kotlinx.serialization.json.JsonObject }?.acceptedServiceEof(id)
                     } == true))

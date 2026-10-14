@@ -57,16 +57,14 @@ internal fun boundaryIdentityValid(id: WireUuid, issuedAt: String): Boolean = ru
     val stamp = uuid.mostSignificantBits ushr 16
     require(java.time.Duration.between(Instant.ofEpochMilli(stamp), Instant.parse(issuedAt)).toMillis() in -1000..1000)
 }.isSuccess
-/** Input comes from the existing normal reporter and real Runtime closure, never this module. */
-internal fun SubmitQueueBoundary.validForDispatch(): Boolean = runCatching {
+/** Runtime's factual source gate. It neither grants a target load nor publishes queue capabilities. */
+fun SubmitQueueBoundary.hasFactualSourceEof(): Boolean = runCatching {
     require(version == 1 && expectedQueueRevision >= 0 && boundaryIdentityValid(operationId, issuedAt))
     val issued = Instant.parse(issuedAt); val expires = Instant.parse(expiresAt)
     require(expires > issued && expires <= issued.plusSeconds(30))
     expected.fence.validate(); expected.context?.validate(); snapshot.validate()
     require(expected.snapshotSequence > 0 && snapshot.fence == expected.fence && snapshot.context == expected.context &&
         snapshot.sequence >= expected.snapshotSequence && snapshot.state == RuntimeState.Ended && snapshot.position != null)
-    require(ContextKind.Ordinary in snapshot.capabilities.contexts &&
-        setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all { it in snapshot.capabilities.actions })
     val closed = requireNotNull(closedExecutor)
     require(UUID.fromString(closed.witnessId.value).version() == 7 && closed.dispatchBarrier >= 0 && closed.drainedThrough == closed.dispatchBarrier)
     val node = eof.jsonObject
@@ -75,7 +73,7 @@ internal fun SubmitQueueBoundary.validForDispatch(): Boolean = runCatching {
         is PlaybackContext.PersonalChannel -> "personal_channel"; null -> error("EOF context missing")
     }
     require(node["kind"]?.jsonPrimitive?.content == expectedKind && node["request"] is JsonObject)
-    // Channel requests stay with their existing exact SDK codecs and the server's validators.
+    // Preserve the original SDK request; validate its exact EOF ticket/sample without rebuilding it.
     if (snapshot.context is PlaybackContext.Ordinary) {
         val request = node.getValue("request").jsonObject
         require(request["terminal"]?.jsonPrimitive?.content == "eof")
@@ -85,8 +83,34 @@ internal fun SubmitQueueBoundary.validForDispatch(): Boolean = runCatching {
         require(request["position_ms"]?.jsonPrimitive?.longOrNull == snapshot.position.positionMs)
         val duration = request["duration_ms"]?.takeIf { it != JsonNull }?.jsonPrimitive?.longOrNull
         require(duration == snapshot.position.durationMs)
+    } else {
+        val request = node.getValue("request").jsonObject
+        WireUuid(request.getValue("command_id").jsonPrimitive.content)
+        WireUuid(request.getValue("device_id").jsonPrimitive.content)
+        val command = request.getValue("command").jsonObject
+        require(command.getValue("kind").jsonPrimitive.content ==
+            if (snapshot.context is PlaybackContext.FiniteChannel) "advance" else "complete_item")
+        require(command.getValue("reason").jsonPrimitive.content == "eof")
+        val observation = command.getValue("observation").jsonObject
+        when (val source = snapshot.context) {
+            is PlaybackContext.FiniteChannel -> require(
+                connectedJson.decodeFromJsonElement<ChannelPlaybackTicket>(command.getValue("ticket")) == source.ticket &&
+                connectedJson.decodeFromJsonElement<ChannelPlaybackTicket>(observation.getValue("ticket")) == source.ticket)
+            is PlaybackContext.PersonalChannel -> require(
+                connectedJson.decodeFromJsonElement<PersonalChannelPlaybackTicket>(command.getValue("ticket")) == source.ticket &&
+                connectedJson.decodeFromJsonElement<PersonalChannelPlaybackTicket>(observation.getValue("ticket")) == source.ticket)
+            else -> error("Channel EOF source absent")
+        }
+        require(observation.getValue("local_engine_generation").jsonPrimitive.long > 0 &&
+            observation.getValue("event_sequence").jsonPrimitive.long > 0 &&
+            observation.getValue("position_ms").jsonPrimitive.long == snapshot.position.positionMs &&
+            observation["duration_ms"]?.takeIf { it != JsonNull }?.jsonPrimitive?.longOrNull == snapshot.position.durationMs)
     }
 }.isSuccess
+/** Released Services2c still requires queue-target capability on this snapshot; no invented advertisement. */
+internal fun SubmitQueueBoundary.validForDispatch(): Boolean = hasFactualSourceEof() &&
+    ContextKind.Ordinary in snapshot.capabilities.contexts &&
+    setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all { it in snapshot.capabilities.actions }
 internal fun PrepareQueueBoundary.validFor(original: SubmitQueueBoundary): Boolean = runCatching {
     require(version == 1 && boundaryIdentityValid(requestId, issuedAt))
     runtime.validate()

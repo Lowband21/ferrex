@@ -26,6 +26,34 @@ class ConnectedOperationTransport(
             complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
         }
         serviceScope.launch {
+            val queuedRecovery = (operation.command as? CompanionCommand.PlayItem)?.queuedRecovery
+            if (queuedRecovery != null) {
+                val queue = queuedRecovery.queue; val origin = queuedRecovery.origin
+                val intent = SubmitQueuedPlaybackRecovery(request, origin.operationId, origin.sequence, queue.revision, queuedRecovery.retiredQueueRevision)
+                val prepared = if (queuedRecovery.retiredQueueRevision == null) client.prepareQueuedPlaybackRecovery(intent, origin, operation.selection.target.key, queue)
+                    else client.prepareRetiredQueuedPlaybackRecovery(intent, origin, operation.selection.target.key, queue)
+                val result = when (prepared) {
+                    is CompanionHttpResult.Success -> client.submitQueuedPlaybackRecovery(prepared.value)
+                    is CompanionHttpResult.Failure -> prepared
+                }
+                deliver(operation.id, result, complete, false)
+                return@launch
+            }
+            val queueReturn = (operation.command as? CompanionCommand.PlayItem)?.queueReturn
+            if (queueReturn != null) {
+                val intent = SubmitQueueReturnResume(request, operation.expectedQueueRevision ?: run {
+                    complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch
+                }, queueReturn.retiredWaiting?.locator())
+                val prepared = if (queueReturn.retiredWaiting != null) client.prepareRetiredQueuePlaybackResume(intent, queueReturn.retiredWaiting, operation.selection.target.key, queueReturn.queue)
+                    else if (queueReturn.acceptedHead) client.prepareQueuePlaybackResume(intent, operation.selection.target.key, queueReturn.queue)
+                    else client.prepareQueueReturnResume(intent, operation.selection.target.key, queueReturn.queue)
+                val result = when (prepared) {
+                    is CompanionHttpResult.Success -> client.submitQueueReturnResume(prepared.value)
+                    is CompanionHttpResult.Failure -> prepared
+                }
+                deliver(operation.id, result, complete, false)
+                return@launch
+            }
             val origin = (operation.command as? CompanionCommand.PlayItem)?.recovery
             if (origin != null) {
                 val intent = SubmitChannelRecovery(request, origin.operationId, origin.sequence, operation.expectedQueueRevision ?: run {
@@ -105,12 +133,7 @@ fun captureConnectedCommand(operation: CompanionOperation, expected: ExpectedPla
         is CompanionCommand.AudioTrack -> Action.SelectAudio(command.id)
         is CompanionCommand.SubtitleTrack -> Action.SelectSubtitle(command.id)
         is CompanionCommand.PlayItem -> {
-            val target: StartTarget = when (val t = command.target) {
-                is CompanionStartTarget.Movie -> StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, WireUuid(t.mediaId)), t.intent.wire())
-                is CompanionStartTarget.Episode -> StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Episode, WireUuid(t.mediaId)), t.intent.wire())
-                is CompanionStartTarget.FiniteChannel -> StartTarget.FiniteChannel(WireUuid(t.channelId))
-                is CompanionStartTarget.PersonalChannel -> StartTarget.PersonalChannel(WireUuid(t.channelId))
-            }
+            val target = command.target.wireTarget()
             Action.PlaySelected(target, if (command.placement == Placement.Now) com.ferrex.android.core.companion.wire.Placement.Now else com.ferrex.android.core.companion.wire.Placement.Next)
         }
         is CompanionCommand.RemoveOneOff -> Action.QueueRemove(WireUuid(command.id), operation.expectedQueueRevision ?: return null)
@@ -120,3 +143,9 @@ fun captureConnectedCommand(operation: CompanionOperation, expected: ExpectedPla
     return SubmitCommand(1, WireUuid(operation.id), issuedAt, expiresAt, WireUuid(operation.selection.grantId), operation.selection.grantRevision, expected, action)
 }
 private fun CompanionStartIntent.wire() = if (this == CompanionStartIntent.Resume) StartIntent.Resume else StartIntent.ReplayFromBeginning
+internal fun CompanionStartTarget.wireTarget(): StartTarget = when (this) {
+    is CompanionStartTarget.Movie -> StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, WireUuid(mediaId)), intent.wire())
+    is CompanionStartTarget.Episode -> StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Episode, WireUuid(mediaId)), intent.wire())
+    is CompanionStartTarget.FiniteChannel -> StartTarget.FiniteChannel(WireUuid(channelId))
+    is CompanionStartTarget.PersonalChannel -> StartTarget.PersonalChannel(WireUuid(channelId))
+}

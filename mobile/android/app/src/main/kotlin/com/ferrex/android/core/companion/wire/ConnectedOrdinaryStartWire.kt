@@ -18,8 +18,9 @@ import kotlinx.serialization.json.*
             receipt.expected.fence.incarnation == expected.incarnation && receipt.expected.fence.controlEpoch == expected.controlEpoch &&
             receipt.expected.fence.localGeneration < expected.localGeneration)
         val action = receipt.action as? Action.PlaySelected
-        require(action?.placement == Placement.Now && (action.channelStartContext() != null ||
-            action.target is StartTarget.OrdinaryMedia && receipt.expected.context is PlaybackContext.Ordinary))
+        require(receipt.action == Action.NextEpisode && (receipt.expected.context as? PlaybackContext.Ordinary)?.binding?.mediaId?.kind == MediaId.Kind.Episode ||
+            action?.placement == Placement.Now && (action.channelStartContext() != null ||
+                action.target is StartTarget.OrdinaryMedia && (receipt.expected.context is PlaybackContext.Ordinary || receipt.expected.context.isChannelSource())))
     }
 }
 @Serializable sealed class OrdinaryReplacementReply {
@@ -33,6 +34,17 @@ internal fun PreparedPlayback.Ordinary.validFor(target: StartTarget.OrdinaryMedi
     require(binding.mediaId == target.mediaId && binding.deviceId.value == receiverClientId && initialViewingRevision > 0 && resumePositionMs >= 0)
     require((binding.mediaId.kind == MediaId.Kind.Movie && binding.canonicalMediaKey is CanonicalMediaKey.Movie) ||
         (binding.mediaId.kind == MediaId.Kind.Episode && binding.canonicalMediaKey is CanonicalMediaKey.Episode))
+}.isSuccess
+/** The server chose and captured the exact successor; this checks its identity geometry, never selects one. */
+internal fun PreparedPlayback.Ordinary.validForNextEpisode(source: PlaybackContext?, receiverClientId: String?): Boolean = runCatching {
+    val original = (source as? PlaybackContext.Ordinary)?.binding ?: error("Ordinary source absent")
+    val oldKey = original.canonicalMediaKey as? CanonicalMediaKey.Episode ?: error("Episode source absent")
+    val newKey = binding.canonicalMediaKey as? CanonicalMediaKey.Episode ?: error("Episode target absent")
+    PlaybackContext.Ordinary(binding).validate()
+    require(original.mediaId.kind == MediaId.Kind.Episode && binding.mediaId.kind == MediaId.Kind.Episode && binding.mediaId != original.mediaId &&
+        binding.deviceId.value == receiverClientId && binding.viewingId != original.viewingId && binding.progressPolicy == ProgressPolicy.Ordinary &&
+        initialViewingRevision > 0 && resumePositionMs >= 0 && newKey.provider == oldKey.provider && newKey.seriesId == oldKey.seriesId &&
+        (newKey.seasonNumber > oldKey.seasonNumber || newKey.seasonNumber == oldKey.seasonNumber && newKey.episodeNumber > oldKey.episodeNumber))
 }.isSuccess
 internal fun AuthorizeOrdinaryReplacement.validFor(source: ExecutionPermit): Boolean = runCatching {
     require(version == 1 && sourceExecutionId == source.executionId && source.prepared == null)
@@ -67,7 +79,8 @@ internal val ordinaryReplacementReasons = setOf("replacement_source_closed_befor
     "replacement_source_closed_load_failed_before_effect", "replacement_source_closed_load_unconfirmed")
 /** One reviewed source-quiesce -> target-load ID transition, never an arbitrary execution replacement. */
 internal fun CommandReceipt.advancesOrdinaryReplacement(prior: CommandReceipt): Boolean =
-    action is Action.PlaySelected && action.placement == Placement.Now && action.target is StartTarget.OrdinaryMedia &&
+    (action == Action.NextEpisode && (expected.context as? PlaybackContext.Ordinary)?.binding?.mediaId?.kind == MediaId.Kind.Episode ||
+        action is Action.PlaySelected && action.placement == Placement.Now && action.target is StartTarget.OrdinaryMedia) &&
         expected.context is PlaybackContext.Ordinary && expected == prior.expected && action == prior.action && operationId == prior.operationId &&
         prior.executionId != null && executionId != null && prior.executionId != executionId && prior.observed == null &&
         prior.execution in setOf(Execution.Authorized, Execution.Unknown) && prior.reason !in ordinaryReplacementReasons &&

@@ -29,6 +29,9 @@ mod channel_controls;
 #[path = "connected_next_episode.rs"]
 mod next_episode;
 
+#[path = "connected_transfer_resume.rs"]
+mod transfer_resume;
+
 #[path = "connected_queued_entry.rs"]
 mod queued_entry;
 
@@ -984,7 +987,19 @@ impl PostgresCompanionRepository {
             Self::snapshot_on(&mut tx, actor.owner_id, stored.incarnation)
                 .await?;
         request.snapshot.admit_after(&latest).map_err(admission)?;
-        let permit = if stored.operation.queued_entry_resume().is_some() {
+        let permit = if stored.operation.transfer_recovery().is_some() {
+            Box::pin(self.authorize_connected_transfer_recovery(
+                &mut tx,
+                actor,
+                corpus,
+                &receiver,
+                &mut stored,
+                &request.snapshot,
+                &latest,
+                authority_expires_at,
+            ))
+            .await?
+        } else if stored.operation.queued_entry_resume().is_some() {
             Box::pin(self.authorize_connected_queued_entry(
                 &mut tx,
                 actor,
@@ -1311,6 +1326,7 @@ impl PostgresCompanionRepository {
                 .await?;
         let before = stored.operation.receipt().sequence;
         if report.kind == FailureKind::BeforeEffect
+            && stored.operation.transfer_recovery().is_none()
             && matches!(
                 stored.operation.prepared_start(),
                 Some(PreparedPlayback::Ordinary { .. })

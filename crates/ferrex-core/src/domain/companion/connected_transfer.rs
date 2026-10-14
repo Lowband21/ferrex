@@ -5,6 +5,15 @@ use crate::{
     domain::watch::OrdinaryViewingTerminal,
 };
 
+#[cfg(feature = "database")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TransferNoDispatchHold {
+    pub request: crate::database::repositories::channels::continuation::RetainNoDispatchTransferRequest,
+    pub negotiation: crate::api::types::channels::ChannelNegotiation,
+    pub retained: crate::database::repositories::channels::continuation::DomainReceipt,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TransferOperation {
@@ -20,6 +29,12 @@ pub(crate) struct TransferOperation {
     pub source_retirement: Option<RetireTransferEndpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination_retirement: Option<RetireTransferEndpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    pub no_dispatch_hold: Option<Box<TransferNoDispatchHold>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    pub recovery_successor: Option<Uuid>,
 }
 
 pub(crate) fn validate_heartbeat(
@@ -188,6 +203,28 @@ impl TransferOperation {
         self.receipt.source_ownership_verified_at_close = ownership_verified;
         self.receipt.reason =
             Some("transfer_closed_before_ownership_commit".into());
+        Ok(true)
+    }
+    #[cfg(feature = "database")]
+    pub(crate) fn prepared_target(&self) -> Option<&PreparedPlayback> {
+        self.prepared.as_ref()
+    }
+    #[cfg(feature = "database")]
+    pub(crate) fn select_explicit_recovery(&mut self) -> Result<bool> {
+        require(
+            self.receipt.ownership_committed
+                && self.source_quiescence.is_some()
+                && self.receipt.target_failed_before_effect.is_some()
+                && self.no_dispatch_hold.is_some()
+                && self.report.is_none(),
+        )?;
+        if self.receipt.state == TransferState::Superseded {
+            return Ok(false);
+        }
+        require(self.receipt.state == TransferState::DestinationStartUnknown)?;
+        self.advance(TransferState::Superseded)?;
+        self.receipt.reason =
+            Some("explicit_destination_recovery_selected".into());
         Ok(true)
     }
     pub fn fail_destination(&mut self, report: &ReportFailure) -> Result<bool> {
@@ -392,6 +429,10 @@ impl TransferOperation {
             deadline: None,
             source_retirement: None,
             destination_retirement: None,
+            #[cfg(feature = "database")]
+            no_dispatch_hold: None,
+            #[cfg(feature = "database")]
+            recovery_successor: None,
         })
     }
     fn advance(&mut self, state: TransferState) -> Result<()> {

@@ -35,7 +35,7 @@ mod channel_failure;
 pub(crate) use channel_failure::{
     ChannelNoDispatchHold, ChannelRecoverySelection,
     QueueReturnResumeSelection, QueuedEntryResumeSelection,
-    QueuedPlaybackRecoverySelection,
+    QueuedPlaybackRecoverySelection, TransferRecoverySelection,
 };
 
 #[path = "connected_channel_source.rs"]
@@ -474,6 +474,13 @@ pub struct ConnectedOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg(feature = "database")]
     queued_entry_resume: Option<QueuedEntryResumeSelection>,
+    /// Monotonic private consumption; public receipt/first facts stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    queued_recovery_successor: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
+    transfer_recovery: Option<Box<TransferRecoverySelection>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     channel_source_replacement: Option<AuthorizeChannelSourceReplacement>,
 }
@@ -548,6 +555,10 @@ impl ConnectedOperation {
             queued_playback_recovery: None,
             #[cfg(feature = "database")]
             queued_entry_resume: None,
+            #[cfg(feature = "database")]
+            queued_recovery_successor: None,
+            #[cfg(feature = "database")]
+            transfer_recovery: None,
             channel_source_replacement: None,
         })
     }

@@ -43,6 +43,74 @@ class TransferClientTest {
     }
     private fun targetPrepared() = PreparedPlayback.Ordinary(ordinary().binding.copy(deviceId = wireId(92), deliveryId = wireId(94), serverGeneration = 6, revision = 7), 13, 1000)
 
+    @Test fun lostAuthorizationMetadataRetiresExactRoleAllocationAndJoinWithoutRecreatingSourceOrDestinationPermit() = runBlocking {
+        for (destination in listOf(false, true)) {
+            val server = MockWebServer(); server.start()
+            try {
+                val client = client(server); negotiated(server, client)
+                val original = original(if (destination) 9 else 8)
+                val prior = if (destination) accepted(original).copy(sequence = 3, state = TransferState.SourcePausedObserved, sourceExecutionId = wireId(50))
+                    else accepted(original)
+                val delivered = delivery(original, destination, prior)
+                val authorization = if (destination) connectedJson.encodeToString(PrepareTransferDestination(id(20), at, empty(5, 6)))
+                    else connectedJson.encodeToString(AuthorizeTransferSource(id(20), at, source()))
+                server.enqueue(MockResponse().setResponseCode(503))
+                val lost = if (destination) client.prepareTransferDestination(receiver(true), delivered, authorization)
+                    else client.authorizeTransferSource(receiver(false), delivered, authorization)
+                assertEquals(CompanionDelivery.Uncertain, (lost as CompanionHttpResult.Failure).delivery)
+                assertEquals(authorization, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+                val renewed = client(server, session = 99)
+                val role = if (destination) TransferEndpointRole.Destination else TransferEndpointRole.Source
+                val factual = prior.copy(sequence = 4, state = TransferState.Superseded, sourceExecutionId = wireId(50),
+                    ownershipCommitted = destination, destinationExecutionId = if (destination) wireId(51) else null)
+                val queue = QueueSnapshot(1, 3, emptyList(), emptyList(), null, false)
+                val oldFacts = RetiredTransferFacts(1, wireId(90), role, true, true, factual, queue, queue,
+                    !destination, destination, null, null)
+                server.enqueue(reply(oldFacts))
+                assertEquals(oldFacts, (renewed.retiredTransferEndpointFacts(client.authority.serverOrigin, wireId(90), original, role) as CompanionHttpResult.Success).value)
+                assertEquals("GET", server.takeRequest(1, TimeUnit.SECONDS)!!.method)
+                val knownDelivery = delivered.copy(receipt = factual)
+                val sourceClosure = RetiredExecutorQuiescence(id(25), wireId(77), 4, 4)
+                val closed = RetiredExecutorQuiescence(id(26), wireId(78), 0, 0)
+                val packet = RetireTransferEndpoint(1, id(27), at, wireId(90), if (destination) factual.destinationExecutionId else factual.sourceExecutionId,
+                    if (destination) empty(5, 6).fence else source().fence, closed)
+                val before = server.requestCount
+                assertEquals(CompanionDelivery.NotDispatched, (renewed.retireTransferEndpoint(client.authority.serverOrigin, wireId(90), knownDelivery,
+                    role, null, null, sourceClosure, connectedJson.encodeToString(packet)) as CompanionHttpResult.Failure).delivery)
+                for (bad in listOf(packet.copy(executionId = wireId(999)), packet.copy(expected = packet.expected.copy(localGeneration = 1)),
+                    packet.copy(quiescence = closed.copy(drainedThrough = 1)))) {
+                    assertEquals(CompanionDelivery.NotDispatched, (renewed.retireTransferEndpointMetadata(client.authority.serverOrigin, wireId(90), knownDelivery,
+                        role, authorization, sourceClosure, connectedJson.encodeToString(bad)) as CompanionHttpResult.Failure).delivery)
+                }
+                if (destination) assertEquals(CompanionDelivery.NotDispatched, (renewed.retireTransferEndpointMetadata(client.authority.serverOrigin, wireId(90), knownDelivery,
+                    role, authorization, sourceClosure, connectedJson.encodeToString(packet.copy(quiescence = sourceClosure))) as CompanionHttpResult.Failure).delivery)
+                assertEquals(CompanionDelivery.NotDispatched, (renewed.retireTransferEndpointMetadata(client.authority.serverOrigin, wireId(90), knownDelivery,
+                    TransferEndpointRole.Controller, authorization, sourceClosure, connectedJson.encodeToString(packet)) as CompanionHttpResult.Failure).delivery)
+                val wrongAuthorization = if (destination) connectedJson.encodeToString(PrepareTransferDestination(id(20), at, empty()))
+                    else connectedJson.encodeToString(AuthorizeTransferSource(id(20), at, source().copy(fence = source().fence.copy(localGeneration = 17))))
+                assertEquals(CompanionDelivery.NotDispatched, (renewed.retireTransferEndpointMetadata(client.authority.serverOrigin, wireId(90), knownDelivery,
+                    role, wrongAuthorization, sourceClosure, connectedJson.encodeToString(packet)) as CompanionHttpResult.Failure).delivery)
+                assertEquals(before, server.requestCount)
+                val retired = oldFacts.copy(receipt = factual.copy(sequence = 5), sourceRetirementWitnessId = if (destination) null else closed.witnessId,
+                    destinationRetirementWitnessId = if (destination) closed.witnessId else null)
+                val wrongReceipt = retired.receipt.copy(sourceExecutionId = if (destination) wireId(50) else wireId(999),
+                    destinationExecutionId = if (destination) wireId(999) else null)
+                server.enqueue(reply(retired.copy(receipt = wrongReceipt)))
+                assertEquals(CompanionHttpFailure.InvalidResponse, (renewed.retireTransferEndpointMetadata(client.authority.serverOrigin, wireId(90), knownDelivery,
+                    role, authorization, sourceClosure, connectedJson.encodeToString(packet)) as CompanionHttpResult.Failure).reason)
+                server.takeRequest(1, TimeUnit.SECONDS)
+                server.enqueue(reply(retired)); val bytes = "\n " + connectedJson.encodeToString(packet)
+                assertEquals(retired, (renewed.retireTransferEndpointMetadata(client.authority.serverOrigin, wireId(90), knownDelivery,
+                    role, authorization, sourceClosure, bytes) as CompanionHttpResult.Success).value)
+                val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+                assertEquals("/api/v1/companion/connected/transfers/${original.operationId.value}/retire", sent.path); assertEquals(bytes, sent.body.readUtf8())
+                assertEquals(!destination, retired.sourcePauseEffectUnknown); assertEquals(destination, retired.destinationLoadEffectUnknown)
+                val count = server.requestCount
+                assertTrue((renewed.recoverTransfers() as CompanionHttpResult.Success).value.isEmpty()); assertEquals(count, server.requestCount)
+            } finally { server.shutdown() }
+        }
+    }
+
     @Test fun sourceQuiescenceUsesFirstOnlyPermitAndOriginalHeartbeatWithIndependentReporterCounters() = runBlocking {
         val server = MockWebServer(); server.start()
         try {

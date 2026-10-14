@@ -8,6 +8,10 @@ pub(super) fn routes() -> Router<AppState> {
             get(read_queue),
         )
         .route(
+            "/api/v1/companion/connected/grants/{grant_id}/queue/return-target",
+            get(read_return_target),
+        )
+        .route(
             "/api/v1/companion/connected/receivers/{incarnation}/queue/eof",
             post(submit_boundary),
         )
@@ -39,6 +43,29 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/v1/companion/connected/queue-boundaries/{id}/retire",
             post(retire_boundary),
         )
+}
+
+async fn read_return_target(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(grant_id): Path<Uuid>,
+    Query(query): Query<ReadQueueReturnTarget>,
+) -> Result<Option<QueueReturnTargetFacts>> {
+    response(
+        repo(&s)
+            .read_connected_queue_return_target(
+                actor(u, c),
+                &corpus,
+                grant_id,
+                query,
+            )
+            .await,
+        false,
+    )
 }
 
 async fn recover_boundary(

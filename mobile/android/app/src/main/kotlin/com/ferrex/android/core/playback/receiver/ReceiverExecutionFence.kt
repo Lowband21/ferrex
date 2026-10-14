@@ -18,6 +18,7 @@ internal data class ReceiverObservedPacket(
 internal interface ReceiverNativeTask {
     suspend fun join(): ReceiverObservedPacket?
     fun sourceClosure(): ReceiverOrdinarySourceClosure? = null
+    fun transferSourceClosure(): ReceiverTransferSourceClosure? = null
 }
 @Serializable
 internal data class ReceiverOrdinarySourceClosure(
@@ -32,6 +33,10 @@ internal interface ReceiverNativePort {
     fun dispatch(permit: ExecutionPermit): ReceiverNativeTask
     fun dispatchAuthorized(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask = dispatch(envelope.permit)
     fun dispatchBoundary(envelope: ReceiverAuthorizedBoundary, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
+        object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
+    fun dispatchTransferSource(envelope: ReceiverAuthorizedTransferSource, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
+        object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
+    fun dispatchTransferDestination(envelope: ReceiverAuthorizedTransferDestination, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
         object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
     suspend fun captureEndedSource(expected: ExpectedPlayback): ReceiverSnapshot? = null
     fun endedSourceCurrent(source: ReceiverSnapshot): Boolean = snapshot()?.let {
@@ -54,6 +59,10 @@ internal data class ReceiverAuthorizedPermit(
 internal data class ReceiverAuthorizationSnapshot(val snapshot: ReceiverSnapshot, val localMutationSequence: Long)
 internal data class ReceiverAuthorizedBoundary(val scope: ReceiverExecutionScope, val permit: QueueBoundaryPermit,
     val permitJson: String, val request: ReceiverQueueBoundaryRequest, val expiresAtMonotonicMillis: Long, val receipt: QueueBoundaryReceipt)
+internal data class ReceiverAuthorizedTransferSource(val scope: ReceiverExecutionScope, val permit: TransferQuiescePermit,
+    val permitJson: String, val request: ReceiverTransferRequest, val expiresAtMonotonicMillis: Long, val receipt: TransferReceipt)
+internal data class ReceiverAuthorizedTransferDestination(val scope: ReceiverExecutionScope, val permit: TransferDestinationPermit,
+    val permitJson: String, val request: ReceiverTransferRequest, val expiresAtMonotonicMillis: Long, val receipt: TransferReceipt)
 
 /** Native retirement inventory. None of these counters comes from an inferred enrollment default. */
 internal data class ReceiverExecutorDrain(

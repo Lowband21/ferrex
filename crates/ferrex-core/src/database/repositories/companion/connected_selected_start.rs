@@ -20,6 +20,20 @@ impl PostgresCompanionRepository {
         snapshot: &ReceiverSnapshot,
         action: &Action,
     ) -> Result<()> {
+        Self::idle_selected_resume_authority(
+            tx, actor, corpus, receiver, snapshot, action, None,
+        )
+        .await
+    }
+    pub(in super::super) async fn idle_selected_resume_authority(
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        receiver: &ReceiverRow,
+        snapshot: &ReceiverSnapshot,
+        action: &Action,
+        held_ordinary_viewing: Option<Uuid>,
+    ) -> Result<()> {
         snapshot.validate().map_err(admission)?;
         if snapshot.context.is_some() || snapshot.state != RuntimeState::Idle {
             return Err(CompanionError::Conflict(
@@ -76,8 +90,8 @@ impl PostgresCompanionRepository {
         // The ordinary reporter must close that viewing first. A parked channel
         // with its delivery revoked is resumable state, not an active engine. Retirement only
         // proves executor closure and does not manufacture a watch observation.
-        let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND (channel_id IS NULL OR delivery_id IS NOT NULL))")
-            .bind(actor.owner_id).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
+        let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND (channel_id IS NULL OR delivery_id IS NOT NULL) AND NOT (viewing_id=$3 AND channel_id IS NULL AND delivery_id IS NULL))")
+            .bind(actor.owner_id).bind(receiver.client_device_id).bind(held_ordinary_viewing.unwrap_or(Uuid::nil())).fetch_one(&mut **tx).await?;
         if open {
             return Err(CompanionError::Conflict(
                 "previous_viewing_unresolved",

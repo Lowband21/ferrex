@@ -37,6 +37,14 @@ struct AcceptedTransfer {
     source_queue: ConnectedQueue,
     destination_queue: ConnectedQueue,
 }
+pub(super) struct TransferRecoveryEvidence {
+    pub destination_operation_id: Uuid,
+    pub incarnation: Uuid,
+    pub target: StartTarget,
+    pub hold: Box<
+        crate::domain::companion::connected::transfer::TransferNoDispatchHold,
+    >,
+}
 struct StoredTransfer {
     owner: Uuid,
     accepted: AcceptedTransfer,

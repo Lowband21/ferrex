@@ -90,7 +90,8 @@ sealed interface CompanionCommand {
     data class SubtitleTrack(val id: String?) : CompanionCommand
     /** Reference is obtained from the current authorized media owner; never a title/URL surrogate. */
     data class PlayItem(val target: CompanionStartTarget, val placement: Placement,
-        val recovery: CompanionChannelRecoveryOrigin? = null) : CompanionCommand
+        val recovery: CompanionChannelRecoveryOrigin? = null, val queueReturn: CompanionQueueReturnFrame? = null,
+        val queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null) : CompanionCommand
     data class RemoveOneOff(val id: String) : CompanionCommand
     data class MoveOneOff(val id: String, val beforeId: String?) : CompanionCommand
     /** Source can be any explicitly selected eligible receiver, including TV -> Iced. */
@@ -167,7 +168,7 @@ data class CompanionActionFence private constructor(
             observation.contextReference != contextReference || observation.contextKind != contextKind) return false
         return when (command) {
             is CompanionCommand.RemoveOneOff, is CompanionCommand.MoveOneOff -> observation.queueRevision == queueRevision
-            is CompanionCommand.PlayItem -> command.placement != Placement.Next && command.recovery == null || observation.queueRevision == queueRevision
+            is CompanionCommand.PlayItem -> command.placement != Placement.Next && command.recovery == null && command.queueReturn == null && command.queuedRecovery == null || observation.queueRevision == queueRevision
             is CompanionCommand.Transfer -> false // Explicit pair has its separately captured choice fence.
             else -> true
         }

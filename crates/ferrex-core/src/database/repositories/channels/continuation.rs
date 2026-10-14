@@ -210,6 +210,15 @@ pub(crate) struct RetainNoDispatchChannelRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct RetainNoDispatchTransferRequest {
+    pub command_id: Uuid,
+    pub device_id: Uuid,
+    pub origin: TransferRequest,
+    pub expected: DomainContext,
+    pub dispatch_evidence: ChannelIssueDispatchEvidence,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SupersedeChannelReturnRequest {
     pub command_id: Uuid,
     pub device_id: Uuid,
@@ -2338,6 +2347,526 @@ impl PostgresChannelRepository {
 }
 
 impl PostgresChannelRepository {
+    /// A normal raw acknowledgement cannot be promoted into first connected
+    /// preparation. Wrapper replay is reconciled before this check.
+    async fn require_fresh_channel_command_on(
+        &self,
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        command: Uuid,
+    ) -> DomainResult<()> {
+        let historical: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_receipts WHERE owner_id=$1 AND command_id=$2)")
+            .bind(owner).bind(command).fetch_one(&mut **tx).await?;
+        if historical {
+            return Err(DomainHookError::Superseded);
+        }
+        Ok(())
+    }
+
+    /// Preserve canonical skipped viewings, but fence the retired decoder. A
+    /// scheduler may already have redelivered the same viewing under a NEW
+    /// delivery; in that case its old delivery is already fenced.
+    async fn retire_previous_delivery_on(
+        &self,
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        previous: &ViewingRow,
+    ) -> DomainResult<()> {
+        let row = ledger::viewing_on(tx, owner, previous.viewing_id).await?;
+        if !row.playback_closed && row.delivery_id == previous.delivery_id {
+            ledger::suspend_viewing_on(tx, owner, row.viewing_id).await?;
+        }
+        Ok(())
+    }
+
+    /// Explicit canonical UserSkip, not EOF. Services owns queue ordering,
+    /// source quiescence and first-load admission in this same transaction.
+    pub(crate) async fn next_finite_item_in_transaction(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        expected: &DomainContext,
+        request: &ChannelCommandRequest,
+        negotiation: ChannelNegotiation,
+    ) -> DomainResult<DomainHookResult> {
+        let DomainContext::Finite {
+            ticket,
+            mode_revision,
+            session_revision,
+            ..
+        } = expected
+        else {
+            return Err(DomainHookError::Unsupported);
+        };
+        let ChannelCommand::Advance {
+            ticket: raw_ticket,
+            reason: ChannelAdvanceReason::UserSkip,
+            observation,
+        } = &request.command
+        else {
+            return Err(DomainHookError::InvalidRequest);
+        };
+        if request.command_id.is_nil()
+            || request.device_id.is_nil()
+            || raw_ticket != ticket
+            || observation.as_ref().is_some_and(|o| o.ticket != *ticket)
+            || request.expected_mode_revision != *mode_revision
+            || request.expected_session_revision != Some(*session_revision)
+        {
+            return Err(DomainHookError::InvalidRequest);
+        }
+        let owner = corpus.account_id();
+        let mode = self
+            .domain_locks_on(tx, corpus, &[ticket.channel_id])
+            .await?;
+        let input = json!({"playback_domain":{"next_finite_item":{"expected":expected,"request":request},"negotiation":negotiation}});
+        if let Some(receipt) =
+            ledger::receipt_on(tx, owner, request.command_id, &input).await?
+        {
+            return Ok(DomainHookResult::Replayed { receipt });
+        }
+        self.require_fresh_channel_command_on(tx, owner, request.command_id)
+            .await?;
+        let previous = self
+            .validate_domain_on(
+                tx,
+                corpus,
+                request.device_id,
+                expected,
+                &mode,
+                false,
+            )
+            .await?;
+        let response = self
+            .command_with_source_in_transaction(
+                tx,
+                owner,
+                request.clone(),
+                negotiation.collection_source_version,
+            )
+            .await?;
+        self.retire_previous_delivery_on(tx, owner, &previous)
+            .await?;
+        let session = response.session.ok_or(DomainHookError::Superseded)?;
+        let (prepared, issued, outcome) = if let Some(ticket) =
+            response.directive
+        {
+            let row = ledger::open_finite_viewing_on(
+                tx,
+                owner,
+                &session,
+                &ticket,
+                request.device_id,
+            )
+            .await?;
+            let row =
+                ledger::acknowledge_channel_issue_on(tx, owner, row.viewing_id)
+                    .await?;
+            (
+                Some(PreparedDomainPlayback::Finite {
+                    resume_position_ms: ticket.resume_position_ms,
+                    ticket,
+                    mode_revision: response.mode.revision,
+                    session_revision: session.revision,
+                    initial_viewing_revision: ledger::unsigned(row.revision)?,
+                }),
+                Some(fact(&row)?),
+                DomainOutcome::Prepared,
+            )
+        } else {
+            let outcome = match session.status {
+                ChannelSessionStatus::Exhausted => DomainOutcome::Exhausted,
+                ChannelSessionStatus::NeedsAttention => {
+                    DomainOutcome::NeedsAttention
+                }
+                _ => return Err(DomainHookError::Superseded),
+            };
+            (None, None, outcome)
+        };
+        let receipt = DomainReceipt {
+            command_id: request.command_id,
+            outcome,
+            // Canonical finite UserSkip validates a sample in its reducer but
+            // does not write a watch observation. A preceding normal Checkpoint
+            // keeps its own receipt; do not claim this skip reported one.
+            observation_command_id: None,
+            continuation: None,
+            issued,
+        };
+        ledger::store_receipt_on(
+            tx,
+            corpus,
+            request.command_id,
+            input,
+            &receipt,
+        )
+        .await?;
+        Ok(DomainHookResult::Applied { receipt, prepared })
+    }
+
+    /// Explicit canonical SkipTurn retains its resumable turn/cursor semantics.
+    /// A real supplied observation keeps its normal Skip intent and identity.
+    pub(crate) async fn skip_personal_turn_in_transaction(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        expected: &DomainContext,
+        request: &PersonalChannelCommandRequest,
+        negotiation: ChannelNegotiation,
+    ) -> DomainResult<DomainHookResult> {
+        let DomainContext::Personal {
+            ticket,
+            mode_revision,
+            session_revision,
+            ..
+        } = expected
+        else {
+            return Err(DomainHookError::Unsupported);
+        };
+        let PersonalChannelCommand::SkipTurn {
+            ticket: raw_ticket,
+            observation,
+        } = &request.command
+        else {
+            return Err(DomainHookError::InvalidRequest);
+        };
+        if request.command_id.is_nil()
+            || request.device_id.is_nil()
+            || raw_ticket != ticket
+            || observation.as_ref().is_some_and(|o| o.ticket != *ticket)
+            || request.expected_mode_revision != *mode_revision
+            || request.expected_session_revision != Some(*session_revision)
+        {
+            return Err(DomainHookError::InvalidRequest);
+        }
+        let owner = corpus.account_id();
+        let mode = self
+            .domain_locks_on(tx, corpus, &[ticket.ticket.channel_id])
+            .await?;
+        let input = json!({"playback_domain":{"skip_personal_turn":{"expected":expected,"request":request},"negotiation":negotiation}});
+        if let Some(receipt) =
+            ledger::receipt_on(tx, owner, request.command_id, &input).await?
+        {
+            return Ok(DomainHookResult::Replayed { receipt });
+        }
+        self.require_fresh_channel_command_on(tx, owner, request.command_id)
+            .await?;
+        let previous = self
+            .validate_domain_on(
+                tx,
+                corpus,
+                request.device_id,
+                expected,
+                &mode,
+                false,
+            )
+            .await?;
+        let response = self
+            .personal_command_in_transaction(
+                tx,
+                owner,
+                request.clone(),
+                negotiation,
+            )
+            .await?;
+        if response.receipt.replayed {
+            return Err(DomainHookError::Superseded);
+        }
+        self.retire_previous_delivery_on(tx, owner, &previous)
+            .await?;
+        let session = response.session.ok_or(DomainHookError::Superseded)?;
+        let (prepared, issued, outcome) = if let Some(ticket) =
+            response.directive
+        {
+            let row = ledger::acknowledge_channel_issue_on(
+                tx,
+                owner,
+                ticket.viewing_binding.viewing_id,
+            )
+            .await?;
+            (
+                Some(PreparedDomainPlayback::Personal {
+                    resume_position_ms: ticket.ticket.resume_position_ms,
+                    ticket,
+                    mode_revision: response.mode.revision,
+                    session_revision: session.revision,
+                    initial_viewing_revision: ledger::unsigned(row.revision)?,
+                }),
+                Some(fact(&row)?),
+                DomainOutcome::Prepared,
+            )
+        } else {
+            let outcome = match session.status {
+                PersonalSessionStatus::Waiting => DomainOutcome::Waiting,
+                PersonalSessionStatus::NeedsAttention => {
+                    DomainOutcome::NeedsAttention
+                }
+                _ => return Err(DomainHookError::Superseded),
+            };
+            (None, None, outcome)
+        };
+        let receipt = DomainReceipt {
+            command_id: request.command_id,
+            outcome,
+            observation_command_id: observation
+                .as_ref()
+                .map(|_| request.command_id),
+            continuation: None,
+            issued,
+        };
+        ledger::store_receipt_on(
+            tx,
+            corpus,
+            request.command_id,
+            input,
+            &receipt,
+        )
+        .await?;
+        Ok(DomainHookResult::Applied { receipt, prepared })
+    }
+
+    /// Current authorized identity only. Services compares BOTH kind and ID
+    /// before admission and again before Resume, including no-load Waiting.
+    /// This read grants no prepared playback and never consumes the reference.
+    pub(crate) async fn connected_return_target_in_transaction(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        device: Uuid,
+        reference: ContinuationRef,
+    ) -> DomainResult<StartChannelTarget> {
+        if device.is_nil() || reference.token_id.is_nil() {
+            return Err(DomainHookError::InvalidRequest);
+        }
+        // Look up owner-scoped evidence before lock_mode can initialize a row.
+        self.saved_token_on(tx, corpus.account_id(), reference, false)
+            .await?;
+        self.lock_connected_sources_in_transaction(
+            tx,
+            corpus,
+            &[],
+            &[reference],
+        )
+        .await?;
+        let (payload, consumed) = self
+            .saved_token_on(tx, corpus.account_id(), reference, true)
+            .await?;
+        if consumed {
+            return Err(DomainHookError::Consumed);
+        }
+        self.validate_token_on(tx, corpus, &payload, device).await?;
+        // Collection access can be revoked independently of media-library
+        // access. Check only the already retained source identities; do not
+        // resolve or choose future programming for this factual read.
+        let collections = match &payload.channel {
+            Some(ChannelFence::Finite {
+                source_identity, ..
+            }) => source_identity
+                .get("collection")
+                .map(|value| {
+                    serde_json::from_value::<CollectionId>(value.clone())
+                })
+                .transpose()?
+                .into_iter()
+                .map(|id| id.0)
+                .collect::<Vec<_>>(),
+            Some(ChannelFence::Personal { sources, .. }) => sources
+                .iter()
+                .filter_map(|(_, source)| match source {
+                    PersonalChannelSource::Collection { collection_id } => {
+                        Some(collection_id.0)
+                    }
+                    _ => None,
+                })
+                .collect(),
+            None => return Err(DomainHookError::Unsupported),
+        };
+        let libraries = corpus
+            .library_ids()
+            .iter()
+            .map(|id| id.0)
+            .collect::<Vec<_>>();
+        let readable: bool = sqlx::query_scalar("SELECT count(*)=(SELECT count(DISTINCT id) FROM unnest($1::uuid[]) id) FROM collection_definitions WHERE id=ANY($1) AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3))")
+            .bind(&collections).bind(corpus.account_id()).bind(&libraries).fetch_one(&mut **tx).await?;
+        if !readable {
+            return Err(DomainHookError::Superseded);
+        }
+        // Even an AfterEof token with no open remainder must not disclose a
+        // channel through a now-inaccessible original item.
+        let original = payload
+            .viewings
+            .iter()
+            .find(|(id, _)| *id == payload.original_viewing)
+            .ok_or(DomainHookError::Superseded)?;
+        let media = serde_json::from_value(original.1["media_id"].clone())?;
+        let (_, key) = ledger::resolve_on(tx, corpus, media).await?;
+        if original.1["canonical_media_key"] != json!(key.storage_key()) {
+            return Err(DomainHookError::Superseded);
+        }
+        match payload.channel {
+            Some(ChannelFence::Finite { channel_id, .. }) => {
+                Ok(StartChannelTarget::Finite { channel_id })
+            }
+            Some(ChannelFence::Personal { channel_id, .. }) => {
+                Ok(StartChannelTarget::Personal { channel_id })
+            }
+            None => Err(DomainHookError::Unsupported),
+        }
+    }
+
+    /// Services admits the exact destination BeforeEffect proof. Transfer has
+    /// its own receipt ancestry; no raw Start/Resume acknowledgement is invented.
+    pub(crate) async fn retain_no_dispatch_transfer_in_transaction(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        request: &RetainNoDispatchTransferRequest,
+        negotiation: ChannelNegotiation,
+    ) -> DomainResult<DomainHookResult> {
+        if request.command_id.is_nil()
+            || request.origin.command_id.is_nil()
+            || request.command_id == request.origin.command_id
+            || request.command_id
+                == request.origin.quiescent_heartbeat.command_id()
+            || request.device_id.is_nil()
+            || request.device_id != request.origin.destination_device_id
+            || request.origin.source_device_id == request.device_id
+        {
+            return Err(DomainHookError::InvalidRequest);
+        }
+        match &request.dispatch_evidence {
+            ChannelIssueDispatchEvidence::NoDispatchProven { proof }
+                if !proof.operation_id.is_nil()
+                    && !proof.execution_id.is_nil()
+                    && !proof.receiver_incarnation.is_nil() => {}
+            ChannelIssueDispatchEvidence::EffectUnknown => {
+                return Err(DomainHookError::Unsupported);
+            }
+            _ => return Err(DomainHookError::InvalidRequest),
+        }
+        let owner = corpus.account_id();
+        let ids = [
+            channel_id(&request.origin.expected),
+            channel_id(&request.expected),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        let tokens = request
+            .origin
+            .retained_continuation
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mode = self
+            .lock_connected_sources_in_transaction(tx, corpus, &ids, &tokens)
+            .await?;
+        let input = json!({"playback_domain":{"retain_no_dispatch_transfer":request,"negotiation":negotiation}});
+        if let Some(receipt) =
+            ledger::receipt_on(tx, owner, request.command_id, &input).await?
+        {
+            return Ok(DomainHookResult::Replayed { receipt });
+        }
+        let original: DomainReceipt = ledger::receipt_on(
+            tx, owner, request.origin.command_id,
+            &json!({"playback_domain":{"transfer":request.origin,"negotiation":negotiation}}),
+        ).await?.ok_or(DomainHookError::Superseded)?;
+        if original.command_id != request.origin.command_id
+            || original.outcome != DomainOutcome::Transferred
+            || original.observation_command_id
+                != Some(request.origin.quiescent_heartbeat.command_id())
+        {
+            return Err(DomainHookError::Superseded);
+        }
+        let same_item = match (&request.origin.expected, &request.expected) {
+            (
+                DomainContext::Ordinary { binding: a, .. },
+                DomainContext::Ordinary { binding: b, .. },
+            ) => {
+                a.viewing_id == b.viewing_id
+                    && a.media_id == b.media_id
+                    && a.canonical_media_key == b.canonical_media_key
+                    && a.progress_policy == b.progress_policy
+            }
+            (
+                DomainContext::Finite { ticket: a, .. },
+                DomainContext::Finite { ticket: b, .. },
+            ) => {
+                a.channel_id == b.channel_id
+                    && a.session_id == b.session_id
+                    && a.occurrence_id == b.occurrence_id
+                    && a.media_id == b.media_id
+            }
+            (
+                DomainContext::Personal { ticket: a, .. },
+                DomainContext::Personal { ticket: b, .. },
+            ) => {
+                a.ticket.channel_id == b.ticket.channel_id
+                    && a.ticket.session_id == b.ticket.session_id
+                    && a.ticket.occurrence_id == b.ticket.occurrence_id
+                    && a.ticket.media_id == b.ticket.media_id
+                    && a.viewing_binding == b.viewing_binding
+            }
+            _ => false,
+        };
+        if !same_item {
+            return Err(DomainHookError::Superseded);
+        }
+        let row = self
+            .validate_domain_on(
+                tx,
+                corpus,
+                request.device_id,
+                &request.expected,
+                &mode,
+                false,
+            )
+            .await?;
+        if original.issued.as_ref() != Some(&fact(&row)?)
+            || row.delivery_revision
+                != ledger::signed(context_revision(&request.expected))?
+            || row.local_engine_generation.is_some()
+            || row.event_sequence.is_some()
+        {
+            return Err(DomainHookError::Superseded);
+        }
+        ledger::suspend_viewing_on(tx, owner, row.viewing_id).await?;
+        if let Some(channel) = channel_id(&request.expected) {
+            self.park_channel_on(tx, owner, channel, false).await?;
+        }
+        let payload = self
+            .capture_token_on(
+                tx,
+                owner,
+                TokenKind::OpenItem,
+                request.device_id,
+                row.viewing_id,
+                channel_id(&request.expected),
+            )
+            .await?;
+        let continuation = self
+            .create_token_on(tx, owner, request.command_id, &payload)
+            .await?;
+        let receipt = DomainReceipt {
+            command_id: request.command_id,
+            outcome: DomainOutcome::Retained,
+            observation_command_id: None,
+            continuation: Some(continuation),
+            issued: None,
+        };
+        ledger::store_receipt_on(
+            tx,
+            corpus,
+            request.command_id,
+            input,
+            &receipt,
+        )
+        .await?;
+        Ok(DomainHookResult::Applied {
+            receipt,
+            prepared: None,
+        })
+    }
+
     /// Original receiver proof is admitted by Services. This hook retires only
     /// its exact unused channel delivery and retains the actual current item.
     pub(crate) async fn retain_no_dispatch_channel_in_transaction(

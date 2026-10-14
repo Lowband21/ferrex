@@ -7,8 +7,9 @@ use crate::database::repositories::channels::{
     continuation::{
         ChannelIssuanceOrigin, DomainHookError, DomainHookResult,
         DomainReceipt, FinishRequest, PreparedDomainPlayback, ResumeRequest,
-        RetainNoDispatchChannelRequest, StartChannelRequest,
-        SupersedeChannelReturnRequest, SuspendRequest, TransferRequest,
+        RetainNoDispatchChannelRequest, RetainNoDispatchTransferRequest,
+        StartChannelRequest, SupersedeChannelReturnRequest, SuspendRequest,
+        TransferRequest,
     },
 };
 use crate::domain::content_access::AuthorizedCorpus;
@@ -97,6 +98,15 @@ continuation_phase!(
         ChannelIssuanceOrigin::Resume { request } =>
             Some(request.continuation.token_id),
     }
+);
+continuation_phase!(
+    RetainNoDispatchTransferRequest,
+    Suspend,
+    retain_no_dispatch_transfer_in_transaction,
+    |r: &RetainNoDispatchTransferRequest| r
+        .origin
+        .retained_continuation
+        .map(|c| c.token_id)
 );
 continuation_phase!(
     StartChannelRequest,

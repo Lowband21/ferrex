@@ -7,6 +7,35 @@ import java.nio.file.Files
 import com.ferrex.android.core.collections.CollectionMediaId
 
 class ChannelPendingFileStoreTest {
+    @Test fun sourceJournalPreservesOriginalPeerIdentityAndOnlyMonotonicDispositionAcrossReopen() = runBlocking {
+        val root = Files.createTempDirectory("ferrex-source-")
+        try {
+            val binding = channelBinding(); val scope = ChannelJournalScope.from(binding); val sample = PersonalObservation(personalTicket(), 5, 7, 900, 1000)
+            val mutation = ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_OPERATION, 3, 2, 1, CH_DEVICE,
+                PersonalCommand.CompleteItem(personalTicket(), sample)), ChannelNegotiation(true, true))
+            val captured = ChannelPendingRecord(scope, 1, 2, mutation, source = ChannelSourceAdmission(ChannelSourcePurpose.Eof, CH_SOURCE))
+            val store = ChannelPendingFileStore({ root }); store.write(captured)
+            val wrongChannel = ChannelMutation.personal(CH_SESSION, channelRequestJson.decodeFromString<PersonalCommandRequest>(mutation.body), mutation.negotiation)
+            assertEquals(mutation.body, wrongChannel.body)
+            assertTrue(runCatching { store.write(captured.copy(mutation = wrongChannel)) }.isFailure)
+            val external = captured.copy(hadUncertainDelivery = true, source = captured.source!!.copy(phase = ChannelSourcePhase.External)); store.write(external)
+            val reopened = ChannelPendingFileStore({ root }); val recovered = reopened.read(scope)!!
+            assertEquals(external.mutation.body, recovered.mutation.body); assertEquals(CH_SOURCE, recovered.source!!.operationId)
+            assertTrue(runCatching { reopened.write(external.copy(source = external.source!!.copy(operationId = CH_TURN))) }.isFailure)
+            assertTrue(runCatching { reopened.write(captured) }.isFailure)
+            val delegated = external.copy(source = external.source!!.copy(phase = ChannelSourcePhase.NormalDelegated,
+                normalDecisionJson = """{"version":1,"operation_id":"$CH_SOURCE"}""")); reopened.write(delegated)
+            assertTrue(runCatching { reopened.write(external) }.isFailure)
+            val accepted = delegated.copy(source = delegated.source!!.copy(phase = ChannelSourcePhase.Canonical,
+                canonicalFactJson = """{"version":1,"operation_id":"$CH_SOURCE","eof_accepted":true}""")); reopened.write(accepted)
+            assertEquals(accepted.source, ChannelPendingFileStore({ root }).read(scope)!!.source)
+            assertTrue(runCatching { reopened.write(accepted.copy(source = accepted.source!!.copy(canonicalFactJson = """{"version":1,"operation_id":"$CH_SOURCE","eof_accepted":false}"""))) }.isFailure)
+            reopened.clear(scope, CH_OPERATION)
+            // Prior records with no source field remain decodable with the same format/path/writer.
+            val legacy = ChannelPendingRecord(scope, 1, 2, personalSkip(), true); reopened.write(legacy)
+            assertNull(ChannelPendingFileStore({ root }).read(scope)!!.source)
+        } finally { Files.walk(root).use { it.sorted(Comparator.reverseOrder()).forEach(Files::delete) } }
+    }
     @Test fun originalFollowCaptureSurvivesRestartAndCannotBeRetargetedWithTheSameHttpBytes() = runBlocking {
         val root = Files.createTempDirectory("ferrex-follow-")
         try {

@@ -2,6 +2,10 @@ use super::*;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/v1/companion/connected/transfer-recoveries",
+            post(submit_recovery),
+        )
         .route("/api/v1/companion/connected/transfers", post(submit))
         .route("/api/v1/companion/connected/transfers/{id}", get(receipt))
         .route(
@@ -48,6 +52,23 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/v1/companion/connected/transfers/{id}/retire",
             post(retire),
         )
+}
+
+async fn submit_recovery(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Json(request): Json<SubmitTransferRecovery>,
+) -> Result<CommandReceipt> {
+    response(
+        repo(&s)
+            .submit_connected_transfer_recovery(actor(u, c), &corpus, request)
+            .await,
+        false,
+    )
 }
 
 async fn cancel(

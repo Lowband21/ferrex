@@ -8,7 +8,9 @@ use crate::{
     api::types::channels::ChannelNegotiation,
     database::repositories::channels::{
         PostgresChannelRepository,
-        continuation::{ContinuationRef, DomainOutcome, ResumeRequest},
+        continuation::{
+            ContinuationRef, DomainOutcome, ResumeRequest, StartChannelTarget,
+        },
     },
     domain::companion::connected::{
         QueueReturnResumeSelection, queue::RetainedContinuation,
@@ -28,6 +30,151 @@ fn channel(action: &Action) -> Result<(Uuid, ContextKind)> {
     }
 }
 impl PostgresCompanionRepository {
+    async fn verify_queue_return_target(
+        &self,
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        receiver: &ReceiverRow,
+        action: &Action,
+        reference: ContinuationRef,
+    ) -> Result<()> {
+        let (channel_id, kind) = channel(action)?;
+        let expected = match kind {
+            ContextKind::FiniteChannel => {
+                StartChannelTarget::Finite { channel_id }
+            }
+            ContextKind::PersonalChannel => {
+                StartChannelTarget::Personal { channel_id }
+            }
+            _ => return Err(CompanionError::Conflict("unsupported_context")),
+        };
+        // Access to both sources does not prove identity. The owner resolves the
+        // opaque ref under current authority; bind kind AND ID even with no load.
+        let actual = PostgresChannelRepository::new(self.pool.clone())
+            .connected_return_target_in_transaction(
+                tx,
+                corpus,
+                receiver.client_device_id,
+                reference,
+            )
+            .await
+            .map_err(domain_failure)?;
+        if actual != expected {
+            return Err(CompanionError::Conflict(
+                "retained_return_target_changed",
+            ));
+        }
+        Ok(())
+    }
+    pub async fn read_connected_queue_return_target(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        grant_id: Uuid,
+        query: ReadQueueReturnTarget,
+    ) -> Result<Option<QueueReturnTargetFacts>> {
+        let mut tx = self.connected_command_tx(actor).await?;
+        if corpus.account_id() != actor.owner_id {
+            return Err(CompanionError::NotFound);
+        }
+        let grant = self.connected_grant_on(&mut tx, actor, grant_id).await?;
+        let receiver =
+            Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
+                .await?;
+        let authority =
+            Self::authority(&mut tx, actor.owner_id, receiver.auth_session_id)
+                .await?;
+        if authority.device != receiver.device_session_id
+            || authority.client != receiver.client_device_id
+        {
+            return Err(CompanionError::NotFound);
+        }
+        let destination = Self::queue_preflight(
+            &mut tx,
+            actor.owner_id,
+            receiver.incarnation,
+        )
+        .await?;
+        let (source, retired_queue) =
+            if let Some(origin) = query.origin_operation_id {
+                let (source, _) = Box::pin(self.retired_waiting_queue(
+                    &mut tx, actor, corpus, &receiver, origin,
+                ))
+                .await?;
+                let retained = RetiredWaitingQueue {
+                    origin_operation_id: origin,
+                    expected_queue_revision: source.snapshot().revision,
+                };
+                (source, Some(retained))
+            } else {
+                (destination.clone(), None)
+            };
+        let Some(token_id) = source.retained_token_id() else {
+            Self::finish(tx, actor).await?;
+            return Ok(None);
+        };
+        // Preflight current + old retained sources together before the owner's
+        // identity lookup takes any watch locks. No queue/token state is repaired.
+        let snapshot: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(receiver.incarnation).fetch_optional(&mut *tx).await?;
+        let current: Option<ReceiverSnapshot> =
+            snapshot.map(serde_json::from_value).transpose()?;
+        let channels = match current
+            .as_ref()
+            .and_then(|snapshot| snapshot.context.as_ref())
+        {
+            Some(PlaybackContext::FiniteChannel { ticket, .. }) => {
+                vec![ticket.channel_id]
+            }
+            Some(PlaybackContext::PersonalChannel { ticket, .. }) => {
+                vec![ticket.ticket.channel_id]
+            }
+            _ => vec![],
+        };
+        let refs: Vec<_> =
+            [source.retained_token_id(), destination.retained_token_id()]
+                .into_iter()
+                .flatten()
+                .map(|token_id| ContinuationRef { token_id })
+                .collect();
+        let channels_repo = PostgresChannelRepository::new(self.pool.clone());
+        channels_repo
+            .lock_connected_sources_in_transaction(
+                &mut tx, corpus, &channels, &refs,
+            )
+            .await
+            .map_err(domain_failure)?;
+        let actual = channels_repo
+            .connected_return_target_in_transaction(
+                &mut tx,
+                corpus,
+                receiver.client_device_id,
+                ContinuationRef { token_id },
+            )
+            .await
+            .map_err(domain_failure)?;
+        let (target, kind) = match actual {
+            StartChannelTarget::Finite { channel_id } => (
+                StartTarget::FiniteChannel { channel_id },
+                ContextKind::FiniteChannel,
+            ),
+            StartChannelTarget::Personal { channel_id } => (
+                StartTarget::PersonalChannel { channel_id },
+                ContextKind::PersonalChannel,
+            ),
+        };
+        if source.snapshot().continuation != Some(kind) {
+            return Err(CompanionError::Conflict("queue_evidence_unavailable"));
+        }
+        let facts = QueueReturnTargetFacts {
+            version: crate::domain::companion::connected::VERSION,
+            queue_revision: destination.snapshot().revision,
+            target,
+            retired_queue,
+        };
+        Self::finish(tx, actor).await?;
+        Ok(Some(facts))
+    }
     pub async fn submit_connected_queue_return_resume(
         &self,
         actor: CompanionActor,
@@ -143,6 +290,14 @@ impl PostgresCompanionRepository {
             )
             .await
             .map_err(domain_failure)?;
+        self.verify_queue_return_target(
+            &mut tx,
+            corpus,
+            &receiver,
+            &request.action,
+            token,
+        )
+        .await?;
         let origins: Vec<Uuid> = sqlx::query_scalar("SELECT a.operation_id FROM companion_connected_domain_attempts a JOIN companion_connected_operations o ON o.owner_id=a.owner_id AND o.id=a.operation_id WHERE a.owner_id=$1 AND a.output_token_id=$2 AND a.first_fact IS NOT NULL AND o.incarnation=$3 AND o.origin_server_id=$4 AND o.receiver_device_session_id=$5 AND o.receiver_client_device_id=$6 ORDER BY a.operation_id LIMIT 2")
             .bind(actor.owner_id).bind(token.token_id).bind(origin_incarnation).bind(corpus.server_id()).bind(receiver.device_session_id).bind(receiver.client_device_id).fetch_all(&mut *tx).await?;
         let [origin] = origins.as_slice() else {
@@ -278,6 +433,14 @@ impl PostgresCompanionRepository {
             )
             .await
             .map_err(domain_failure)?;
+        self.verify_queue_return_target(
+            tx,
+            corpus,
+            receiver,
+            &selection.intent.command.action,
+            selection.request.continuation,
+        )
+        .await?;
         let snapshot =
             Self::snapshot_on(tx, corpus.account_id(), receiver.incarnation)
                 .await?;

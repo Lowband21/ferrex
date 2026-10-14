@@ -19,6 +19,6 @@ class ConnectedQueuePort(private val client: ConnectedCompanionClient,
             }, available = !unavailable)
         }, facts.continuation?.let { when (it) {
             ContextKind.Ordinary -> CompanionContinuation.Ordinary; ContextKind.FiniteChannel -> CompanionContinuation.FiniteChannel; ContextKind.PersonalChannel -> CompanionContinuation.PersonalChannel
-        } }, facts.boundaryPending)
+        } }, facts.boundaryPending, facts)
     }
 }

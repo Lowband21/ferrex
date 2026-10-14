@@ -27,7 +27,13 @@ internal sealed interface ChannelAuthoringPreview {
 @Serializable internal data class ChannelPendingRecord(
     val scope: ChannelJournalScope, val policyRevision: Long, val corpusRevision: Long,
     val mutation: ChannelMutation, val hadUncertainDelivery: Boolean = false,
+    val source: ChannelSourceAdmission? = null,
 )
+@Serializable internal enum class ChannelSourcePurpose { Eof, Checkpoint }
+@Serializable internal enum class ChannelSourcePhase { Captured, External, NormalDelegated, Canonical }
+/** Optional metadata in the SAME channel journal; all peer bodies remain opaque validated originals. */
+@Serializable internal data class ChannelSourceAdmission(val purpose: ChannelSourcePurpose, val operationId: String,
+    val phase: ChannelSourcePhase = ChannelSourcePhase.Captured, val normalDecisionJson: String? = null, val canonicalFactJson: String? = null)
 internal interface ChannelPendingStore {
     suspend fun read(scope: ChannelJournalScope): ChannelPendingRecord?
     suspend fun write(record: ChannelPendingRecord)

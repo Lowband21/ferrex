@@ -237,3 +237,44 @@ impl ConnectedOperation {
         Ok(())
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TransferRecoverySelection {
+    pub intent: SubmitTransferRecovery,
+    pub request: ResumeRequest,
+    pub negotiation: ChannelNegotiation,
+    pub origin_operation_id: Uuid,
+    pub queue_revision: u64,
+    pub retained_token_id: Option<Uuid>,
+    pub source_channels: Vec<Uuid>,
+    pub held_ordinary_viewing: Option<Uuid>,
+}
+impl ConnectedOperation {
+    pub(crate) fn transfer_recovery(
+        &self,
+    ) -> Option<&TransferRecoverySelection> {
+        self.transfer_recovery.as_deref()
+    }
+    pub(crate) fn capture_transfer_recovery(
+        &mut self,
+        selection: TransferRecoverySelection,
+    ) -> Result<()> {
+        require(
+            self.receipt.execution == Execution::Pending
+                && self.transfer_recovery.is_none()
+                && self.channel_selection.is_none()
+                && self.now_return.is_none()
+                && self.channel_recovery.is_none()
+                && self.queue_return_resume.is_none()
+                && self.queued_entry_resume.is_none()
+                && self.queued_playback_recovery.is_none()
+                && selection.intent.command == self.request
+                && selection.intent.origin_operation_id
+                    != self.request.operation_id
+                && !selection.origin_operation_id.is_nil(),
+        )?;
+        self.transfer_recovery = Some(Box::new(selection));
+        Ok(())
+    }
+}

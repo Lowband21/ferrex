@@ -87,6 +87,36 @@ pub(super) async fn source_packet(
     paused.sequence += 1;
     paused.state = RuntimeState::Paused;
     paused.position.as_mut().unwrap().event_sequence += 1;
+    let checkpoint = channel_checkpoint(f, &paused).await?;
+    let mut runtime = paused.clone();
+    runtime.sequence += 1;
+    runtime.fence.local_generation += 1;
+    runtime.context = None;
+    runtime.position = None;
+    runtime.state = RuntimeState::Idle;
+    Ok(AuthorizeChannelSourceReplacement {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        source_execution_id: source.execution_id,
+        expected_queue_revision: queue.revision,
+        source_snapshot: paused,
+        checkpoint,
+        runtime,
+        closed_executor: RetiredExecutorQuiescence {
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: Uuid::now_v7(),
+            dispatch_barrier: 1,
+            drained_through: 1,
+        },
+    })
+}
+
+pub(super) async fn channel_checkpoint(
+    f: &Fixture,
+    paused: &ReceiverSnapshot,
+) -> Result<IdentifiedObservation> {
+    let sample = paused.position.as_ref().unwrap();
     let device = f
         .repo
         .connected_receiver_enrollment(f.receiver, f.incarnation)
@@ -110,8 +140,8 @@ pub(super) async fn source_packet(
                         ticket: ticket.clone(),
                         local_engine_generation: 11,
                         event_sequence: 80,
-                        position_ms: 35_000,
-                        duration_ms: Some(200_000),
+                        position_ms: sample.position_ms,
+                        duration_ms: sample.duration_ms,
                     },
                 },
             },
@@ -132,36 +162,15 @@ pub(super) async fn source_packet(
                         ticket: ticket.clone(),
                         local_engine_generation: 11,
                         event_sequence: 80,
-                        position_ms: 35_000,
-                        duration_ms: Some(200_000),
+                        position_ms: sample.position_ms,
+                        duration_ms: sample.duration_ms,
                     },
                 },
             },
         },
         _ => unreachable!(),
     };
-    let mut runtime = paused.clone();
-    runtime.sequence += 1;
-    runtime.fence.local_generation += 1;
-    runtime.context = None;
-    runtime.position = None;
-    runtime.state = RuntimeState::Idle;
-    Ok(AuthorizeChannelSourceReplacement {
-        version: 1,
-        request_id: Uuid::now_v7(),
-        issued_at: Utc::now(),
-        source_execution_id: source.execution_id,
-        expected_queue_revision: queue.revision,
-        source_snapshot: paused,
-        checkpoint,
-        runtime,
-        closed_executor: RetiredExecutorQuiescence {
-            witness_id: Uuid::now_v7(),
-            executor_instance_id: Uuid::now_v7(),
-            dispatch_barrier: 1,
-            drained_through: 1,
-        },
-    })
+    Ok(checkpoint)
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

@@ -29,6 +29,8 @@ mod recovery;
 mod selected_start;
 #[path = "companion_connected_commands/transfer.rs"]
 mod transfer;
+#[path = "companion_connected_commands/transfer_recovery.rs"]
+mod transfer_recovery;
 use anyhow::Result;
 use chrono::{Duration, Utc};
 use ferrex_core::{

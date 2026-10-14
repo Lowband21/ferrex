@@ -2,6 +2,8 @@ package com.ferrex.android.core.channels
 
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.navigation.RouteRestoreBinding
+import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.*
 
 /** Created only by foundation from a VERIFIED current grant and registered device. */
 internal data class ChannelBinding(val route: RouteRestoreBinding, val policyRevision: Long, val corpusRevision: Long, val deviceId: String) {
@@ -64,6 +66,39 @@ internal sealed interface ChannelPlaybackContext {
         val ticket: FinitePlaybackTicket) : ChannelPlaybackContext
     data class Personal(override val binding: ChannelBinding, override val modeRevision: Long, override val sessionRevision: Long,
         val ticket: PersonalPlaybackTicket) : ChannelPlaybackContext
+}
+internal sealed interface ChannelSourceSample {
+    data class Finite(val observation: FiniteObservation) : ChannelSourceSample
+    data class Personal(val observation: PersonalObservation) : ChannelSourceSample
+}
+internal data class ChannelSourceOperationKey(val scope: ChannelJournalScope, val commandId: String)
+/** Original SDK bytes and identity only. A recovered action is never a first-decision/native capability. */
+internal class ChannelSourceAction internal constructor(val record: ChannelPendingRecord, val context: ChannelPlaybackContext? = null) {
+    val key get() = ChannelSourceOperationKey(record.scope, record.mutation.operationId)
+    val source get() = requireNotNull(record.source)
+    val mutation get() = record.mutation
+    val identifiedObservationJson get() = buildJsonObject {
+        put("kind", if (mutation.kind == ChannelMutationKind.PersonalCommand) "personal_channel" else "finite_channel")
+        put("request", channelRequestJson.parseToJsonElement(mutation.body))
+    }.toString()
+}
+internal sealed interface ChannelSourceOutcome {
+    /** Runtime validates its still-current closed native owner before consuming an optional continuation. */
+    data class NormalAcknowledged(val original: ChannelSourceAction, val response: ChannelCommandResponse,
+        val continuation: ChannelPlaybackContext?) : ChannelSourceOutcome
+    data class CanonicalCommitted(val original: ChannelSourceAction, val factJson: String) : ChannelSourceOutcome
+}
+/** Implemented by the existing sole controller. Runtime owns typed peer proof and actual native currentness. */
+internal interface ChannelRuntimeSourcePort {
+    val sourceOutcomes: Flow<ChannelSourceOutcome>
+    suspend fun captureSource(context: ChannelPlaybackContext, sample: ChannelSourceSample, purpose: ChannelSourcePurpose,
+        operationId: String): ChannelResult<ChannelSourceAction>
+    fun sourceRecovery(): ChannelSourceAction?
+    suspend fun forceSourceDispatched(original: ChannelSourceAction): ChannelResult<Unit>
+    suspend fun delegateSourceEof(original: ChannelSourceAction, firstDecisionJson: String,
+        claimNormalOwner: (String) -> Boolean, stillSourceCurrent: () -> Boolean): ChannelResult<Unit>
+    suspend fun acceptCanonicalSource(original: ChannelSourceAction, factJson: String,
+        validateActualReceipt: (ChannelSourceAction, String) -> Boolean): ChannelResult<Unit>
 }
 /** No engine effects on reads. Invoked only for an acknowledged, current, unconsumed directive. */
 internal interface ChannelEffects {

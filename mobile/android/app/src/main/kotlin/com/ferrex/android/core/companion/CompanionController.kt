@@ -309,7 +309,31 @@ class CompanionController(
                 }
                 is CompanionCommand.AudioTrack -> observation?.audioTracks?.any { it.id == command.id } == true
                 is CompanionCommand.SubtitleTrack -> command.id == null || observation?.subtitleTracks?.any { it.id == command.id } == true
-                is CompanionCommand.PlayItem -> (command.recovery == null || command.placement == Placement.Now && command.target == command.recovery.target &&
+                is CompanionCommand.PlayItem -> listOfNotNull(command.recovery, command.queueReturn, command.queuedRecovery).size <= 1 &&
+                    (command.queuedRecovery == null || command.placement == Placement.Now && command.target == command.queuedRecovery.origin.target &&
+                        command.queuedRecovery.authority == s.authority && command.queuedRecovery.receiver == selection.target.key &&
+                        command.queuedRecovery.queue.revision == observation.queueRevision && !command.queuedRecovery.queue.boundaryPending &&
+                        !observation.queueBoundaryPending && observation.status == CompanionPlaybackStatus.Idle && observation.sessionId == null &&
+                        command.queuedRecovery.expected.fence.controlEpoch == observation.controlEpoch &&
+                        command.queuedRecovery.expected.fence.localGeneration == observation.localGeneration) &&
+                    (command.queueReturn == null || command.placement == Placement.Now && command.queueReturn.authority == s.authority &&
+                        command.queueReturn.receiver == selection.target.key && command.queueReturn.queue.revision == observation.queueRevision &&
+                        !observation.queueBoundaryPending &&
+                        observation.status == CompanionPlaybackStatus.Idle && observation.sessionId == null &&
+                        command.queueReturn.expected.fence.controlEpoch == observation.controlEpoch && command.queueReturn.expected.fence.localGeneration == observation.localGeneration &&
+                        if (command.queueReturn.retiredWaiting != null) {
+                            command.queueReturn.retiredWaiting.scope == s.authority?.recoveryScope &&
+                                command.queueReturn.retiredWaiting.receiver.deviceSessionId == selection.target.key.deviceSessionId &&
+                                command.queueReturn.retiredWaiting.receiver.incarnation != selection.target.key.incarnation &&
+                                command.queueReturn.queue.entries.isEmpty() && command.queueReturn.queue.continuation == null &&
+                                observation.oneOffs.isEmpty() && observation.continuation == null && command.queueReturn.matchesTarget(command.target)
+                        } else when (command.target) {
+                            is CompanionStartTarget.FiniteChannel -> !command.queueReturn.acceptedHead && command.queueReturn.queue.entries.isEmpty() && observation.oneOffs.isEmpty() && observation.continuation == CompanionContinuation.FiniteChannel
+                            is CompanionStartTarget.PersonalChannel -> !command.queueReturn.acceptedHead && command.queueReturn.queue.entries.isEmpty() && observation.oneOffs.isEmpty() && observation.continuation == CompanionContinuation.PersonalChannel
+                            is CompanionStartTarget.Movie, is CompanionStartTarget.Episode -> command.queueReturn.acceptedHead &&
+                                command.queueReturn.queue.entries.firstOrNull()?.entryId?.value == observation.oneOffs.firstOrNull()?.id &&
+                                observation.oneOffs.firstOrNull()?.available == true && runCatching { command.target.wireTarget() == command.queueReturn.queue.entries.first().target }.getOrDefault(false)
+                        }) && (command.recovery == null || command.placement == Placement.Now && command.target == command.recovery.target &&
                     command.recovery.scope == s.authority?.recoveryScope && command.recovery.receiverDeviceSessionId.value == selection.target.key.deviceSessionId &&
                     observation.sessionId == null && observation.status == CompanionPlaybackStatus.Idle && observation.queueRevision > 0 &&
                     observation.continuation == null && !observation.queueBoundaryPending) && when (val target = command.target) {

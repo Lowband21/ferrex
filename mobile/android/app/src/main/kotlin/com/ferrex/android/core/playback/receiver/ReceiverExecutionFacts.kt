@@ -15,7 +15,7 @@ internal data class ReceiverRetirementSubmission(val endpoint: ReceiverEndpointI
     val originalExpected: ExpectedPlayback, val body: String, val nativeBeforeEffect: Boolean)
 
 internal fun validateReceiverFacts(record: ReceiverExecutionRecord, facts: ReceiverServerExecutionFacts) {
-    require(record.authorizationKind != ReceiverAuthorizationKind.QueueBoundary)
+    require(record.authorizationKind in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement))
     val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
     val originalExpected = requireNotNull(record.originalExpected) { "Original delivery identity is unavailable" }
     val receipt = facts.receipt
@@ -46,7 +46,7 @@ internal fun mergeReceiverFacts(record: ReceiverExecutionRecord, old: ReceiverSe
     return merged
 }
 internal fun validateReceiverRetirementBody(record: ReceiverExecutionRecord, body: String): RetireReceiverCommand {
-    require(record.authorizationKind != ReceiverAuthorizationKind.QueueBoundary) { "A source drain cannot retire a boundary target load" }
+    require(record.authorizationKind in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement)) { "Distinct endpoint retirement protocol is required" }
     require(body.toByteArray().size in 1..65536 && record.originalExpected != null)
     val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
     val request = connectedJson.decodeFromString<RetireReceiverCommand>(body)

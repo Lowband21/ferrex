@@ -16,6 +16,13 @@ import kotlinx.serialization.Serializable
     @SerialName("effect_unknown") val effectUnknown: Boolean,
     @SerialName("target_failed_before_effect") val targetFailedBeforeEffect: ReplacementTargetBeforeEffect? = null,
 ) {
+    /** A previously captured canonical no-load reply is required; retirement alone cannot invent it. */
+    fun validateKnownNoLoad(known: ChannelStartReply.Facts) {
+        require(version == 1 && authorityRetired && requiresFreshSelection && !effectUnknown && targetFailedBeforeEffect == null &&
+            known.outcome in setOf(ChannelStartOutcome.Waiting, ChannelStartOutcome.Exhausted, ChannelStartOutcome.NeedsAttention) &&
+            known.receipt.executionId == null && known.receipt.observed == null && known.targetFailedBeforeEffect == null &&
+            known.validFor(known.receipt.operationId, known.receipt.expected, known.receipt.action) && lastReceipt == known.receipt)
+    }
     fun validate() {
         require(version == 1 && authorityRetired && requiresFreshSelection)
         require(effectUnknown == (lastReceipt.execution != Execution.Observed && lastReceipt.execution != Execution.FailedBeforeEffect))

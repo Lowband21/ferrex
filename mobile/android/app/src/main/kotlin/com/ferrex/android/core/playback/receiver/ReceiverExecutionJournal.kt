@@ -27,7 +27,7 @@ internal data class ReceiverExecutionScope(val endpoint: ReceiverEndpointIdentit
 @Serializable
 internal enum class ReceiverExecutionStage { Authorized, DispatchIntent, Observed, Unknown, RetiredBeforeDispatch, SettledFacts }
 @Serializable
-internal enum class ReceiverAuthorizationKind { Standard, OrdinaryReplacement, QueueBoundary }
+internal enum class ReceiverAuthorizationKind { Standard, OrdinaryReplacement, QueueBoundary, TransferSource, TransferDestination }
 
 /** The exact authorization bytes/digest are retained; this record can never become a replay permit. */
 @Serializable
@@ -51,6 +51,10 @@ internal data class ReceiverExecutionRecord(
     val serverFacts: ReceiverServerExecutionFacts? = null,
     val boundaryRequest: ReceiverQueueBoundaryRequest? = null,
     val boundaryFacts: ReceiverBoundaryExecutionFacts? = null,
+    val transferRequest: ReceiverTransferRequest? = null,
+    val transferFacts: TransferReceipt? = null,
+    val failureBodyJson: String? = null,
+    val authorityRetired: Boolean = false,
 ) {
     fun authorizationBaseline(): ReceiverSnapshot = when (authorizationKind) {
         ReceiverAuthorizationKind.Standard -> connectedJson.decodeFromString<AuthorizeCommand>(authorizationJson).also {
@@ -58,18 +62,23 @@ internal data class ReceiverExecutionRecord(
         }.snapshot
         ReceiverAuthorizationKind.OrdinaryReplacement -> connectedJson.decodeFromString<AuthorizeOrdinaryReplacement>(authorizationJson).runtime
         ReceiverAuthorizationKind.QueueBoundary -> connectedJson.decodeFromString<PrepareQueueBoundary>(authorizationJson).runtime
+        ReceiverAuthorizationKind.TransferSource -> connectedJson.decodeFromString<AuthorizeTransferSource>(authorizationJson).snapshot
+        ReceiverAuthorizationKind.TransferDestination -> connectedJson.decodeFromString<PrepareTransferDestination>(authorizationJson).runtime
     }
     fun validate() {
         require(executorEpoch > 0 && dispatchSequence > 0)
         if (authorizationKind == ReceiverAuthorizationKind.QueueBoundary) { validateBoundaryExecution(this); return }
-        require(boundaryRequest == null && boundaryFacts == null && payloadDigest != null && payloadDigest.isNotBlank() && payloadDigest.length <= 256)
+        if (authorizationKind == ReceiverAuthorizationKind.TransferSource) { validateTransferSourceExecution(this); return }
+        if (authorizationKind == ReceiverAuthorizationKind.TransferDestination) { validateTransferDestinationExecution(this); return }
+        require(failureBodyJson == null && !authorityRetired)
+        require(boundaryRequest == null && boundaryFacts == null && transferRequest == null && transferFacts == null && payloadDigest != null && payloadDigest.isNotBlank() && payloadDigest.length <= 256)
         require(permitJson.toByteArray(Charsets.UTF_8).size in 1..131072)
         val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
         require(permit.executionId == executionId && permit.operationId == operationId && permit.expected.fence.incarnation == scope.incarnation && permit.expected.fence.controlEpoch == scope.controlEpoch)
         permit.expected.fence.validate(); permit.expected.context?.validate()
         permit.prepared?.let {
             it.validateIssued()
-            require(permit.expected.context == null && it.matchesSelected(permit.action as? Action.PlaySelected ?: error("Selected action required")))
+            require(permit.expected.context == null && it.matchesCommand(permit.action, authorizationKind, originalExpected, scope.endpoint))
         }
         val baseline = authorizationBaseline()
         baseline.validate()
@@ -91,9 +100,14 @@ internal data class ReceiverExecutionRecord(
     }
     fun sameImmutableRequest(other: ReceiverExecutionRecord) = copy(stage = other.stage, observedPacketJson = other.observedPacketJson,
         sourceClosureJson = other.sourceClosureJson, retirementBodyJson = other.retirementBodyJson, serverFacts = other.serverFacts,
-        boundaryFacts = other.boundaryFacts) == other
-    fun allocatedExpected(): ExpectedPlayback = if (authorizationKind == ReceiverAuthorizationKind.QueueBoundary)
-        connectedJson.decodeFromString<QueueBoundaryPermit>(permitJson).expected else connectedJson.decodeFromString<ExecutionPermit>(permitJson).expected
+        boundaryFacts = other.boundaryFacts, transferFacts = other.transferFacts, failureBodyJson = other.failureBodyJson,
+        authorityRetired = other.authorityRetired) == other
+    fun allocatedExpected(): ExpectedPlayback = when (authorizationKind) {
+        ReceiverAuthorizationKind.QueueBoundary -> connectedJson.decodeFromString<QueueBoundaryPermit>(permitJson).expected
+        ReceiverAuthorizationKind.TransferSource -> connectedJson.decodeFromString<TransferQuiescePermit>(permitJson).expected
+        ReceiverAuthorizationKind.TransferDestination -> connectedJson.decodeFromString<TransferDestinationPermit>(permitJson).expected
+        else -> connectedJson.decodeFromString<ExecutionPermit>(permitJson).expected
+    }
     override fun toString() = "ReceiverExecutionRecord(operation=${operationId.value}, execution=${executionId.value}, stage=$stage)"
 }
 
@@ -108,6 +122,8 @@ internal data class ReceiverJournalSnapshot(
     /** Captured HTTP phase bodies occupy this same file; they allocate no native dispatch counter. */
     val replacementRequests: List<ReceiverReplacementAuthorizationRequest> = emptyList(),
     val queueBoundaries: List<ReceiverQueueBoundaryRequest> = emptyList(),
+    val transfers: List<ReceiverTransferRequest> = emptyList(),
+    val sourceAuthorizations: List<ReceiverSourceAuthorizationRequest> = emptyList(),
 ) {
     fun validate() {
         require(version == 1 && sequence >= 0 && lastDispatchSequence >= 0 && records.size <= 256)
@@ -118,12 +134,25 @@ internal data class ReceiverJournalSnapshot(
         replacementRequests.forEach { require(it.scope == scope); it.validate() }
         require(queueBoundaries.size <= 256 && queueBoundaries.map { it.operationId }.distinct().size == queueBoundaries.size)
         queueBoundaries.forEach { require(it.scope == scope); it.validate() }
+        require(transfers.size <= 256 && transfers.map { it.endpointOperationId }.distinct().size == transfers.size)
+        transfers.forEach { require(it.scope == scope); it.validate() }
+        require(sourceAuthorizations.size <= 256 && sourceAuthorizations.map { it.operationId }.distinct().size == sourceAuthorizations.size)
+        sourceAuthorizations.forEach { require(it.scope == scope); it.validate() }
+        records.filter { it.authorizationKind == ReceiverAuthorizationKind.Standard && connectedJson.decodeFromString<ExecutionPermit>(it.permitJson).action == Action.NextEpisode }.forEach { record ->
+            val source = sourceAuthorizations.single { it.operationId == record.operationId }
+            require(source.body == record.authorizationJson && source.delivery().receipt.expected == record.originalExpected && source.delivery().payloadDigest == record.payloadDigest)
+        }
         records.filter { it.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement }.forEach { record ->
             val request = replacementRequests.single { it.operationId == record.operationId }
             require(request.body == record.authorizationJson && request.payloadDigest == record.payloadDigest && request.originalExpected == record.originalExpected)
+            if (request.firstResult != null) require(request.firstResult.permitJson == record.permitJson)
         }
         records.filter { it.authorizationKind == ReceiverAuthorizationKind.QueueBoundary }.forEach { record ->
             require(record.boundaryRequest == queueBoundaries.single { it.operationId == record.operationId })
+        }
+        records.filter { it.authorizationKind in setOf(ReceiverAuthorizationKind.TransferSource, ReceiverAuthorizationKind.TransferDestination) }.forEach { record ->
+            val request = transfers.single { it.endpointOperationId == record.operationId }
+            require(record.transferRequest == request.copy(sourceProofJson = record.transferRequest?.sourceProofJson))
         }
     }
 }
@@ -133,6 +162,8 @@ internal interface ReceiverExecutionStore {
     suspend fun write(record: ReceiverExecutionRecord): ReceiverJournalSeal
     suspend fun captureReplacement(request: ReceiverReplacementAuthorizationRequest): ReceiverJournalSeal = error("Replacement capture is not supported by this store")
     suspend fun captureBoundary(request: ReceiverQueueBoundaryRequest): ReceiverJournalSeal = error("EOF capture is not supported by this store")
+    suspend fun captureTransfer(request: ReceiverTransferRequest): ReceiverJournalSeal = error("Transfer capture is not supported by this store")
+    suspend fun captureSourceAuthorization(request: ReceiverSourceAuthorizationRequest): ReceiverJournalSeal = error("Source capture is not supported by this store")
     /** Read/force final inventory after all old executor actors have drained. */
     suspend fun seal(scope: ReceiverExecutionScope): ReceiverJournalSeal
 }
@@ -149,8 +180,14 @@ internal fun mergeReceiverRecord(old: ReceiverExecutionRecord?, next: ReceiverEx
     require(old.sourceClosureJson == null || old.sourceClosureJson == next.sourceClosureJson) { "Source closure changed" }
     require(old.observedPacketJson == null || old.observedPacketJson == next.observedPacketJson) { "Observed packet changed" }
     require(old.retirementBodyJson == null || old.retirementBodyJson == next.retirementBodyJson) { "Original retirement body changed" }
+    require(old.failureBodyJson == null || old.failureBodyJson == next.failureBodyJson) { "Original failure body changed" }
+    require(!old.authorityRetired || next.authorityRetired)
     if (old.serverFacts != next.serverFacts) require(next.serverFacts != null && mergeReceiverFacts(next, old.serverFacts, next.serverFacts) == next.serverFacts)
     if (old.boundaryFacts != next.boundaryFacts) require(next.boundaryFacts != null && mergeBoundaryFacts(next, old.boundaryFacts, next.boundaryFacts) == next.boundaryFacts)
+    if (old.transferFacts != next.transferFacts) {
+        val original = requireNotNull(next.transferRequest).delivery().request
+        require(next.transferFacts != null && com.ferrex.android.core.companion.mergeTransferReceipt(original, old.transferFacts, next.transferFacts) == next.transferFacts)
+    }
     if (old.stage == next.stage) {
         require(old.observedPacketJson == next.observedPacketJson && old.sourceClosureJson == next.sourceClosureJson) { "Factual metadata cannot create a native witness" }
         return next

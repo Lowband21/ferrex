@@ -61,9 +61,20 @@ internal class ReceiverExecutionFileStore(private val directory: () -> Path, pri
             val old = readAt(root, request.scope)?.first ?: ReceiverJournalSnapshot(scope = request.scope, sequence = 0, records = emptyList())
             val existing = old.replacementRequests.find { it.operationId == request.operationId }
             if (existing != null) {
-                require(existing == request) { "Original coupled authorization changed" }
-                forceAt(root, request.scope)
-                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+                require(request.copy(firstResult = existing.firstResult, retirement = existing.retirement) == existing &&
+                    (existing.firstResult == null || request.firstResult == existing.firstResult)) { "Original coupled authorization changed" }
+                existing.retirement?.let { prior ->
+                    val next = requireNotNull(request.retirement)
+                    require(prior.body == next.body)
+                    prior.facts?.let { require(next.facts != null && mergeReplacementMetadataFacts(request, it, next.facts) == next.facts) }
+                }
+                if (existing == request) {
+                    forceAt(root, request.scope)
+                    return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+                }
+                require(old.sequence < Long.MAX_VALUE && old.records.none { it.operationId == request.operationId })
+                return@withLock writeAt(root, old.copy(sequence = old.sequence + 1,
+                    replacementRequests = old.replacementRequests.map { if (it.operationId == request.operationId) request else it }))
             }
             require(old.sequence < Long.MAX_VALUE && old.records.none { it.operationId == request.operationId })
             writeAt(root, old.copy(sequence = old.sequence + 1, replacementRequests = old.replacementRequests + request))
@@ -101,6 +112,36 @@ internal class ReceiverExecutionFileStore(private val directory: () -> Path, pri
     private fun forceAt(root: Path, scope: ReceiverExecutionScope) {
         FileChannel.open(path(root, scope), StandardOpenOption.READ).use { it.force(true) }
         forceDirectory(root)
+    }
+    override suspend fun captureTransfer(request: ReceiverTransferRequest): ReceiverJournalSeal = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            val old = readAt(root, request.scope)?.first ?: ReceiverJournalSnapshot(scope = request.scope, sequence = 0, records = emptyList())
+            val existing = old.transfers.find { it.endpointOperationId == request.endpointOperationId }
+            val merged = mergeTransferRequest(existing, request)
+            if (existing == merged) {
+                forceAt(root, request.scope)
+                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+            }
+            require(old.sequence < Long.MAX_VALUE)
+            writeAt(root, old.copy(sequence = old.sequence + 1,
+                transfers = old.transfers.filterNot { it.endpointOperationId == request.endpointOperationId } + merged))
+        }
+    }
+    override suspend fun captureSourceAuthorization(request: ReceiverSourceAuthorizationRequest): ReceiverJournalSeal = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            request.validate()
+            val old = readAt(root, request.scope)?.first ?: ReceiverJournalSnapshot(scope = request.scope, sequence = 0, records = emptyList())
+            val existing = old.sourceAuthorizations.find { it.operationId == request.operationId }
+            if (existing != null) {
+                require(existing == request)
+                forceAt(root, request.scope)
+                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+            }
+            require(old.sequence < Long.MAX_VALUE && old.records.none { it.operationId == request.operationId })
+            writeAt(root, old.copy(sequence = old.sequence + 1, sourceAuthorizations = old.sourceAuthorizations + request))
+        }
     }
     override suspend fun seal(scope: ReceiverExecutionScope): ReceiverJournalSeal = withContext(io) {
         val root = root()

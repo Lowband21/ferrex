@@ -11,12 +11,14 @@ internal data class ReceiverBoundaryExecutionFacts(val receipt: QueueBoundaryRec
     val started: ObservedEffect.Started? = receipt.observed as? ObservedEffect.Started)
 
 internal fun validateBoundaryExecution(record: ReceiverExecutionRecord) {
-    require(record.payloadDigest == null && record.sourceClosureJson == null && record.retirementBodyJson == null && record.serverFacts == null)
+    require(record.payloadDigest == null && record.sourceClosureJson == null && record.serverFacts == null &&
+        record.transferRequest == null && record.transferFacts == null)
     require(record.permitJson.toByteArray().size in 1..131072)
     val request = requireNotNull(record.boundaryRequest).also { it.validate() }
     val original = request.original()
     val preparation = connectedJson.decodeFromString<PrepareQueueBoundary>(requireNotNull(request.preparationJson))
     val permit = connectedJson.decodeFromString<QueueBoundaryPermit>(record.permitJson)
+    request.firstPrepared?.let { require(it.permitJson == record.permitJson) }
     require(Instant.parse(permit.expiresAt) <= Instant.parse(original.expiresAt))
     require(request.scope == record.scope && request.operationId == record.operationId && request.preparationJson == record.authorizationJson &&
         permit.operationId == record.operationId && permit.executionId == record.executionId && permit.expected == preparation.runtime.expected() &&
@@ -38,6 +40,7 @@ internal fun validateBoundaryExecution(record: ReceiverExecutionRecord) {
     }
     require(record.stage != ReceiverExecutionStage.Observed || record.observedPacketJson != null)
     record.boundaryFacts?.let { validateBoundaryFacts(record, it) }
+    validateProtocolMetadata(record)
 }
 internal fun boundaryStartedMatches(permit: QueueBoundaryPermit, baseline: ReceiverSnapshot, packet: ReceiverObservedPacket): Boolean {
     val started = packet.effect as? ObservedEffect.Started ?: return false

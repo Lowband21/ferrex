@@ -3,19 +3,30 @@ package com.ferrex.android.core.playback
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.channels.*
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import com.ferrex.android.core.playback.receiver.ChannelReceiverSourceBinding
+import com.ferrex.android.core.playback.receiver.toReceiverWireContext
+import com.ferrex.android.core.playback.receiver.ReceiverTransferSourceClosure
+import com.ferrex.android.core.companion.wire.WireUuid
+import com.ferrex.android.core.companion.wire.ReceiverSnapshot
+import com.ferrex.android.core.companion.wire.SubmitTransfer
+import com.ferrex.android.core.companion.wire.TransferReceipt
 import com.ferrex.android.core.companion.wire.PreparedPlayback as ServicesPreparedPlayback
 import com.ferrex.android.core.companion.wire.connectedJson
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Foundation constructs this once and shares controller with every channel surface. The released
@@ -33,13 +44,58 @@ internal class ChannelRuntimeControllerBinding(
     streamPreparation: suspend (ChannelPlaybackContext, PlaybackRouteContract, Long?) -> ApiResult<PreparedPlayback>,
     acknowledged: (ChannelBinding, ChannelMutation, ChannelMutationValue) -> Unit,
     authFailed: (ChannelBinding) -> Unit,
-    launchRejected: (ChannelPlaybackContext) -> Unit,
+    private val launchRejected: (ChannelPlaybackContext) -> Unit,
     now: () -> Long = System::currentTimeMillis,
 ) : ChannelRuntimeFeaturePort {
     private val admissions = Mutex()
     private var waiting = 0
     private var admitting: ChannelPlaybackContext? = null
     private lateinit var adapter: ChannelPlaybackExecutionAdapter
+    private var receiverSourceOwner: ChannelReceiverSourceBinding? = null
+    private val sourceOwners = linkedMapOf<ChannelSourceOperationKey, ChannelReceiverSourceBinding>()
+    private val checkpointOwners = linkedMapOf<WireUuid, ChannelReceiverSourceBinding>()
+    val sourcePort: ChannelRuntimeSourcePort get() = controller
+    fun installReceiverSourceOwner(owner: ChannelReceiverSourceBinding?) { receiverSourceOwner = owner }
+    fun retainReceiverSource(key: ChannelSourceOperationKey, owner: ChannelReceiverSourceBinding): Boolean {
+        if (sourceOwners.size >= 256 && key !in sourceOwners) return false
+        val previous = sourceOwners[key]
+        if (previous != null && previous !== owner) return false
+        sourceOwners[key] = owner
+        return true
+    }
+    fun sourceContextCurrent(context: ChannelPlaybackContext): Boolean = authorityCurrent(context.binding) &&
+        controller.admittedState().binding == context.binding && adapter.ownsPlayback(context) && host.player != null
+    fun sourceEnded(context: ChannelPlaybackContext): Boolean = sourceContextCurrent(context) &&
+        host.player?.playbackState == androidx.media3.common.Player.STATE_ENDED
+    fun sourceWireContext(context: ChannelPlaybackContext) = host.context?.takeIf { sourceContextCurrent(context) }?.toReceiverWireContext()
+    fun currentReceiverSourceContext(): ChannelPlaybackContext? = (host.context as? ChannelExecutionContext)?.channel?.takeIf(::sourceContextCurrent)
+    fun captureReceiverCheckpoint(executionId: WireUuid, snapshot: ReceiverSnapshot): ChannelSourceSample? =
+        when (val command = adapter.captureServiceCheckpoint(executionId, snapshot)) {
+            is ChannelRuntimeCommand.Finite -> (command.command as? FiniteCommand.Checkpoint)?.observation?.let { ChannelSourceSample.Finite(it) }
+            is ChannelRuntimeCommand.Personal -> (command.command as? PersonalCommand.Checkpoint)?.observation?.let { ChannelSourceSample.Personal(it) }
+            null -> null
+        }
+    fun retainReceiverCheckpoint(executionId: WireUuid, owner: ChannelReceiverSourceBinding): Boolean {
+        if (checkpointOwners.size >= 256 && executionId !in checkpointOwners || checkpointOwners[executionId]?.let { it !== owner } == true) return false
+        checkpointOwners[executionId] = owner
+        return true
+    }
+    suspend fun captureReceiverCheckpoint(operationId: WireUuid, executionId: WireUuid, snapshot: ReceiverSnapshot): JsonObject? =
+        admissions.withLock { receiverSourceOwner?.captureTransferCheckpoint(operationId, executionId, snapshot) }
+    suspend fun confirmReceiverCheckpointOwnership(original: SubmitTransfer, receipt: TransferReceipt, source: ReceiverTransferSourceClosure): Boolean =
+        checkpointOwners[source.executionId]?.confirmCheckpointOwnership(original, receipt, source) == true
+    fun receiverCheckpointAvailable(context: com.ferrex.android.core.companion.wire.PlaybackContext?): Boolean = waiting == 0 && receiverEofAvailable(context)
+    suspend fun retryReceiverSource(original: ChannelSourceAction): ApiResult<Unit> {
+        val owner = sourceOwners[original.key] ?: receiverSourceOwner ?: return stale()
+        if (!retainReceiverSource(original.key, owner)) return stale()
+        return owner.retryOriginal(original)
+    }
+    fun receiverEofAvailable(context: com.ferrex.android.core.companion.wire.PlaybackContext?): Boolean =
+        (host.context as? ChannelExecutionContext)?.channel?.let { local ->
+            host.context?.toReceiverWireContext() == context && receiverSourceOwner?.available(local) == true
+        } == true
+    fun launchReceiverSourceContinuation(original: ChannelPlaybackContext, continuation: ChannelPlaybackContext): Boolean =
+        sourceContextCurrent(original) && deliverPlayback(continuation)
     private data class RefusedLaunch(val context: ChannelPlaybackContext, val launchId: Long,
         val previousContext: PlaybackContext?, val previousRoute: PlaybackRouteContract?)
     private val refusedChanges = MutableStateFlow(0L)
@@ -49,16 +105,7 @@ internal class ChannelRuntimeControllerBinding(
     val controller = ChannelController(transport, pendingStore, scope, authorityCurrent,
         effects = object : ChannelEffects {
             override fun onPlayback(context: ChannelPlaybackContext) {
-                // A synchronous terminal reply may arrive during admission after explicit Back.
-                // Its observation may settle, but the outgoing player must still own continuation.
-                val origin = admitting
-                if (origin != null && !adapter.ownsPlayback(origin)) return
-                refusedLaunch = null
-                val refusal = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
-                if (!adapter.launch(context)) {
-                    refusedLaunch = refusal
-                    launchRejected(context)
-                }
+                deliverPlayback(context)
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) =
                 acknowledged(binding, mutation, value)
@@ -81,6 +128,24 @@ internal class ChannelRuntimeControllerBinding(
             override suspend fun submit(context: ChannelPlaybackContext, command: ChannelRuntimeCommand) = enqueue(context, command)
             override fun onAuthFailure(context: ChannelPlaybackContext) { if (authorityCurrent(context.binding)) authFailed(context.binding) }
         }, scope)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            controller.sourceOutcomes.collect { outcome ->
+                val key = when (outcome) {
+                    is ChannelSourceOutcome.CanonicalCommitted -> outcome.original.key
+                    is ChannelSourceOutcome.NormalAcknowledged -> outcome.original.key
+                }
+                sourceOwners[key]?.onOutcome(outcome)
+            }
+        }
+    }
+    private fun deliverPlayback(context: ChannelPlaybackContext): Boolean {
+        val origin = admitting
+        if (origin != null && !adapter.ownsPlayback(origin)) return false
+        refusedLaunch = null
+        val refusal = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
+        if (adapter.launch(context)) return true
+        refusedLaunch = refusal; launchRejected(context)
+        return false
     }
 
     suspend fun skipCurrent(): ApiResult<Unit> = if (host.remoteControlSelected) stale() else adapter.skipCurrent()
@@ -181,6 +246,14 @@ internal class ChannelRuntimeControllerBinding(
                 // one main-loop turn; this is not a network retry or inferred acknowledgement.
                 yield()
                 if (!current(context)) return@withLock stale()
+                val eof = when (command) {
+                    is ChannelRuntimeCommand.Finite -> (command.command as? FiniteCommand.Advance)?.takeIf { it.reason == FiniteAdvanceReason.Eof }
+                        ?.observation?.let { ChannelSourceSample.Finite(it) }
+                    is ChannelRuntimeCommand.Personal -> (command.command as? PersonalCommand.CompleteItem)?.takeIf { it.reason == PersonalCompletionReason.Eof }
+                        ?.observation?.let { ChannelSourceSample.Personal(it) }
+                }
+                val sourceOwner = receiverSourceOwner
+                if (eof != null && sourceOwner?.handles(context) == true) return@withLock sourceOwner.eof(context, eof)
                 admitting = context
                 val accepted = try {
                     when (context) {

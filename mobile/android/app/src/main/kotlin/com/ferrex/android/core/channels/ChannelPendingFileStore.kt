@@ -27,12 +27,14 @@ internal class ChannelPendingFileStore(private val directory: () -> Path, privat
         val record = channelRequestJson.decodeFromString<ChannelPendingRecord>(text)
         require(record.scope == scope && record.policyRevision >= 0 && record.corpusRevision >= 0)
         record.mutation.validate(scope.device)
+        require(validSourceAdmission(record))
         return record
     }
     override suspend fun read(scope: ChannelJournalScope): ChannelPendingRecord? = withContext(io) { mutex.withLock { readOnDisk(scope) } }
     override suspend fun write(record: ChannelPendingRecord) = withContext(io) {
         mutex.withLock {
             record.mutation.validate(record.scope.device)
+            require(validSourceAdmission(record))
             val bytes = channelRequestJson.encodeToString(record).toByteArray(); require(bytes.size <= 2_097_152)
             val root = directory(); Files.createDirectories(root)
             val existing = readOnDisk(record.scope)
@@ -40,6 +42,7 @@ internal class ChannelPendingFileStore(private val directory: () -> Path, privat
             if (existing != null) require(existing.mutation.body == record.mutation.body && existing.mutation.endpoint == record.mutation.endpoint &&
                 existing.mutation.method == record.mutation.method && existing.mutation.negotiation == record.mutation.negotiation &&
                 existing.mutation.archiveTarget == record.mutation.archiveTarget && existing.mutation.followTarget == record.mutation.followTarget &&
+                sameSourceIdentity(existing.source, record.source) &&
                 (!existing.hadUncertainDelivery || record.hadUncertainDelivery)) { "An operation's request is immutable" }
             val temp = Files.createTempFile(root, ".channel-pending-", ".tmp")
             try {

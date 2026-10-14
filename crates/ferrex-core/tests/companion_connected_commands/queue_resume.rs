@@ -256,7 +256,7 @@ async fn connected_queue_return_explicit_waiting_resume_rotates_only_current_ref
     Ok(())
 }
 
-async fn renewed_waiting_receiver(
+pub(super) async fn renewed_waiting_receiver(
     pool: &PgPool,
     f: &mut Fixture,
 ) -> Result<()> {
@@ -369,6 +369,46 @@ async fn retired_waiting_resume_case(
         .repo
         .read_own_connected_queue(f.receiver, f.incarnation)
         .await?;
+    let read_before = Box::pin(return_mutation_facts(&pool, &f)).await?;
+    assert!(
+        Box::pin(f.repo.read_connected_queue_return_target(
+            f.controller,
+            &f.corpus,
+            f.grant.grant_id,
+            ReadQueueReturnTarget::default()
+        ))
+        .await?
+        .is_none()
+    );
+    let returned = Box::pin(f.repo.read_connected_queue_return_target(
+        f.controller,
+        &f.corpus,
+        f.grant.grant_id,
+        ReadQueueReturnTarget {
+            origin_operation_id: Some(origin),
+        },
+    ))
+    .await?
+    .unwrap();
+    assert_eq!(returned.version, 1);
+    assert_eq!(returned.queue_revision, destination.revision);
+    assert_eq!(
+        returned.target,
+        StartTarget::PersonalChannel {
+            channel_id: channel
+        }
+    );
+    assert_eq!(
+        returned.retired_queue,
+        Some(RetiredWaitingQueue {
+            origin_operation_id: origin,
+            expected_queue_revision: old_queue.revision
+        })
+    );
+    assert_eq!(
+        Box::pin(return_mutation_facts(&pool, &f)).await?,
+        read_before
+    );
     let target = if with_head {
         StartTarget::OrdinaryMedia {
             media_id: head,
@@ -387,11 +427,8 @@ async fn retired_waiting_resume_case(
                 placement: Placement::Now,
             },
         ),
-        expected_queue_revision: destination.revision,
-        retired_queue: Some(RetiredWaitingQueue {
-            origin_operation_id: origin,
-            expected_queue_revision: old_queue.revision,
-        }),
+        expected_queue_revision: returned.queue_revision,
+        retired_queue: returned.retired_queue,
     };
     let before_queues = queue_rows(&pool, f.owner).await?;
     let before = channel_start::domain_state(&pool, f.owner).await?;
@@ -607,4 +644,233 @@ async fn connected_queue_return_retired_waiting_full_family_keeps_accepted_head_
     pool: PgPool,
 ) -> Result<()> {
     Box::pin(retired_waiting_resume_case(pool, true)).await
+}
+
+/// Hash every affected factual row so refusal assertions stay readable and do
+/// not print opaque fixture continuation payloads on failure.
+pub(super) async fn return_mutation_facts(
+    pool: &PgPool,
+    f: &Fixture,
+) -> Result<serde_json::Value> {
+    use sha2::{Digest, Sha256};
+    let domain = channel_start::domain_state(pool, f.owner).await?;
+    let queues = queue_rows(pool, f.owner).await?;
+    let (continuations, operations): (String, String) = sqlx::query_as("SELECT (SELECT md5(COALESCE(jsonb_agg(to_jsonb(c) ORDER BY token_id)::text,'')) FROM playback_continuations c WHERE owner_id=$1),(SELECT md5(COALESCE(jsonb_agg(to_jsonb(o) ORDER BY id)::text,'')) FROM companion_connected_operations o WHERE owner_id=$1)")
+        .bind(f.owner).fetch_one(pool).await?;
+    Ok(serde_json::json!({
+        "domain": hex::encode(Sha256::digest(serde_json::to_vec(&domain)?)),
+        "queues": hex::encode(Sha256::digest(serde_json::to_vec(&queues)?)),
+        "continuations": continuations, "operations": operations,
+    }))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_return_rejects_different_authorized_personal_target_before_admission_and_waiting_resume_without_mutation(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::channels::*,
+        database::repositories::channels::PostgresChannelRepository,
+    };
+    use sha2::{Digest, Sha256};
+    let (f, channel_a, _) = Box::pin(waiting_fixture(&pool)).await?;
+    let channels = PostgresChannelRepository::new(pool.clone());
+    let negotiation = ChannelNegotiation {
+        collection_source_version: Some(1),
+        personal_channels_version: Some(1),
+    };
+    let original = channels
+        .personal_get(f.owner, channel_a, negotiation)
+        .await?;
+    let mut sources = original.sources;
+    for source in &mut sources {
+        source.source_id = Uuid::now_v7();
+    }
+    let preview = channels
+        .personal_preview(
+            f.owner,
+            PersonalChannelPreviewRequest {
+                channel_id: None,
+                expected_definition_revision: None,
+                draft: PersonalChannelDraft {
+                    title: "Different permitted personal target".into(),
+                    source_order: original.source_order,
+                    turn_length: original.turn_length,
+                    sources,
+                },
+            },
+            negotiation,
+        )
+        .await?;
+    let channel_b = channels
+        .save_personal(
+            f.owner,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            negotiation,
+        )
+        .await?
+        .id;
+    assert_ne!(channel_a, channel_b);
+    // Both IDs resolve through ordinary current owner/content authority. Kind-only
+    // and union-of-source access checks cannot distinguish this requested B.
+    channels
+        .personal_get(f.owner, channel_b, negotiation)
+        .await?;
+    let queue = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    assert_eq!(queue.continuation, Some(ContextKind::PersonalChannel));
+    let read_before = Box::pin(return_mutation_facts(&pool, &f)).await?;
+    let facts = Box::pin(f.repo.read_connected_queue_return_target(
+        f.controller,
+        &f.corpus,
+        f.grant.grant_id,
+        ReadQueueReturnTarget::default(),
+    ))
+    .await?
+    .unwrap();
+    assert_eq!(
+        facts,
+        QueueReturnTargetFacts {
+            version: 1,
+            queue_revision: queue.revision,
+            target: StartTarget::PersonalChannel {
+                channel_id: channel_a
+            },
+            retired_queue: None
+        }
+    );
+    assert!(matches!(
+        Box::pin(f.repo.read_connected_queue_return_target(
+            f.controller,
+            &f.corpus,
+            Uuid::now_v7(),
+            ReadQueueReturnTarget::default()
+        ))
+        .await,
+        Err(CompanionError::NotFound)
+    ));
+    assert_eq!(
+        Box::pin(return_mutation_facts(&pool, &f)).await?,
+        read_before
+    );
+    let wrong = SubmitQueueReturnResume {
+        command: command(
+            &f,
+            Action::PlaySelected {
+                target: StartTarget::PersonalChannel {
+                    channel_id: channel_b,
+                },
+                placement: Placement::Now,
+            },
+        ),
+        expected_queue_revision: queue.revision,
+        retired_queue: None,
+    };
+    let before = Box::pin(return_mutation_facts(&pool, &f)).await?;
+    assert!(matches!(
+        Box::pin(f.repo.submit_connected_queue_return_resume(
+            f.controller,
+            &f.corpus,
+            wrong
+        ))
+        .await,
+        Err(CompanionError::Conflict("retained_return_target_changed"))
+    ));
+    assert_eq!(Box::pin(return_mutation_facts(&pool, &f)).await?, before);
+
+    let accepted = SubmitQueueReturnResume {
+        command: command(
+            &f,
+            Action::PlaySelected {
+                target: StartTarget::PersonalChannel {
+                    channel_id: channel_a,
+                },
+                placement: Placement::Now,
+            },
+        ),
+        expected_queue_revision: queue.revision,
+        retired_queue: None,
+    };
+    Box::pin(f.repo.submit_connected_queue_return_resume(
+        f.controller,
+        &f.corpus,
+        accepted.clone(),
+    ))
+    .await?;
+    // Model a pending B request admitted by the previous kind-only service.
+    // Canonical identity is immutable: cancel the valid A template, then INSERT
+    // a complete historical B operation/phase/event with fresh IDs. No trigger
+    // is disabled and no existing request/digest/endpoint identity is rewritten.
+    let mut document: serde_json::Value = sqlx::query_scalar("SELECT document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(accepted.command.operation_id).fetch_one(&pool).await?;
+    let mut phase: serde_json::Value = sqlx::query_scalar("SELECT request FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='resume'")
+        .bind(f.owner).bind(accepted.command.operation_id).fetch_one(&pool).await?;
+    Box::pin(f.repo.cancel_connected_command(
+        f.controller,
+        accepted.command.operation_id,
+        CancelCommand {
+            expected_sequence:
+                document["receipt"]["sequence"].as_u64().unwrap(),
+        },
+    ))
+    .await?;
+    let legacy = command(
+        &f,
+        Action::PlaySelected {
+            target: StartTarget::PersonalChannel {
+                channel_id: channel_b,
+            },
+            placement: Placement::Now,
+        },
+    );
+    let domain_command = Uuid::now_v7();
+    let payload = serde_json::to_value(&legacy)?;
+    document["request"] = payload.clone();
+    document["receipt"]["operation_id"] =
+        serde_json::to_value(legacy.operation_id)?;
+    document["receipt"]["action"] = serde_json::to_value(&legacy.action)?;
+    document["receipt"]["accepted_at"] = serde_json::to_value(Utc::now())?;
+    document["receipt"]["expires_at"] =
+        serde_json::to_value(legacy.expires_at)?;
+    document["queue_return_resume"]["intent"]["command"] = payload.clone();
+    document["queue_return_resume"]["request"]["command_id"] =
+        serde_json::to_value(domain_command)?;
+    phase["request"]["request"]["command_id"] =
+        serde_json::to_value(domain_command)?;
+    let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,kind,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) SELECT owner_id,$3,kind,controller_session_id,receiver_session_id,incarnation,grant_id,$4,$5,$6,'pending',$7,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(accepted.command.operation_id).bind(legacy.operation_id).bind(payload).bind(digest).bind(document).bind(legacy.expires_at).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO companion_connected_domain_attempts(owner_id,operation_id,phase,domain_command_id,request,input_token_id,origin_operation_id) SELECT owner_id,$3,phase,$4,$5,input_token_id,origin_operation_id FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='resume'")
+        .bind(f.owner).bind(accepted.command.operation_id).bind(legacy.operation_id).bind(domain_command).bind(phase).execute(&mut *tx).await?;
+    let sequence: i64 = sqlx::query_scalar("UPDATE companion_connected_sequences SET sequence=sequence+1 WHERE owner_id=$1 RETURNING sequence")
+        .bind(f.owner).fetch_one(&mut *tx).await?;
+    sqlx::query("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)")
+        .bind(f.owner).bind(sequence).bind(f.incarnation).bind(legacy.operation_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let packet = channel_start::packet(&f, &legacy).await?;
+    let before = Box::pin(return_mutation_facts(&pool, &f)).await?;
+    assert!(matches!(
+        Box::pin(f.repo.authorize_connected_channel_start(
+            f.receiver,
+            &f.corpus,
+            legacy.operation_id,
+            packet
+        ))
+        .await,
+        Err(CompanionError::Conflict("retained_return_target_changed"))
+    ));
+    assert_eq!(Box::pin(return_mutation_facts(&pool, &f)).await?, before);
+    assert_eq!(
+        f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?,
+        queue
+    );
+    Ok(())
 }

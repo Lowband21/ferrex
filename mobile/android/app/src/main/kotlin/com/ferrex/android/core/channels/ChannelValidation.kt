@@ -1,6 +1,52 @@
 package com.ferrex.android.core.channels
 
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.*
+
+internal fun validSourceAdmission(record: ChannelPendingRecord): Boolean = runCatching {
+    val source = record.source ?: return true
+    channelUuid(source.operationId); record.mutation.validate(record.scope.device)
+    val command = when (record.mutation.kind) {
+        ChannelMutationKind.FiniteCommand -> channelRequestJson.decodeFromString<FiniteCommandRequest>(record.mutation.body).command
+        ChannelMutationKind.PersonalCommand -> channelRequestJson.decodeFromString<PersonalCommandRequest>(record.mutation.body).command
+        else -> error("Source action is a channel observation")
+    }
+    when (command) {
+        is FiniteCommand.Checkpoint -> { require(source.purpose == ChannelSourcePurpose.Checkpoint && record.mutation.channelId == command.observation.ticket.channel_id); require(command.observation.local_engine_generation > 0 && command.observation.event_sequence > 0) }
+        is PersonalCommand.Checkpoint -> { require(source.purpose == ChannelSourcePurpose.Checkpoint && record.mutation.channelId == command.observation.ticket.ticket.channel_id); require(command.observation.local_engine_generation > 0 && command.observation.event_sequence > 0) }
+        is FiniteCommand.Advance -> { require(source.purpose == ChannelSourcePurpose.Eof && command.reason == FiniteAdvanceReason.Eof)
+            val observation = requireNotNull(command.observation); require(record.mutation.channelId == command.ticket.channel_id && observation.ticket == command.ticket && observation.local_engine_generation > 0 && observation.event_sequence > 0) }
+        is PersonalCommand.CompleteItem -> { require(source.purpose == ChannelSourcePurpose.Eof && command.reason == PersonalCompletionReason.Eof)
+            require(record.mutation.channelId == command.ticket.ticket.channel_id && command.observation.local_engine_generation > 0 && command.observation.event_sequence > 0) }
+        else -> error("Skip/Next/Exit is not source EOF/checkpoint")
+    }
+    source.normalDecisionJson?.let { require(source.purpose == ChannelSourcePurpose.Eof && validNormalSourceDecision(source, it)) }
+    source.canonicalFactJson?.let { require(validSourceFact(source, it)) }
+    when (source.phase) {
+        ChannelSourcePhase.Captured, ChannelSourcePhase.External -> require(source.normalDecisionJson == null && source.canonicalFactJson == null)
+        ChannelSourcePhase.NormalDelegated -> require(source.purpose == ChannelSourcePurpose.Eof && source.normalDecisionJson != null && source.canonicalFactJson == null)
+        ChannelSourcePhase.Canonical -> require(source.canonicalFactJson != null)
+    }
+    require(source.phase == ChannelSourcePhase.Captured || record.hadUncertainDelivery)
+}.isSuccess
+/** Correlation only; Runtime's actual typed peer validator additionally checks receipt/context/closure. */
+internal fun validSourceFact(source: ChannelSourceAdmission, body: String): Boolean = runCatching {
+    require(body.toByteArray().size in 1..131072)
+    val node = channelRequestJson.parseToJsonElement(body).jsonObject
+    require(node["version"]?.jsonPrimitive?.int == 1 && node["operation_id"]?.jsonPrimitive?.content == source.operationId)
+    if (source.purpose == ChannelSourcePurpose.Eof) require(node["eof_accepted"]?.jsonPrimitive?.boolean == true)
+}.isSuccess
+internal fun validNormalSourceDecision(source: ChannelSourceAdmission, body: String): Boolean = runCatching {
+    require(body.toByteArray().size in 1..131072)
+    val node = channelRequestJson.parseToJsonElement(body).jsonObject
+    require(node["version"]?.jsonPrimitive?.int == 1 && node["operation_id"]?.jsonPrimitive?.content == source.operationId)
+}.isSuccess
+internal fun sameSourceIdentity(a: ChannelSourceAdmission?, b: ChannelSourceAdmission?): Boolean = when {
+    a == null || b == null -> a == b
+    else -> a.purpose == b.purpose && a.operationId == b.operationId && b.phase.ordinal >= a.phase.ordinal &&
+        (a.normalDecisionJson == null || a.normalDecisionJson == b.normalDecisionJson) &&
+        (a.canonicalFactJson == null || a.canonicalFactJson == b.canonicalFactJson)
+}
 
 internal fun validMode(mode: ChannelMode): Boolean = runCatching {
     require(mode.revision >= 0 && mode.generation >= 0); mode.active_channel_id?.let(::channelUuid); mode.device_id?.let(::channelUuid)
