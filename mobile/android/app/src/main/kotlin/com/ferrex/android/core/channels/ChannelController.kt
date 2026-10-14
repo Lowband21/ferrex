@@ -45,6 +45,41 @@ internal class ChannelController(
     fun admittedState(): ChannelFeatureState = synchronized(lock) {
         mutableState.value.takeIf { it.binding?.let(::current) == true } ?: ChannelFeatureState()
     }
+    /** Fence an already issued first Services Prepared against actual facts. Never creates/executes a load.
+     * Runtime must still own its original fresh permit and actual native allocation in its ONE journal.
+     */
+    suspend fun admitPrepared(issued: ChannelPreparedPlayback): ChannelResult<ChannelPreparedPlayback> {
+        if (runCatching { issued.validate() }.isFailure) return channelLocalFailure("channel_prepared_invalid")
+        val context = issued.context; val binding = context.binding
+        val negotiation = synchronized(lock) {
+            val s = admittedState(); val cap = s.capabilities
+            if (!current(binding) || !s.recoveryRestored || s.pending != null || s.sending || mutationJob?.isActive == true || s.failure != null ||
+                cap?.finiteSupported != true || (context is ChannelPlaybackContext.Personal && !cap.personalSupported)) null else cap.negotiation()
+        } ?: return channelLocalFailure("channel_prepared_admission_unavailable")
+        val result = try { transport.mode(binding, negotiation) }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { return ChannelResult.Failure(ChannelFailure("channel_prepared_read_unavailable", null, ChannelDelivery.ReadOnly)) }
+        if (result is ChannelResult.Failure) return result
+        val facts = (result as ChannelResult.Success).value
+        val session = facts.sessions.singleOrNull { it.channelId == issued.channelId }
+            ?: return ChannelResult.Failure(ChannelFailure("channel_prepared_session_unavailable", null, ChannelDelivery.ReadOnly))
+        return synchronized(lock) {
+            val s = admittedState()
+            if (!current(binding) || !s.recoveryRestored || s.pending != null || s.sending || mutationJob?.isActive == true || s.failure != null ||
+                s.capabilities?.negotiation() != negotiation || (retainedMode?.revision ?: -1) > context.modeRevision ||
+                (retainedSessions[issued.channelId]?.revision ?: -1) > context.sessionRevision || !validPreparedFacts(issued, facts, session))
+                return@synchronized ChannelResult.Failure(ChannelFailure("channel_prepared_stale", null, ChannelDelivery.ReadOnly))
+            retainedMode = facts.mode; retainedSessions[issued.channelId] = session
+            change { it.copy(mode = facts.mode, session = if (it.scene.channelId == issued.channelId) session else it.session, status = readyStatus(it.copy(mode = facts.mode))) }
+            ChannelResult.Success(issued) // Preserve the exact initial seed/hint, with no effects callback.
+        }
+    }
+    fun preparedCurrent(issued: ChannelPreparedPlayback): Boolean = synchronized(lock) {
+        val s = admittedState(); val mode = retainedMode ?: return false; val session = retainedSessions[issued.channelId] ?: return false
+        current(issued.context.binding) && s.recoveryRestored && s.pending == null && !s.sending && mutationJob?.isActive != true && s.failure == null && s.capabilities?.finiteSupported == true &&
+            (issued.context !is ChannelPlaybackContext.Personal || s.capabilities.personalSupported) &&
+            validPreparedFacts(issued, ChannelModeResponse(mode, listOf(session)), session)
+    }
     private fun current(binding: ChannelBinding) = mutableState.value.binding == binding && authorityCurrent(binding)
     private fun accepts(fence: Fence) = current(fence.binding) && mutableState.value.scene == fence.scene && readSerial == fence.read
     private fun change(transform: (ChannelFeatureState) -> ChannelFeatureState) { mutableState.value = transform(mutableState.value) }
