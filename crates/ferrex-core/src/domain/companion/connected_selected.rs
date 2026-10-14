@@ -1,12 +1,14 @@
 //! Two distinct native authorizations for busy ordinary Play now. Source
 //! quiescence never authorizes a load; a saved load fact never reissues one.
 use super::*;
+#[cfg(feature = "database")]
 use crate::{
     api::types::channels::ChannelNegotiation,
     database::repositories::channels::continuation::StartChannelRequest,
 };
 
 /// Acceptance-time target fences, before any domain attempt has begun.
+#[cfg(feature = "database")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChannelSelection {
@@ -28,6 +30,7 @@ pub(crate) struct OrdinaryStartCancellation {
 }
 
 impl ConnectedOperation {
+    #[cfg(feature = "database")]
     pub(crate) fn capture_channel_selection(
         &mut self,
         selection: ChannelSelection,
@@ -39,6 +42,7 @@ impl ConnectedOperation {
         self.channel_selection = Some(selection);
         Ok(())
     }
+    #[cfg(feature = "database")]
     pub(crate) fn channel_selection(&self) -> Option<&ChannelSelection> {
         self.channel_selection.as_ref()
     }

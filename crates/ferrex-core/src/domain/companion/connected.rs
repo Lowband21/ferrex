@@ -21,6 +21,7 @@ pub(crate) mod queue;
 
 #[path = "connected_selected.rs"]
 mod selected;
+#[cfg(feature = "database")]
 pub(crate) use selected::ChannelSelection;
 pub(crate) use selected::OrdinaryStartCancellation;
 
@@ -432,6 +433,7 @@ pub struct ConnectedOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     channel_start_outcome: Option<ChannelStartOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg(feature = "database")]
     channel_selection: Option<selected::ChannelSelection>,
 }
 impl ConnectedOperation {
@@ -489,6 +491,7 @@ impl ConnectedOperation {
             start_cancellation: None,
             channel_start: None,
             channel_start_outcome: None,
+            #[cfg(feature = "database")]
             channel_selection: None,
         })
     }
