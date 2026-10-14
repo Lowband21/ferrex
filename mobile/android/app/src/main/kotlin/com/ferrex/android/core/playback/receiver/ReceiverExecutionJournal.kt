@@ -22,7 +22,9 @@ internal data class ReceiverEndpointIdentity(
         clientDeviceId == other.clientDeviceId && nativeOwnerId == other.nativeOwnerId
 }
 @Serializable
-internal data class ReceiverExecutionScope(val endpoint: ReceiverEndpointIdentity, val incarnation: WireUuid, val controlEpoch: Long)
+internal data class ReceiverExecutionScope(val endpoint: ReceiverEndpointIdentity, val incarnation: WireUuid, val controlEpoch: Long,
+    /** Actual predecessor native-drain witness; partitions a successor without resetting/deleting old inventory. */
+    val predecessorClosureWitness: WireUuid? = null)
 
 @Serializable
 internal enum class ReceiverExecutionStage { Authorized, DispatchIntent, Observed, Unknown, RetiredBeforeDispatch, SettledFacts }
@@ -41,6 +43,7 @@ internal data class ReceiverExecutionRecord(
     val dispatchSequence: Long,
     val stage: ReceiverExecutionStage,
     val observedPacketJson: String? = null,
+    val sourceClosureJson: String? = null,
 ) {
     fun validate() {
         require(executorEpoch > 0 && dispatchSequence > 0 && payloadDigest.isNotBlank() && payloadDigest.length <= 256)
@@ -54,8 +57,9 @@ internal data class ReceiverExecutionRecord(
             authorization.snapshot.context == permit.expected.context && authorization.snapshot.sequence >= permit.expected.snapshotSequence)
         require(observedPacketJson == null || observedPacketJson.toByteArray(Charsets.UTF_8).size <= 131072)
         require(stage != ReceiverExecutionStage.Observed || observedPacketJson != null)
+        require(sourceClosureJson == null || sourceClosureJson.toByteArray().size <= 131072)
     }
-    fun sameImmutableRequest(other: ReceiverExecutionRecord) = copy(stage = other.stage, observedPacketJson = other.observedPacketJson) == other
+    fun sameImmutableRequest(other: ReceiverExecutionRecord) = copy(stage = other.stage, observedPacketJson = other.observedPacketJson, sourceClosureJson = other.sourceClosureJson) == other
     override fun toString() = "ReceiverExecutionRecord(operation=${operationId.value}, execution=${executionId.value}, stage=$stage)"
 }
 
@@ -92,6 +96,7 @@ internal fun mergeReceiverRecord(old: ReceiverExecutionRecord?, next: ReceiverEx
     }
     require(old.sameImmutableRequest(next)) { "Execution identity/request changed" }
     if (old == next) return old
+    require(old.sourceClosureJson == null || old.sourceClosureJson == next.sourceClosureJson) { "Source closure changed" }
     require(old.observedPacketJson == null || old.observedPacketJson == next.observedPacketJson) { "Observed packet changed" }
     val allowed = when (old.stage) {
         ReceiverExecutionStage.Authorized -> setOf(ReceiverExecutionStage.DispatchIntent, ReceiverExecutionStage.RetiredBeforeDispatch, ReceiverExecutionStage.Unknown)

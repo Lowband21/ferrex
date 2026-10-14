@@ -114,13 +114,21 @@ class ConnectedOrdinaryStartClientTest {
             val paused = source.copy(sequence = 6, state = RuntimeState.Paused)
             val stopped = buildJsonObject { put("kind", "ordinary"); put("request", buildJsonObject {
                 put("command_id", wireId(202).value); put("binding", connectedJson.encodeToJsonElement((paused.context as PlaybackContext.Ordinary).binding))
-                put("local_engine_generation", 4); put("event_sequence", 9); put("position_ms", 30_000); put("duration_ms", 100_000)
+                put("local_engine_generation", 81); put("event_sequence", 403); put("position_ms", 30_000); put("duration_ms", 100_000)
                 put("terminal", "stop"); put("expected_viewing_revision", 12)
             }) }
             val issue = CompanionRequestIdentity.issue(CompanionServiceClock.capture(request().issuedAt, 1000), 1000)
             val closure = RetiredExecutorQuiescence(WireUuid(issue.id), wireId(203), 1, 1)
             val packet = AuthorizeOrdinaryReplacement(1, WireUuid(issue.id), issue.issuedAt, quiesce.executionId, paused, closure, stopped, empty())
             val body = connectedJson.encodeToString(packet)
+            assertTrue(packet.validFor(quiesce)) // Watch81/403 and native4/9 are legitimate independent counters.
+            val wrongBinding = JsonObject(stopped.jsonObject + ("request" to JsonObject(stopped.jsonObject.getValue("request").jsonObject +
+                ("binding" to connectedJson.encodeToJsonElement((paused.context as PlaybackContext.Ordinary).binding.copy(viewingId = wireId(999)))))))
+            assertEquals(CompanionDelivery.NotDispatched, (client.authorizeOrdinaryReplacement(delivery, quiesce,
+                connectedJson.encodeToString(packet.copy(stopped = wrongBinding))) as CompanionHttpResult.Failure).delivery)
+            val wrongSample = JsonObject(stopped.jsonObject + ("request" to JsonObject(stopped.jsonObject.getValue("request").jsonObject + ("position_ms" to JsonPrimitive(31_000)))))
+            assertEquals(CompanionDelivery.NotDispatched, (client.authorizeOrdinaryReplacement(delivery, quiesce,
+                connectedJson.encodeToString(packet.copy(stopped = wrongSample))) as CompanionHttpResult.Failure).delivery)
             assertEquals(CompanionDelivery.NotDispatched, (client.authorizeOrdinaryReplacement(delivery, quiesce,
                 connectedJson.encodeToString(packet.copy(closedExecutor = closure.copy(drainedThrough = 0)))) as CompanionHttpResult.Failure).delivery)
             val load = quiesce.copy(executionId = wireId(204), expected = empty().expected(), prepared = prepared())

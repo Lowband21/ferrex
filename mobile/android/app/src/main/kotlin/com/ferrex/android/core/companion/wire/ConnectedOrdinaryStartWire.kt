@@ -55,8 +55,8 @@ internal fun AuthorizeOrdinaryReplacement.validFor(source: ExecutionPermit): Boo
     require(connectedJson.decodeFromJsonElement<OrdinaryViewingBinding>(request.getValue("binding")) == (sourceSnapshot.context as PlaybackContext.Ordinary).binding)
     val actual = requireNotNull(sourceSnapshot.position)
     require(request.getValue("terminal").jsonPrimitive.content == "stop" &&
-        request.getValue("local_engine_generation").jsonPrimitive.long == sourceSnapshot.fence.localGeneration &&
-        request.getValue("event_sequence").jsonPrimitive.long == actual.eventSequence &&
+        request.getValue("local_engine_generation").jsonPrimitive.long > 0 &&
+        request.getValue("event_sequence").jsonPrimitive.long > 0 &&
         request.getValue("position_ms").jsonPrimitive.long == actual.positionMs &&
         request.getValue("duration_ms").jsonPrimitive.longOrNull == actual.durationMs &&
         request.getValue("expected_viewing_revision").jsonPrimitive.long >= 0)

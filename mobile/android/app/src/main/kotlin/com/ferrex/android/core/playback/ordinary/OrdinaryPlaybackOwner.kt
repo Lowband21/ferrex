@@ -7,6 +7,7 @@ import com.ferrex.android.core.companion.wire.PlaybackContext as WirePlaybackCon
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
 import com.ferrex.android.core.playback.receiver.ReceiverAuthorizedPermit
+import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 import com.ferrex.android.core.playback.receiver.ServiceIssuedPlaybackContext
 import com.ferrex.android.core.playback.receiver.receiverUuidV7
 import kotlinx.coroutines.*
@@ -261,6 +262,7 @@ internal class OrdinaryPlaybackOwner(
             if (owner.current() && nativeOwnerCurrent(owner.endpoint, session.issued.route)) progressCommitted()
             return ApiResult.Success(Unit)
         }
+        if (session.record.replacementSourceExecutionId != null) return ApiResult.NetworkError("Source Stop belongs to its original coupled replacement phase")
         if (!session.current()) return stale()
         // Reconfirm even a recovered/retried pending body before HTTP; never trust an unconfirmed draft.
         val sender = session.writer // Capture this exact authority before any persistence/dispatcher hop.
@@ -284,6 +286,25 @@ internal class OrdinaryPlaybackOwner(
         if (session.writer.current() && nativeOwnerCurrent(session.writer.scope, session.issued.route) && authorized(session.issued.route)) progressCommitted()
         return ApiResult.Success(Unit)
     }
+    /** Captures the real normal reporter Stop for the coupled replacement phase; never dispatches it early. */
+    suspend fun captureReplacementStop(sourceExecutionId: WireUuid, source: ReceiverSnapshot): OrdinaryViewingObservationRequest? {
+        val context = source.context as? WirePlaybackContext.Ordinary ?: return null
+        val position = source.position ?: return null
+        val session = sessions.values.find { it.issued.context.issued == context } ?: return null
+        return session.serial.withLock {
+            if (!session.current() || host.context?.toReceiverWireContext() != context || session.staged != null || session.record.pending != null ||
+                session.record.terminalIntent != null || source.state !in setOf(RuntimeState.Paused, RuntimeState.Ended)) return@withLock null
+            val generation = session.record.reporterGeneration ?: return@withLock null
+            val intent = OrdinaryTerminalIntent(newId(), generation, session.record.eventSequence + 1,
+                position.positionMs, position.durationMs, OrdinaryTerminal.Stop)
+            val request = OrdinaryViewingObservationRequest(intent.commandId, context.binding, generation, intent.eventSequence,
+                intent.positionMs, intent.durationMs, OrdinaryTerminal.Stop, requireNotNull(session.record.reporterRevision))
+            persist(session, session.record.copy(eventSequence = intent.eventSequence, terminalIntent = intent,
+                pending = OrdinaryPendingObservation(connectedJson.encodeToString(request)), replacementSourceExecutionId = sourceExecutionId))
+            request
+        }
+    }
+
     /** Before EOF only. Normal EOF already captured cannot be converted into a Services disposition. */
     fun installServiceEofOwner(beginOperationId: WireUuid, expected: ServiceIssuedPlaybackContext, owner: OrdinaryServiceEofPort): Boolean {
         val session = sessions[beginOperationId] ?: return false

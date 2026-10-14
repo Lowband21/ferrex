@@ -17,7 +17,14 @@ internal data class ReceiverObservedPacket(
 /** A runtime task's join is positive completion, not dropping/cancelling its awaiter. */
 internal interface ReceiverNativeTask {
     suspend fun join(): ReceiverObservedPacket?
+    fun sourceClosure(): ReceiverOrdinarySourceClosure? = null
 }
+@Serializable
+internal data class ReceiverOrdinarySourceClosure(
+    val source_execution_id: WireUuid,
+    val source_snapshot: ReceiverSnapshot,
+    val stopped: com.ferrex.android.core.playback.ordinary.OrdinaryViewingObservationRequest,
+)
 internal interface ReceiverNativePort {
     fun snapshot(): ReceiverSnapshot?
     fun localMutationSequence(): Long = 0

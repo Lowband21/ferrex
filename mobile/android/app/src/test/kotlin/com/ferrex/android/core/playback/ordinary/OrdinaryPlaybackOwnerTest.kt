@@ -93,6 +93,26 @@ class OrdinaryPlaybackOwnerTest {
         suspend fun start(): IssuedOrdinaryPlayback = (owner.begin(route) as OrdinaryStartResult.Issued).playback.also { assertTrue(owner.launch(it)) }
     }
 
+    @Test fun replacementCapturesTheOriginalNormalStopButCannotDispatchItBeforeTheCoupledPhase() = runTest(dispatcher) {
+        val process = CoroutineScope(SupervisorJob() + dispatcher)
+        val f = Fixture(process)
+        try {
+            val issued = f.start(); runCurrent()
+            val source = rxSnapshot().copy(context = issued.context.issued, state = RuntimeState.Paused,
+                position = ConfirmedPosition(8, 48000, 100000))
+            val stop = f.owner.captureReplacementStop(rxId(12), source)!!
+            assertEquals(48000L, stop.positionMs)
+            assertEquals(OrdinaryTerminal.Stop, stop.terminal)
+            assertEquals(f.binding, stop.binding)
+            assertEquals(7L, stop.expectedViewingRevision)
+            assertEquals(f.host.launchId, stop.localEngineGeneration)
+            assertEquals(stop, connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(f.owner.recoverFacts(issued.operationId)!!.pending!!.body))
+            assertEquals(rxId(12), f.owner.recoverFacts(issued.operationId)!!.replacementSourceExecutionId)
+            assertTrue(f.owner.retryObservation(issued.operationId) is ApiResult.NetworkError)
+            assertTrue(f.observations.isEmpty())
+        } finally { f.host.close(); process.cancel() }
+    }
+
     @Test fun servicesEofRetainsOneOwnerThroughUncertaintyAndNeverPostsAnOrdinaryEof() = runTest(dispatcher) {
         val process = CoroutineScope(SupervisorJob() + dispatcher)
         val f = Fixture(process)

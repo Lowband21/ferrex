@@ -39,6 +39,7 @@ import java.util.UUID
     /** Original fresh authorization permit, instead of a fabricated Begin for a Services-issued viewing. */
     val preparedPermitJson: String? = null,
     val serviceEofFactJson: String? = null,
+    val replacementSourceExecutionId: WireUuid? = null,
 ) {
     fun validate() {
         require(version == 1 && beginBody.toByteArray().size <= 65536 && eventSequence >= 0)
@@ -61,6 +62,7 @@ import java.util.UUID
         require(phase !in setOf(OrdinaryJournalPhase.Issued, OrdinaryJournalPhase.Installed, OrdinaryJournalPhase.Closed) || binding != null)
         require(reporterGeneration == null || reporterGeneration > 0)
         require(lastDispatchEndpoint == null || scope.sameNativePlaybackOwner(lastDispatchEndpoint))
+        require(replacementSourceExecutionId == null || terminalIntent?.terminal == OrdinaryTerminal.Stop)
         require(serviceEofFactJson == null || (serviceEofFactJson.toByteArray().size <= 131072 && phase == OrdinaryJournalPhase.Closed && terminalIntent?.serviceBoundaryId != null))
         pending?.let {
             require(it.body.toByteArray().size <= 65536)

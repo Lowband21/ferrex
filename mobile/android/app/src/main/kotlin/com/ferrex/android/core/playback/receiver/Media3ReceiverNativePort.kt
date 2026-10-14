@@ -26,6 +26,7 @@ internal class Media3ReceiverNativePort(
     private val pending = mutableListOf<Pending>()
     private var brokenQueue = false
     override fun snapshot() = snapshots.snapshot()
+    fun publicationSnapshot() = snapshots.publicSnapshot()
     override fun localMutationSequence() = host.localMutationSequence
 
     /** Explicit status sampling after a real native queue event; useful before advertising Seek. */
@@ -50,14 +51,37 @@ internal class Media3ReceiverNativePort(
         val before = snapshot() ?: return null
         if (before.context != null || before.state != RuntimeState.Idle || before.fence != delivery.receipt.expected.fence ||
             before.sequence < delivery.receipt.expected.snapshotSequence) return null
+        snapshots.withholdAllocation()
         val generation = host.allocateIdleReceiverRuntime(before.fence.localGeneration) {
             authorityCurrent() && snapshot()?.fence == before.fence && host.context == null
         } ?: return null
         return snapshots.captureAllocation()?.takeIf { it.fence.localGeneration == generation && it.sequence > before.sequence && it.context == null }
     }
 
+    /** After a positive original-executor drain, preserve its source packet and allocate privately for the coupled POST. */
+    suspend fun allocateOrdinaryReplacement(closed: ReceiverExecutorDrain, sourceExecutionId: WireUuid, authorityCurrent: () -> Boolean): ReceiverSnapshot? {
+        val record = closed.records.find { it.executionId == sourceExecutionId } ?: return null
+        val closure = record.sourceClosureJson?.let { connectedJson.decodeFromString<ReceiverOrdinarySourceClosure>(it) } ?: return null
+        if (closed.scope.endpoint != snapshots.scope.endpoint || closed.scope.incarnation != snapshots.scope.incarnation ||
+            closed.scope.controlEpoch != snapshots.scope.controlEpoch || snapshots.scope.predecessorClosureWitness != closed.witnessId ||
+            record.scope != closed.scope || closed.dispatchBarrier != closed.drainedThrough ||
+            host.context?.toReceiverWireContext() != closure.source_snapshot.context || !authorityCurrent()) return null
+        val before = snapshot() ?: snapshots.captureAllocation() ?: return null
+        if (before.fence != closure.source_snapshot.fence || before.context != closure.source_snapshot.context ||
+            before.state !in setOf(RuntimeState.Paused, RuntimeState.Ended)) return null
+        snapshots.withholdAllocation()
+        host.finish(authorized = false) // Coupled server phase alone owns the original Stop, never a synthetic flush.
+        val generation = host.allocateIdleReceiverRuntime(host.nativeGeneration, authorityCurrent) ?: return null
+        return snapshots.captureAllocation()?.takeIf { it.context == null && it.position == null && it.fence.localGeneration == generation &&
+            it.fence.localGeneration > closure.source_snapshot.fence.localGeneration && it.sequence > closure.source_snapshot.sequence }
+    }
+
     override fun dispatchAuthorized(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
-        if (envelope.permit.prepared == null) return dispatch(envelope.permit)
+        if (envelope.permit.prepared == null) {
+            if (envelope.permit.action is Action.PlaySelected && envelope.permit.expected.context is PlaybackContext.Ordinary)
+                return quiesceOrdinarySource(envelope, beforeEffectCurrent)
+            return dispatch(envelope.permit)
+        }
         val prepared = envelope.permit.prepared as? PreparedPlayback.Ordinary ?: return completedUnknown()
         val owner = ordinary ?: return completedUnknown()
         val player = host.player as? ExoPlayer ?: return completedUnknown()
@@ -90,6 +114,31 @@ internal class Media3ReceiverNativePort(
                     ReceiverObservedPacket(envelope.permit.executionId, effect = ObservedEffect.Started(wire, actual.position), snapshot = actual)
                 } finally { host.endNativeObservation(token) }
             }
+        }
+    }
+
+    private fun quiesceOrdinarySource(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
+        val owner = ordinary ?: return completedUnknown()
+        val permit = envelope.permit
+        val action = permit.action as? Action.PlaySelected ?: return completedUnknown()
+        val player = host.player as? ExoPlayer ?: return completedUnknown()
+        val context = host.context ?: return completedUnknown()
+        if (action.placement != Placement.Now || action.target !is StartTarget.OrdinaryMedia || !beforeEffectCurrent() ||
+            snapshot()?.fence != permit.expected.fence || host.context?.toReceiverWireContext() != permit.expected.context ||
+            !host.quiesceForTransfer(host.launchId, context)) return completedUnknown()
+        val queue = try { Media3NativeQueue.after(player) } catch (failure: Exception) { brokenQueue = true; throw failure }
+        pending += Pending(player, queue)
+        return object : ReceiverNativeTask {
+            private var closure: ReceiverOrdinarySourceClosure? = null
+            override suspend fun join(): ReceiverObservedPacket? = withContext(NonCancellable + Dispatchers.Main.immediate) {
+                queue.join()
+                val actual = snapshots.completed(player, permit.expected) ?: return@withContext null
+                if (actual.state !in setOf(RuntimeState.Paused, RuntimeState.Ended)) return@withContext null
+                val stopped = owner.captureReplacementStop(permit.executionId, actual) ?: return@withContext null
+                closure = ReceiverOrdinarySourceClosure(permit.executionId, actual, stopped)
+                null // Source quiescence is not target Started/whole-operation Observed.
+            }
+            override fun sourceClosure() = closure
         }
     }
 

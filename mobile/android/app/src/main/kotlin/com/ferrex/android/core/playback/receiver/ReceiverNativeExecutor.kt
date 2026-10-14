@@ -136,7 +136,19 @@ internal class ReceiverNativeExecutor(
                 }
                 require(effectMatches(permit, baseline, observed))
                 record.copy(stage = ReceiverExecutionStage.Observed, observedPacketJson = connectedJson.encodeToString(observed))
-            } else record.copy(stage = ReceiverExecutionStage.Unknown)
+            } else {
+                val closure = task.sourceClosure()
+                if (closure != null) {
+                    require(closure.source_execution_id == permit.executionId && closure.source_snapshot.fence == permit.expected.fence &&
+                        closure.source_snapshot.context == permit.expected.context && closure.source_snapshot.sequence > permit.expected.snapshotSequence &&
+                        closure.source_snapshot.state in setOf(RuntimeState.Paused, RuntimeState.Ended))
+                    closure.source_snapshot.validate()
+                    val context = closure.source_snapshot.context as? PlaybackContext.Ordinary ?: error("Ordinary source required")
+                    require(closure.stopped.binding == context.binding && closure.stopped.terminal == com.ferrex.android.core.playback.ordinary.OrdinaryTerminal.Stop &&
+                        closure.source_snapshot.position?.let { it.positionMs == closure.stopped.positionMs && it.durationMs == closure.stopped.durationMs } == true)
+                }
+                record.copy(stage = ReceiverExecutionStage.Unknown, sourceClosureJson = closure?.let { connectedJson.encodeToString(it) })
+            }
             withContext(NonCancellable) { store.write(record) }
             return record
         } catch (failure: Throwable) {
@@ -180,6 +192,8 @@ internal class ReceiverNativeExecutor(
         }
         else -> false // Busy/channel replacement, queue-boundary load and transfer bind their exact successor bodies.
     }
+
+    suspend fun factualRecord(executionId: WireUuid): ReceiverExecutionRecord? = store.read(scope).records.find { it.executionId == executionId }
 
     /** Synchronous native dispatch closure. Does not claim native tasks have completed. */
     fun fence(): Long {

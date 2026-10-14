@@ -2,6 +2,7 @@ package com.ferrex.android.core.playback.receiver
 
 import com.ferrex.android.core.companion.wire.*
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +52,7 @@ internal class ReceiverAuthoritySupervisor(
     private var localFencedScope: ReceiverExecutionScope? = null
     private var latestLocalIntentSequence = 0L
     private var pendingEnrollment: Pair<Long, ReceiverExecutionScope>? = null
+    private var predecessorClosure: ReceiverExecutorDrain? = null
 
     /** Main-looper call; fencing occurs synchronously, before any drain/IO/registration hop. */
     fun publish(next: ReceiverEndpointIdentity?) {
@@ -81,17 +83,39 @@ internal class ReceiverAuthoritySupervisor(
         }
     }
 
+    /** After the source task completed, close its original executor before authorizing any replacement load. */
+    suspend fun closeOrdinarySource(executionId: WireUuid): ReceiverExecutorDrain? {
+        val active = executor ?: return null
+        val scope = executionScope ?: return null
+        val record = active.factualRecord(executionId) ?: return null
+        if (record.sourceClosureJson == null || record.stage != ReceiverExecutionStage.Unknown || executor !== active || executionScope != scope) return null
+        active.fence(); executor = null; executionScope = null; generation++; pendingEnrollment = null
+        val completion = CompletableDeferred<Unit>()
+        retiring = completion
+        mutable.value = ReceiverAuthorityState.Draining(endpoint, scope)
+        val closingGeneration = generation
+        return try {
+            val witness = active.drain()
+            val unchanged = endpoint == scope.endpoint && generation == closingGeneration
+            if (unchanged) predecessorClosure = witness
+            mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, witness) } ?: ReceiverAuthorityState.Detached
+            witness.takeIf { unchanged }
+        } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, scope); null }
+        finally { completion.complete(Unit); if (retiring === completion) retiring = null }
+    }
+
     /** Called synchronously by host.onLocalMutation before the human's setter. No invented server epoch. */
     fun localMutation(sequence: Long) {
         require(sequence > latestLocalIntentSequence)
         latestLocalIntentSequence = sequence
         generation++
         val active = executor
-        val scope = executionScope ?: pendingEnrollment?.second ?: return
+        val scope = executionScope ?: pendingEnrollment?.second ?: (state.value as? ReceiverAuthorityState.Draining)?.original ?: return
         pendingEnrollment = null
         localFencedScope = scope
         if (active == null) {
-            mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, null) } ?: ReceiverAuthorityState.Detached
+            mutable.value = if (retiring?.isActive == true) ReceiverAuthorityState.Draining(endpoint, scope)
+                else endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, null) } ?: ReceiverAuthorityState.Detached
             return
         }
         active.fence()
@@ -107,7 +131,7 @@ internal class ReceiverAuthoritySupervisor(
 
     /** Registration response alone is insufficient; install only the explicit own-enrollment facts. */
     suspend fun enroll(facts: ReceiverEnrollmentFacts): Boolean {
-        if (pendingEnrollment != null) return false
+        if (pendingEnrollment != null || retiring?.isActive == true) return false
         val ready = state.value as? ReceiverAuthorityState.EnrollmentRequired ?: return false
         if (endpoint != facts.endpoint || ready.endpoint != facts.endpoint || facts.receiver.state != PresenceState.Fresh ||
             facts.receiver.deviceSessionId != facts.endpoint.deviceSessionId || facts.receiver.clientDeviceId != facts.endpoint.clientDeviceId ||
@@ -117,7 +141,9 @@ internal class ReceiverAuthoritySupervisor(
                 facts.settledLocalIntentSequence != latestLocalIntentSequence)) return false
         }
         val captured = generation
-        val scope = ReceiverExecutionScope(facts.endpoint, facts.receiver.incarnation, facts.controlEpoch)
+        val predecessor = predecessorClosure?.takeIf { ready.retirement === it && it.scope.endpoint == facts.endpoint &&
+            it.scope.incarnation == facts.receiver.incarnation && it.scope.controlEpoch == facts.controlEpoch }
+        val scope = ReceiverExecutionScope(facts.endpoint, facts.receiver.incarnation, facts.controlEpoch, predecessor?.witnessId)
         val attempt = captured to scope
         pendingEnrollment = attempt
         val created = executorFactory(scope, facts)
@@ -128,7 +154,7 @@ internal class ReceiverAuthoritySupervisor(
             mutable.value = ReceiverAuthorityState.Recovering(facts.endpoint, scope)
             return false
         }
-        executor = created; executionScope = scope; localFencedScope = null
+        executor = created; executionScope = scope; localFencedScope = null; predecessorClosure = null
         mutable.value = ReceiverAuthorityState.Enrolled(facts)
         return true
     }
