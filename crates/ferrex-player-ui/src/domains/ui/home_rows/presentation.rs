@@ -8,6 +8,52 @@ use ferrex_core::api::types::{
 use ferrex_model::{LibraryId, MediaID, SeriesID};
 use uuid::Uuid;
 
+/// A channel is not a catalogue/media-window member, even when its artwork
+/// depicts the currently committed media item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChannelKind {
+    Finite,
+    Personal,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChannelKey {
+    pub channel_id: Uuid,
+    pub kind: ChannelKind,
+}
+impl ChannelKey {
+    pub fn from_summary(
+        card: &ferrex_player_api::channels::HomeChannelSummaryV1,
+    ) -> Self {
+        use ferrex_player_api::channels::ChannelSummaryKindV1;
+        Self {
+            channel_id: card.channel_id,
+            kind: match card.kind {
+                ChannelSummaryKindV1::Finite => ChannelKind::Finite,
+                ChannelSummaryKindV1::Personal => ChannelKind::Personal,
+            },
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChannelAction {
+    Open,
+    PlayOrResume,
+}
+
+/// Current acknowledged card data. Future preview never replaces a committed
+/// item and an empty programme remains an addressable channel.
+#[derive(Debug, Clone, Copy)]
+pub struct ChannelCard<'a> {
+    pub key: ChannelKey,
+    pub title: &'a str,
+    pub current: Option<&'a ferrex_player_api::channels::ChannelSummaryItemV1>,
+    pub next: Option<&'a ferrex_player_api::channels::ChannelSummaryItemV1>,
+    pub future_empty: bool,
+    pub source_count: u16,
+    pub preview_stale: bool,
+    pub server_state: ferrex_player_api::channels::ChannelSummaryServerStateV1,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackTarget {
     pub identity: CatalogIndexEntry,

@@ -26,6 +26,17 @@ pub fn update_shell_ui(
     state: &mut State,
     message: UiShellMessage,
 ) -> DomainUpdateResult {
+    if matches!(
+        message,
+        UiShellMessage::NavigateBack | UiShellMessage::SelectDestination(_)
+    ) && let Some(result) =
+        super::super::home_rows::runtime::channels::before_navigation(
+            state,
+            &message.clone().into(),
+        )
+    {
+        return result;
+    }
     let editor_transition = matches!(
         message,
         UiShellMessage::OpenDesktopEditor(_)

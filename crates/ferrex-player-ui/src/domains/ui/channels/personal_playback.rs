@@ -99,6 +99,65 @@ impl Controller {
 fn invalid() -> PersonalChannelError {
     PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
 }
+/// Admission for a new explicit Home intent. Recovery keeps its existing
+/// queue, captures, Pending and Runtime; Home never retries them implicitly.
+pub(crate) fn home_action_available(state: &State) -> bool {
+    let channels = &state.domains.ui.state.channels;
+    let c = &channels.personal_playback;
+    channels.commands.pending.is_none()
+        && channels.queued_commands.is_empty()
+        && channels.personal.playback_pending.is_none()
+        && channels
+            .personal_runtime
+            .as_ref()
+            .is_none_or(|r| r.commands.pending.is_none())
+        && c.queue.is_empty()
+        && c.preparing.is_none()
+        && c.pending.is_none()
+        && !c.sending
+        && c.transition.is_none()
+        && c.finite_exit_id.is_none()
+        && c.finite_exit_ack.is_none()
+}
+
+/// Home's captured read supplies current mode/session and the registered
+/// device. Existing control still obtains fresh context before preparing its
+/// command, including after an ordinary or finite exit has acknowledged.
+pub(crate) fn home_play_or_resume(
+    state: &mut State,
+    mode: NegotiatedChannelModeResponse,
+    session: PersonalChannelSessionV2,
+    device: Uuid,
+) -> Task<DomainMessage> {
+    if !home_action_available(state)
+        || device.is_nil()
+        || session.channel_id.is_nil()
+        || mode.mode.revision
+            < state.domains.ui.state.channels.mode.mode.revision
+    {
+        return Task::none();
+    }
+    let message = if session.current_turn.is_some() {
+        personal::Message::Resume(session.channel_id)
+    } else {
+        personal::Message::Play(session.channel_id)
+    };
+    let channels = &mut state.domains.ui.state.channels;
+    channels.mode = ChannelModeResponse {
+        mode: mode.mode,
+        sessions: mode
+            .sessions
+            .into_iter()
+            .filter_map(|s| match s {
+                ChannelSessionDocument::Finite(s) => Some(s),
+                _ => None,
+            })
+            .collect(),
+    };
+    channels.device_id = device;
+    channels.personal_playback.context_valid = false;
+    super::personal_root::update(state, message)
+}
 fn target(intent: personal::PlaybackIntent) -> Uuid {
     match intent {
         personal::PlaybackIntent::Play(id)
@@ -836,7 +895,10 @@ fn complete(
                 return Task::batch([done, drain(state)]);
             }
             if let Some(ticket) = &ack.response.directive {
-                super::super::playback_ui::ordinary::retain_identified_item(state, ticket.ticket.media_id);
+                super::super::playback_ui::ordinary::retain_identified_item(
+                    state,
+                    ticket.ticket.media_id,
+                );
             }
             let c = &mut state.domains.ui.state.channels.personal_playback;
             c.mode = ack.response.mode.clone();

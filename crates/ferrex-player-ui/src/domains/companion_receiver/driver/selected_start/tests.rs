@@ -183,7 +183,7 @@ async fn channel_selected_lost_authorization_recovers_only_original_get_facts_wi
             assert_eq!(
                 request.path,
                 format!(
-                    "/api/v1/companion/connected/commands/{operation}/channel-start"
+                    "/api/v1/companion/connected/commands/{operation}/selected"
                 )
             );
             assert!(request.body.is_empty());

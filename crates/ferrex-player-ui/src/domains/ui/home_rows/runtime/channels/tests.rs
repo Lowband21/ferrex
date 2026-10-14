@@ -1,0 +1,458 @@
+use super::*;
+use crate::domains::ui::{
+    channels as channel_owner,
+    shell_ui::Scope,
+    tabs::{TabId, TabState},
+};
+use ferrex_core::api::types::channels::*;
+use ferrex_model::{LibraryId, MediaID, MovieID};
+use ferrex_player_api::channels::{
+    ChannelSummaryItemV1, ChannelSummaryKindV1, ChannelSummaryServerStateV1,
+};
+
+fn bound(message: UiMessage) -> Message {
+    let UiMessage::Library(LibraryUiMessage::HomeRows(
+        super::super::Message::Channels(message),
+    )) = message
+    else {
+        panic!("expected the production Home channel binding")
+    };
+    message
+}
+
+#[tokio::test]
+async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_return()
+ {
+    for mode in [
+        crate::state::InterfaceMode::Desktop,
+        crate::state::InterfaceMode::TenFoot,
+    ] {
+        // Existing fixture performs the real Home GET and admits the opaque
+        // session/content fence. Channel API protocol cases are reused; this
+        // case drives the new owner's captured read completions and actions.
+        let mut state = super::super::layout::tests::fixture().await;
+        state.interface_mode = mode;
+        let window = iced::window::Id::unique();
+        state.windows.set(WindowKind::Main, window);
+        state.windows.focused = Some(window);
+        crate::common::input_focus::synchronize(&mut state);
+        drop(reconcile(&mut state));
+        let directory = data(&state).directory.clone().unwrap();
+        let keys = (0..25)
+            .map(|index| ChannelKey {
+                channel_id: Uuid::from_u128(1000 + index),
+                kind: if index == 0 {
+                    ChannelKind::Personal
+                } else {
+                    ChannelKind::Finite
+                },
+            })
+            .collect::<Vec<_>>();
+        drop(update(
+            &mut state,
+            Message::Directory(directory, Ok(Some(keys.clone()))),
+        ));
+        assert_eq!(
+            entries(&state).len(),
+            25,
+            "20 limits a read, never the candidate/selected universe"
+        );
+        assert!(
+            data(&state).summaries.is_none(),
+            "directory order does not enroll a Home row or demand summaries"
+        );
+        let Message::Demand(maximum) =
+            bound(demand(&state, keys.clone()).unwrap())
+        else {
+            panic!()
+        };
+        assert_eq!(
+            maximum.keys.len(),
+            25,
+            "visible demand is not truncated to one request"
+        );
+        drop(update(&mut state, Message::Demand(maximum)));
+        for count in [20, 5] {
+            let part = data(&state).summaries.clone().unwrap();
+            assert_eq!(part.keys.len(), count);
+            let unavailable_channel_ids =
+                part.keys.iter().map(|k| k.channel_id).collect();
+            drop(update(
+                &mut state,
+                Message::Summaries(
+                    part,
+                    Ok(Some(HomeChannelSummariesV1 {
+                        version: 1,
+                        mode: ChannelMode::default(),
+                        cards: vec![],
+                        unavailable_channel_ids,
+                    })),
+                ),
+            ));
+        }
+        assert!(data(&state).summaries.is_none());
+        assert_eq!(data(&state).completed.len(), 25);
+        let visible = vec![keys[17], keys[0], keys[24]];
+        let request =
+            demand(&state, [keys[17], keys[0], keys[17], keys[24]]).unwrap();
+        drop(update(&mut state, bound(request)));
+        let first = data(&state).summaries.clone().unwrap();
+        assert_eq!(
+            first.keys, visible,
+            "only explicit visible typed slots, deduplicated in visible order"
+        );
+        let current = ChannelSummaryItemV1 {
+            media_id: MediaID::Movie(MovieID(Uuid::from_u128(7))),
+            canonical_media_key: None,
+            title: "Retained current after removing every source".into(),
+            occurrence_id: Some(Uuid::from_u128(201)),
+            turn_id: Some(Uuid::from_u128(202)),
+            source_id: Some(Uuid::from_u128(203)),
+        };
+        let personal = HomeChannelSummaryV1 {
+            channel_id: keys[0].channel_id,
+            kind: ChannelSummaryKindV1::Personal,
+            title: "Renamed empty programme".into(),
+            definition_revision: 9,
+            session_id: Uuid::from_u128(204),
+            session_revision: 8,
+            server_state: ChannelSummaryServerStateV1::Personal(
+                PersonalSessionStatus::Paused,
+            ),
+            follow_role: None,
+            source_count: 0,
+            future_empty: true,
+            current: Some(current.clone()),
+            next_preview: Some(current),
+            preview_revision: None,
+            preview_stale: true,
+        };
+        let finite = HomeChannelSummaryV1 {
+            channel_id: keys[17].channel_id,
+            kind: ChannelSummaryKindV1::Finite,
+            title: "A finite programme".into(),
+            definition_revision: 9,
+            session_id: Uuid::from_u128(205),
+            session_revision: 8,
+            server_state: ChannelSummaryServerStateV1::Finite(
+                ChannelSessionStatus::Paused,
+            ),
+            follow_role: None,
+            source_count: 1,
+            future_empty: false,
+            current: None,
+            next_preview: None,
+            preview_revision: None,
+            preview_stale: false,
+        };
+        let response = HomeChannelSummariesV1 {
+            version: 1,
+            mode: ChannelMode::default(),
+            cards: vec![finite, personal],
+            unavailable_channel_ids: vec![keys[24].channel_id],
+        };
+        drop(update(
+            &mut state,
+            Message::Summaries(first.clone(), Ok(Some(response.clone()))),
+        ));
+        let empty = card(&state, keys[0]).unwrap();
+        assert_eq!((empty.source_count, empty.future_empty), (0, true));
+        assert!(
+            empty.current.is_some()
+                && empty.next.is_none()
+                && empty.preview_stale
+        );
+        assert!(card(&state, keys[24]).is_none());
+        assert_eq!(
+            card_status(&state, keys[24]),
+            Some(CardStatus::Unavailable)
+        );
+        assert_eq!(card_status(&state, keys[1]), Some(CardStatus::Idle));
+        let body = bound(action(&state, keys[0], ChannelAction::Open).unwrap());
+        let Message::Action(body_capture) = body.clone() else {
+            panic!()
+        };
+        state.windows.focused = None;
+        drop(update(&mut state, body.clone()));
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        state.windows.focused = Some(window);
+        state.domains.ui.state.tenfoot_home.scroll_y = 321.0;
+        let Some(TabState::Home(home)) =
+            state.tab_manager.get_tab_mut(TabId::Home)
+        else {
+            panic!("real Home tab")
+        };
+        home.focus.scroll_y = 456.0;
+        let desktop_scroll = home.focus.scrollable_id.clone();
+        let tenfoot_scroll =
+            state.domains.ui.state.tenfoot_home.scrollable_id.clone();
+        let history = state.domains.ui.state.navigation_history.clone();
+        drop(update(&mut state, body));
+        assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+        assert_eq!(
+            state.domains.ui.state.channels.personal.presentation.route,
+            personal::model::Route::Board(keys[0].channel_id)
+        );
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .playback_pending
+                .is_none(),
+            "body Open never plays"
+        );
+        drop(super::super::reconcile(&mut state));
+        drop(channel_owner::update(
+            &mut state,
+            channel_owner::ChannelsMessage::Personal(personal::Message::Back),
+        ));
+        drop(super::super::reconcile(&mut state));
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        assert_eq!(state.domains.ui.state.scope, Scope::Home);
+        assert_eq!(state.domains.ui.state.navigation_history, history);
+        assert_eq!(
+            state.domains.ui.state.tenfoot_home.scrollable_id,
+            tenfoot_scroll
+        );
+        assert_eq!(state.domains.ui.state.tenfoot_home.scroll_y, 321.0);
+        let Some(TabState::Home(home)) = state.tab_manager.get_tab(TabId::Home)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (&home.focus.scrollable_id, home.focus.scroll_y),
+            (&desktop_scroll, 456.0)
+        );
+        assert!(
+            !body_capture.current(&state),
+            "A-B-A does not revive the old callback"
+        );
+        assert_eq!(status(&state), Some(Status::Loading));
+        let reentry = data(&state)
+            .directory
+            .clone()
+            .expect("re-entry starts a fresh directory read");
+        assert_ne!(reentry.request_id, first.request_id);
+        state.interface_mode = if mode.is_tenfoot() {
+            crate::state::InterfaceMode::Desktop
+        } else {
+            crate::state::InterfaceMode::TenFoot
+        };
+        drop(super::super::reconcile(&mut state));
+        assert!(!reentry.token.current(&state));
+        let other_mode = data(&state).directory.clone().unwrap();
+        state.interface_mode = mode;
+        drop(super::super::reconcile(&mut state));
+        assert!(
+            !reentry.token.current(&state) && !other_mode.token.current(&state),
+            "Home mode A-B-A revokes both old read scenes"
+        );
+        let old_window = data(&state).directory.clone().unwrap();
+        let replacement = iced::window::Id::unique();
+        state.windows.set(WindowKind::Main, replacement);
+        state.windows.focused = Some(replacement);
+        drop(super::super::reconcile(&mut state));
+        assert!(!old_window.token.current(&state));
+        crate::common::input_focus::synchronize(&mut state);
+        let reentry = data(&state).directory.clone().unwrap();
+        drop(update(
+            &mut state,
+            Message::Summaries(first, Ok(Some(response.clone()))),
+        ));
+        assert!(
+            card(&state, keys[0]).is_none(),
+            "late old Home response cannot restore labels"
+        );
+        drop(update(
+            &mut state,
+            Message::Directory(reentry, Ok(Some(keys.clone()))),
+        ));
+        let visible_message = bound(demand(&state, visible.clone()).unwrap());
+        drop(update(&mut state, visible_message));
+        let wrong_kind_read = data(&state).summaries.clone().unwrap();
+        let mut wrong_kind = response.clone();
+        wrong_kind.cards[0].kind = ChannelSummaryKindV1::Personal;
+        wrong_kind.cards[0].server_state =
+            ChannelSummaryServerStateV1::Personal(
+                PersonalSessionStatus::Paused,
+            );
+        wrong_kind.cards[0].source_count = 0;
+        wrong_kind.cards[0].future_empty = true;
+        drop(update(
+            &mut state,
+            Message::Summaries(wrong_kind_read, Ok(Some(wrong_kind))),
+        ));
+        assert_eq!(status(&state), Some(Status::Unavailable));
+        assert!(
+            card(&state, keys[17]).is_none(),
+            "same UUID cannot change the requested kind"
+        );
+        let retry = bound(retry(&state).unwrap());
+        drop(update(&mut state, retry));
+        let directory = data(&state).directory.clone().unwrap();
+        drop(update(
+            &mut state,
+            Message::Directory(directory, Ok(Some(keys.clone()))),
+        ));
+        let demand = bound(demand(&state, visible).unwrap());
+        drop(update(&mut state, demand));
+        let refreshed = data(&state).summaries.clone().unwrap();
+        drop(update(
+            &mut state,
+            Message::Summaries(refreshed, Ok(Some(response))),
+        ));
+        let play = bound(
+            action(&state, keys[17], ChannelAction::PlayOrResume).unwrap(),
+        );
+        let Message::Action(play_capture) = play.clone() else {
+            panic!()
+        };
+        drop(update(&mut state, play.clone()));
+        let request_id = data(&state).operation.unwrap();
+        let media = MediaID::Movie(MovieID(Uuid::from_u128(7)));
+        let entry = ChannelEntry {
+            occurrence_id: Uuid::from_u128(305),
+            media_id: media,
+            source_media_id: media,
+            title: "Retained finite item".into(),
+            duration_ms: Some(60_000),
+            resume_position_ms: 0,
+            locked: false,
+        };
+        let definition = ChannelDefinition {
+            id: keys[17].channel_id,
+            schema_version: 1,
+            revision: 9,
+            archived: false,
+            collection_source_state: None,
+            preview: ChannelPreview {
+                preview_id: Uuid::from_u128(301),
+                schema_version: 1,
+                expires_at: i64::MAX,
+                content_hash: "acknowledged".into(),
+                warnings: vec![],
+                authoring_provenance: None,
+                collection_source: None,
+                request: ChannelPreviewRequest {
+                    title: "A finite programme".into(),
+                    library_id: LibraryId(Uuid::from_u128(5)),
+                    additional_library_ids: vec![],
+                    source: ChannelSource::Manual {
+                        media_ids: vec![media],
+                    },
+                    policy: ChannelPolicy::default(),
+                },
+                entries: vec![entry.clone()],
+            },
+        };
+        let session = ChannelSession {
+            id: Uuid::from_u128(302),
+            channel_id: keys[17].channel_id,
+            revision: 91,
+            lineup: ChannelLineup {
+                id: Uuid::from_u128(303),
+                definition_revision: 9,
+                content_hash: "acknowledged".into(),
+                entries: vec![entry],
+            },
+            cursor: 0,
+            has_started: true,
+            position_ms: 9000,
+            duration_ms: None,
+            status: ChannelSessionStatus::Paused,
+            ticket: None,
+            last_engine_generation: None,
+            last_event_sequence: None,
+        };
+        let device = Uuid::from_u128(304);
+        let prepared = Prepared {
+            mode: NegotiatedChannelModeResponse {
+                mode: ChannelMode {
+                    revision: 81,
+                    ..Default::default()
+                },
+                sessions: vec![ChannelSessionDocument::Finite(session.clone())],
+            },
+            session: ChannelSessionDocument::Finite(session),
+            definition: ChannelDocument::Finite(definition),
+            device,
+            limits: personal::model::Limits {
+                max_sources: 50,
+                max_turn_items: 20,
+                max_forecast_items: 20,
+                processing: vec![personal::model::Processing::AfterEpisode],
+                source_orders: vec![personal::model::SourceOrder::Ordered],
+                turn_kinds: vec![personal::model::TurnKind::OneItem],
+                caught_up: vec![personal::model::CaughtUp::Wait],
+                refresh_seconds: 30,
+                manual_watch: false,
+                undo: false,
+                follow: false,
+            },
+        };
+        drop(update(
+            &mut state,
+            Message::Prepared {
+                action: play_capture.clone(),
+                request_id,
+                result: Ok(prepared),
+            },
+        ));
+        let original = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .clone()
+            .expect("existing finite Command port owns the request");
+        assert!(
+            matches!(original.command, ChannelCommand::Resume { channel_id } if channel_id == keys[17].channel_id),
+            "fresh session chooses Resume despite the older summary having no current item"
+        );
+        assert_eq!(
+            (
+                original.expected_mode_revision,
+                original.expected_session_revision,
+                original.device_id
+            ),
+            (81, Some(91), device)
+        );
+        drop(update(&mut state, play));
+        assert_eq!(
+            state.domains.ui.state.channels.commands.pending.as_ref(),
+            Some(&original)
+        );
+        assert!(
+            data(&state).operation.is_none(),
+            "duplicate callback cannot create a second preparation"
+        );
+        assert!(
+            action(&state, keys[17], ChannelAction::PlayOrResume).is_none()
+        );
+        let original_id = original.command_id;
+        state.content_access.as_mut().unwrap().policy_revision += 1;
+        assert!(!play_capture.current(&state));
+        drop(reconcile(&mut state));
+        assert!(entries(&state).is_empty() && card(&state, keys[0]).is_none());
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .commands
+                .pending
+                .as_ref()
+                .unwrap()
+                .command_id,
+            original_id,
+            "the read adapter does not reset an existing operation when its own projection is revoked"
+        );
+    }
+}

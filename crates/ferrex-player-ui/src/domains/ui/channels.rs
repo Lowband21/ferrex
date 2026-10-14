@@ -326,6 +326,68 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
         move |result| ChannelsMessage::Loaded(request_id, result),
     )
 }
+/// Explicit Home playback enters the retained finite Command port with a fresh
+/// captured mode/session/device. A pending operation is never queued or rebased
+/// by a new Home action. Cross-kind exits remain with personal_playback.
+pub(crate) fn home_play_or_resume(
+    state: &mut State,
+    mode: NegotiatedChannelModeResponse,
+    definition: ChannelDefinition,
+    session: ChannelSession,
+    device: Uuid,
+) -> Task<DomainMessage> {
+    if !personal_playback::home_action_available(state)
+        || device.is_nil()
+        || definition.archived
+        || definition.id != session.channel_id
+        || mode.mode.revision
+            < state.domains.ui.state.channels.mode.mode.revision
+    {
+        return Task::none();
+    }
+    let channel_id = definition.id;
+    let active_personal = mode.mode.active_channel_id.is_some_and(|id| {
+        mode.sessions.iter().any(|s|
+        matches!(s, ChannelSessionDocument::Personal(s) if s.channel_id == id))
+    });
+    let active = mode.mode.active_channel_id;
+    let has_started = session.has_started;
+    let channels = &mut state.domains.ui.state.channels;
+    channels.mode = ChannelModeResponse {
+        mode: mode.mode,
+        sessions: mode
+            .sessions
+            .into_iter()
+            .filter_map(|s| match s {
+                ChannelSessionDocument::Finite(s) => Some(s),
+                _ => None,
+            })
+            .collect(),
+    };
+    channels
+        .mode
+        .sessions
+        .retain(|s| s.channel_id != channel_id);
+    channels.mode.sessions.push(session);
+    channels.device_id = device;
+    channels.definitions.retain(|d| d.id != channel_id);
+    channels.definitions.push(definition);
+    let command = match active {
+        Some(active) if active != channel_id && !active_personal => {
+            ChannelCommand::Switch {
+                channel_id,
+                observation: playback_bridge::outgoing_observation(state),
+            }
+        }
+        _ if has_started => ChannelCommand::Resume { channel_id },
+        _ => ChannelCommand::Start { channel_id },
+    };
+    if matches!(command, ChannelCommand::Switch { .. }) {
+        playback_bridge::pause_engine(state);
+    }
+    update(state, ChannelsMessage::Command(command)).task
+}
+
 fn send_command(
     state: &mut State,
     command: ChannelCommand,
@@ -555,6 +617,20 @@ pub fn update(
     state: &mut State,
     message: ChannelsMessage,
 ) -> DomainUpdateResult {
+    if matches!(
+        message,
+        ChannelsMessage::Personal(authoring::personal::Message::Back)
+            | ChannelsMessage::Personal(authoring::personal::Message::Open(_))
+            | ChannelsMessage::PersonalDirectory
+            | ChannelsMessage::Select(_)
+    ) && let Some(result) =
+        super::home_rows::runtime::channels::before_navigation(
+            state,
+            &message.clone().into(),
+        )
+    {
+        return result;
+    }
     let scope = authoring::Scope::capture(state);
     if state
         .domains

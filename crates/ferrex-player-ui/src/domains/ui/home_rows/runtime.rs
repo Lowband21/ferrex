@@ -1,4 +1,5 @@
 //! Reducer-owned Home transport and viewport binding. No canonical reads.
+pub mod channels;
 pub mod layout;
 use super::{
     demand::{
@@ -46,6 +47,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Default)]
 pub struct Controller {
+    pub channel_rows: channels::StateData,
     pub layout: layout::StateData,
     pub actions: super::actions::StateData,
     pub rows: demand::State,
@@ -83,6 +85,7 @@ impl From<ferrex_player_foundation::repository::RepositoryError>
 }
 #[derive(Debug, Clone)]
 pub enum Message {
+    Channels(channels::Message),
     LayoutLoaded(
         layout::Read,
         Result<ferrex_player_api::home_layout::HomeLayoutReadResponse, String>,
@@ -117,6 +120,7 @@ fn controller_mut(state: &mut State) -> &mut Controller {
 /// Explicit Home selection starts a new visit. Exact Back bypasses this entry
 /// and restores the existing shell/tab owner and its retained Home visit.
 pub fn start_visit(state: &mut State) {
+    channels::start_visit(state);
     layout::revoke(state);
     card_summaries::release_home(state);
     let home = controller_mut(state);
@@ -592,14 +596,22 @@ pub(crate) fn has_current_authority(state: &State) -> bool {
 pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
     let catalog = reconcile_catalog_rows(state);
     let personalized = layout::reconcile(state);
-    Task::batch([catalog, personalized])
+    let channels = channels::reconcile(state);
+    Task::batch([catalog, personalized, channels])
+}
+fn reset_media(state: &mut State) {
+    // The independent channel projection owns its own scope/return invalidation.
+    // A media-card session rollover must not erase a still-current Home caller.
+    let channels = std::mem::take(&mut controller_mut(state).channel_rows);
+    *controller_mut(state) = Controller::default();
+    controller_mut(state).channel_rows = channels;
 }
 fn reconcile_catalog_rows(state: &mut State) -> Task<DomainMessage> {
     let Some(authority) = ContentTaskAuthority::capture(state)
         .filter(|a| a.is_current(state) && a.snapshot.is_some())
     else {
         card_summaries::release_home(state);
-        *controller_mut(state) = Controller::default();
+        reset_media(state);
         return Task::none();
     };
     if controller(state)
@@ -612,7 +624,7 @@ fn reconcile_catalog_rows(state: &mut State) -> Task<DomainMessage> {
             .is_some_and(|f| !f.is_current())
     {
         card_summaries::release_home(state);
-        *controller_mut(state) = Controller::default();
+        reset_media(state);
     }
     if !active(state) {
         card_summaries::release_home(state);
@@ -715,6 +727,7 @@ pub fn message(value: Message) -> DomainMessage {
 }
 pub fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
+        Message::Channels(message) => return channels::update(state, message),
         Message::LayoutLoaded(read, result) => {
             layout::install(state, read, result);
             return Task::none();
