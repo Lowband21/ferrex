@@ -16,6 +16,7 @@ internal class PhoneRouteState(
     private val readPlayback: () -> PlaybackRouteContract? = { activePlaybackContractState.value },
     private val changePlayback: (PlaybackRouteContract?) -> Unit = { activePlaybackContractState.value = it },
     private val playbackAllowed: () -> Boolean = { true },
+    private val playbackAlreadyInstalled: (PlaybackRouteContract) -> Boolean = { false },
     private val detailAction: (MediaRouteArgs?) -> Unit = { route -> change { it.copy(detail = route?.let(MediaRoutePersistence::encode)) } },
     private val libraryAction: (String?, HomeLibraryTab) -> Unit = { id, tab ->
         change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id, tab = tab.name) else it.copy(seriesLibraryId = id, tab = tab.name) }
@@ -89,7 +90,7 @@ internal class PhoneRouteState(
     }
     val activePlaybackContract get() = readPlayback()
     fun selectPlayback(value: PlaybackRouteContract?) {
-        if (value == null || playbackAllowed()) changePlayback(value)
+        if (value == null || playbackAllowed() && !playbackAlreadyInstalled(value)) changePlayback(value)
     }
 }
 
@@ -122,6 +123,7 @@ internal fun rememberPhoneRouteState(
                 else launchId?.let { playbackOwner?.finish(it) }
             },
             playbackAllowed = { owner == null || owner.accepts(actionBinding) },
+            playbackAlreadyInstalled = { route -> playbackOwner != null && playbackOwner.activeRoute == route && playbackOwner.host.context != null },
             detailAction = { route ->
                 if (owner != null) owner.dispatch(actionBinding) { owner.selectDetail(route) }
                 else preview.value = preview.value.copy(detail = route?.let(MediaRoutePersistence::encode))

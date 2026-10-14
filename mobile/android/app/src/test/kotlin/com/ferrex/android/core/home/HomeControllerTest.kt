@@ -57,6 +57,125 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     suspend fun close() { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively() }
 }
 class HomeControllerTest {
+    @Test fun queuedRefreshCannotUpgradeAnOldManagementSaveToTheNewHomeRevisions() = runBlocking {
+        val h = HomeHarness()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            h.ready(); h.controller.beginChoices().await()
+            val original = requireNotNull(h.controller.state.value.draft)
+            val previous = h.server.dispatcher
+            h.home = h.home.copy(layout_revision = h.home.layout_revision + 1, catalog_revision = "fresh-home-catalog")
+            h.server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.method == "GET" && request.path?.startsWith("/api/v1/home?") == true) {
+                        entered.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                    }
+                    return previous.dispatch(request)
+                }
+            }
+            val refresh = h.controller.load()
+            assertTrue(withContext(Dispatchers.IO) { entered.await(5, TimeUnit.SECONDS) })
+            val staleSave = h.controller.saveLayout(original.rows, HomeSuggestionAction.SaveChoices, expectedDraftId = original.id)
+            release.countDown()
+            assertEquals(HomeActionResult.Done, refresh.await())
+            assertEquals(HomeActionResult.Rejected("Home choices changed; reload the original draft"), staleSave.await())
+            val retained = requireNotNull(h.controller.state.value.draft)
+            assertEquals(original.id, retained.id)
+            assertTrue(retained.staleBase)
+            assertEquals(0, h.writes.size)
+            assertTrue(HomePendingStore(h.root).read(h.current.get()!!.scope) is HomeStored.Empty)
+            h.controller.discardDraft(retained.id).await()
+            h.controller.beginChoices().await()
+            val fresh = requireNotNull(h.controller.state.value.draft)
+            assertNotEquals(original.id, fresh.id)
+            assertEquals(h.home.layout_revision, fresh.baseRevision)
+            assertEquals(h.home.catalog_revision, fresh.baseCatalogRevision)
+        } finally { release.countDown(); h.close() }
+    }
+
+    @Test fun attachmentIntentCannotAdoptNewHomeDraftOrChangedSavedPreferences() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); val home = requireNotNull(h.controller.state.value.home)
+            val expected = HomeSourceExpectation(home.layout_revision, home.catalog_revision)
+            val sourceRow = HomeRow(HomeCommand.collectionKey(HOME_COLLECTION), HomeRowKind.Collection, "Saved", home.rows.size,
+                false, false, HomeRowState.Unavailable, emptyList(), false, collection_id = HOME_COLLECTION,
+                source = HomeSource.Collection(HOME_COLLECTION, 3, "2026-10-10T00:00:00Z", window_limit = 20, membership_fingerprint = "bounded"))
+            val rows = (home.rows + sourceRow).map { it.preference() }
+            h.controller.beginChoices().await()
+            val draft = requireNotNull(h.controller.state.value.draft)
+            assertEquals(HomeActionResult.Rejected("Home attachment state changed"),
+                h.controller.attach(HOME_COLLECTION, rows, expected).await())
+            assertEquals(draft, h.controller.state.value.draft)
+            h.controller.discardDraft(draft.id).await()
+            h.home = h.home.copy(layout_revision = home.layout_revision + 1)
+            assertEquals(HomeActionResult.Done, h.controller.load().await())
+            assertEquals(HomeActionResult.Rejected("Home attachment state changed"),
+                h.controller.attach(HOME_COLLECTION, rows, expected).await())
+            assertEquals(HomeActionResult.Rejected("Home attachment state changed"),
+                h.controller.detach(HOME_COLLECTION, expected).await())
+            assertEquals(0, h.writes.size)
+            assertTrue(HomePendingStore(h.root).read(h.current.get()!!.scope) is HomeStored.Empty)
+            val current = requireNotNull(h.controller.state.value.home)
+            h.mutation = { _, body ->
+                h.home = homeFixture(current.rows + sourceRow, revision = current.layout_revision + 1, enrollment = HomeEnrollment.Configured)
+                val result = homeLayoutResult(body.getValue("mutation_id").jsonPrimitive.content)
+                homeResponse(HomeSourceResponse(1, HOME_COLLECTION, true, result.copy(
+                    layout_revision = h.home.layout_revision, rows = h.home.rows.map { it.preference() },
+                    receipt = result.receipt.copy(revision = h.home.layout_revision))))
+            }
+            assertEquals(HomeActionResult.Done, h.controller.attach(HOME_COLLECTION, rows,
+                HomeSourceExpectation(current.layout_revision, current.catalog_revision)).await())
+            assertEquals(1, h.writes.size)
+        } finally { h.close() }
+    }
+
+    @Test fun copyNameFromAnOlderCatalogCannotMintACommandForTheNewSource() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); val origin = requireNotNull(h.controller.state.value.home).catalog_revision
+            h.home = h.home.copy(catalog_revision = "catalog-after-refresh")
+            assertEquals(HomeActionResult.Done, h.controller.load().await())
+            assertNotEquals(origin, requireNotNull(h.controller.state.value.home).catalog_revision)
+            assertEquals(HomeActionResult.Rejected("Home source catalog changed"),
+                h.controller.copy("movies_up_to_90", "Independent copy", expectedCatalogRevision = origin).await())
+            assertEquals(0, h.writes.size)
+            assertTrue(HomePendingStore(h.root).read(h.current.get()!!.scope) is HomeStored.Empty)
+            h.mutation = { _, body -> homeResponse(HomeCopyResponse(1,
+                body.getValue("request_id").jsonPrimitive.content, HomeCopyOutcome.Unavailable)) }
+            val current = requireNotNull(h.controller.state.value.home).catalog_revision
+            assertEquals(HomeActionResult.Done,
+                h.controller.copy("movies_up_to_90", "Independent copy", expectedCatalogRevision = current).await())
+            assertEquals(1, h.writes.size)
+        } finally { h.close() }
+    }
+
+    @Test fun queuedStaleEditAndSaveCannotReplaceTheNewerDraftOrCreateAJournal() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); h.controller.beginChoices().await()
+            val old = requireNotNull(h.controller.state.value.draft)
+            val changedRows = old.rows.map { if (it.row_key == "movies_up_to_90") it.copy(hidden = !it.hidden) else it }
+            val newer = h.controller.editChoices(changedRows, expectedDraftId = old.id)
+            val staleSave = h.controller.saveLayout(old.rows, HomeSuggestionAction.SaveChoices, expectedDraftId = old.id)
+            val staleEdit = h.controller.editChoices(old.rows, expectedDraftId = old.id)
+            assertEquals(HomeActionResult.Done, newer.await())
+            assertEquals(HomeActionResult.Rejected("Draft changed"), staleSave.await())
+            assertEquals(HomeActionResult.Rejected("Draft changed"), staleEdit.await())
+            val current = requireNotNull(h.controller.state.value.draft)
+            assertEquals(changedRows, current.rows)
+            assertNotEquals(old.id, current.id)
+            assertEquals(0, h.writes.size)
+            assertNull(h.controller.state.value.recovery)
+            assertTrue(HomePendingStore(h.root).read(h.current.get()!!.scope) is HomeStored.Empty)
+            assertEquals(HomeActionResult.Done, h.controller.saveLayout(current.rows,
+                HomeSuggestionAction.SaveChoices, expectedDraftId = current.id).await())
+            assertEquals(1, h.writes.size)
+        } finally { h.close() }
+    }
+
     @Test fun homeEntryDoesNotReloadReadyOrFailedStateAndExplicitRefreshKeepsRowsDuringIo() = runBlocking {
         val h = HomeHarness(); val entered = CountDownLatch(1); val release = CountDownLatch(1)
         try {

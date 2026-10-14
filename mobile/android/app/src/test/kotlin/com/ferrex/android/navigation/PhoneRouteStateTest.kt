@@ -39,7 +39,12 @@ class PhoneRouteStateTest {
             val detail = MediaRouteArgs(BrowseMediaType.Movie, issuedBinding.mediaId.id.value, "library", BrowseSourceSurface.LibraryGrid)
             val envelope = mutableStateOf(PhoneShellRestoreEnvelope(RouteRestoreIdentity("https://example.test", "user", "login", "server-id"),
                 detail = MediaRoutePersistence.encode(detail)))
-            val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null))
+            var legacyLaunches = 0
+            val routes = PhoneRouteState({ envelope.value }, { envelope.value = it(envelope.value) }, mutableStateOf(null),
+                readPlayback = { host.activeRoute },
+                changePlayback = { selected ->
+                    if (selected != null) { legacyLaunches++; host.launch(selected) } else host.finish()
+                }, playbackAlreadyInstalled = { host.activeRoute == it && host.context != null })
             val originalCaller = routes.captureDetailCaller()
             val visit = routes.selectedDetailVisit
             routes.selectDetail(detail) // Equal selection/recomposition preserves the current visit.
@@ -80,6 +85,13 @@ class PhoneRouteStateTest {
             assertTrue(routes.captureDetailCaller()())
             assertTrue(owner.launch(issued))
             runCurrent()
+            val installedContext = host.context
+            val installedGeneration = host.nativeGeneration
+            routes.selectPlayback(issued.route)
+            runCurrent()
+            assertSame(installedContext, host.context)
+            assertEquals(installedGeneration, host.nativeGeneration)
+            assertEquals(0, legacyLaunches)
             assertEquals(1, preparations)
             assertEquals(1, begins)
         } finally {

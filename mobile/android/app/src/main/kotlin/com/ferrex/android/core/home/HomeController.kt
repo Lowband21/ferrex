@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal enum class HomeStatus { Unbound, Idle, Loading, Ready, Unsupported, Error }
 internal data class HomeRecovery(val operation: String, val kind: HomeCommandKind, val resolved: Boolean)
+internal data class HomeSourceExpectation(val layoutRevision: Long, val catalogRevision: String)
 internal data class HomeLayoutDraft(
     val id: String, val rows: List<HomePreference>, val baseRevision: Long, val baseCatalogRevision: String,
     val suggestionAction: HomeSuggestionAction? = null, val staleBase: Boolean = false,
@@ -238,9 +239,11 @@ internal class HomeController(
             home.layout_revision, home.catalog_revision, HomeSuggestionAction.SaveChoices)) }; HomeActionResult.Done
     }
     /** Editing preserves its original base; only a later explicit save captures fresh revisions. */
-    fun editChoices(rows: List<HomePreference>): Deferred<HomeActionResult> {
+    fun editChoices(rows: List<HomePreference>, expectedDraftId: String? = null): Deferred<HomeActionResult> {
         val captured = rows.toList()
         return submit { b ->
+            if (expectedDraftId != null && mutable.value.draft?.id != expectedDraftId)
+                return@submit HomeActionResult.Rejected("Draft changed")
             homePreferences(captured)
             val draft = requireNotNull(mutable.value.draft)
             require(captured.map { it.row_key }.toSet() == draft.rows.map { it.row_key }.toSet())
@@ -253,11 +256,17 @@ internal class HomeController(
         homePreferences(rows)
         require(rows.map { it.row_key }.toSet() == home.rows.map { it.row_key }.toSet() + listOfNotNull(extra))
     }
-    fun saveLayout(rows: List<HomePreference>, action: HomeSuggestionAction? = null): Deferred<HomeActionResult> {
+    fun saveLayout(rows: List<HomePreference>, action: HomeSuggestionAction? = null, expectedDraftId: String? = null): Deferred<HomeActionResult> {
         val captured = rows.toList()
         return submit { b ->
+        if (expectedDraftId != null && mutable.value.draft?.id != expectedDraftId)
+            return@submit HomeActionResult.Rejected("Draft changed")
+        val home = ready()
+        if (expectedDraftId != null && mutable.value.draft?.let {
+            it.staleBase || it.baseRevision != home.layout_revision || it.baseCatalogRevision != home.catalog_revision
+        } != false) return@submit HomeActionResult.Rejected("Home choices changed; reload the original draft")
         val rows = captured
-        val home = ready(); fullRows(home, rows)
+        fullRows(home, rows)
         if (action != null) require(home.suggestions?.version == 1L)
         if (action == HomeSuggestionAction.Skip) {
             require(home.suggestions?.enrollment != HomeEnrollment.Configured)
@@ -272,20 +281,29 @@ internal class HomeController(
             expected_catalog_revision = home.catalog_revision, rows = rows, suggestion_action = action)))
         }
     }
-    fun copy(rowKey: String, title: String) = submit { b ->
-        val home = ready(); require(home.rows.any { it.row_key == rowKey && it.can_copy && it.kind != HomeRowKind.ContinueWatching && it.source !is HomeSource.Collection && it.source !is HomeSource.Unsupported })
+    fun copy(rowKey: String, title: String, expectedCatalogRevision: String? = null) = submit { b ->
+        val home = ready()
+        if (expectedCatalogRevision != null && home.catalog_revision != expectedCatalogRevision)
+            return@submit HomeActionResult.Rejected("Home source catalog changed")
+        require(home.rows.any { it.row_key == rowKey && it.can_copy && it.kind != HomeRowKind.ContinueWatching && it.source !is HomeSource.Collection && it.source !is HomeSource.Unsupported })
         executeNew(b, HomeCommand.copy(rowKey, HomeCopyRequest(request_id = UUID.randomUUID().toString(), expected_catalog_revision = home.catalog_revision, title = title)))
     }
-    fun attach(collectionId: String, rows: List<HomePreference>) = submit { b ->
-        val home = ready(); val support = requireNotNull(home.row_sources); require(support.version == 1L)
+    fun attach(collectionId: String, rows: List<HomePreference>, expected: HomeSourceExpectation? = null) = submit { b ->
+        val home = ready()
+        if (expected != null && (home.layout_revision != expected.layoutRevision || home.catalog_revision != expected.catalogRevision || mutable.value.draft != null))
+            return@submit HomeActionResult.Rejected("Home attachment state changed")
+        val support = requireNotNull(home.row_sources); require(support.version == 1L)
         val key = HomeCommand.collectionKey(collectionId); fullRows(home, rows, key)
         require(rows.size <= minOf(33, support.max_rows))
         require(rows.count { it.row_key.startsWith("collection_") } <= minOf(16, support.max_attached_collections))
         executeNew(b, HomeCommand.attach(HomeAttachRequest(mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
             expected_catalog_revision = home.catalog_revision, collection_id = collectionId, rows = rows)))
     }
-    fun detach(collectionId: String) = submit { b ->
-        val home = ready(); require(home.row_sources?.version == 1L)
+    fun detach(collectionId: String, expected: HomeSourceExpectation? = null) = submit { b ->
+        val home = ready()
+        if (expected != null && (home.layout_revision != expected.layoutRevision || home.catalog_revision != expected.catalogRevision || mutable.value.draft != null))
+            return@submit HomeActionResult.Rejected("Home attachment state changed")
+        require(home.row_sources?.version == 1L)
         require(home.rows.any { it.row_key == HomeCommand.collectionKey(collectionId) && it.source is HomeSource.Collection })
         executeNew(b, HomeCommand.detach(HomeDetachRequest(mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
             expected_catalog_revision = home.catalog_revision, collection_id = collectionId)))
