@@ -198,6 +198,7 @@ internal fun PhoneHomeScreen(
     collectionSaveController: CollectionSaveController? = null,
     collectionAuthoringController: com.ferrex.android.core.collections.CollectionAuthoringController? = null,
     collectionMemberEditingApproved: Boolean = false,
+    ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
     homeController: com.ferrex.android.core.home.HomeController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
@@ -705,8 +706,21 @@ internal fun PhoneHomeScreen(
         ) {
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
-                routes.selectPlayback(decision.route)
-                if (routes.activePlaybackContract == null) playbackNotice = "Playback authorization changed. Reopen the media and try again."
+                if (ordinaryPlayback == null) {
+                    routes.selectPlayback(decision.route)
+                    if (routes.activePlaybackContract == null) playbackNotice = "Playback authorization changed. Reopen the media and try again."
+                } else {
+                    val detailCurrent = routes.captureDetailCaller()
+                    val inspection = collectionSaveController?.state?.value?.inspection?.navigationId
+                    val current = { detailCurrent() && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
+                        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false }
+                    if (!ordinaryPlayback.request(decision.route, callerCurrent = current) { launched ->
+                            if (current()) {
+                                if (launched) routes.selectPlayback(decision.route)
+                                else playbackNotice = "Playback could not start. Press Play to check the original request."
+                            }
+                        }) playbackNotice = "Playback is unavailable while another viewing request needs attention."
+                }
             }
             is PlaybackLaunchDecision.Blocked -> playbackNotice = decision.message
         }
@@ -723,9 +737,10 @@ internal fun PhoneHomeScreen(
     fun playCard(card: LibraryMediaCard) {
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)
         routes.selectDetail(card.route)
+        val detailVisit = routes.selectedDetailVisit
         coroutineScope.launch {
             refreshVisibleWatchState(detail)
-            if (routes.selectedDetailRoute == card.route) playResolved(detail)
+            if (routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route) playResolved(detail)
         }
     }
     fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false) {

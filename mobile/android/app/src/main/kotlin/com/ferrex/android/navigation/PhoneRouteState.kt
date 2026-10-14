@@ -20,9 +20,15 @@ internal class PhoneRouteState(
     private val libraryAction: (String?, HomeLibraryTab) -> Unit = { id, tab ->
         change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id, tab = tab.name) else it.copy(seriesLibraryId = id, tab = tab.name) }
     },
+    private val detailVisitState: MutableState<Any> = mutableStateOf(Any()),
+    private val readDetailVisit: () -> Any = { detailVisitState.value },
 ) {
     val selectedDestination get() = read().selectedDestination
-    fun selectDestination(value: PhoneShellDestination) = change { it.copy(destination = value.name) }
+    fun selectDestination(value: PhoneShellDestination) {
+        val previous = selectedDestination
+        change { it.copy(destination = value.name) }
+        if (previous != selectedDestination) detailVisitState.value = Any()
+    }
     val searchQuery get() = read().searchQuery
     fun changeSearchQuery(value: String) = change { it.copy(searchQuery = value) }
     val selectedSearchResultTab get() = read().selectedSearchResultTab
@@ -67,7 +73,20 @@ internal class PhoneRouteState(
         }
     }
     val selectedDetailRoute get() = read().detailRoute
-    fun selectDetail(value: MediaRouteArgs?) = detailAction(value)
+    /** Process-only identity of this visit; reopening an equal route cannot revive an old Play. */
+    val selectedDetailVisit get() = readDetailVisit()
+    fun selectDetail(value: MediaRouteArgs?) {
+        val previous = selectedDetailRoute
+        detailAction(value)
+        if (previous != selectedDetailRoute) detailVisitState.value = Any()
+    }
+    fun captureDetailCaller(): () -> Boolean {
+        val visit = selectedDetailVisit
+        val detail = selectedDetailRoute
+        val destination = selectedDestination
+        return { selectedDetailVisit === visit && selectedDetailRoute == detail &&
+            selectedDestination == destination && activePlaybackContract == null }
+    }
     val activePlaybackContract get() = readPlayback()
     fun selectPlayback(value: PlaybackRouteContract?) {
         if (value == null || playbackAllowed()) changePlayback(value)
@@ -89,6 +108,7 @@ internal fun rememberPhoneRouteState(
     val preview = remember(routePersistenceScope) { mutableStateOf(empty) }
     // No saved executable route is consumed on cold construction, even in a surviving application runtime.
     val playback = remember(routePersistenceScope) { mutableStateOf<PlaybackRouteContract?>(null) }
+    val detailVisit = remember(routePersistenceScope) { mutableStateOf<Any>(Any()) }
     val launchId = playbackOwner?.launchId
     val actionBinding = owner?.actionBinding()
     return remember(owner, preview, playback, empty, actionBinding, playbackOwner, launchId) {
@@ -111,6 +131,8 @@ internal fun rememberPhoneRouteState(
                 else preview.value = if (tab == HomeLibraryTab.Movies) preview.value.copy(movieLibraryId = id, tab = tab.name)
                 else preview.value.copy(seriesLibraryId = id, tab = tab.name)
             },
+            detailVisitState = detailVisit,
+            readDetailVisit = { owner?.detailVisit ?: detailVisit.value },
         )
     }
 }

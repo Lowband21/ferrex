@@ -128,6 +128,7 @@ internal fun TvHomeScreen(
     onCollectionNavigationObserved: (String) -> Unit = {},
     searchPresentationProvider: com.ferrex.android.tv.ui.search.TvSearchPresentationProvider? = null,
     channelFeature: com.ferrex.android.tv.ui.channels.TvChannelFeatureBindings? = null,
+    ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
 ) {
     key(state.serverUrl, state.user.id, state.sessionKey) {
     val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
@@ -177,7 +178,7 @@ internal fun TvHomeScreen(
 
     var childScreen by remember {
         val source = playbackSession?.activeRoute?.sourceDetailRoute?.let(com.ferrex.android.core.playback.MediaRoutePersistence::decodeRouteString)
-        val caller = when (playbackSession?.returnSurface) {
+        val caller = when (playbackSession?.returnSurface ?: ordinaryPlayback?.returnSurface(playbackSession?.activeRoute)) {
             com.ferrex.android.ui.player.PlaybackReturnSurface.Search -> TvReturnTarget.Search
             com.ferrex.android.ui.player.PlaybackReturnSurface.Collections -> TvReturnTarget.Collections
             com.ferrex.android.ui.player.PlaybackReturnSurface.Movies -> TvReturnTarget.Grid(HomeLibraryTab.Movies)
@@ -599,7 +600,21 @@ internal fun TvHomeScreen(
                     is TvReturnTarget.Grid -> if (target.tab == HomeLibraryTab.Movies) com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
                     else -> com.ferrex.android.ui.player.PlaybackReturnSurface.Home
                 }
-                if (playbackSession?.launch(decision.route, caller, expectedSessionKey = state.sessionKey) != true) playbackNotice = "Playback authorization changed. Reopen the media and try again."
+                if (ordinaryPlayback == null) {
+                    if (playbackSession?.launch(decision.route, caller, expectedSessionKey = state.sessionKey) != true)
+                        playbackNotice = "Playback authorization changed. Reopen the media and try again."
+                } else {
+                    val originatingChild = childScreen
+                    val originatingTab = selectedTab
+                    val originatingMovieLibrary = selectedMovieLibraryId
+                    val originatingSeriesLibrary = selectedSeriesLibraryId
+                    val current = { childScreen == originatingChild && selectedTab == originatingTab &&
+                        selectedMovieLibraryId == originatingMovieLibrary && selectedSeriesLibraryId == originatingSeriesLibrary &&
+                        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }
+                    if (!ordinaryPlayback.request(decision.route, caller, current) { launched ->
+                            if (current() && !launched) playbackNotice = "Playback could not start. Press Play to check the original request."
+                        }) playbackNotice = "Playback is unavailable while another viewing request needs attention."
+                }
             }
             is PlaybackLaunchDecision.Blocked -> playbackNotice = decision.message
         }

@@ -24,12 +24,7 @@ internal class ChannelStreamCredentials(val bearer: String, val current: () -> B
 internal class AcknowledgedChannelStreamPreparation(
     private val capture: (ChannelPlaybackContext) -> ChannelStreamCredentials?,
 ) {
-    @Serializable private data class StreamTicket(@SerialName("access_token") val token: String,
-        @SerialName("expires_in") val expiresIn: Long)
-    private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
-        .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        .callTimeout(10, TimeUnit.SECONDS).build()
-
+    private val streams = CapturedPlaybackStreamPreparation()
     suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?): ApiResult<PreparedPlayback> {
         val ticket = when (context) {
             is ChannelPlaybackContext.Finite -> context.ticket
@@ -41,27 +36,41 @@ internal class AcknowledgedChannelStreamPreparation(
             require(positionMs == null || positionMs >= 0)
         } catch (_: Exception) { return ApiResult.ParseError("Channel stream context was not admitted") }
         val credentials = capture(context) ?: return ApiResult.NetworkError("Channel preparation authority changed")
-        val origin = try { context.binding.origin.toHttpUrl().also {
+        return streams.prepare(context.binding.origin, route, positionMs ?: ticket.resume_position_ms, credentials)
+    }
+}
+
+/** Shared captured stream access; issued callers own context/position and viewing lifetime. */
+internal class CapturedPlaybackStreamPreparation {
+    @Serializable private data class StreamTicket(@SerialName("access_token") val token: String,
+        @SerialName("expires_in") val expiresIn: Long)
+    private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+        .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .callTimeout(10, TimeUnit.SECONDS).build()
+
+    suspend fun prepare(serverOrigin: String, route: PlaybackRouteContract, positionMs: Long, credentials: ChannelStreamCredentials): ApiResult<PreparedPlayback> {
+        if (positionMs < 0 || runCatching { channelUuid(route.targetMediaId) }.isFailure) return ApiResult.ParseError("Playback stream target was not admitted")
+        val origin = try { serverOrigin.toHttpUrl().also {
             require(it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null)
-        } } catch (_: Exception) { return ApiResult.ParseError("Channel stream origin was not admitted") }
-        if (!credentials.current()) return ApiResult.NetworkError("Channel preparation authority changed")
+        } } catch (_: Exception) { return ApiResult.ParseError("Playback stream origin was not admitted") }
+        if (!credentials.current()) return ApiResult.NetworkError("Playback preparation authority changed")
         val request = Request.Builder().url(origin.newBuilder().addPathSegments("api/v1/stream")
             .addPathSegment(route.targetMediaId).addPathSegment("ticket").build())
             .header("Authorization", "Bearer ${credentials.bearer}").header("Accept", "application/json").get().build()
         val scoped = client.newBuilder().addNetworkInterceptor { chain ->
-            if (!credentials.current()) throw IOException("Channel preparation authority changed")
+            if (!credentials.current()) throw IOException("Playback preparation authority changed")
             chain.proceed(chain.request())
         }.build()
         return suspendCancellableCoroutine { waiter ->
             val call = scoped.newCall(request)
             waiter.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) { waiter.resume(ApiResult.NetworkError("Channel stream authorization unavailable")) }
+                override fun onFailure(call: Call, e: IOException) { waiter.resume(ApiResult.NetworkError("Playback stream authorization unavailable")) }
                 override fun onResponse(call: Call, response: Response) {
                     val result = response.use { reply ->
                         try {
-                            if (!credentials.current()) return@use ApiResult.NetworkError("Channel preparation authority changed")
-                            if (!reply.isSuccessful) return@use ApiResult.HttpError(reply.code, "Channel stream authorization refused")
+                            if (!credentials.current()) return@use ApiResult.NetworkError("Playback preparation authority changed")
+                            if (!reply.isSuccessful) return@use ApiResult.HttpError(reply.code, "Playback stream authorization refused")
                             val body = reply.body ?: return@use ApiResult.EmptyBody
                             val bytes = body.byteStream().use { input ->
                                 val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)
@@ -72,12 +81,12 @@ internal class AcknowledgedChannelStreamPreparation(
                             require(envelope.status == null || envelope.status == "success")
                             val stream = requireNotNull(envelope.data)
                             require(stream.token.isNotBlank() && stream.token.length <= 65536 && stream.expiresIn > 0)
-                            if (!credentials.current()) return@use ApiResult.NetworkError("Channel preparation authority changed")
+                            if (!credentials.current()) return@use ApiResult.NetworkError("Playback preparation authority changed")
                             val url = origin.newBuilder().addPathSegments("api/v1/stream").addPathSegment(route.targetMediaId)
                                 .addQueryParameter("access_token", stream.token).build().toString()
-                            ApiResult.Success(PreparedPlayback(route, url, positionMs ?: ticket.resume_position_ms, stream.expiresIn))
-                        } catch (_: IOException) { ApiResult.NetworkError("Channel stream authorization unavailable") }
-                        catch (_: Exception) { ApiResult.ParseError("Channel stream authorization was not understood") }
+                            ApiResult.Success(PreparedPlayback(route, url, positionMs, stream.expiresIn))
+                        } catch (_: IOException) { ApiResult.NetworkError("Playback stream authorization unavailable") }
+                        catch (_: Exception) { ApiResult.ParseError("Playback stream authorization was not understood") }
                     }
                     waiter.resume(result)
                 }

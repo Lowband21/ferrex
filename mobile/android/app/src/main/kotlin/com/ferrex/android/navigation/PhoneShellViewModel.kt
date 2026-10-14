@@ -35,6 +35,8 @@ class PhoneShellViewModel internal constructor(
         private set
     internal var resolving by mutableStateOf(false)
         private set
+    internal var detailVisit by mutableStateOf(Any())
+        private set
     private var pending = PhoneShellRestoreEnvelope.decode(savedState[PhoneShellRestoreEnvelope.KEY])
     private var binding: RouteRestoreBinding? = null
     private var revision = 0L
@@ -78,6 +80,7 @@ class PhoneShellViewModel internal constructor(
         readJob?.cancel()
         if (!hasPendingRestore) pending = state ?: pending
         state = null
+        detailVisit = Any()
         retainedSearch?.invalidate()
         binding = next
         resolving = false
@@ -137,6 +140,7 @@ class PhoneShellViewModel internal constructor(
 
     private fun publish(value: PhoneShellRestoreEnvelope) {
         val bounded = value.bounded()
+        if (state == null || state?.detail != bounded.detail || state?.destination != bounded.destination) detailVisit = Any()
         state = bounded
         pending = bounded
         savedState[PhoneShellRestoreEnvelope.KEY] = PhoneShellRestoreEnvelope.encode(bounded)

@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dependencies = this.dependencies
-        dependencies.connectedPlayback()
+        val connectedPlayback = dependencies.connectedPlayback()
         dependencies.tvAuthorization.acceptLink(intent?.dataString)
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {
@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                     authManager = dependencies.authManager,
                     tvAuthorization = dependencies.tvAuthorization,
                     playbackSession = playbackSession,
+                    ordinaryPlayback = connectedPlayback.ordinaryPlayback,
                     shell = shell,
                     libraryRepository = dependencies.libraryRepository,
                     libraryIndexTransport = dependencies.libraryIndexTransport,

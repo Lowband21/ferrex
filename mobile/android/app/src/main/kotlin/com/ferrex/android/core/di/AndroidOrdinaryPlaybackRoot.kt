@@ -1,0 +1,130 @@
+package com.ferrex.android.core.di
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.auth.AuthenticatedDeviceIdentity
+import com.ferrex.android.core.channels.ChannelBinding
+import com.ferrex.android.core.channels.ChannelController
+import com.ferrex.android.core.companion.wire.WireUuid
+import com.ferrex.android.core.playback.*
+import com.ferrex.android.core.playback.ordinary.*
+import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import com.ferrex.android.ui.player.PlaybackReturnSurface
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import okhttp3.OkHttpClient
+
+internal data class OrdinaryRootAuthority(val device: AuthenticatedDeviceIdentity, val content: ChannelBinding,
+    val publication: CompanionRootPublication, val endpoint: ReceiverEndpointIdentity)
+
+/** Normal Details owns the explicit intent; Runtime alone owns issued loads and watch writes. */
+internal class AndroidOrdinaryPlaybackRoot(
+    private val host: PlaybackSessionHost,
+    private val channels: ChannelController,
+    private val scope: CoroutineScope,
+    private val changes: Flow<*>,
+    private val store: OrdinaryViewingStore,
+    private val http: OkHttpClient,
+    private val capture: () -> OrdinaryRootAuthority?,
+    private val authorized: (PlaybackRouteContract) -> Boolean,
+    private val nativeCurrent: (OrdinaryRootAuthority, ReceiverEndpointIdentity, PlaybackRouteContract) -> Boolean,
+    private val prepare: suspend (OrdinaryRootAuthority, IssuedOrdinaryPlayback, Long?) -> ApiResult<PreparedPlayback>,
+    private val localSelected: () -> Boolean,
+    private val leaseRemaining: () -> Long,
+    private val progressCommitted: () -> Unit,
+) {
+    private data class Entry(val authority: OrdinaryRootAuthority, val owner: OrdinaryPlaybackOwner)
+    private data class Pending(val entry: Entry, val route: PlaybackRouteContract, val id: WireUuid?, val issued: IssuedOrdinaryPlayback?)
+    private data class Installed(val entry: Entry, val route: PlaybackRouteContract)
+    private val entries = linkedMapOf<WireUuid, Installed>()
+    private var currentEntry: Entry? = null
+    private var pending: Pending? = null
+    private val historicalPending = mutableListOf<Pending>()
+    private var request: Job? = null
+    private var callerRoute: PlaybackRouteContract? = null
+    private var callerContext: PlaybackContext? = null
+    private var callerSurface: PlaybackReturnSurface? = null
+    fun returnSurface(route: PlaybackRouteContract?): PlaybackReturnSurface? =
+        callerSurface.takeIf { route != null && route == callerRoute && host.context == callerContext }
+
+    private fun entry(authority: OrdinaryRootAuthority): Entry {
+        currentEntry?.takeIf { it.authority.publication.key == authority.publication.key }?.let { return it }
+        val transport = OrdinaryViewingHttpTransport(authority.endpoint, authority.publication.http, http)
+        return Entry(authority, OrdinaryPlaybackOwner(host, authority.endpoint, transport, store, scope, changes,
+            authorized, { endpoint, route -> nativeCurrent(authority, endpoint, route) },
+            { issued, position -> prepare(authority, issued, position) }, leaseRemaining,
+            invalidated = {}, progressCommitted = progressCommitted)).also { currentEntry = it }
+    }
+
+    /** Explicit family/owner verification rebinds only reporters and stream preparation, never Begin. */
+    fun publicationChanged() {
+        val replacement = capture() ?: return
+        val transport = OrdinaryViewingHttpTransport(replacement.endpoint, replacement.publication.http, http)
+        entries.forEach { (id, original) ->
+            if (nativeCurrent(original.entry.authority, replacement.endpoint, original.route)) {
+                original.entry.owner.rebindReporter(id, transport) { issued, position -> prepare(replacement, issued, position) }
+            }
+        }
+    }
+
+    /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
+    fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
+                callerCurrent: () -> Boolean, complete: (Boolean) -> Unit): Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        if (request?.isActive == true || !localSelected() || !callerCurrent() || !authorized(route)) return false
+        val authority = capture() ?: return false
+        val original = pending?.takeIf {
+            if (it.entry.authority.device.loginGeneration != authority.device.loginGeneration ||
+                !it.entry.authority.endpoint.sameNativePlaybackOwner(authority.endpoint)) {
+                historicalPending += it; pending = null; false
+            } else true
+        }
+        if (original != null && original.route != route) return false
+        request = scope.launch {
+            val outgoing = host.context as? ChannelExecutionContext
+            if (outgoing != null) {
+                host.finish() // The existing Channel owner captures the actual terminal observation.
+                channels.state.first { it.mode?.active_channel_id == null || it.failure != null || it.binding != outgoing.channel.binding }
+                if (channels.state.value.mode?.active_channel_id != null) { if (callerCurrent()) complete(false); return@launch }
+            }
+            if (!localSelected() || !callerCurrent() || !authority.publication.http.current()) {
+                if (callerCurrent()) complete(false)
+                return@launch
+            }
+            val owner = original?.entry ?: entry(authority)
+            val previous = owner.owner.state.value
+            val result = when {
+                original?.issued != null -> OrdinaryStartResult.Issued(original.issued)
+                original?.id != null -> owner.owner.retryBegin(original.id)
+                else -> owner.owner.begin(route)
+            }
+            when (result) {
+                is OrdinaryStartResult.Refused -> {
+                    val record = owner.owner.state.value
+                    pending = if (original != null) {
+                        original.takeUnless { record?.operationId == original.id &&
+                            record?.phase in setOf(OrdinaryJournalPhase.Rejected, OrdinaryJournalPhase.Closed) }
+                    } else record?.takeIf { it.scope == owner.authority.endpoint && it.operationId != previous?.operationId &&
+                        it.phase in setOf(OrdinaryJournalPhase.Prepared, OrdinaryJournalPhase.DispatchIntent, OrdinaryJournalPhase.Uncertain) }
+                        ?.let { Pending(owner, route, it.operationId, null) }
+                    if (callerCurrent()) complete(false)
+                }
+                is OrdinaryStartResult.Issued -> {
+                    val issued = result.playback
+                    pending = Pending(owner, route, issued.operationId, issued)
+                    if (!localSelected() || !callerCurrent() || !authorized(route)) return@launch
+                    val launched = owner.owner.launch(issued)
+                    if (launched) {
+                        pending = null; entries[issued.operationId] = Installed(owner, route)
+                        callerRoute = route; callerContext = issued.context; callerSurface = caller
+                    }
+                    if (callerCurrent()) complete(launched)
+                }
+            }
+        }
+        return true
+    }
+
+    suspend fun retryObservation(operationId: WireUuid): ApiResult<Unit> =
+        entries[operationId]?.entry?.owner?.retryObservation(operationId) ?: ApiResult.HttpError(409, "Viewing observation is factual only")
+}

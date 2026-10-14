@@ -33,6 +33,7 @@ class TvMainActivity : ComponentActivity() {
                     authManager = dependencies.authManager,
                     tvAuthorization = dependencies.tvAuthorization,
                     channelFeature = channelFeature,
+                    ordinaryPlayback = connectedPlayback.ordinaryPlayback,
                     playbackSession = playbackSession,
                     layoutPreferences = dependencies.layoutPreferences,
                     collectionSaveController = dependencies.collectionSaveController,
