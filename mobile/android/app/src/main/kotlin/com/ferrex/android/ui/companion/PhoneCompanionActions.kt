@@ -34,15 +34,22 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
     }
     /** Busy target shows explicit Now/Next/Cancel before either new playback intent is dispatched. */
     fun stagePlay(target: CompanionStartTarget, title: String? = null): Boolean {
+        val displayed = CompanionActionFence.capture(gateway.controller.state.value) ?: return false
+        return stageDisplayedPlay(target, displayed, title)
+    }
+    /** Board/Details Play carries the destination frame rendered beside that Play entry. */
+    fun stageDisplayedPlay(target: CompanionStartTarget, displayed: CompanionActionFence, title: String? = null): Boolean {
         gateway.tick()
-        val fence = gateway.controller.readFence() ?: return false
         val state = gateway.controller.state.value
+        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now)
+        if (!displayed.matches(state, nowCommand)) return false
+        val fence = displayed.readFence
         val now = CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Now), nowMillis())
         val next = CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())
         if (!now && !next) return false
         mutablePlay.value = PhonePlayChoice(target, state.destination?.label ?: return false,
             state.observation?.takeIf { it.sessionId != null }?.let { listOfNotNull(it.subtitle, it.title).joinToString(" · ") },
-            now, next, fence, state.observation ?: return false, title, CompanionActionFence.capture(state) ?: return false)
+            now, next, fence, state.observation ?: return false, title, displayed)
         return true
     }
     fun choosePlacement(placement: Placement): CompletableFuture<CompanionReceipt>? {

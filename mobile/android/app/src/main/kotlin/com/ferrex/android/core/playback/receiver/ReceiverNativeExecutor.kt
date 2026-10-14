@@ -181,7 +181,7 @@ internal class ReceiverNativeExecutor(
             val observed = withContext(NonCancellable) { task.join() }
             record = if (observed != null) {
                 val baseline = record.authorizationBaseline()
-                val selectedContext = (permit.prepared as? PreparedPlayback.Ordinary)?.let { PlaybackContext.Ordinary(it.binding) }
+                val selectedContext = permit.prepared?.issuedContext()
                 require(observed.execution_id == permit.executionId && observed.snapshot.fence == baseline.fence &&
                     observed.snapshot.context == (selectedContext ?: baseline.context) && observed.snapshot.sequence > baseline.sequence)
                 observed.snapshot.validate()
@@ -219,9 +219,14 @@ internal class ReceiverNativeExecutor(
 
     private fun compatible(permit: ExecutionPermit): Boolean {
         val current = native.snapshot() ?: return false
+        if (permit.prepared?.let { prepared -> runCatching {
+                prepared.validateIssued()
+                permit.expected.context == null && prepared.matchesSelected(permit.action as? Action.PlaySelected ?: return@runCatching false)
+            }.getOrDefault(false) } == false) return false
         return permit.expected.fence.incarnation == scope.incarnation && permit.expected.fence.controlEpoch == scope.controlEpoch && current.fence == permit.expected.fence &&
             current.context == permit.expected.context && current.sequence >= permit.expected.snapshotSequence &&
-            permit.action.actionKind() in current.capabilities.actions
+            permit.action.actionKind() in current.capabilities.actions &&
+            ((permit.action as? Action.PlaySelected)?.target?.contextKind()?.let { it in current.capabilities.contexts } ?: true)
     }
 
     private fun effectMatches(permit: ExecutionPermit, baseline: ReceiverSnapshot, packet: ReceiverObservedPacket): Boolean = when (val action = permit.action) {
@@ -239,12 +244,12 @@ internal class ReceiverNativeExecutor(
         is Action.SelectAudio -> packet.effect == ObservedEffect.Audio(action.trackId) && packet.snapshot.selectedAudio == action.trackId
         is Action.SelectSubtitle -> packet.effect == ObservedEffect.Subtitle(action.trackId) && packet.snapshot.selectedSubtitle == action.trackId
         is Action.PlaySelected -> {
-            val prepared = permit.prepared as? PreparedPlayback.Ordinary
-            val expected = prepared?.let { PlaybackContext.Ordinary(it.binding) }
+            val prepared = permit.prepared
+            val expected = prepared?.issuedContext()
             val started = packet.effect as? ObservedEffect.Started
-            action.placement == Placement.Now && (action.target as? StartTarget.OrdinaryMedia)?.mediaId == prepared?.binding?.mediaId &&
+            prepared?.matchesSelected(action) == true &&
                 baseline.context == null && baseline.state == RuntimeState.Idle && expected != null &&
-                prepared.initialViewingRevision > 0 && started?.context == expected && packet.snapshot.context == expected &&
+                started?.context == expected && packet.snapshot.context == expected &&
                 started.firstPosition == packet.snapshot.position && packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
         }
         else -> false // Busy/channel replacement, queue-boundary load and transfer bind their exact successor bodies.

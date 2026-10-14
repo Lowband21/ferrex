@@ -49,6 +49,7 @@ internal class ReceiverNativeSnapshotOwner(
     private val idleOrdinaryStartAvailable: () -> Boolean = { false },
     /** Private actual source witness, distinct from the optional last server-published sequence. */
     actualPredecessor: ReceiverOrdinarySourceClosure? = null,
+    private val idleChannelStartAvailable: (ContextKind) -> Boolean = { false },
 ) {
     private val localMutationSequence = host.localMutationSequence
     private var sequence = maxOf(facts.snapshotSequence ?: 0L, actualPredecessor?.source_snapshot?.sequence ?: 0L) // null fact explicitly means no prior published snapshot.
@@ -150,8 +151,12 @@ internal class ReceiverNativeSnapshotOwner(
             actual!!.currentTracks.groups[address.group].isTrackSelected(address.track)
         }?.id
         addresses = tracks
+        val idleContexts = if (context == null) buildList {
+            if (idleOrdinaryStartAvailable()) add(ContextKind.Ordinary)
+            for (kind in listOf(ContextKind.FiniteChannel, ContextKind.PersonalChannel)) if (idleChannelStartAvailable(kind)) add(kind)
+        } else emptyList()
         val actions = buildList {
-            if ((context == null || context is PlaybackContext.Ordinary) && idleOrdinaryStartAvailable()) add(ActionKind.PlaySelected)
+            if (idleContexts.isNotEmpty() || context is PlaybackContext.Ordinary && idleOrdinaryStartAvailable()) add(ActionKind.PlaySelected)
             if (context != null && actual != null && state in setOf(RuntimeState.Playing, RuntimeState.Paused)) {
                 if (available(Player.COMMAND_PLAY_PAUSE)) { add(ActionKind.Play); add(ActionKind.Pause) }
                 if (position != null && available(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) add(ActionKind.Seek)
@@ -166,7 +171,7 @@ internal class ReceiverNativeSnapshotOwner(
         return ReceiverSnapshot(1, ReceiverFence(scope.incarnation, scope.controlEpoch, nativeGeneration), ++sequence,
             context, state, position,
             actual?.volume?.takeIf { available(Player.COMMAND_GET_VOLUME) }?.let { PlayerVolume((it * 1000).roundToInt().coerceIn(0,1000), host.muted) },
-            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(if (context == null && idleOrdinaryStartAvailable()) listOf(ContextKind.Ordinary) else listOfNotNull(context?.contextKind()), actions))
+            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(if (context == null) idleContexts else listOfNotNull(context?.contextKind()), actions))
             .also { it.validate(); last = it }
     }
 }

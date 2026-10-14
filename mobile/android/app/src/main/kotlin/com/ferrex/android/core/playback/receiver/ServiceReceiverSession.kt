@@ -5,6 +5,7 @@ import com.ferrex.android.core.companion.ReceiverAuthorizationPurpose
 import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.ChannelRuntimeControllerBinding
 import com.ferrex.android.core.playback.ordinary.OrdinaryPlaybackOwner
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +24,8 @@ internal class ServiceReceiverSession(
     resolvePreparedRoute: (MediaId) -> PlaybackRouteContract?,
     idleOrdinaryStartAvailable: () -> Boolean = { false },
     predecessor: Pair<ReceiverExecutorDrain, WireUuid>? = null,
+    channels: ChannelRuntimeControllerBinding? = null,
+    idleChannelStartAvailable: (ContextKind) -> Boolean = { false },
 ) {
     private val predecessorClosure = if (scope.predecessorClosureWitness == null) {
         require(predecessor == null); null
@@ -35,8 +38,9 @@ internal class ServiceReceiverSession(
         connectedJson.decodeFromString<ReceiverOrdinarySourceClosure>(requireNotNull(record.sourceClosureJson))
     }
     private val snapshots = ReceiverNativeSnapshotOwner(host, scope, facts, processScope,
-        idleOrdinaryStartAvailable = { authorityCurrent() && ordinary != null && idleOrdinaryStartAvailable() }, actualPredecessor = predecessorClosure)
-    private val native = Media3ReceiverNativePort(host, snapshots, ordinary, resolvePreparedRoute)
+        idleOrdinaryStartAvailable = { authorityCurrent() && ordinary != null && idleOrdinaryStartAvailable() }, actualPredecessor = predecessorClosure,
+        idleChannelStartAvailable = { kind -> authorityCurrent() && channels != null && idleChannelStartAvailable(kind) })
+    private val native = Media3ReceiverNativePort(host, snapshots, ordinary, channels, resolvePreparedRoute)
     val executor = ReceiverNativeExecutor(scope, store, native, processScope, authorityCurrent, nowMillis)
 
     fun authorizationSnapshot(): ReceiverAuthorizationSnapshot? = executor.authorizationSnapshot(scope)
@@ -64,6 +68,11 @@ internal class ServiceReceiverSession(
             ReceiverAuthorizationPurpose.Control -> permit.prepared == null && selected == null
             ReceiverAuthorizationPurpose.IdleOrdinaryLoad -> permit.prepared is PreparedPlayback.Ordinary &&
                 permit.expected.context == null && fresh.originalExpected.context == null && selected?.placement == Placement.Now && selected.target is StartTarget.OrdinaryMedia
+            ReceiverAuthorizationPurpose.IdleChannelLoad -> permit.expected.context == null && fresh.originalExpected.context == null &&
+                selected != null && when (val prepared = permit.prepared) {
+                    is PreparedPlayback.FiniteChannel, is PreparedPlayback.PersonalChannel -> prepared.matchesSelected(selected)
+                    else -> false
+                }
             ReceiverAuthorizationPurpose.OrdinarySourceQuiesce -> permit.prepared == null && permit.expected.context is PlaybackContext.Ordinary &&
                 selected?.placement == Placement.Now && selected.target is StartTarget.OrdinaryMedia
             ReceiverAuthorizationPurpose.OrdinaryReplacementLoad -> permit.prepared is PreparedPlayback.Ordinary && permit.expected.context == null &&

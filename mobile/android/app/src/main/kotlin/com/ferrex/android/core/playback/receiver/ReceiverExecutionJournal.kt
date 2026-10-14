@@ -62,6 +62,10 @@ internal data class ReceiverExecutionRecord(
         val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
         require(permit.executionId == executionId && permit.operationId == operationId && permit.expected.fence.incarnation == scope.incarnation && permit.expected.fence.controlEpoch == scope.controlEpoch)
         permit.expected.fence.validate(); permit.expected.context?.validate()
+        permit.prepared?.let {
+            it.validateIssued()
+            require(permit.expected.context == null && it.matchesSelected(permit.action as? Action.PlaySelected ?: error("Selected action required")))
+        }
         val baseline = authorizationBaseline()
         baseline.validate()
         require(baseline.fence == permit.expected.fence && baseline.context == permit.expected.context && baseline.sequence >= permit.expected.snapshotSequence)
@@ -69,8 +73,8 @@ internal data class ReceiverExecutionRecord(
             original.fence.validate(); original.context?.validate()
             require(original.snapshotSequence > 0 && original.snapshotSequence <= permit.expected.snapshotSequence &&
                 original.fence.incarnation == permit.expected.fence.incarnation && original.fence.controlEpoch == permit.expected.fence.controlEpoch)
-            if (permit.prepared is PreparedPlayback.Ordinary) require(original.fence.localGeneration < permit.expected.fence.localGeneration &&
-                (original.context == null || original.context is PlaybackContext.Ordinary))
+            if (permit.prepared != null) require(original.fence.localGeneration < permit.expected.fence.localGeneration &&
+                (original.context == null || authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement && original.context is PlaybackContext.Ordinary))
             else require(original.fence == permit.expected.fence && original.context == permit.expected.context)
         }
         require(authorizationKind != ReceiverAuthorizationKind.OrdinaryReplacement || permit.prepared is PreparedPlayback.Ordinary)

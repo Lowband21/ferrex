@@ -258,6 +258,50 @@ class ConnectedCompanionClient(
     }
     private fun ordinaryStartAllowed(): Boolean = capabilities?.let { it.commandLifecycle && ContextKind.Ordinary in it.contexts && ActionKind.PlaySelected in it.actions } == true
 
+    /** Released idle-only canonical Start. Original selection CAS/negotiation remains server-owned. */
+    suspend fun authorizeChannelStart(delivery: CommandDelivery, actual: ReceiverSnapshot): CompanionHttpResult<ChannelStartResult> {
+        val kind = delivery.receipt.action.channelStartContext()
+        if (kind == null || capabilities?.let { it.commandLifecycle && kind in it.contexts && ActionKind.PlaySelected in it.actions } != true)
+            return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        val action = delivery.receipt.action as Action.PlaySelected
+        val old = delivery.receipt.expected
+        if (!validDelivery(delivery) || delivery.receipt.execution != Execution.Pending || old.context != null || runCatching {
+            actual.validate()
+            require(actual.state == RuntimeState.Idle && actual.context == null && actual.position == null &&
+                actual.fence.incarnation == old.fence.incarnation && actual.fence.controlEpoch == old.fence.controlEpoch &&
+                actual.fence.localGeneration > old.fence.localGeneration && actual.sequence > old.snapshotSequence &&
+                kind in actual.capabilities.contexts && ActionKind.PlaySelected in actual.capabilities.actions)
+        }.isFailure) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val body = connectedJson.encodeToString(AuthorizeCommand(delivery.payloadDigest, actual))
+        val result = post<ChannelStartReply>("$CONNECTED/commands/${delivery.receipt.operationId.value}/authorize-channel-start", body) { reply -> when (reply) {
+            is ChannelStartReply.Facts -> reply.validFor(delivery.receipt.operationId, old, action)
+            is ChannelStartReply.Prepare -> matchesDelivery(delivery, reply.receipt) && reply.receipt.execution == Execution.Authorized &&
+                reply.receipt.executionId == reply.permit.executionId && reply.permit.operationId == delivery.receipt.operationId &&
+                reply.permit.action == action && reply.permit.expected == actual.expected() && reply.permit.prepared?.validForChannel(action.target) == true &&
+                runCatching { Instant.parse(reply.permit.expiresAt) }.isSuccess
+        } }
+        return when (result) {
+            is CompanionHttpResult.Failure -> result
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(when (val reply = result.value) {
+                is ChannelStartReply.Facts -> ChannelStartResult.Facts(reply)
+                is ChannelStartReply.Prepare -> ChannelStartResult.Prepared(reply.receipt, FreshReceiverAuthorization.captured(authority,
+                    reply.permit, delivery.payloadDigest, body, connectedJson.encodeToString(reply.permit), old, binding::current, ReceiverAuthorizationPurpose.IdleChannelLoad))
+            })
+        }
+    }
+    /** Explicit original receiver expectation; GET is always typed Facts and never a new permit. */
+    suspend fun receiverChannelStartFacts(originalOrigin: String, originalAuthSessionId: WireUuid, operationId: WireUuid,
+        originalExpected: ExpectedPlayback, originalAction: Action): CompanionHttpResult<ChannelStartReply.Facts> {
+        if (originalOrigin.trimEnd('/') != authority.serverOrigin.trimEnd('/') || originalAuthSessionId.value != authority.serverAuthSessionId)
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        return when (val result = get<ChannelStartReply>("$CONNECTED/commands/${operationId.value}/channel-start") {
+            it is ChannelStartReply.Facts && it.validFor(operationId, originalExpected, originalAction)
+        }) {
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(result.value as ChannelStartReply.Facts)
+            is CompanionHttpResult.Failure -> result
+        }
+    }
+
     /** Packet is supplied verbatim from Runtime's admitted factual record, never a later passive sample. */
     suspend fun observeReceiver(delivery: CommandDelivery, permit: ExecutionPermit, packet: ObservedCommand): CompanionHttpResult<CommandReceipt> {
         if (!validDelivery(delivery) || packet.executionId != permit.executionId || permit.operationId != delivery.receipt.operationId ||
@@ -277,7 +321,12 @@ class ConnectedCompanionClient(
             packet.snapshot.context == context && started?.context == context && started.firstPosition == packet.snapshot.position &&
                 packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
         }
-        else -> false // Channel/EOF/transfer bodies bind only their exact future contract.
+        is PreparedPlayback.FiniteChannel, is PreparedPlayback.PersonalChannel -> {
+            val context = prepared.boundaryContext()
+            val started = packet.effect as? ObservedEffect.Started
+            packet.snapshot.context == context && started?.context == context && started.firstPosition == packet.snapshot.position &&
+                packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) && packet.progress == null
+        }
     }
     /** BeforeEffect must be Runtime's positive no-dispatch witness; ambiguous native work uses Unknown. */
     suspend fun reportReceiverFailure(delivery: CommandDelivery, permit: ExecutionPermit, kind: FailureKind): CompanionHttpResult<CommandReceipt> {
@@ -632,6 +681,15 @@ class ConnectedCompanionClient(
     suspend fun readback(recovered: RecoveredCompanionCommand): CompanionHttpResult<CommandReceipt> = readback(recovered.authority, recovered.original)
     private suspend fun readback(authority: CompanionAuthority, original: SubmitCommand): CompanionHttpResult<CommandReceipt> {
         if (authority.recoveryScope != binding.authority.recoveryScope) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (original.action.channelStartContext() != null) {
+            val result = get<ChannelStartReply>("$CONNECTED/commands/${original.operationId.value}/channel-start") {
+                it is ChannelStartReply.Facts && it.validFor(original.operationId, original.expected, original.action)
+            }
+            return record(original.operationId, when (result) {
+                is CompanionHttpResult.Success -> CompanionHttpResult.Success((result.value as ChannelStartReply.Facts).receipt)
+                is CompanionHttpResult.Failure -> result
+            })
+        }
         return record(original.operationId, get("$CONNECTED/commands/${original.operationId.value}") { matches(original, it) })
     }
     private suspend fun record(id: WireUuid, result: CompanionHttpResult<CommandReceipt>): CompanionHttpResult<CommandReceipt> = withContext(io) {

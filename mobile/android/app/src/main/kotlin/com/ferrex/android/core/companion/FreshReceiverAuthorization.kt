@@ -3,7 +3,7 @@ package com.ferrex.android.core.companion
 import com.ferrex.android.core.companion.wire.*
 import java.util.concurrent.atomic.AtomicBoolean
 
-enum class ReceiverAuthorizationPurpose { Control, IdleOrdinaryLoad, OrdinarySourceQuiesce, OrdinaryReplacementLoad }
+enum class ReceiverAuthorizationPurpose { Control, IdleOrdinaryLoad, OrdinarySourceQuiesce, OrdinaryReplacementLoad, IdleChannelLoad }
 
 /** Only a fresh successful authorization POST creates this handoff. Facts GETs cannot recreate one. */
 class FreshReceiverAuthorization private constructor(val authority: CompanionAuthority, val permit: ExecutionPermit,
@@ -25,4 +25,8 @@ class FreshReceiverAuthorization private constructor(val authority: CompanionAut
 sealed interface OrdinaryReplacementResult {
     data class Prepared(val receipt: CommandReceipt, val authorization: FreshReceiverAuthorization) : OrdinaryReplacementResult
     data class Facts(val receipt: CommandReceipt, val targetFailedBeforeEffect: ReplacementTargetBeforeEffect? = null) : OrdinaryReplacementResult
+}
+sealed interface ChannelStartResult {
+    data class Prepared(val receipt: CommandReceipt, val authorization: FreshReceiverAuthorization) : ChannelStartResult
+    data class Facts(val reply: ChannelStartReply.Facts) : ChannelStartResult
 }
