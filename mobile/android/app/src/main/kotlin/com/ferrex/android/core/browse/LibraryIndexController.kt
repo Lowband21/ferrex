@@ -25,6 +25,12 @@ internal class LibraryIndexController(
     fun admitted(order: ResolvedLibraryQueryIndex) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
     override fun isCurrent(binding: LibraryIndexBinding) = synchronized(lock) { !closed && transport.isCurrent(binding) }
     override fun admitted(index: CollectionViewQueryIndex) = synchronized(lock) { !closed && index.generation == generation && transport.isCurrent(index.binding) }
+    override suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities> {
+        if (!isCurrent(binding)) return LibraryIndexResult.Failure("Collection view capability authority changed")
+        val result = transport.capabilities(binding)
+        if (!isCurrent(binding)) return LibraryIndexResult.Failure("Collection view capability authority changed")
+        return result
+    }
     override suspend fun read(binding: LibraryIndexBinding, query: LibraryBrowseQuery, mediaType: BrowseMediaType?) =
         loadAllForCollection(binding, query, mediaType)
 
@@ -39,7 +45,7 @@ internal class LibraryIndexController(
         val canonical = try { query.canonical() } catch (_: Exception) {
             return LibraryIndexResult.Failure("Collection view query bounds are invalid; request not submitted")
         }
-        val capability = transport.capabilities(binding)
+        val capability = capabilities(binding)
         if (!current()) return changed()
         if (capability !is LibraryIndexResult.Success) return capability.failureOnly()
         if (!capability.value.supportsAllForCollection(canonical))
@@ -52,7 +58,7 @@ internal class LibraryIndexController(
             try {
                 read.value.validateAllForCollection(binding, request, capability.value.max_members)
                 LibraryIndexResult.Success(CollectionViewQueryIndex(binding, canonical, mediaType, read.value.stamp,
-                    read.value.items, read.value.normalized_query, read.value.complete, token))
+                    read.value.items, read.value.normalized_query, read.value.complete, token, capability.value))
             } catch (_: Exception) { LibraryIndexResult.Failure("Collection view index query, identity, scope or completeness did not match") }
         }
         return synchronized(lock) { if (current()) result else changed() }

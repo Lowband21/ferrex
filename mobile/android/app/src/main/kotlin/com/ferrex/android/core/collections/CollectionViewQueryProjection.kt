@@ -14,11 +14,14 @@ internal data class CollectionViewQueryIndex(
     val normalizedQuery: JsonObject?,
     val complete: Boolean,
     val generation: Long,
+    val capabilities: LibraryIndexCapabilities? = null,
 )
 
 internal interface CollectionViewQueryReader {
     fun isCurrent(binding: LibraryIndexBinding): Boolean
     fun admitted(index: CollectionViewQueryIndex): Boolean
+    suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities> =
+        LibraryIndexResult.Unsupported("Collection view capabilities are unavailable")
     suspend fun read(binding: LibraryIndexBinding, query: LibraryBrowseQuery, mediaType: BrowseMediaType?): LibraryIndexResult<CollectionViewQueryIndex>
 }
 

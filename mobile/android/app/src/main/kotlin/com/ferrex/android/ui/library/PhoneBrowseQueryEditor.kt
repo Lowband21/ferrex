@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.browse.BrowseDraftInputIntent
+import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseFilterField
 import com.ferrex.android.core.browse.BrowseInputField
 import com.ferrex.android.core.browse.BrowseSortDirection
@@ -64,6 +65,9 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 private val EditorLine = Color(0xFF294049)
 private val EditorField = Color(0xC6102129)
+private fun editorScopeKey(state: LibraryBrowseControlsState) = state.collection?.let {
+    "collection:${it.collectionId}:${it.mediaType?.routeValue ?: "catalog"}"
+} ?: state.library?.id
 private enum class FilterGroup(val title: String, val field: BrowseFilterField) {
     Genres("Genres", BrowseFilterField.Genres), Year("Year", BrowseFilterField.Year),
     Rating("Rating", BrowseFilterField.Rating), Resolution("Resolution", BrowseFilterField.Resolution),
@@ -78,7 +82,8 @@ internal fun PhoneBrowseQueryEditor(
     modifier: Modifier = Modifier,
 ) {
     val library = state.library
-    var expanded by remember(state.library?.id) { mutableStateOf<FilterGroup?>(null) }
+    val collection = state.collection
+    var expanded by remember(editorScopeKey(state)) { mutableStateOf<FilterGroup?>(null) }
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
         .testTag("phone-browse-query-editor")) {
         Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f)), verticalAlignment = Alignment.CenterVertically) {
@@ -91,9 +96,15 @@ internal fun PhoneBrowseQueryEditor(
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
             item("library") {
-                Text(listOfNotNull(library?.name, library?.kind?.name?.takeUnless {
+                val scopeLabel = if (collection != null) listOf(collection.title, when (collection.mediaType) {
+                    BrowseMediaType.Movie -> "Movies"
+                    BrowseMediaType.Series -> "Series"
+                    null -> "Movies & series"
+                    else -> "Unsupported collection view"
+                }).joinToString(" · ") else listOfNotNull(library?.name, library?.kind?.name?.takeUnless {
                     library.name.trim().equals(it, ignoreCase = true)
-                }).joinToString(" · "), color = ModernBrowseTheme.Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                }).joinToString(" · ")
+                Text(scopeLabel, color = ModernBrowseTheme.Muted, fontSize = 13.sp, lineHeight = 18.sp)
                 Spacer(Modifier.height(16.dp))
                 SortControls(state, callbacks)
                 Spacer(Modifier.height(10.dp))
@@ -147,7 +158,7 @@ internal fun PhoneBrowseQueryEditor(
 
 @Composable
 private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks) {
-    var open by remember(state.library?.id) { mutableStateOf(false) }
+    var open by remember(editorScopeKey(state)) { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(EditorField, RoundedCornerShape(4.dp))
             .border(1.dp, EditorLine, RoundedCornerShape(4.dp)).clickable(role = Role.Button) { open = true }
@@ -159,7 +170,7 @@ private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBr
             Text("⌄", color = ModernBrowseTheme.Muted, fontSize = 18.sp)
         }
         DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.heightIn(max = 360.dp).background(ModernBrowseTheme.Drawer)) {
-            PhoneBrowseSortFields.filter { state.library?.kind?.let(it::visibleFor) == true }.forEach { field ->
+            PhoneBrowseSortFields.filter { state.collection?.sortVisible(it) ?: (state.library?.kind?.let(it::visibleFor) == true) }.forEach { field ->
                 val reason = state.unsupportedSortReasons[field]
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .clickable(enabled = reason == null, role = Role.RadioButton) {
@@ -207,7 +218,11 @@ private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState,
         }
         FilterGroup.Resolution -> {
             RangeFields(state, callbacks, BrowseInputField.ResolutionMin, BrowseInputField.ResolutionMax, enabled)
-            Helper(if (state.library?.kind == LibraryKind.Series) "Maximum episode-file height, in pixels" else "Video height, in pixels")
+            Helper(when {
+                state.collection?.mediaType == BrowseMediaType.Series || (state.collection == null && state.library?.kind == LibraryKind.Series) -> "Maximum episode-file height, in pixels"
+                state.collection != null && state.collection.mediaType == null -> "Movie video height or maximum episode-file height, in pixels"
+                else -> "Video height, in pixels"
+            })
         }
         FilterGroup.Watch -> {
             Column {

@@ -53,6 +53,10 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
             supported_sorts.size <= 32 && supported_filter_modes.size <= 32
     val availableSortFields get() = if (usable) BrowseSortField.entries.filter { it.wire in supported_sorts } else emptyList()
     val availableFilterFields get() = if (usable) BrowseFilterField.entries.filter { it.capability in supported_filter_modes } else emptyList()
+    private val allUsable get() = schema_version == 1 && all_libraries_v1 && max_members in 1..LIBRARY_INDEX_MAX_MEMBERS &&
+        supported_sorts.size <= 32 && supported_filter_modes.size <= 32
+    val availableCollectionSortFields get() = if (allUsable) BrowseSortField.entries.filter { it.wire in supported_sorts } else emptyList()
+    val availableCollectionFilterFields get() = if (allUsable) BrowseFilterField.entries.filter { it.capability in supported_filter_modes } else emptyList()
     fun supports(query: LibraryBrowseQuery): Boolean = runCatching {
         val q = query.canonical()
         usable && q.sort in availableSortFields && supported_filter_modes.containsAll(q.requiredFilterModes)

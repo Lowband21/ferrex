@@ -1,6 +1,7 @@
 package com.ferrex.android.core.browse
 
 import com.ferrex.android.core.library.LibraryInfo
+import com.ferrex.android.core.library.LibraryKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,6 +15,20 @@ internal data class LibraryBrowseControlsCallbacks(
     val onClearFilters: () -> Unit,
 )
 
+internal data class CollectionBrowseDisplayScope(val collectionId: String, val title: String, val mediaType: BrowseMediaType?) {
+    fun sortVisible(field: BrowseSortField) = when (mediaType) {
+        BrowseMediaType.Movie -> field.visibleFor(LibraryKind.Movies)
+        BrowseMediaType.Series -> field.visibleFor(LibraryKind.Series)
+        null -> field.visibleFor(LibraryKind.Movies) && field.visibleFor(LibraryKind.Series)
+        else -> false
+    }
+    val genres get() = when (mediaType) {
+        BrowseMediaType.Movie -> BrowseGenre.forKind(LibraryKind.Movies)
+        BrowseMediaType.Series -> BrowseGenre.forKind(LibraryKind.Series)
+        null -> (BrowseGenre.forKind(LibraryKind.Movies) + BrowseGenre.forKind(LibraryKind.Series)).distinct()
+        else -> emptyList()
+    }
+}
 internal data class LibraryBrowseControlsState(
     val library: LibraryInfo? = null,
     val selection: LibraryBrowseSelection = LibraryBrowseSelection(),
@@ -25,30 +40,42 @@ internal data class LibraryBrowseControlsState(
     val inputErrors: Map<BrowseInputField, String> = emptyMap(),
     val order: ResolvedLibraryQueryIndex? = null,
     val generation: Long = 0,
+    val collection: CollectionBrowseDisplayScope? = null,
+    val collectionQueryApplied: Boolean = false,
 ) {
     val draft get() = selection.draft
     val applied get() = selection.applied
     val inputs get() = selection.inputs ?: LibraryBrowseDraftInputs.from(draft)
-    val genreChoices get() = BrowseGenre.forKind(library?.kind)
+    val genreChoices get() = collection?.genres ?: BrowseGenre.forKind(library?.kind)
     val draftDiffers get() = draft != applied || draftError != null
-    val allowedSortFields get() = capabilities?.availableSortFields.orEmpty().filter { library?.kind?.let(it::visibleFor) == true }
-    val allowedFilterFields get() = capabilities?.availableFilterFields.orEmpty().filter { it != BrowseFilterField.MediaType }
-    val unsupportedSortReasons get() = BrowseSortField.entries.filter { library?.kind?.let(it::visibleFor) == true && it !in allowedSortFields }
+    val allowedSortFields get() = (if (collection != null) capabilities?.availableCollectionSortFields else capabilities?.availableSortFields)
+        .orEmpty().filter { collection?.sortVisible(it) ?: (library?.kind?.let(it::visibleFor) == true) }
+    val allowedFilterFields get() = (if (collection != null) capabilities?.availableCollectionFilterFields else capabilities?.availableFilterFields)
+        .orEmpty().filter { it != BrowseFilterField.MediaType }
+    val unsupportedSortReasons get() = BrowseSortField.entries.filter { (collection?.sortVisible(it) ?: (library?.kind?.let(it::visibleFor) == true)) && it !in allowedSortFields }
         .associateWith { if (capabilities == null) "Browse capabilities are not yet verified" else "This server does not advertise this sort" }
     val unsupportedFilterReasons get() = BrowseFilterField.entries.filter { it != BrowseFilterField.MediaType && it !in allowedFilterFields }
         .associateWith { if (capabilities == null) "Browse capabilities are not yet verified" else "This server does not advertise this filter" }
     val counts get() = order?.counts
     val stamp get() = order?.stamp
-    val canApply get() = !loading && draftError == null && draftDiffers && capabilities?.supports(draft) == true
+    val canApply get() = !loading && draftError == null && (draftDiffers || (collection != null && !collectionQueryApplied)) &&
+        (if (collection != null) capabilities?.supportsAllForCollection(draft) else capabilities?.supports(draft)) == true
 }
 
 /** One foundation-owned staging owner. Leaves receive this state and pure intent callbacks. */
 internal class LibraryBrowseControls(
     private val transport: LibraryIndexTransport,
-    private val index: LibraryIndexController = LibraryIndexController(transport),
+    private val index: LibraryIndexController? = LibraryIndexController(transport),
     private val prepare: suspend (ResolvedLibraryQueryIndex) -> LibraryIndexResult<Unit> = { LibraryIndexResult.Success(Unit) },
     private val retain: (LibraryIndexBinding, LibraryInfo, LibraryBrowseSelection) -> Unit = { _, _, _ -> },
+    private val retainCollection: (LibraryIndexBinding, CollectionBrowseDisplayScope, LibraryBrowseSelection) -> Unit = { _, _, _ -> },
 ) {
+    companion object {
+        /** Staging only; collection reads remain with the existing CollectionViewQueryReader. */
+        fun forCollection(transport: LibraryIndexTransport,
+                          retain: (LibraryIndexBinding, CollectionBrowseDisplayScope, LibraryBrowseSelection) -> Unit = { _, _, _ -> }) =
+            LibraryBrowseControls(transport, index = null, retainCollection = retain)
+    }
     private val lock = Any()
     private var binding: LibraryIndexBinding? = null
     private var generation = 0L
@@ -58,7 +85,7 @@ internal class LibraryBrowseControls(
 
     fun bind(value: LibraryIndexBinding?, library: LibraryInfo?, selection: LibraryBrowseSelection = LibraryBrowseSelection()) = synchronized(lock) {
         if (closed) return@synchronized
-        generation++; index.invalidate(); binding = null
+        generation++; index?.invalidate(); binding = null
         val canonical = runCatching { selection.canonical() }.getOrNull()
         if (value == null || library == null || library.id !in value.route.permittedLibraries || canonical == null) {
             mutable.value = LibraryBrowseControlsState(generation = generation,
@@ -69,6 +96,46 @@ internal class LibraryBrowseControls(
             mutable.value = LibraryBrowseControlsState(library, canonical.copy(draft = parsed?.query ?: canonical.draft),
                 draftError = parsed?.errors?.values?.firstOrNull(), inputErrors = parsed?.errors.orEmpty(), generation = generation)
         }
+    }
+
+    fun bindCollection(value: LibraryIndexBinding?, display: CollectionBrowseDisplayScope?, selection: LibraryBrowseSelection = LibraryBrowseSelection(), queryApplied: Boolean = false) = synchronized(lock) {
+        if (closed) return@synchronized
+        generation++; binding = null
+        val canonical = runCatching { selection.canonical() }.getOrNull()
+        if (value == null || display == null || display.mediaType !in setOf(null, BrowseMediaType.Movie, BrowseMediaType.Series) ||
+            canonical == null || !transport.isCurrent(value)) mutable.value = LibraryBrowseControlsState(generation = generation)
+        else {
+            binding = value
+            val parsed = canonical.inputs?.parse(canonical.draft)
+            mutable.value = LibraryBrowseControlsState(selection = canonical.copy(draft = parsed?.query ?: canonical.draft),
+                collection = display, draftError = parsed?.errors?.values?.firstOrNull(), inputErrors = parsed?.errors.orEmpty(), generation = generation)
+            mutable.value = mutable.value.copy(collectionQueryApplied = queryApplied)
+        }
+    }
+    fun collectionBound(value: LibraryIndexBinding, display: CollectionBrowseDisplayScope) = synchronized(lock) {
+        !closed && binding == value && state.value.collection == display && transport.isCurrent(value)
+    }
+    fun adoptCollectionCapabilities(value: LibraryIndexBinding, display: CollectionBrowseDisplayScope, visit: Long, capabilities: LibraryIndexCapabilities): Boolean = synchronized(lock) {
+        if (!collectionBound(value, display) || generation != visit) return@synchronized false
+        mutable.value = state.value.copy(capabilities = capabilities)
+        true
+    }
+    fun adoptCollectionApplied(value: LibraryIndexBinding, display: CollectionBrowseDisplayScope, query: LibraryBrowseQuery): Boolean {
+        synchronized(lock) {
+            if (!collectionBound(value, display)) return false
+            val canonical = runCatching { query.canonical() }.getOrNull() ?: return false
+            mutable.value = state.value.copy(selection = state.value.selection.copy(applied = canonical, draft = canonical, inputs = null),
+                requestedQuery = null, loading = false, error = null, draftError = null, inputErrors = emptyMap(), collectionQueryApplied = true)
+        }
+        retainSelection(); return true
+    }
+    fun cancelCollectionDraft(value: LibraryIndexBinding, display: CollectionBrowseDisplayScope): Boolean {
+        synchronized(lock) {
+            if (!collectionBound(value, display)) return false
+            val old = state.value
+            mutable.value = old.copy(selection = old.selection.copy(draft = old.applied, inputs = null), draftError = null, inputErrors = emptyMap())
+        }
+        retainSelection(); return true
     }
 
     fun editDraft(value: LibraryBrowseQuery) = replaceDraft(value, preserveInputs = true)
@@ -136,8 +203,8 @@ internal class LibraryBrowseControls(
             val b = binding ?: return
             val old = mutable.value
             val library = old.library ?: return
-            if (old.loading) { generation++; index.invalidate() }
-            val usable = old.order?.takeIf { index.admitted(it) }
+            if (old.loading) { generation++; index?.invalidate() }
+            val usable = old.order?.takeIf { index?.admitted(it) == true }
             mutable.value = old.copy(selection = old.selection.copy(draft = old.applied, inputs = null), requestedQuery = null,
                 loading = false, error = null, draftError = null, inputErrors = emptyMap(), order = usable, generation = generation)
             if (usable == null) RequestIntent(b, library, old.applied, generation) else null
@@ -171,6 +238,11 @@ internal class LibraryBrowseControls(
     }
 
     private fun retainSelection() {
+        synchronized(lock) {
+            val value = binding ?: return
+            val old = state.value
+            old.collection?.let { if (transport.isCurrent(value)) retainCollection(value, it, old.selection); return }
+        }
         val captured = synchronized(lock) {
             val b = binding ?: return
             val s = mutable.value
@@ -180,6 +252,7 @@ internal class LibraryBrowseControls(
     }
 
     private suspend fun request(intent: RequestIntent) {
+        val index = index ?: return
         val query = intent.query
         val captured = synchronized(lock) {
             val b = intent.binding
@@ -230,10 +303,10 @@ internal class LibraryBrowseControls(
     }
 
     fun admitted(order: ResolvedLibraryQueryIndex) = synchronized(lock) {
-        binding == order.binding && mutable.value.order == order && index.admitted(order)
+        binding == order.binding && mutable.value.order == order && index?.admitted(order) == true
     }
     fun isBound(value: LibraryIndexBinding, libraryId: String) = synchronized(lock) {
         !closed && binding == value && mutable.value.library?.id == libraryId && transport.isCurrent(value)
     }
-    fun close() = synchronized(lock) { closed = true; generation++; index.close(); binding = null; mutable.value = LibraryBrowseControlsState(generation = generation) }
+    fun close() = synchronized(lock) { closed = true; generation++; index?.close(); binding = null; mutable.value = LibraryBrowseControlsState(generation = generation) }
 }
