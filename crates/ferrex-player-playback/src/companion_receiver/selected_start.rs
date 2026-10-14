@@ -106,6 +106,7 @@ impl PlayerDomainState {
         if correlation.is_nil()
             || Instant::now() >= deadline
             || binding.version != 1
+            || !crate::channel_mode::ordinary_binding_ledger_ranges(&binding)
             || binding.viewing_id.is_nil()
             || binding.delivery_id.is_nil()
             || binding.device_id.is_nil()
@@ -205,14 +206,9 @@ impl PlayerDomainState {
             return false;
         }
         let binding = witness.pending.binding;
-        let mut reporter_binding = binding.clone();
-        reporter_binding.revision = initial_viewing_revision;
-        self.ordinary_observations.insert(
-            binding.delivery_id,
-            crate::channel_mode::OrdinaryObservationQueue::new(
-                reporter_binding,
-            ),
-        );
+        let Some(reporter)=crate::channel_mode::OrdinaryObservationQueue::with_viewing_revision(binding.clone(),initial_viewing_revision) else {return false;};
+        self.ordinary_observations
+            .insert(binding.delivery_id, reporter);
         self.accepted_ordinary_deliveries
             .insert(binding.delivery_id);
         self.pending_identified_playback = None;
@@ -427,7 +423,7 @@ mod tests {
             device_id: Uuid::from_u128(6),
             delivery_id: Uuid::from_u128(7),
             server_generation: 3,
-            revision: 4,
+            revision: 9,
             progress_policy: ChannelProgressPolicy::Ordinary,
         };
         let state = PlayerDomainState {
@@ -464,7 +460,7 @@ mod tests {
         let binding = witness.binding().clone();
         let generation = witness.snapshot().generation;
         let position = witness.snapshot().position;
-        assert!(state.commit_companion_started(witness, 19));
+        assert!(state.commit_companion_started(witness, 9));
         assert_eq!(
             state.identified_playback,
             Some(IdentifiedPlaybackBinding::Ordinary(binding.clone()))
@@ -473,7 +469,8 @@ mod tests {
             .ordinary_observations
             .get_mut(&binding.delivery_id)
             .unwrap();
-        assert_eq!(queue.binding().revision, 19);
+        assert_eq!(queue.binding().revision, binding.revision);
+        assert_eq!(queue.viewing_revision(), 9);
         assert!(queue.capture(OrdinaryEngineObservation {
             local_engine_generation: generation.get(),
             event_sequence: 2,
@@ -482,10 +479,39 @@ mod tests {
             terminal: OrdinaryViewingTerminal::Heartbeat
         }));
         let request = queue.dispatch().unwrap();
-        assert_eq!(request.expected_viewing_revision, 19);
+        assert_eq!(request.expected_viewing_revision, 9);
         assert_eq!(request.event_sequence, 2);
         assert_eq!(request.local_engine_generation, generation.get());
-        assert_eq!(binding.revision, 4);
+        assert_eq!(binding.revision, 9);
+        assert_eq!(request.binding, binding);
+        let first_bytes = serde_json::to_vec(&request).unwrap();
+        assert!(queue.acknowledge(
+            &request,
+            &ferrex_core::domain::watch::OrdinaryViewingReceipt {
+                command_id: request.command_id,
+                viewing_id: binding.viewing_id,
+                accepted_event_sequence: request.event_sequence,
+                viewing_revision: 10,
+                ordinary_watch_revision: 17,
+                global_watch_revision: 28,
+                completion_applied: false,
+                playback_closed: false,
+            }
+        ));
+        assert!(queue.capture(OrdinaryEngineObservation {
+            local_engine_generation: generation.get(),
+            event_sequence: 3,
+            position_ms: position.as_millis() as u64,
+            duration_ms: None,
+            terminal: OrdinaryViewingTerminal::Heartbeat
+        }));
+        let next = queue.dispatch().unwrap();
+        assert_eq!(next.binding, binding);
+        assert_eq!(next.expected_viewing_revision, 10);
+        assert_eq!(serde_json::to_vec(&request).unwrap(), first_bytes);
+        let (mut invalid, witness) = ready();
+        assert!(!invalid.commit_companion_started(witness, 0));
+        assert!(invalid.ordinary_observations.is_empty());
     }
     #[test]
     fn selected_started_ack_cannot_rearm_after_native_or_local_owner_changes() {

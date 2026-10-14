@@ -880,6 +880,7 @@ where
         }
         PlayerMessage::PlayIdentifiedOrdinary { binding, media } => {
             if !P::supports_identified_playback() || binding.version != 1
+                || !crate::channel_mode::ordinary_binding_ledger_ranges(&binding)
                 || binding.progress_policy != ferrex_core::domain::watch::ChannelProgressPolicy::Ordinary
                 || !binding.canonical_media_key.is_valid()
                 || binding.media_id != media.media_id
@@ -6028,7 +6029,7 @@ mod tests {
             first.expected_viewing_revision + 1
         );
         assert_ne!(eof.command_id, first.command_id);
-        assert_eq!(eof.binding.revision, eof.expected_viewing_revision);
+        assert_eq!(eof.binding, first.binding);
         assert!(
             record_update(
                 &mut state,

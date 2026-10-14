@@ -218,6 +218,7 @@ impl Driver {
             || binding.server_generation>i64::MAX as u64 || binding.revision>i64::MAX as u64
             || !binding.canonical_media_key.is_valid()
             || binding.progress_policy!=ferrex_core::api::types::channels::ChannelProgressPolicy::Ordinary
+            || *initial_viewing_revision < binding.revision
             || *initial_viewing_revision > i64::MAX as u64
             || *resume_position_ms > i64::MAX as u64
         {

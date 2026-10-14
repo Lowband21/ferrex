@@ -548,12 +548,25 @@ fn selected_linked_heartbeat_preserves_reporter_request_and_omits_stale_native_s
         position_ms: 2_000,
         duration_ms: Some(60_000),
     });
-    for row in [0, 1, 19] {
-        let mut mutable = issued.clone();
-        mutable.revision = row;
+    let malformed = OrdinaryViewingObservationRequest {
+        command_id: Uuid::from_u128(32),
+        binding: issued.clone(),
+        local_engine_generation: 1,
+        event_sequence: 10,
+        position_ms: 2_000,
+        duration_ms: Some(60_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+        expected_viewing_revision: 0,
+    };
+    assert!(!linked_progress_matches_snapshot(
+        &IdentifiedObservation::Ordinary { request: malformed },
+        &snapshot,
+        Some(9)
+    ));
+    for row in [9, 10, 19] {
         let request = OrdinaryViewingObservationRequest {
             command_id: Uuid::from_u128(32),
-            binding: mutable.clone(),
+            binding: issued.clone(),
             local_engine_generation: 1,
             event_sequence: 10,
             position_ms: 2_000,
@@ -600,7 +613,7 @@ fn selected_linked_heartbeat_preserves_reporter_request_and_omits_stale_native_s
             Some(row)
         ));
         let mut wrong = request.clone();
-        wrong.expected_viewing_revision = row + 1;
+        wrong.binding.revision = row + 1;
         assert!(!linked_progress_matches_snapshot(
             &IdentifiedObservation::Ordinary { request: wrong },
             &snapshot,

@@ -855,10 +855,7 @@ impl Driver {
                 track_id: id.map(|id| id.as_str().to_owned()),
             },
         };
-        let row_baseline=match &native.binding.context {
-            ferrex_player_playback::companion_receiver::ReceiverPlaybackContext::Ordinary(binding)=>Some(binding.revision),
-            _=>None,
-        };
+        let row_baseline = native.binding.ordinary_viewing_revision();
         let progress = progress.filter(|linked| {
             linked_progress_matches_snapshot(linked, &snapshot, row_baseline)
         });
@@ -1268,10 +1265,8 @@ fn linked_progress_matches_snapshot(
             Some(PlaybackContext::Ordinary { binding }),
             Some(position),
         ) => {
-            let mut identity = request.binding.clone();
-            identity.revision = binding.revision;
             row_baseline.is_some_and(|baseline|request.expected_viewing_revision>=baseline)
-                && request.binding.revision==request.expected_viewing_revision && identity==*binding
+                && request.expected_viewing_revision>=binding.revision && request.binding==*binding
                 && request.terminal==ferrex_core::domain::watch::OrdinaryViewingTerminal::Heartbeat
                 && request.local_engine_generation==snapshot.fence.local_generation
                 && request.event_sequence==position.event_sequence && request.position_ms==position.position_ms
@@ -1284,9 +1279,7 @@ fn ordinary_issuance_matches_row(
     issued: &ferrex_core::domain::watch::OrdinaryViewingBinding,
     row: &ferrex_core::domain::watch::OrdinaryViewingBinding,
 ) -> bool {
-    let mut identity = row.clone();
-    identity.revision = issued.revision;
-    identity == *issued
+    issued == row
 }
 fn compatible(expected: &ExpectedPlayback, current: &ReceiverSnapshot) -> bool {
     if expected.fence != current.fence

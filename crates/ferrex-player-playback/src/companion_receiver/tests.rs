@@ -357,15 +357,20 @@ fn ordinary_issuance_and_row_baselines_remain_independent_across_native_admissio
     };
     issued.revision = 9;
     let issued = issued.clone();
-    let mut row = issued.clone();
-    row.revision = 0;
-    state
-        .ordinary_observations
-        .insert(issued.delivery_id, OrdinaryObservationQueue::new(row));
+    state.ordinary_observations.insert(
+        issued.delivery_id,
+        OrdinaryObservationQueue::with_viewing_revision(issued.clone(), 9)
+            .unwrap(),
+    );
+    assert!(
+        OrdinaryObservationQueue::with_viewing_revision(issued.clone(), 0)
+            .is_none()
+    );
     let captured = state.capture_companion_binding(&snapshot, Some(1)).unwrap();
     assert!(
-        matches!(&captured.context,ReceiverPlaybackContext::Ordinary(binding) if binding.revision==0)
+        matches!(&captured.context,ReceiverPlaybackContext::Ordinary(binding) if binding.revision==9)
     );
+    assert_eq!(captured.ordinary_viewing_revision(), Some(9));
     let queue = state
         .ordinary_observations
         .get_mut(&issued.delivery_id)
@@ -384,7 +389,7 @@ fn ordinary_issuance_and_row_baselines_remain_independent_across_native_admissio
             command_id: request.command_id,
             viewing_id: issued.viewing_id,
             accepted_event_sequence: 2,
-            viewing_revision: 1,
+            viewing_revision: 10,
             ordinary_watch_revision: 17,
             global_watch_revision: 28,
             completion_applied: false,
@@ -394,18 +399,59 @@ fn ordinary_issuance_and_row_baselines_remain_independent_across_native_admissio
     state.identified_playback =
         Some(IdentifiedPlaybackBinding::Ordinary(queue.binding().clone()));
     let current = state.capture_companion_binding(&snapshot, Some(1)).unwrap();
+    assert_eq!(current.ordinary_viewing_revision(), Some(10));
+    assert!(
+        matches!(&current.context,ReceiverPlaybackContext::Ordinary(binding) if *binding==issued)
+    );
     assert!(
         captured.admits_current(&current),
-        "a real row0 to row1 acknowledgement does not supersede native admission at issuance9"
+        "a real row9 to row10 acknowledgement does not supersede native admission at issuance9"
     );
     assert!(
         !current.admits_current(&captured),
         "the independent row baseline still cannot regress"
     );
-    assert_eq!(request.binding.revision, 0);
+    assert_eq!(request.binding.revision, 9);
     assert_eq!(issued.revision, 9);
     state.invalidate_companion_execution();
     assert!(!captured.admits_current(
         &state.capture_companion_binding(&snapshot, Some(1)).unwrap()
     ));
+}
+
+#[test]
+fn ordinary_malformed_signed_binding_is_non_panicking_and_never_emits_or_admits_native_report()
+ {
+    let (state, snapshot) = fixture();
+    let Some(IdentifiedPlaybackBinding::Ordinary(original)) =
+        &state.identified_playback
+    else {
+        panic!()
+    };
+    for revision in [0, i64::MAX as u64 + 1] {
+        let mut invalid = original.clone();
+        invalid.revision = revision;
+        let mut queue =
+            crate::channel_mode::OrdinaryObservationQueue::new(invalid.clone());
+        assert!(crate::channel_mode::OrdinaryObservationQueue::with_viewing_revision(invalid.clone(),revision).is_none());
+        assert!(!queue.capture(crate::channel_mode::OrdinaryEngineObservation {local_engine_generation:1,event_sequence:1,position_ms:0,duration_ms:None,terminal:ferrex_core::domain::watch::OrdinaryViewingTerminal::Heartbeat}));
+        assert!(queue.dispatch().is_none());
+        let (mut player, snapshot) = fixture();
+        player.current_media_id = Some(invalid.media_id);
+        player.identified_playback =
+            Some(IdentifiedPlaybackBinding::Ordinary(invalid));
+        assert_eq!(
+            player.capture_companion_binding(&snapshot, Some(1)),
+            Err(ReceiverRejection::Unidentified)
+        );
+    }
+    let mut invalid = original.clone();
+    invalid.server_generation = i64::MAX as u64 + 1;
+    let mut player = state;
+    player.identified_playback =
+        Some(IdentifiedPlaybackBinding::Ordinary(invalid));
+    assert_eq!(
+        player.capture_companion_binding(&snapshot, Some(1)),
+        Err(ReceiverRejection::Unidentified)
+    );
 }

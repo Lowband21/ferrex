@@ -59,6 +59,7 @@ pub struct OrdinaryEngineObservation {
 #[derive(Debug, Clone)]
 pub struct OrdinaryObservationQueue {
     binding: OrdinaryViewingBinding,
+    viewing_revision: u64,
     pending: Option<OrdinaryViewingObservationRequest>,
     queued: VecDeque<OrdinaryEngineObservation>,
     last_observed: Option<(u64, u64, OrdinaryViewingTerminal)>,
@@ -68,9 +69,13 @@ pub struct OrdinaryObservationQueue {
 }
 
 impl OrdinaryObservationQueue {
+    /// Fresh ordinary issuance creates its initial row at the delivery revision.
+    /// Prepared starts supply their separately acknowledged row explicitly.
     pub fn new(binding: OrdinaryViewingBinding) -> Self {
+        let viewing_revision = binding.revision;
         Self {
             binding,
+            viewing_revision,
             pending: None,
             queued: VecDeque::new(),
             last_observed: None,
@@ -78,6 +83,23 @@ impl OrdinaryObservationQueue {
             terminal_captured: false,
             closed: false,
         }
+    }
+    pub fn with_viewing_revision(
+        binding: OrdinaryViewingBinding,
+        viewing_revision: u64,
+    ) -> Option<Self> {
+        if !ordinary_binding_ledger_ranges(&binding)
+            || viewing_revision < binding.revision
+            || viewing_revision > i64::MAX as u64
+        {
+            return None;
+        }
+        let mut queue = Self::new(binding);
+        queue.viewing_revision = viewing_revision;
+        Some(queue)
+    }
+    pub fn viewing_revision(&self) -> u64 {
+        self.viewing_revision
     }
 
     pub fn is_closed(&self) -> bool {
@@ -96,7 +118,10 @@ impl OrdinaryObservationQueue {
     }
 
     pub fn capture(&mut self, sample: OrdinaryEngineObservation) -> bool {
-        if self.closed
+        if !ordinary_binding_ledger_ranges(&self.binding)
+            || self.viewing_revision < self.binding.revision
+            || self.viewing_revision > i64::MAX as u64
+            || self.closed
             || self.terminal_captured
             || sample.local_engine_generation == 0
             || sample.event_sequence == 0
@@ -136,6 +161,12 @@ impl OrdinaryObservationQueue {
     /// new command ID or a sample reconstructed from current playback.
     pub fn dispatch(&mut self) -> Option<OrdinaryViewingObservationRequest> {
         if self.pending.is_none() && !self.closed {
+            if !ordinary_binding_ledger_ranges(&self.binding)
+                || self.viewing_revision < self.binding.revision
+                || self.viewing_revision > i64::MAX as u64
+            {
+                return None;
+            }
             let sample = self.queued.pop_front()?;
             self.pending = Some(OrdinaryViewingObservationRequest {
                 command_id: Uuid::new_v4(),
@@ -145,7 +176,7 @@ impl OrdinaryObservationQueue {
                 position_ms: sample.position_ms,
                 duration_ms: sample.duration_ms,
                 terminal: sample.terminal,
-                expected_viewing_revision: self.binding.revision,
+                expected_viewing_revision: self.viewing_revision,
             });
         }
         self.pending.clone()
@@ -166,7 +197,7 @@ impl OrdinaryObservationQueue {
         {
             return false;
         }
-        self.binding.revision = receipt.viewing_revision;
+        self.viewing_revision = receipt.viewing_revision;
         self.pending = None;
         self.closed = receipt.playback_closed;
         if self.closed {
@@ -174,6 +205,15 @@ impl OrdinaryObservationQueue {
         }
         true
     }
+}
+
+pub(crate) fn ordinary_binding_ledger_ranges(
+    binding: &OrdinaryViewingBinding,
+) -> bool {
+    binding.revision > 0
+        && binding.revision <= i64::MAX as u64
+        && binding.server_generation > 0
+        && binding.server_generation <= i64::MAX as u64
 }
 
 /// Immutable identity of an acknowledged server playback directive.

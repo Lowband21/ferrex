@@ -50,6 +50,7 @@ pub enum ReceiverPlaybackContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeBinding {
     pub context: ReceiverPlaybackContext,
+    ordinary_viewing_revision: Option<u64>,
     pub attempt: u64,
     pub generation: SessionGeneration,
     pub target: PlaybackTarget,
@@ -65,23 +66,24 @@ impl NativeBinding {
     pub fn local_control_stamp(&self) -> (u64, u64) {
         (self.local_epoch, self.session_revision)
     }
-    /// Passive ordinary checkpoints may advance revision while the exact
-    /// viewing/delivery/policy and local control fence remain unchanged.
+    /// Passive ordinary checkpoints advance only the separate row CAS. The
+    /// immutable delivery binding and local control fence remain unchanged.
     pub fn admits_current(&self, current: &Self) -> bool {
         self.admits(current)
     }
+    pub fn ordinary_viewing_revision(&self) -> Option<u64> {
+        self.ordinary_viewing_revision
+    }
     fn admits(&self, current: &Self) -> bool {
         let mut captured = self.clone();
-        if let (
-            ReceiverPlaybackContext::Ordinary(expected),
-            ReceiverPlaybackContext::Ordinary(actual),
-        ) = (&mut captured.context, &current.context)
-        {
-            if actual.revision < expected.revision {
-                return false;
-            }
-            expected.revision = actual.revision;
+        if captured.ordinary_viewing_revision.is_some_and(|old| {
+            current
+                .ordinary_viewing_revision
+                .is_none_or(|row| row < old)
+        }) {
+            return false;
         }
+        captured.ordinary_viewing_revision = current.ordinary_viewing_revision;
         if same_track_identity(&captured.track_catalog, &current.track_catalog)
         {
             captured.track_catalog = current.track_catalog.clone();
@@ -233,21 +235,19 @@ impl PlayerDomainState {
             (
                 Some(IdentifiedPlaybackBinding::Ordinary(binding)),
                 PlaybackContext::Ordinary,
-            ) if Some(binding.media_id) == self.current_media_id => {
-                let mut current = binding.clone();
-                if let Some(queue) =
-                    self.ordinary_observations.get(&binding.delivery_id)
+            ) if Some(binding.media_id) == self.current_media_id
+                && crate::channel_mode::ordinary_binding_ledger_ranges(
+                    binding,
+                ) =>
+            {
+                if self
+                    .ordinary_observations
+                    .get(&binding.delivery_id)
+                    .is_some_and(|queue| queue.binding() != binding)
                 {
-                    let mut identity = queue.binding().clone();
-                    identity.revision = binding.revision;
-                    if identity != *binding {
-                        return Err(ReceiverRejection::BindingChanged);
-                    }
-                    // Native admission follows the existing reporter's actual
-                    // row baseline. Issuance remains the root's immutable fence.
-                    current.revision = queue.binding().revision;
+                    return Err(ReceiverRejection::BindingChanged);
                 }
-                ReceiverPlaybackContext::Ordinary(current)
+                ReceiverPlaybackContext::Ordinary(binding.clone())
             }
             (
                 Some(IdentifiedPlaybackBinding::PersonalChannel(ticket)),
@@ -265,8 +265,16 @@ impl PlayerDomainState {
             }
             _ => return Err(ReceiverRejection::Unidentified),
         };
+        let ordinary_viewing_revision = match &context {
+            ReceiverPlaybackContext::Ordinary(binding) => self
+                .ordinary_observations
+                .get(&binding.delivery_id)
+                .map(|queue| queue.viewing_revision()),
+            _ => None,
+        };
         Ok(NativeBinding {
             context,
+            ordinary_viewing_revision,
             attempt: self.playback_attempt,
             generation: snapshot.generation,
             target: snapshot.target,
