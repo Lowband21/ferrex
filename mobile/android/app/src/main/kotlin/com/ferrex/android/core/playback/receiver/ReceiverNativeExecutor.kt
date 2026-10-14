@@ -1,0 +1,162 @@
+package com.ferrex.android.core.playback.receiver
+
+import com.ferrex.android.core.companion.wire.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import java.util.UUID
+
+/** One main-loop executor per enrolled endpoint. Journal restoration is factual, never executable. */
+internal class ReceiverNativeExecutor(
+    private val scope: ReceiverExecutionScope,
+    private val store: ReceiverExecutionStore,
+    private val native: ReceiverNativePort,
+    private val ownerScope: CoroutineScope,
+    private val authorityCurrent: () -> Boolean,
+    private val nowMillis: () -> Long,
+    val executorInstanceId: WireUuid = WireUuid(UUID.randomUUID().toString()),
+    private val newWitnessId: () -> WireUuid = { receiverUuidV7() },
+) {
+    private val serial = Mutex()
+    private val jobs = linkedSetOf<Job>()
+    private var open = true
+    private var epoch = 1L
+    private var acceptedDispatch = 0L
+    private var initialized = false
+    private var barrier: Long? = null
+    private var drain: ReceiverExecutorDrain? = null
+    private val acceptedOperations = mutableSetOf<WireUuid>()
+    private val acceptedExecutions = mutableSetOf<WireUuid>()
+
+    /** Initialization refuses to adopt an existing executor's permits, even if its scope matches. */
+    suspend fun initialize(): Boolean = serial.withLock {
+        if (initialized) return@withLock open
+        val journal = store.read(scope)
+        if (journal.executorInstanceId != null) { open = false; return@withLock false }
+        initialized = true
+        true
+    }
+
+    fun enqueue(envelope: ReceiverAuthorizedPermit): Deferred<ReceiverExecutionRecord?> {
+        if (!open || !initialized || envelope.scope != scope || !authorityCurrent()) return rejected()
+        val permit = envelope.permit
+        if (permit.operationId in acceptedOperations || permit.executionId in acceptedExecutions ||
+            connectedJson.decodeFromString<ExecutionPermit>(envelope.originalJson) != permit || !compatible(permit) ||
+            nowMillis() >= envelope.expiresAtMonotonicMillis) return rejected()
+        acceptedOperations += permit.operationId; acceptedExecutions += permit.executionId
+        require(acceptedDispatch < Long.MAX_VALUE)
+        val sequence = ++acceptedDispatch // Actual accepted task, before any dispatcher hop; fence captures this exact counter.
+        val capturedEpoch = epoch
+        val result = CompletableDeferred<ReceiverExecutionRecord?>()
+        val job = ownerScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val record = serial.withLock { execute(envelope, sequence, capturedEpoch) }
+                result.complete(record)
+            } catch (failure: Throwable) {
+                result.completeExceptionally(failure)
+            }
+        }
+        jobs += job
+        job.invokeOnCompletion { jobs.remove(job) }
+        job.start()
+        return result
+    }
+
+    private fun rejected(): Deferred<ReceiverExecutionRecord?> =
+        CompletableDeferred<ReceiverExecutionRecord?>().also { it.complete(null) }
+
+    private suspend fun execute(envelope: ReceiverAuthorizedPermit, sequence: Long, capturedEpoch: Long): ReceiverExecutionRecord? {
+        val permit = envelope.permit
+        require(connectedJson.decodeFromString<ExecutionPermit>(envelope.originalJson) == permit)
+        require(permit.expected.fence.incarnation == scope.incarnation)
+        var record = ReceiverExecutionRecord(scope, permit.operationId, permit.executionId, envelope.originalJson,
+            envelope.payloadDigest, envelope.authorizationJson, executorInstanceId, capturedEpoch, sequence, ReceiverExecutionStage.Authorized)
+        val journal = store.read(scope)
+        if (journal.records.any { it.executionId == record.executionId || it.operationId == record.operationId }) return null
+        store.write(record)
+        if (!live(capturedEpoch, envelope)) {
+            record = record.copy(stage = ReceiverExecutionStage.RetiredBeforeDispatch)
+            store.write(record); return record
+        }
+        record = record.copy(stage = ReceiverExecutionStage.DispatchIntent)
+        store.write(record) // Durable uncertainty barrier precedes touching any native setter.
+        if (!live(capturedEpoch, envelope)) {
+            // DispatchIntent is already durable; conservatively retain unknown rather than rewrite it as no effect.
+            record = record.copy(stage = ReceiverExecutionStage.Unknown)
+            store.write(record); return record
+        }
+        try {
+            val task = native.dispatch(permit)
+            // Retiring authority/cancelling a consumer cannot cancel the native join or create a drain witness.
+            val observed = withContext(NonCancellable) { task.join() }
+            record = if (observed != null) {
+                val baseline = connectedJson.decodeFromString<AuthorizeCommand>(envelope.authorizationJson).snapshot
+                require(observed.execution_id == permit.executionId && observed.snapshot.fence == baseline.fence &&
+                    observed.snapshot.context == baseline.context && observed.snapshot.sequence > baseline.sequence)
+                observed.snapshot.validate()
+                // Preserve the actual sample watermark through gaps, including non-seek effects.
+                baseline.position?.let { previous ->
+                    val position = requireNotNull(observed.snapshot.position)
+                    require(position.eventSequence >= previous.eventSequence &&
+                        (position.eventSequence != previous.eventSequence || position == previous))
+                }
+                require(effectMatches(permit, baseline, observed))
+                record.copy(stage = ReceiverExecutionStage.Observed, observedPacketJson = connectedJson.encodeToString(observed))
+            } else record.copy(stage = ReceiverExecutionStage.Unknown)
+            withContext(NonCancellable) { store.write(record) }
+            return record
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) { store.write(record.copy(stage = ReceiverExecutionStage.Unknown)) }
+            throw failure
+        }
+    }
+    private fun live(capturedEpoch: Long, envelope: ReceiverAuthorizedPermit) = open && epoch == capturedEpoch &&
+        authorityCurrent() && nowMillis() < envelope.expiresAtMonotonicMillis && compatible(envelope.permit)
+
+    private fun compatible(permit: ExecutionPermit): Boolean {
+        val current = native.snapshot() ?: return false
+        return permit.expected.fence.incarnation == scope.incarnation && permit.expected.fence.controlEpoch == scope.controlEpoch && current.fence == permit.expected.fence &&
+            current.context == permit.expected.context && current.sequence >= permit.expected.snapshotSequence &&
+            permit.action.actionKind() in current.capabilities.actions
+    }
+
+    private fun effectMatches(permit: ExecutionPermit, baseline: ReceiverSnapshot, packet: ReceiverObservedPacket): Boolean = when (val action = permit.action) {
+        Action.Play -> packet.effect == ObservedEffect.PlaybackState(true) && packet.snapshot.state == RuntimeState.Playing
+        Action.Pause -> packet.effect == ObservedEffect.PlaybackState(false) && packet.snapshot.state == RuntimeState.Paused
+        is Action.Seek -> {
+            val effect = packet.effect as? ObservedEffect.Seek
+            effect != null && baseline.position != null && effect.position == packet.snapshot.position &&
+                effect.position.eventSequence > baseline.position.eventSequence && action.positionMs >= 0 &&
+                kotlin.math.abs(effect.position.positionMs - action.positionMs) <= 2000 &&
+                packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
+        }
+        is Action.SetVolume -> (packet.effect as? ObservedEffect.Volume)?.volume?.let { it.level == action.level && it == packet.snapshot.volume } == true
+        is Action.SetMuted -> (packet.effect as? ObservedEffect.Volume)?.volume?.let { it.muted == action.muted && it == packet.snapshot.volume } == true
+        is Action.SelectAudio -> packet.effect == ObservedEffect.Audio(action.trackId) && packet.snapshot.selectedAudio == action.trackId
+        is Action.SelectSubtitle -> packet.effect == ObservedEffect.Subtitle(action.trackId) && packet.snapshot.selectedSubtitle == action.trackId
+        else -> false // Prepared starts/queue/transfer bind the forthcoming acknowledged reporter-seed contract.
+    }
+
+    /** Synchronous native dispatch closure. Does not claim native tasks have completed. */
+    fun fence(): Long {
+        if (barrier == null) { open = false; epoch++; barrier = acceptedDispatch }
+        return barrier!!
+    }
+
+    suspend fun drain(): ReceiverExecutorDrain {
+        drain?.let { return it }
+        val captured = fence()
+        withContext(NonCancellable) {
+            jobs.toList().joinAll()
+            native.joinDispatchBarrier()
+        }
+        val seal = store.seal(scope)
+        require(seal.snapshot.lastDispatchSequence == captured && (captured == 0L || seal.snapshot.executorInstanceId == executorInstanceId)) {
+            "Journal cannot attest the accepted dispatch inventory"
+        }
+        require(seal.snapshot.records.none { it.stage == ReceiverExecutionStage.Authorized || it.stage == ReceiverExecutionStage.DispatchIntent })
+        return ReceiverExecutorDrain(scope, executorInstanceId, newWitnessId(), captured, captured, seal.snapshot.sequence,
+            seal.sha256, seal.snapshot.records).also { drain = it }
+    }
+}
