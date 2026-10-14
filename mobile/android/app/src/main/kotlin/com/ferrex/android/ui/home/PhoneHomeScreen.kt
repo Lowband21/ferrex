@@ -32,6 +32,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import com.ferrex.android.core.browse.CollectionBrowseDisplayScope
+import com.ferrex.android.core.browse.LibraryBrowseControls
+import com.ferrex.android.core.browse.LibraryBrowseControlsState
+import com.ferrex.android.core.browse.LibraryBrowseControlsCallbacks
+import com.ferrex.android.core.browse.LibraryBrowseQuery
+import com.ferrex.android.core.browse.LibraryBrowseSelection
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import com.ferrex.android.core.image.BackdropImageSize
@@ -197,6 +204,8 @@ internal fun PhoneHomeScreen(
     searchRepository: MediaSearchRepository? = null,
     collectionSaveController: CollectionSaveController? = null,
     collectionAuthoringController: com.ferrex.android.core.collections.CollectionAuthoringController? = null,
+    collectionViewQueryReader: com.ferrex.android.core.collections.CollectionViewQueryReader? = null,
+    collectionViewQueryOwner: com.ferrex.android.core.collections.CollectionViewQueryOwner? = null,
     collectionMemberEditingApproved: Boolean = false,
     ordinaryPlayback: com.ferrex.android.core.di.AndroidOrdinaryPlaybackRoot? = null,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
@@ -450,10 +459,12 @@ internal fun PhoneHomeScreen(
         collectionState.authority?.let { authority -> runCatching { com.ferrex.android.core.collections.CollectionAuthoringBinding(authority, index) }.getOrNull() }
     }
     val inspectedCollectionId = collectionState.inspection?.collectionId
+    val inspectedCollectionVisit = collectionState.inspection?.navigationId
     fun collectionViewCurrent() = inspectedCollectionId != null && collectionAuthoringBinding != null &&
         libraryIndexTransport?.isCurrent(collectionAuthoringBinding.index) == true &&
         collectionAuthoringController?.state?.value?.binding == collectionAuthoringBinding &&
         collectionSaveController?.state?.value?.inspection?.collectionId == inspectedCollectionId &&
+        collectionSaveController?.state?.value?.inspection?.navigationId == inspectedCollectionVisit &&
         routes.selectedDestination == selectedDestination && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
         shell?.isAdmitted() != false
     val collectionLibrary = com.ferrex.android.ui.collections.rememberPhoneCollectionLibrary(
@@ -509,9 +520,127 @@ internal fun PhoneHomeScreen(
     val collectionEditDisplay = remember(collectionLibrary.authoring, collectionState.authority, collectionState.inspection) {
         com.ferrex.android.core.collections.collectionEditDisplayIndex(collectionLibrary.authoring, collectionState)
     }
-    val collectionActiveMemberKeys = if (collectionLibrary.membersEditing) collectionEditDisplay.legacyKeysFor(collectionEditVisibleKeys) else collectionVisibleKeys
+    val collectionViewBase = collectionEditDraft?.plan?.snapshot?.takeIf {
+        collectionLibrary.view == null && it.complete && it.state.collection_id == inspectedCollectionId
+    }
+    val collectionViewDisplay = collectionViewBase?.let { CollectionBrowseDisplayScope(it.state.collection_id, it.state.title, null) }
+    val collectionViewControls = remember(libraryIndexTransport, collectionAuthoringBinding, inspectedCollectionId) {
+        libraryIndexTransport?.let { LibraryBrowseControls.forCollection(it) }
+    }
+    DisposableEffect(collectionViewControls) { onDispose { collectionViewControls?.close() } }
+    val emptyCollectionViewControls = remember { mutableStateOf(LibraryBrowseControlsState()) }
+    val collectionViewControlsState by collectionViewControls?.state?.collectAsState() ?: emptyCollectionViewControls
+    var collectionViewEditorVisit by remember(collectionAuthoringBinding, inspectedCollectionVisit) { mutableStateOf<String?>(null) }
+    var collectionViewEditorError by remember(collectionAuthoringBinding, inspectedCollectionVisit) { mutableStateOf<String?>(null) }
+    val renderedCollectionViewEditorVisit = collectionViewEditorVisit
+    fun collectionOnlyViewCurrent() = collectionViewCurrent() && state.connectionHealth == AuthConnectionHealth.Online && collectionViewBase != null && collectionViewDisplay != null &&
+        collectionViewQueryReader?.isCurrent(collectionAuthoringBinding!!.index) == true &&
+        (collectionAuthoringController?.state?.value?.draft as? com.ferrex.android.core.collections.CollectionAuthoringDraft.Members)?.plan?.snapshot == collectionViewBase
+    val collectionOnlyView = com.ferrex.android.ui.collections.rememberPhoneCollectionViewQuery(
+        collectionViewQueryOwner, collectionAuthoringBinding.takeIf { collectionViewBase != null }, collectionViewBase,
+        state.connectionHealth == AuthConnectionHealth.Online, ::collectionOnlyViewCurrent, onApplied = {})
+    LaunchedEffect(collectionViewControls, collectionAuthoringBinding, collectionViewDisplay, collectionViewBase) {
+        val query = collectionOnlyView.state.appliedQuery ?: LibraryBrowseQuery()
+        collectionViewControls?.bindCollection(collectionAuthoringBinding?.index, collectionViewDisplay,
+            LibraryBrowseSelection(applied = query, draft = query), collectionOnlyView.state.order == com.ferrex.android.core.collections.CollectionViewOrder.Query)
+        collectionViewEditorVisit = null
+    }
+    fun collectionViewEditorCurrent() = renderedCollectionViewEditorVisit != null &&
+        collectionViewEditorVisit == renderedCollectionViewEditorVisit && collectionOnlyViewCurrent() &&
+        collectionViewControls?.collectionBound(collectionAuthoringBinding!!.index, collectionViewDisplay!!) == true
+    fun cancelCollectionViewEditor() {
+        if (!collectionViewEditorCurrent()) return
+        collectionViewControls?.cancelCollectionDraft(collectionAuthoringBinding!!.index, collectionViewDisplay!!)
+        collectionViewEditorVisit = null
+        collectionViewEditorError = null
+    }
+    fun openCollectionViewEditor() {
+        val controls = collectionViewControls ?: return
+        val binding = collectionAuthoringBinding ?: return
+        val display = collectionViewDisplay ?: return
+        if (!collectionOnlyViewCurrent() || !controls.collectionBound(binding.index, display)) return
+        val visit = java.util.UUID.randomUUID().toString()
+        collectionViewEditorVisit = visit
+        collectionViewEditorError = null
+        val generation = controls.state.value.generation
+        coroutineScope.launch {
+            val capabilities = collectionViewQueryReader?.capabilities(binding.index)
+            if (collectionViewEditorVisit != visit || !collectionOnlyViewCurrent()) return@launch
+            if (capabilities is LibraryIndexResult.Success)
+                controls.adoptCollectionCapabilities(binding.index, display, generation, capabilities.value)
+            else collectionViewEditorError = "Collection view controls could not be verified. Close and reopen to retry."
+        }
+    }
+    val collectionViewEditorCallbacks = LibraryBrowseControlsCallbacks(
+        onDraftChange = { query -> if (collectionViewEditorCurrent() && !collectionOnlyView.state.loading &&
+            collectionViewControls?.state?.value?.selection == collectionViewControlsState.selection) collectionViewControls?.editDraft(query) },
+        onInput = { input -> if (collectionViewEditorCurrent() && !collectionOnlyView.state.loading) collectionViewControls?.editInput(input) },
+        onClearFilters = { if (collectionViewEditorCurrent() && !collectionOnlyView.state.loading) collectionViewControls?.clearFilters() },
+        onCancel = ::cancelCollectionViewEditor,
+        onApply = {
+            val controls = collectionViewControls
+            val owner = collectionViewQueryOwner
+            val binding = collectionAuthoringBinding
+            val base = collectionViewBase
+            val display = collectionViewDisplay
+            if (controls != null && owner != null && binding != null && base != null && display != null &&
+                collectionViewEditorCurrent() && !owner.current(binding, base).loading && controls.state.value.canApply) {
+                val requested = controls.state.value.selection
+                coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                    com.ferrex.android.ui.collections.applyPhoneCollectionViewQuery(owner, binding, base, requested.draft, null,
+                        viewCurrent = { collectionViewEditorCurrent() && controls.state.value.selection == requested },
+                        onApplied = { accepted ->
+                            if (collectionViewEditorCurrent() && controls.state.value.selection == requested &&
+                                controls.adoptCollectionApplied(binding.index, display, accepted.query)) {
+                                collectionViewEditorVisit = null
+                                collectionViewEditorError = null
+                            }
+                        })
+                }
+            }
+        })
+    val collectionViewKeys = remember(collectionOnlyView.state.base, collectionOnlyView.state.projection, collectionOnlyView.state.order) {
+        val rows = if (collectionOnlyView.state.order == com.ferrex.android.core.collections.CollectionViewOrder.SavedOrder)
+            collectionOnlyView.state.base?.items.orEmpty() else collectionOnlyView.state.projection?.rows?.map { it.source }.orEmpty()
+        listOf("collection-view-summary") + rows.map { it.item_key }
+    }
+    val collectionViewViewport = "collection-view:$inspectedCollectionVisit:${collectionOnlyView.state.order}:${collectionOnlyView.state.appliedQuery?.identityKey}:${collectionMode.name}"
+    val collectionViewGrid = rememberRetainedPhoneGrid(shell, collectionViewViewport, collectionViewKeys)
+    val collectionViewVisibleKeys by remember(collectionViewGrid) { derivedStateOf { collectionViewGrid.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
+    val collectionViewDemandIndex = remember(collectionOnlyView.state.base, collectionOnlyView.state.projection, collectionOnlyView.state.order) {
+        val rows = if (collectionOnlyView.state.order == com.ferrex.android.core.collections.CollectionViewOrder.SavedOrder)
+            collectionOnlyView.state.base?.items.orEmpty() else collectionOnlyView.state.projection?.rows?.map { it.source }.orEmpty()
+        BrowseViewportIndex(rows) { it.item_key }
+    }
+    val collectionViewDemandOccurrences = remember(collectionViewDemandIndex, collectionViewVisibleKeys) {
+        collectionViewDemandIndex.window(collectionViewVisibleKeys)
+    }
+    val collectionViewDemand = remember(collectionViewDemandOccurrences) { collectionViewDemandOccurrences.map { it.item_key }.toSet() }
+    fun changeCollectionViewLayout(next: CollectionViewMode) {
+        if (!collectionOnlyViewCurrent() || collectionViewEditorVisit != null || next == collectionMode) return
+        val first = collectionViewGrid.layoutInfo.visibleItemsInfo.firstOrNull { it.index == collectionViewGrid.firstVisibleItemIndex }
+        val anchor = PhoneViewport(collectionViewViewport, first?.key?.toString(), collectionViewGrid.firstVisibleItemIndex, collectionViewGrid.firstVisibleItemScrollOffset)
+        shell?.recordViewport(anchor)
+        val nextKey = "collection-view:$inspectedCollectionVisit:${collectionOnlyView.state.order}:${collectionOnlyView.state.appliedQuery?.identityKey}:${next.name}"
+        if (shell?.viewport(nextKey) == null) CollectionLayoutAnchor(anchor.itemId, anchor.index, anchor.offset).forUnvisitedLayout(collectionViewKeys)?.let { seed ->
+            shell?.recordViewport(PhoneViewport(nextKey, seed.itemKey, seed.index, seed.offset))
+        }
+        if (shell == null || shell.selectLayout(layoutBinding, layoutGeneration, LayoutView.Collections, collectionModeVisit, LayoutChoice.valueOf(next.name)))
+            fallbackCollectionMode = next.name
+    }
+    val collectionActiveMemberKeys = when {
+        collectionLibrary.membersEditing -> collectionEditDisplay.legacyKeysFor(collectionEditVisibleKeys)
+        collectionViewBase != null && collectionOnlyViewCurrent() -> collectionEditDisplay.legacyKeysFor(collectionViewDemand.toList())
+        else -> collectionVisibleKeys
+    }
     val cachedBrowse = remember(repositoryState, browseBackdropSize) { CachedBrowseProjection(repositoryState, browseBackdropSize) }
     val collectionDemandIndex = remember(collectionState.inspection?.snapshot) { BrowseViewportIndex(collectionState.inspection?.snapshot?.members.orEmpty()) { it.itemKey } }
+    val collectionDemandMembers = remember(collectionLibrary.membersEditing, collectionViewBase, collectionViewQueryOwner,
+        collectionOnlyViewCurrent(), collectionEditDisplay, collectionViewDemandOccurrences, collectionDemandIndex, collectionActiveMemberKeys) {
+        if (!collectionLibrary.membersEditing && collectionViewBase != null && collectionViewQueryOwner != null) {
+            if (collectionOnlyViewCurrent()) collectionEditDisplay.membersFor(collectionViewDemandOccurrences) else emptyList()
+        } else collectionDemandIndex.window(collectionActiveMemberKeys)
+    }
     val collectionCardBinding = collectionState.inspection?.snapshot?.let { snapshot ->
         collectionState.authority?.let { com.ferrex.android.core.collections.MediaCardBinding(it, snapshot.collectionId, snapshot.revision) }
     }
@@ -527,8 +656,8 @@ internal fun PhoneHomeScreen(
     val observedCollectionCards by collectionCardController?.state?.collectAsState() ?: emptyMediaCardState
     val collectionCardState = observedCollectionCards.takeIf { it.binding == collectionCardBinding } ?: com.ferrex.android.core.collections.MediaCardState()
     val collectionSummaries = collectionCardState.cards
-    val summaryDemand = remember(collectionDemandIndex, collectionActiveMemberKeys) {
-        collectionDemandIndex.window(collectionActiveMemberKeys).sortedBy { if (it.itemKey in collectionActiveMemberKeys) 0 else 1 }.map { it.mediaId }.filter { it.kind in setOf("movie", "series") }.distinct().take(50)
+    val summaryDemand = remember(collectionDemandMembers, collectionActiveMemberKeys) {
+        collectionDemandMembers.sortedBy { if (it.itemKey in collectionActiveMemberKeys) 0 else 1 }.map { it.mediaId }.filter { it.kind in setOf("movie", "series") }.distinct().take(50)
     }
     LaunchedEffect(collectionCardController, collectionCardBinding, collectionState.inspection?.id, collectionState.inspection?.loading, selectedDetailRoute, activePlaybackContract, summaryDemand) {
         collectionCardController?.bind(collectionCardBinding)
@@ -539,7 +668,25 @@ internal fun PhoneHomeScreen(
         ?: collectionSummaries[member.mediaId]?.card(browseBackdropSize)
     fun cardPresentation(card: LibraryMediaCard) = cachedBrowse.presentation(card)
         ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() ?: seriesSummaryState.cards[it]?.presentation() ?: collectionLibrary.query.summaries.cards[it]?.presentation() }
-    val collectionMemberCards = collectionDemandIndex.window(collectionActiveMemberKeys).mapNotNull(::collectionCard)
+    val collectionViewRows = remember(collectionViewBase, collectionEditDisplay, collectionViewDemand, cachedBrowse, collectionSummaries,
+        browseBackdropSize, seriesSummaryState.cards, collectionLibrary.query.summaries.cards) {
+        collectionViewBase?.items.orEmpty().map { item ->
+            val member = collectionEditDisplay.memberFor(item)
+            val card = member?.takeIf { item.item_key in collectionViewDemand }?.let(::collectionCard)
+            com.ferrex.android.ui.collections.PhoneCollectionViewRow(item, card, card?.let(::cardPresentation), member != null)
+        }
+    }
+    fun currentCollectionViewMember(item: com.ferrex.android.core.collections.CollectionEditableItem): CollectionMember? {
+        if (!collectionOnlyViewCurrent() || collectionViewEditorVisit != null) return null
+        val current = collectionViewQueryOwner?.current(collectionAuthoringBinding, collectionViewBase) ?: return null
+        if (current.generation != collectionOnlyView.state.generation || current.loading || current.base?.items?.none { it == item } != false ||
+            current.order == com.ferrex.android.core.collections.CollectionViewOrder.Query && current.projection?.rows?.none { it.source == item } != false) return null
+        val authoring = collectionAuthoringController?.state?.value ?: return null
+        if (authoring.pending != null || authoring.busy || authoring.draftNeedsReload || authoring.storageBlocked) return null
+        val legacy = collectionSaveController?.state?.value ?: return null
+        return com.ferrex.android.core.collections.collectionEditDisplayIndex(authoring, legacy).memberFor(item)
+    }
+    val collectionMemberCards = collectionDemandMembers.mapNotNull(::collectionCard)
     val collectionQueryDemand = remember(collectionLibrary.query.cards) { BrowseViewportIndex(collectionLibrary.query.cards) { it.stableKey } }
     val collectionQueryImageCards = if (collectionViewCurrent()) collectionQueryDemand.window(collectionQueryVisibleKeys) else emptyList()
     val collectionCards = collectionMemberCards + collectionQueryImageCards
@@ -807,14 +954,15 @@ internal fun PhoneHomeScreen(
             if (routes.selectedDetailRoute == capture.route) playResolved(detail)
         }
     }
-    fun resolveCollectionMember(member: CollectionMember, play: Boolean) {
+    fun resolveCollectionMember(member: CollectionMember, play: Boolean, sourceCurrent: () -> Boolean = { true }) {
+        if (!sourceCurrent()) return
         val controller = collectionSaveController ?: return
         val occurrence = controller.occurrence(member) ?: return
         val destination = routes.selectedDestination
         val requestId = java.util.UUID.randomUUID().toString()
         collectionActionId = requestId; collectionActionBusy = true; collectionActionError = null
-        collectionActionRetry = { resolveCollectionMember(member, play) }
-        fun current() = collectionActionId == requestId && controller.isCurrentOccurrence(occurrence) &&
+        collectionActionRetry = { resolveCollectionMember(member, play, sourceCurrent) }
+        fun current() = sourceCurrent() && collectionActionId == requestId && controller.isCurrentOccurrence(occurrence) &&
             routes.selectedDestination == destination && routes.selectedDetailRoute == null && routes.activePlaybackContract == null
         coroutineScope.launch {
             val displayCard = cachedBrowse.cardForMember(member)
@@ -1117,6 +1265,24 @@ internal fun PhoneHomeScreen(
                             canActivate = { item -> collectionEditDisplay.memberFor(item) != null },
                             actionsCurrent = { collectionViewCurrent() && collectionAuthoringController.state.value.let { it.pending == null && !it.busy && !it.draftNeedsReload && !it.storageBlocked } },
                             imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope, modifier = Modifier.padding(contentPadding))
+                        collectionViewBase != null && collectionViewQueryOwner != null -> com.ferrex.android.ui.collections.PhoneCollectionViewLibrary(
+                            collectionOnlyView.copy(onSavedOrder = {
+                                if (collectionOnlyViewCurrent() && collectionViewEditorVisit == null) {
+                                    collectionOnlyView.onSavedOrder()
+                                    val controls = collectionViewControls
+                                    val binding = collectionAuthoringBinding
+                                    val display = collectionViewDisplay
+                                    if (controls != null && binding != null && display != null) {
+                                        val old = controls.state.value
+                                        controls.bindCollection(binding.index, display, old.selection.copy(draft = old.applied, inputs = null), queryApplied = false)
+                                        old.capabilities?.let { controls.adoptCollectionCapabilities(binding.index, display, controls.state.value.generation, it) }
+                                    }
+                                }
+                            }), collectionViewRows, contentPadding, collectionViewGrid, collectionMode, ::changeCollectionViewLayout,
+                            imageResolutions, imageLoader, scope, ::openCollectionViewEditor,
+                            onDetails = { item -> currentCollectionViewMember(item)?.let { member -> resolveCollectionMember(member, false) { currentCollectionViewMember(item) == member } } },
+                            onPlay = { item -> currentCollectionViewMember(item)?.let { member -> resolveCollectionMember(member, true) { currentCollectionViewMember(item) == member } } },
+                            contextContent = { com.ferrex.android.ui.collections.PhoneCollectionLibraryContext(collectionLibrary) })
                         else -> {
                     PhoneCollectionsScreen(collectionState, collectionSaveController, imageResolutions, imageLoader,
                         scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
@@ -1276,6 +1442,17 @@ internal fun PhoneHomeScreen(
                 com.ferrex.android.ui.theme.ModernBrowseTypography {
                     SelectedBackgroundHost(enabled = true) {
                         com.ferrex.android.ui.library.PhoneBrowseQueryEditor(collectionLibrary.query.state, collectionLibrary.editorCallbacks)
+                    }
+                }
+            }
+        }
+        if (collectionViewEditorVisit != null && collectionOnlyViewCurrent()) {
+            PhoneBrowseEditorDialog(onDismissRequest = ::cancelCollectionViewEditor) {
+                com.ferrex.android.ui.theme.ModernBrowseTypography {
+                    SelectedBackgroundHost(enabled = true) {
+                        com.ferrex.android.ui.library.PhoneBrowseQueryEditor(collectionViewControlsState.copy(
+                            loading = collectionOnlyView.state.loading,
+                            error = collectionViewEditorError ?: collectionOnlyView.state.error), collectionViewEditorCallbacks)
                     }
                 }
             }

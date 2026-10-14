@@ -118,6 +118,7 @@ internal class AndroidAuthDependencies(
     })
     private val collectionViewQueries = com.ferrex.android.core.browse.LibraryIndexController(libraryIndexTransport)
     val collectionViewQueryReader: com.ferrex.android.core.collections.CollectionViewQueryReader get() = collectionViewQueries
+    internal val collectionViewQueryOwner = com.ferrex.android.core.collections.CollectionViewQueryOwner(collectionViewQueries)
     val watchStateInvalidationBus = WatchStateInvalidationBus()
 
     val continueWatchingRepository = ContinueWatchingRepository(
@@ -376,6 +377,7 @@ internal class AndroidAuthDependencies(
             }
         } finally {
             connectedPlaybackRoot?.close()
+            collectionViewQueryOwner.close()
             collectionViewQueries.close()
             tvAuthorization.close()
             playbackSessions.close()

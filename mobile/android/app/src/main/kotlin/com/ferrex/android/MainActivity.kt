@@ -65,6 +65,8 @@ class MainActivity : ComponentActivity() {
                     searchRepository = dependencies.searchRepository,
                     collectionSaveController = dependencies.collectionSaveController,
                     collectionAuthoringController = dependencies.collectionAuthoringController,
+                    collectionViewQueryReader = dependencies.collectionViewQueryReader,
+                    collectionViewQueryOwner = dependencies.collectionViewQueryOwner,
                     collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
                     playbackTicketTransport = dependencies.playbackTicketTransport,
                     playbackStreamUrlFactory = dependencies.playbackStreamUrlFactory,

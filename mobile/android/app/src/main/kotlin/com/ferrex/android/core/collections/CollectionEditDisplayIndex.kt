@@ -3,6 +3,8 @@ package com.ferrex.android.core.collections
 /** Opaque edit/order identity stays separate from the legacy display/action media identity. */
 internal class CollectionEditDisplayIndex internal constructor(val members: Map<String, CollectionMember>, private val sourceItems: Map<String, CollectionEditableItem> = emptyMap()) {
     fun memberFor(item: CollectionEditableItem): CollectionMember? = members[item.item_key]?.takeIf { sourceItems[item.item_key] == item }
+    /** Input already belongs to the projected viewport and its overscan; never expand in Saved order. */
+    fun membersFor(items: List<CollectionEditableItem>): List<CollectionMember> = items.mapNotNull(::memberFor).distinctBy { it.mediaId }
     fun legacyKeysFor(opaqueKeys: List<String>): List<String> = opaqueKeys.mapNotNull { members[it]?.itemKey }.distinct()
 }
 

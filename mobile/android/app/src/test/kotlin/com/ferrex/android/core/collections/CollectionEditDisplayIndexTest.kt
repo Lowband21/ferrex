@@ -8,6 +8,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CollectionEditDisplayIndexTest {
+    @Test fun emptySparseAndReorderedProjectedDemandNeverExpandsThroughSavedOrder() {
+        val (initial, originalLegacy) = fixture()
+        val draft = initial.draft as CollectionAuthoringDraft.Members
+        val source = draft.plan.snapshot
+        val items = (0 until 60).map { position ->
+            val media = CollectionMediaId("movie", uuid(100 + position))
+            CollectionEditableItem(opaque(media.itemKey), position, media, "Movie $position", "available")
+        }
+        val base = source.copy(items = items, observation = observation(source.state, items))
+        base.validate(requireNotNull(initial.binding))
+        val state = initial.copy(draft = draft.copy(plan = CollectionEditPlan(base)))
+        val inspection = requireNotNull(originalLegacy.inspection)
+        val legacy = originalLegacy.copy(inspection = inspection.copy(snapshot = requireNotNull(inspection.snapshot).copy(
+            members = items.map { CollectionMember(it.media_id!!.itemKey, it.media_id, requireNotNull(it.title), position = it.position) })))
+        val display = collectionEditDisplayIndex(state, legacy)
+        assertEquals(60, display.members.size)
+        val emptyView = com.ferrex.android.core.browse.BrowseViewportIndex(emptyList<CollectionEditableItem>()) { it.item_key }
+        assertTrue(display.membersFor(emptyView.window(emptyList())).isEmpty())
+        // The query's order is sparse and different from the complete Saved-order membership.
+        val projected = listOf(items[58], items[3], items[41])
+        val view = com.ferrex.android.core.browse.BrowseViewportIndex(projected) { it.item_key }
+        val bounded = view.window(listOf(items[3].item_key), overscan = 1)
+        val members = display.membersFor(bounded)
+        assertEquals(projected.map { it.media_id }, members.map { it.mediaId })
+        assertEquals(3, members.size)
+        assertTrue(display.membersFor(listOf(items[3].copy(media_id = items[4].media_id))).isEmpty())
+        assertEquals(listOf(members[1]), display.membersFor(listOf(items[3], items[3])))
+    }
+
     @Test fun actualServerOpaqueEditKeyMapsToCanonicalMediaForDisplayActionAndDemand() {
         val (authoring, legacy) = fixture()
         val item = (authoring.draft as CollectionAuthoringDraft.Members).plan.snapshot.items.first()
