@@ -24,7 +24,7 @@ use crate::{
 };
 use ferrex_core::{
     api::types::collections::CollectionId,
-    player_prelude::{EpisodeID, MovieID, SeasonID, SeriesID},
+    player_prelude::{EpisodeID, Media, MediaID, MovieID, SeasonID, SeriesID},
 };
 use iced::{
     Task,
@@ -121,6 +121,14 @@ pub enum Message {
         scene: String,
         authority: ContentTaskAuthority,
         outcome: super::remote_scope::NativeOutcome,
+    },
+    DetailControlRevealed {
+        media: MediaID,
+        key: Id,
+        scene: String,
+        epoch: Uuid,
+        authority: ContentTaskAuthority,
+        measurement: crate::common::input_focus::RevealMeasurement,
     },
     FocusHeader,
     FocusContent,
@@ -293,6 +301,88 @@ pub(crate) struct DetailReturn {
     depth: usize,
     authority: ContentTaskAuthority,
     presentation: tenfoot::detail::TenFootDetailState,
+    native: Option<(String, RemotePoint)>,
+}
+
+/// Reuse the existing guarded Detail return for the canonical channel child.
+/// Navigation/history remain owned by personal_parent's NavigationReturnPoint.
+pub(crate) fn capture_personal_detail_return(
+    state: &State,
+) -> Option<DetailReturn> {
+    if !state.interface_mode.is_tenfoot() {
+        return None;
+    }
+    let scene = detail_scene(&state.domains.ui.state.view)?;
+    let media = match scene {
+        DetailScene::Movie(id) => MediaID::Movie(id),
+        DetailScene::Series(id) => MediaID::Series(id),
+        DetailScene::Episode(id) => MediaID::Episode(id),
+        DetailScene::Season(_, _) => return None,
+    };
+    let native_scene = super::remote_scope::detail_scene_key(state, media);
+    Some(DetailReturn {
+        scene,
+        depth: state.domains.ui.state.navigation_history.len(),
+        authority: ContentTaskAuthority::capture(state)
+            .filter(|a| a.is_current(state))?,
+        presentation: state.domains.ui.state.tenfoot_detail.clone(),
+        native: state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .remote
+            .get(&native_scene)
+            .cloned()
+            .map(|point| (native_scene, point)),
+    })
+}
+
+pub(crate) fn restore_personal_detail_return(
+    state: &mut State,
+    saved: DetailReturn,
+) -> Task<DomainMessage> {
+    if !state.interface_mode.is_tenfoot()
+        || Some(saved.scene) != detail_scene(&state.domains.ui.state.view)
+        || saved.depth != state.domains.ui.state.navigation_history.len()
+        || !saved.authority.is_current(state)
+    {
+        return Task::none();
+    }
+    let id = saved.presentation.scrollable_id.clone();
+    let y = saved.presentation.scroll_y;
+    state.domains.ui.state.tenfoot_detail = saved.presentation;
+    // Use the preserved actual native action ID only in a freshly bound return
+    // scope. The measured wrapper validates that it is still enabled on layout.
+    let native_focus = saved.native.and_then(|(scene, point)| {
+        let focus = point.focus.clone();
+        drop(update(
+            state,
+            Message::RememberRemote {
+                scene,
+                point,
+                authority: Some(saved.authority.clone()),
+            },
+        ));
+        focus
+    });
+    crate::common::input_focus::synchronize(state);
+    let scroll = state.windows.get(crate::domains::ui::windows::WindowKind::Main)
+        .map(|window| {
+            iced::advanced::widget::operate(iced::advanced::widget::operation::scope(
+                crate::common::input_focus::scope_id(window, state.focus.input_generation()),
+                iced::advanced::widget::operation::scrollable::scroll_to::<()>(
+                    id,
+                    iced::advanced::widget::operation::scrollable::AbsoluteOffset { x: None, y: Some(y) },
+                ),
+            )).map(|()| DomainMessage::NoOp)
+        }).unwrap_or_else(Task::none);
+    Task::batch([
+        scroll,
+        native_focus
+            .map(crate::common::input_focus::main)
+            .unwrap_or_else(Task::none),
+    ])
 }
 
 pub(crate) fn capture_detail_navigation(
@@ -318,6 +408,7 @@ pub(crate) fn capture_detail_navigation(
         authority: ContentTaskAuthority::capture(state)
             .filter(|a| a.is_current(state))?,
         presentation: state.domains.ui.state.tenfoot_detail.clone(),
+        native: None,
     })
 }
 
@@ -974,12 +1065,115 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 || super::remote_scope::current_scene(state).as_ref()
                     != Some(&scene)
                 || !authority.is_current(state)
+                || outcome.detail.is_some_and(|(media, require_active)| {
+                    current_detail_context(state) != Some(media)
+                        || tenfoot::detail::channel_controls_target(state)
+                            != Some(media)
+                        || (require_active
+                            && !tenfoot::detail::channel_controls_active(
+                                state, media,
+                            ))
+                })
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            return DomainUpdateResult::task(Task::batch(
-                outcome.messages.into_iter().map(Task::done),
-            ));
+            if outcome.detail.is_some() {
+                // Preserve the same measured native point synchronously before
+                // the outer-viewport measurement. No second focus cache.
+                for message in &outcome.messages {
+                    if let DomainMessage::Ui(UiMessage::Shell(
+                        UiShellMessage::TenFoot(Message::RememberRemote {
+                            scene,
+                            point,
+                            authority,
+                        }),
+                    )) = message
+                    {
+                        drop(update(
+                            state,
+                            Message::RememberRemote {
+                                scene: scene.clone(),
+                                point: point.clone(),
+                                authority: authority.clone(),
+                            },
+                        ));
+                    }
+                }
+            }
+            let reveal = outcome
+                .detail
+                .zip(outcome.reveal)
+                .map(|((media, _), key)| {
+                    let scroll = state
+                        .domains
+                        .ui
+                        .state
+                        .tenfoot_detail
+                        .scrollable_id
+                        .clone();
+                    crate::common::input_focus::measure_reveal(
+                        state,
+                        key.clone(),
+                        scroll,
+                    )
+                    .map(move |measurement| {
+                        DomainMessage::Ui(
+                            UiShellMessage::TenFoot(
+                                Message::DetailControlRevealed {
+                                    media,
+                                    key: key.clone(),
+                                    scene: scene.clone(),
+                                    epoch,
+                                    authority: authority.clone(),
+                                    measurement,
+                                },
+                            )
+                            .into(),
+                        )
+                    })
+                })
+                .unwrap_or_else(Task::none);
+            return DomainUpdateResult::task(Task::batch([
+                Task::batch(outcome.messages.into_iter().map(Task::done)),
+                reveal,
+            ]));
+        }
+        Message::DetailControlRevealed {
+            media,
+            key,
+            scene,
+            epoch,
+            authority,
+            measurement,
+        } => {
+            if measurement.is_current(state)
+                && state.windows.focused
+                    == state
+                        .windows
+                        .get(crate::domains::ui::windows::WindowKind::Main)
+                && epoch
+                    == state.domains.ui.state.tenfoot_shell.controller_epoch.0
+                && authority.is_current(state)
+                && current_detail_context(state) == Some(media)
+                && tenfoot::detail::channel_controls_active(state, media)
+                && super::remote_scope::current_scene(state).as_ref()
+                    == Some(&scene)
+                && state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .remote
+                    .get(&scene)
+                    .and_then(|point| point.focus.as_ref())
+                    == Some(&key)
+            {
+                let detail = &mut state.domains.ui.state.tenfoot_detail;
+                detail.scroll_y = measurement.y;
+                detail.viewport_height = measurement.viewport_height;
+                let id = detail.scrollable_id.clone();
+                return DomainUpdateResult::task(measurement.apply(state, id));
+            }
         }
         Message::RememberRemote { .. } => {
             unreachable!("presentation receipt handled before mode transition")
@@ -1478,35 +1672,108 @@ pub fn synchronize(state: &mut State) {
     }
 }
 
-/// One lifecycle binder serves both presentation modes. Hidden/modal Series
-/// callers cannot retain an actionable Follow context behind their child.
-pub fn synchronize_follow(state: &mut State) -> Task<DomainMessage> {
-    let context = if !state.domains.search.state.presentation.is_open()
-        && !state.domains.ui.state.collection_save.visible
-        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
-        && !editor_active(state)
-        && let ViewState::SeriesDetail { series_id, .. } =
-            state.domains.ui.state.view
-        && let Some(grant) = ContentTaskAuthority::capture(state)
-            .filter(|a| a.is_current(state))
-            .and_then(|a| a.snapshot)
-        && let Ok(ferrex_core::player_prelude::Media::Series(series)) =
-            state.domains.ui.state.repo_accessor.get(&series_id)
-        && grant.permitted_library_ids.contains(&series.library_id)
+/// Current loaded, authorized Detail visible in the retained main window.
+/// Read contexts never inherit a Series ID from an Episode or another route.
+pub(crate) fn current_detail_context(state: &State) -> Option<MediaID> {
+    use crate::domains::ui::windows::{PlayerOverlayWindowState, WindowKind};
+    if !state.is_authenticated
+        || !state.domains.auth.state.is_authenticated
+        || state.endpoint.retiring
+        || state.windows.get(WindowKind::Main).is_none()
+        || state.windows.player_overlay_state()
+            != PlayerOverlayWindowState::Closed
+        || state.domains.search.state.presentation.is_open()
+        || state.domains.ui.state.collection_save.visible
+        || collections::authoring::browse_save_visible(state)
+        || state.domains.ui.state.tenfoot_shell.confirm_sign_out
+        || tenfoot::access::server_editing(state)
+        || state.domains.ui.state.poster_menu_open.is_some()
+        || state
+            .domains
+            .ui
+            .state
+            .library_maintenance_confirmation
+            .is_some()
+        || editor_active(state)
     {
-        Some(personal::model::FollowContext {
-            series_id,
-            canonical_series_key: None,
-        })
-    } else {
-        None
-    };
-    if state.domains.ui.state.channels.personal.follow_context == context {
-        return Task::none();
+        return None;
     }
-    channels::update(
-        state,
-        ChannelsMessage::Personal(personal::Message::FollowContext(context)),
-    )
-    .task
+    let authority =
+        ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))?;
+    let grant = authority.snapshot?;
+    if grant.account_id != authority.account_id {
+        return None;
+    }
+    let (media, library) = match state.domains.ui.state.view {
+        ViewState::MovieDetail { movie_id, .. } => {
+            let Media::Movie(movie) =
+                state.domains.ui.state.repo_accessor.get(&movie_id).ok()?
+            else {
+                return None;
+            };
+            (MediaID::Movie(movie_id), movie.library_id)
+        }
+        ViewState::EpisodeDetail { episode_id, .. } => {
+            let Media::Episode(episode) =
+                state.domains.ui.state.repo_accessor.get(&episode_id).ok()?
+            else {
+                return None;
+            };
+            (MediaID::Episode(episode_id), episode.library_id)
+        }
+        ViewState::SeriesDetail { series_id, .. } => {
+            let Media::Series(series) =
+                state.domains.ui.state.repo_accessor.get(&series_id).ok()?
+            else {
+                return None;
+            };
+            (MediaID::Series(series_id), series.library_id)
+        }
+        _ => return None,
+    };
+    grant
+        .permitted_library_ids
+        .contains(&library)
+        .then_some(media)
+}
+
+/// The sole both-mode lifecycle binder owns Follow and Movie/Episode read
+/// contexts. Hidden/modal callers clear context through the canonical facade.
+pub fn synchronize_follow(state: &mut State) -> Task<DomainMessage> {
+    let visible = current_detail_context(state);
+    let follow = match visible {
+        Some(MediaID::Series(series_id)) => {
+            Some(personal::model::FollowContext {
+                series_id,
+                canonical_series_key: None,
+            })
+        }
+        _ => None,
+    };
+    let watch = visible
+        .filter(|id| matches!(id, MediaID::Movie(_) | MediaID::Episode(_)));
+    let mut tasks = Vec::new();
+    if state.domains.ui.state.channels.personal.follow_context != follow {
+        tasks.push(
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::FollowContext(
+                    follow,
+                )),
+            )
+            .task,
+        );
+    }
+    if state.domains.ui.state.channels.personal.watch_context != watch {
+        tasks.push(
+            channels::update(
+                state,
+                ChannelsMessage::Personal(personal::Message::WatchContext(
+                    watch,
+                )),
+            )
+            .task,
+        );
+    }
+    Task::batch(tasks)
 }

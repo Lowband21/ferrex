@@ -555,10 +555,109 @@ async fn completion_home_layout_menu_hydrates_cold_details_and_save_and_restores
             assert!(
                 matches!(state.domains.ui.state.view, ViewState::MovieDetail { movie_id, .. } if movie_id.0 == Uuid::from_u128(7))
             );
+            // This exact cold caller becomes a read-only global watch context
+            // in both modes; none of its queued read tasks is polled here.
+            use crate::{
+                domains::search::types::SearchPresentation,
+                domains::ui::windows::WindowKind, state::InterfaceMode,
+            };
+            state
+                .windows
+                .set(WindowKind::Main, iced::window::Id::unique());
+            for mode in [InterfaceMode::Desktop, InterfaceMode::TenFoot] {
+                state.interface_mode = mode;
+                drop(crate::update::update(&mut state, DomainMessage::NoOp));
+                assert_eq!(
+                    state.domains.ui.state.channels.personal.watch_context,
+                    Some(movie)
+                );
+                assert!(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .personal
+                        .follow_context
+                        .is_none(),
+                    "Movie never borrows Series Follow identity"
+                );
+                assert!(
+                    !state.domains.ui.state.channels.personal.visible,
+                    "global detail reads do not open Channels"
+                );
+                state.domains.search.state.presentation =
+                    SearchPresentation::Overlay;
+                drop(crate::update::update(&mut state, DomainMessage::NoOp));
+                assert!(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .personal
+                        .watch_context
+                        .is_none(),
+                    "Search hides the original Detail read context"
+                );
+                state.domains.search.state.presentation =
+                    SearchPresentation::Hidden;
+                state.domains.ui.state.collection_save.visible = true;
+                drop(crate::update::update(&mut state, DomainMessage::NoOp));
+                assert!(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .personal
+                        .watch_context
+                        .is_none(),
+                    "Save cannot retain background manual actions"
+                );
+                state.domains.ui.state.collection_save.visible = false;
+                state.domains.ui.state.tenfoot_shell.confirm_sign_out = true;
+                drop(crate::update::update(&mut state, DomainMessage::NoOp));
+                assert!(
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .personal
+                        .watch_context
+                        .is_none()
+                );
+                state.domains.ui.state.tenfoot_shell.confirm_sign_out = false;
+                drop(crate::update::update(&mut state, DomainMessage::NoOp));
+                assert_eq!(
+                    state.domains.ui.state.channels.personal.watch_context,
+                    Some(movie)
+                );
+                assert!(
+                    matches!(state.domains.ui.state.view, ViewState::MovieDetail { movie_id, .. } if MediaID::Movie(movie_id) == movie)
+                );
+                assert!(
+                    state.domains.player.state.current_media_id.is_none(),
+                    "global watch count context never starts playback"
+                );
+            }
             drop(crate::domains::ui::shell_ui::update_shell_ui(
                 &mut state,
                 crate::domains::ui::shell_ui::UiShellMessage::NavigateBack,
             ));
+            drop(crate::update::update(&mut state, DomainMessage::NoOp));
+            assert!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal
+                    .watch_context
+                    .is_none(),
+                "exact Back retires the detail read context"
+            );
         } else {
             assert!(state.domains.ui.state.collection_save.visible);
             assert_eq!(

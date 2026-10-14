@@ -382,6 +382,16 @@ impl Operation<RevealMeasurement> for MeasureReveal {
             self.bounds = Some(bounds);
         }
     }
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _: &mut dyn operation::Focusable,
+    ) {
+        if id == Some(&self.target) {
+            self.bounds = Some(bounds);
+        }
+    }
     fn scrollable(
         &mut self,
         id: Option<&Id>,

@@ -142,23 +142,41 @@ fn manual_watch_and_undo_require_current_status_capabilities_and_receipt() {
     });
     assert!(watch::actions(&state, id).is_empty());
     state.limits.as_mut().unwrap().manual_watch = true;
-    state.limits.as_mut().unwrap().undo = true;
     assert_eq!(watch::actions(&state, id).len(), 2);
-    state.manual_receipts.insert(id, Uuid::new_v4());
+    let alias = MediaID::Episode(EpisodeID(Uuid::new_v4()));
+    assert!(watch::actions(&state, alias).is_empty());
+    state.global.observe(GlobalItem {
+        media_id: alias,
+        canonical_key: "episode:fixture".into(),
+        watched: false,
+        completion_count: 3,
+        revision: 4,
+    });
+    let receipt = Uuid::new_v4();
+    state.manual_receipts.insert(id, receipt);
+    assert_eq!(state.manual_receipt(alias), Some((id, receipt)));
+    assert_eq!(watch::actions(&state, alias).len(), 2);
+    state.limits.as_mut().unwrap().undo = true;
     assert!(
-        matches!(watch::actions(&state, id).last(), Some((_, Message::Undo(media))) if *media == id)
+        matches!(watch::actions(&state, alias).last(), Some((_, Message::Undo(media))) if *media == alias)
     );
+    state.limits.as_mut().unwrap().manual_watch = false;
+    assert!(watch::actions(&state, id).is_empty());
+    assert!(watch::actions(&state, alias).is_empty());
+    state.limits.as_mut().unwrap().manual_watch = true;
     let attempt = WriteAttempt::new(
         state.authority.clone().unwrap(),
         Uuid::new_v4(),
         WritePayload::Manual {
             media_id: id,
+            canonical_key: "episode:fixture".into(),
             expected_revision: 4,
             action: personal::ManualAction::Watched,
         },
     );
     state.writes.insert(attempt.command_id, attempt);
     assert!(watch::actions(&state, id).is_empty());
+    assert!(watch::actions(&state, alias).is_empty());
 }
 
 #[test]

@@ -171,7 +171,7 @@ pub(super) fn update(
             .channels
             .personal_parent
             .as_ref()
-            .is_some_and(|(authority, id, _)| {
+            .is_some_and(|(authority, id, _, _)| {
                 Some(authority)
                     == state
                         .domains
@@ -192,7 +192,7 @@ pub(super) fn update(
                         == personal::model::Route::Board(*id)
             })
     {
-        let (_, _, parent) = state
+        let (_, _, parent, detail) = state
             .domains
             .ui
             .state
@@ -201,7 +201,10 @@ pub(super) fn update(
             .take()
             .unwrap();
         parent.restore(&mut state.domains.ui.state, &mut state.tab_manager);
-        return Task::batch([bound, synchronize(state)]);
+        let detail = detail.map(|saved| {
+            crate::domains::ui::shell_ui::tenfoot::restore_personal_detail_return(state, saved)
+        }).unwrap_or_else(Task::none);
+        return Task::batch([bound, synchronize(state), detail]);
     }
     // Bind is a foundation event, never a way for a delayed task to rebind itself.
     if matches!(&message, personal::Message::Bind(a) if Some(a) != authority(state).as_ref())
@@ -250,13 +253,14 @@ fn apply(
             }
             personal::Effect::OpenPersonal(id) => {
                 let parent = crate::domains::ui::shell_ui::return_point::NavigationReturnPoint::capture(&state.domains.ui.state, &state.tab_manager);
+                let detail = crate::domains::ui::shell_ui::tenfoot::capture_personal_detail_return(state);
                 let authority =
                     state.domains.ui.state.channels.personal.authority.clone();
                 tasks.push(crate::domains::ui::shell_ui::update_shell_ui(state,
                     crate::domains::ui::shell_ui::UiShellMessage::SelectDestination(crate::domains::ui::shell_ui::Destination::Channels)).task);
                 if let Some(authority) = authority {
                     state.domains.ui.state.channels.personal_parent =
-                        Some((authority, id, parent));
+                        Some((authority, id, parent, detail));
                     tasks.push(update(state, personal::Message::Open(id)));
                 }
             }
@@ -389,6 +393,136 @@ mod tests {
     async fn personal_root_replacement_and_policy_revision_revoke_old_return_and_callbacks()
      {
         let mut state = fixture().await;
+        // Reuse this authority fixture for the real canonical OpenFollowing
+        // effect and personal_parent Back owner. Membership is an acknowledged
+        // fixture row; no HTTP/read/write/native task is polled in this case.
+        use crate::domains::ui::{
+            shell_ui::{remote_scope, tenfoot},
+            views::tenfoot::detail::TenFootDetailFocusId,
+        };
+        use ferrex_core::player_prelude::{MediaID, SeriesID};
+        let series = SeriesID(Uuid::new_v4());
+        let media = MediaID::Series(series);
+        let channel = Uuid::new_v4();
+        let canonical = ferrex_model::channels::CanonicalSeriesKey {
+            provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+            series_id: 42,
+        };
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.domains.ui.state.view = ViewState::SeriesDetail {
+            series_id: series,
+            backdrop_handle: None,
+        };
+        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        state.domains.ui.state.tenfoot_detail.focus_id =
+            Some(TenFootDetailFocusId::ChannelControls(media));
+        state.domains.ui.state.tenfoot_detail.scroll_y = 237.5;
+        let scroll =
+            state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
+        let native_scene = remote_scope::detail_scene_key(&state, media);
+        let action =
+            personal::action_id(&personal::Message::OpenFollowing(series));
+        state.domains.ui.state.tenfoot_shell.remote.insert(
+            native_scene.clone(),
+            tenfoot::RemotePoint {
+                focus: Some(action.clone()),
+                offsets: Default::default(),
+            },
+        );
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .following
+            .bind_alias(series, canonical);
+        assert!(state.domains.ui.state.channels.personal.following.replace(
+            vec![personal::model::FollowMembership {
+                canonical_series_key: canonical,
+                channel_id: channel,
+                source_id: Uuid::new_v4(),
+            }]
+        ));
+        crate::common::input_focus::synchronize(&mut state);
+        let old_input = state.focus.input_generation();
+        drop(update(&mut state, personal::Message::OpenFollowing(series)));
+        assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+        assert_eq!(
+            state.domains.ui.state.channels.personal.presentation.route,
+            personal::model::Route::Board(channel)
+        );
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_parent
+                .as_ref()
+                .unwrap()
+                .3
+                .is_some()
+        );
+        // Destroy the old widget/presentation model as the actual channel view
+        // does. The return owner, not its previous tree, restores the caller.
+        state.domains.ui.state.tenfoot_detail = Default::default();
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .remote
+            .remove(&native_scene);
+        crate::common::input_focus::synchronize(&mut state);
+        drop(update(&mut state, personal::Message::Back));
+        assert!(
+            matches!(state.domains.ui.state.view, ViewState::SeriesDetail { series_id, .. } if series_id == series)
+        );
+        assert_eq!(state.domains.ui.state.navigation_history.len(), 1);
+        assert!(matches!(
+            state.domains.ui.state.navigation_history[0],
+            ViewState::Library
+        ));
+        assert_eq!(
+            state.domains.ui.state.tenfoot_detail.focus_id,
+            Some(TenFootDetailFocusId::ChannelControls(media))
+        );
+        assert_eq!(state.domains.ui.state.tenfoot_detail.scrollable_id, scroll);
+        assert_eq!(state.domains.ui.state.tenfoot_detail.scroll_y, 237.5);
+        assert_eq!(
+            state.domains.ui.state.tenfoot_shell.remote[&native_scene].focus,
+            Some(action)
+        );
+        assert!(
+            state.focus.input_generation() > old_input,
+            "restored native focus binds a fresh current caller scope"
+        );
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .following
+                .get(series)
+                .unwrap()
+                .channel_id,
+            channel,
+            "navigation restores presentation, never overwrites current membership/runtime"
+        );
+
+        drop(update(&mut state, personal::Message::OpenFollowing(series)));
+        assert!(state.domains.ui.state.channels.personal_parent.is_some());
+        state.content_access.as_mut().unwrap().policy_revision += 1;
+        drop(update(&mut state, personal::Message::Back));
+        assert!(
+            matches!(state.domains.ui.state.view, ViewState::Channels),
+            "a changed current authority refuses the saved Detail caller"
+        );
+        assert!(state.domains.ui.state.channels.personal_parent.is_none());
+
         let old = state
             .domains
             .ui

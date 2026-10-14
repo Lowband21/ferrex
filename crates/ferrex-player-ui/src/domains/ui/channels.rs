@@ -57,6 +57,7 @@ pub struct ChannelsState {
         authoring::personal::model::Authority,
         Uuid,
         super::shell_ui::return_point::NavigationReturnPoint,
+        Option<super::shell_ui::tenfoot::DetailReturn>,
     )>,
     /// A tagged finite definition continues through its existing authoring path.
     pub(crate) personal_finite: bool,

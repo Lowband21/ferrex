@@ -611,6 +611,7 @@ impl TenFootDetailItemId {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TenFootDetailFocusId {
     Action(TenFootDetailAction),
+    ChannelControls(MediaID),
     Metadata(usize),
     PanelItem {
         panel: TenFootDetailPanelId,
@@ -626,6 +627,8 @@ pub struct TenFootDetailState {
     pub viewport_height: f32,
     panel_windows: HashMap<TenFootDetailPanelId, usize>,
     panel_positions: HashMap<TenFootDetailPanelId, usize>,
+    channel_opener: Option<TenFootDetailAction>,
+    channel_measure: Option<(MediaID, u32, u32, f32)>,
     metadata_measure: Option<(MediaID, u32, u32, f32)>,
     credit_measures: HashMap<TenFootDetailPanelId, CreditBandMeasure>,
 }
@@ -639,6 +642,8 @@ impl Default for TenFootDetailState {
             viewport_height: 0.0,
             panel_windows: HashMap::new(),
             panel_positions: HashMap::new(),
+            channel_opener: None,
+            channel_measure: None,
             metadata_measure: None,
             credit_measures: HashMap::new(),
         }
@@ -770,6 +775,20 @@ pub enum TenFootDetailMessage {
     ActivateFocused,
     Activate(TenFootDetailFocusId),
     Focus(TenFootDetailFocusId),
+    LeaveChannelControls {
+        media: MediaID,
+        direction: SpatialDirection,
+    },
+    ChannelCommand {
+        media: MediaID,
+        message: Box<DomainMessage>,
+    },
+    ChannelMeasured {
+        media: MediaID,
+        width: u32,
+        scale: u32,
+        height: f32,
+    },
     Back,
     Scrolled(scrollable::Viewport),
     MetadataMeasured {
@@ -910,6 +929,8 @@ struct TenFootDetailData {
     panels: Vec<TenFootDetailPanel>,
     notice: Option<String>,
     sections: Vec<DetailSection>,
+    channel_media: Option<MediaID>,
+    channel_height: f32,
     metadata_height: f32,
     metadata_page_height: f32,
     native_panel_heights: HashMap<TenFootDetailPanelId, f32>,
@@ -972,6 +993,20 @@ impl TenFootDetailData {
             );
         }
         let plan = tenfoot_detail_layout_plan(state);
+        data.channel_media = channel_controls_target(state);
+        data.channel_height = state
+            .domains
+            .ui
+            .state
+            .tenfoot_detail
+            .channel_measure
+            .filter(|(media, width, scale, _)| {
+                Some(*media) == detail_media(state)
+                    && !matches!(data.image, DetailImage::None)
+                    && *width == plan.content_width.to_bits()
+                    && *scale == plan.scale.to_bits()
+            })
+            .map_or(0.0, |(_, _, _, height)| height);
         for panel in &data.panels {
             if let Some(measured) = state
                 .domains
@@ -1093,6 +1128,8 @@ impl TenFootDetailData {
             ),
             notice: None,
             sections: movie_sections(&movie),
+            channel_media: None,
+            channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
             native_panel_heights: HashMap::new(),
@@ -1271,6 +1308,8 @@ impl TenFootDetailData {
             panels,
             notice,
             sections: series_sections(&series.details),
+            channel_media: None,
+            channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
             native_panel_heights: HashMap::new(),
@@ -1395,6 +1434,8 @@ impl TenFootDetailData {
                 "Air date",
                 season.details.air_date.as_deref(),
             )]),
+            channel_media: None,
+            channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
             native_panel_heights: HashMap::new(),
@@ -1516,6 +1557,8 @@ impl TenFootDetailData {
             .collect(),
             notice: None,
             sections: episode_sections(&episode),
+            channel_media: None,
+            channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
             native_panel_heights: HashMap::new(),
@@ -1534,6 +1577,8 @@ impl TenFootDetailData {
             panels: Vec::new(),
             notice: None,
             sections: Vec::new(),
+            channel_media: None,
+            channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
             native_panel_heights: HashMap::new(),
@@ -1549,6 +1594,9 @@ impl TenFootDetailData {
 
     fn contains_focus(&self, focus: &TenFootDetailFocusId) -> bool {
         match focus {
+            TenFootDetailFocusId::ChannelControls(media) => {
+                self.channel_media == Some(*media)
+            }
             TenFootDetailFocusId::Metadata(page) => {
                 !self.sections.is_empty() && *page < self.metadata_pages()
             }
@@ -1629,6 +1677,29 @@ impl TenFootDetailData {
         self.actions.iter().position(|spec| spec.action == action)
     }
 
+    fn channel_focus(&self) -> Option<TenFootDetailFocusId> {
+        self.channel_media
+            .map(TenFootDetailFocusId::ChannelControls)
+    }
+
+    fn first_lower_focus(
+        &self,
+        preferred: usize,
+    ) -> Option<TenFootDetailFocusId> {
+        self.sections
+            .first()
+            .map(|_| TenFootDetailFocusId::Metadata(0))
+            .or_else(|| self.first_panel_focus_from(0, preferred))
+    }
+
+    fn channel_extent(&self, plan: &DetailLayoutPlan) -> f32 {
+        if self.channel_media.is_some() || self.channel_height > 0.0 {
+            self.channel_height + plan.hero_gap
+        } else {
+            0.0
+        }
+    }
+
     fn focus_for_action_index(
         &self,
         index: usize,
@@ -1659,7 +1730,8 @@ impl TenFootDetailData {
         focus: &TenFootDetailFocusId,
     ) -> Option<TenFootDetailActivation> {
         match focus {
-            TenFootDetailFocusId::Metadata(_) => None,
+            TenFootDetailFocusId::Metadata(_)
+            | TenFootDetailFocusId::ChannelControls(_) => None,
             TenFootDetailFocusId::Action(action) => self
                 .actions
                 .iter()
@@ -1684,6 +1756,7 @@ impl TenFootDetailData {
             }
             Some(
                 TenFootDetailFocusId::Action(_)
+                | TenFootDetailFocusId::ChannelControls(_)
                 | TenFootDetailFocusId::Metadata(_),
             )
             | None => self
@@ -1745,23 +1818,28 @@ impl TenFootDetailData {
                         }
                     }
                     SpatialDirection::Down => self
-                        .sections
-                        .first()
-                        .map(|_| TenFootDetailFocusId::Metadata(0))
-                        .or_else(|| {
-                            self.first_panel_focus_from(0, action_index)
-                        })
+                        .channel_focus()
+                        .or_else(|| self.first_lower_focus(action_index))
                         .or(Some(TenFootDetailFocusId::Action(action))),
                     SpatialDirection::Up => {
                         Some(TenFootDetailFocusId::Action(action))
                     }
                 }
             }
+            TenFootDetailFocusId::ChannelControls(media) => match direction {
+                SpatialDirection::Up => self.first_focus(),
+                SpatialDirection::Down => self
+                    .first_lower_focus(0)
+                    .or(Some(TenFootDetailFocusId::ChannelControls(media))),
+                _ => Some(TenFootDetailFocusId::ChannelControls(media)),
+            },
             TenFootDetailFocusId::Metadata(page) => match direction {
                 SpatialDirection::Up if page > 0 => {
                     Some(TenFootDetailFocusId::Metadata(page - 1))
                 }
-                SpatialDirection::Up => self.first_focus(),
+                SpatialDirection::Up => {
+                    self.channel_focus().or_else(|| self.first_focus())
+                }
                 SpatialDirection::Down if page + 1 < self.metadata_pages() => {
                     Some(TenFootDetailFocusId::Metadata(page + 1))
                 }
@@ -1826,6 +1904,8 @@ impl TenFootDetailData {
                             Some(TenFootDetailFocusId::Metadata(
                                 self.metadata_pages().saturating_sub(1),
                             ))
+                        } else if let Some(focus) = self.channel_focus() {
+                            Some(focus)
                         } else if !self.actions.is_empty() {
                             self.focus_for_action_index(
                                 item_index.min(columns - 1),
@@ -1870,12 +1950,20 @@ impl TenFootDetailData {
         plan: &DetailLayoutPlan,
     ) -> Option<(f32, f32)> {
         match focus {
+            TenFootDetailFocusId::ChannelControls(_) => Some((
+                plan.page_padding_y + hero_height(plan) + plan.hero_gap,
+                self.channel_height.max(1.0).min(
+                    (plan.available_height - 2.0 * scroll_follow_margin(plan))
+                        .max(1.0),
+                ),
+            )),
             TenFootDetailFocusId::Metadata(page) => {
                 let offset = *page as f32 * self.metadata_page_height;
                 Some((
                     plan.page_padding_y
                         + hero_height(plan)
                         + plan.hero_gap
+                        + self.channel_extent(plan)
                         + offset,
                     (self.metadata_height - offset)
                         .min(self.metadata_page_height)
@@ -1908,6 +1996,7 @@ impl TenFootDetailData {
                 let top = plan.page_padding_y
                     + hero_height(plan)
                     + plan.hero_gap
+                    + self.channel_extent(plan)
                     + if self.sections.is_empty() {
                         0.0
                     } else {
@@ -1932,6 +2021,51 @@ pub fn is_tenfoot_detail_route(state: &State) -> bool {
         )
 }
 
+/// Consume the shared owner's current Detail lifetime; rendering starts no reads.
+pub(crate) fn channel_controls_target(state: &State) -> Option<MediaID> {
+    if !is_tenfoot_detail_route(state) {
+        return None;
+    }
+    let personal = &state.domains.ui.state.channels.personal;
+    let media = match state.domains.ui.state.view {
+        crate::domains::ui::types::ViewState::SeriesDetail {
+            series_id,
+            ..
+        } if personal
+            .follow_context
+            .as_ref()
+            .is_some_and(|context| context.series_id == series_id) =>
+        {
+            MediaID::Series(series_id)
+        }
+        crate::domains::ui::types::ViewState::MovieDetail {
+            movie_id, ..
+        } if personal.watch_context == Some(MediaID::Movie(movie_id)) => {
+            MediaID::Movie(movie_id)
+        }
+        crate::domains::ui::types::ViewState::EpisodeDetail {
+            episode_id,
+            ..
+        } if personal.watch_context == Some(MediaID::Episode(episode_id)) => {
+            MediaID::Episode(episode_id)
+        }
+        _ => return None,
+    };
+    matches!(
+        (media, state.domains.ui.state.repo_accessor.get(&media)),
+        (MediaID::Movie(_), Ok(Media::Movie(_)))
+            | (MediaID::Series(_), Ok(Media::Series(_)))
+            | (MediaID::Episode(_), Ok(Media::Episode(_)))
+    )
+    .then_some(media)
+}
+
+pub(crate) fn channel_controls_active(state: &State, media: MediaID) -> bool {
+    channel_controls_target(state) == Some(media)
+        && state.domains.ui.state.tenfoot_detail.focus_id
+            == Some(TenFootDetailFocusId::ChannelControls(media))
+}
+
 /// Up from the hero's action row reaches the shared remembered header. Panel
 /// movement still uses the owned logical rail graph and scroll following.
 pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
@@ -1952,6 +2086,83 @@ pub fn update_tenfoot_detail(
     message: TenFootDetailMessage,
 ) -> DomainUpdateResult {
     match message {
+        TenFootDetailMessage::ChannelCommand { media, message } => {
+            if !channel_facade_activation(media, &message)
+                || channel_controls_target(state) != Some(media)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let detail = &mut state.domains.ui.state.tenfoot_detail;
+            if let Some(TenFootDetailFocusId::Action(action)) =
+                detail.focus_id.as_ref()
+            {
+                detail.channel_opener = Some(*action);
+            }
+            detail.focus_id =
+                Some(TenFootDetailFocusId::ChannelControls(media));
+            DomainUpdateResult::task(Task::done(*message))
+        }
+        TenFootDetailMessage::LeaveChannelControls { media, direction } => {
+            if !channel_controls_active(state, media) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let data = TenFootDetailData::from_state(state);
+            let opener = state
+                .domains
+                .ui
+                .state
+                .tenfoot_detail
+                .channel_opener
+                .map(TenFootDetailFocusId::Action)
+                .filter(|focus| data.contains_focus(focus))
+                .or_else(|| data.first_focus());
+            let next = match direction {
+                SpatialDirection::Up => opener,
+                SpatialDirection::Down => data.first_lower_focus(0).or(opener),
+                _ => None,
+            };
+            return next.map_or_else(
+                || DomainUpdateResult::task(Task::none()),
+                |focus| {
+                    update_tenfoot_detail(
+                        state,
+                        TenFootDetailMessage::Focus(focus),
+                    )
+                },
+            );
+        }
+        TenFootDetailMessage::ChannelMeasured {
+            media,
+            width,
+            scale,
+            height,
+        } => {
+            let plan = tenfoot_detail_layout_plan(state);
+            if channel_controls_target(state) != Some(media)
+                || width != plan.content_width.to_bits()
+                || scale != plan.scale.to_bits()
+                || !height.is_finite()
+                || height < 0.0
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.domains.ui.state.tenfoot_detail.channel_measure =
+                Some((media, width, scale, height));
+            let data = TenFootDetailData::from_state(state);
+            let detail = &mut state.domains.ui.state.tenfoot_detail;
+            let task =
+                detail
+                    .resolved_focus(&data)
+                    .map_or_else(Task::none, |focus| {
+                        detail.scroll_task_for_focus(
+                            &data,
+                            &focus,
+                            &plan,
+                            plan.available_height,
+                        )
+                    });
+            DomainUpdateResult::task(task.map(DomainMessage::Ui))
+        }
         TenFootDetailMessage::MetadataMeasured {
             media,
             width,
@@ -2054,6 +2265,13 @@ pub fn update_tenfoot_detail(
             let fallback_height = plan.available_height;
             let task = {
                 let detail = &mut state.domains.ui.state.tenfoot_detail;
+                if let (
+                    Some(TenFootDetailFocusId::Action(action)),
+                    TenFootDetailFocusId::ChannelControls(_),
+                ) = (current.as_ref(), &next)
+                {
+                    detail.channel_opener = Some(*action);
+                }
                 detail.focus_id = Some(next.clone());
                 detail.follow_focus_window(
                     &data,
@@ -2084,6 +2302,12 @@ pub fn update_tenfoot_detail(
             let fallback_height = plan.available_height;
             let task = {
                 let detail = &mut state.domains.ui.state.tenfoot_detail;
+                if matches!(focus, TenFootDetailFocusId::ChannelControls(_))
+                    && let Some(TenFootDetailFocusId::Action(action)) =
+                        detail.focus_id.as_ref()
+                {
+                    detail.channel_opener = Some(*action);
+                }
                 detail.focus_id = Some(focus.clone());
                 detail.follow_focus_window(&data, &focus, columns, rows);
                 detail.scroll_task_for_focus(
@@ -2162,6 +2386,16 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
     }
 
     let mut stage = column![view_hero(state, &data, focused.as_ref(), &plan)];
+    if let Some(media) = data.channel_media {
+        stage = stage.push(view_channel_controls(state, media, &plan));
+    } else if data.channel_height > 0.0 {
+        // A hidden owner context must not collapse the caller's measured layout.
+        // This retains geometry only, with no facade content or action target.
+        stage = stage.push(
+            iced::widget::Space::new()
+                .height(Length::Fixed(data.channel_height)),
+        );
+    }
     if !data.sections.is_empty()
         && let Some(media) = detail_media(state)
     {
@@ -2228,6 +2462,98 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
             DetailTone::Neutral,
         )))
         .into()
+}
+
+fn view_channel_controls<'a>(
+    state: &'a State,
+    media: MediaID,
+    plan: &DetailLayoutPlan,
+) -> Element<'a, UiMessage> {
+    let controls = match media {
+        MediaID::Series(series) => {
+            super::channels::follow_control(state, series)
+        }
+        MediaID::Movie(_) | MediaID::Episode(_) => {
+            super::channels::watch_control(state, media)
+        }
+        MediaID::Season(_) => return iced::widget::Space::new().into(),
+    };
+    let controls = container(controls)
+        .padding(hero_padding(plan))
+        .width(Length::Fill)
+        .style(tenfoot_surface_style(tenfoot_surface_tokens(
+            plan,
+            DetailForegroundSurface::ControlShelf,
+            DetailTone::Neutral,
+        )))
+        .into();
+    let controls = crate::domains::ui::shell_ui::remote_scope::detail_controls(
+        state, media, controls,
+    )
+    .map(move |message| channel_control_message(media, message));
+    let width = plan.content_width.to_bits();
+    let scale = plan.scale.to_bits();
+    super::components::measure::height(
+        controls,
+        format!("detail-channels:{media:?}:{width}:{scale}"),
+        move |height| {
+            TenFootDetailMessage::ChannelMeasured {
+                media,
+                width,
+                scale,
+                height,
+            }
+            .into()
+        },
+    )
+}
+
+/// Only the existing Detail facade actions claim this semantic region.
+/// Native scene/focus receipts keep their direct shell route.
+fn channel_facade_activation(media: MediaID, message: &DomainMessage) -> bool {
+    use crate::domains::ui::channels::{
+        ChannelsMessage, authoring::personal::Message,
+    };
+    let DomainMessage::Ui(UiMessage::Channels(ChannelsMessage::Personal(
+        message,
+    ))) = message
+    else {
+        return false;
+    };
+    match message {
+        Message::Follow(series) | Message::OpenFollowing(series) => {
+            media == MediaID::Series(*series)
+        }
+        Message::RefreshFollowing => matches!(media, MediaID::Series(_)),
+        Message::Mark(target, _)
+        | Message::Undo(target)
+        | Message::RefreshWatch(target) => {
+            *target == media
+                && matches!(media, MediaID::Movie(_) | MediaID::Episode(_))
+        }
+        Message::RetryWrite(_) => !matches!(media, MediaID::Season(_)),
+        _ => false,
+    }
+}
+
+fn channel_control_message(
+    media: MediaID,
+    message: DomainMessage,
+) -> UiMessage {
+    if channel_facade_activation(media, &message) {
+        return TenFootDetailMessage::ChannelCommand {
+            media,
+            message: Box::new(message),
+        }
+        .into();
+    }
+    match message {
+        DomainMessage::Ui(UiMessage::Channels(
+            crate::domains::ui::channels::ChannelsMessage::Personal(_),
+        )) => UiMessage::NoOp,
+        DomainMessage::Ui(message) => message,
+        _ => UiMessage::NoOp,
+    }
 }
 
 fn view_hero<'a>(
@@ -3746,6 +4072,8 @@ mod tests {
             panels,
             notice: None,
             sections: Vec::new(),
+            channel_media: None,
+            channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
             native_panel_heights: HashMap::new(),
@@ -3762,6 +4090,110 @@ mod tests {
             panel: panel.id.clone(),
             item: panel.items[item_index].id(),
         }
+    }
+
+    #[test]
+    fn detail_channel_controls_join_navigation_without_activating_media() {
+        let mut data = detail_data(&[3]);
+        let media = MediaID::Movie(MovieID(Uuid::from_u128(5)));
+        data.channel_media = Some(media);
+        let region = TenFootDetailFocusId::ChannelControls(media);
+        let opener =
+            TenFootDetailFocusId::Action(TenFootDetailAction::StartOver);
+        let episode = panel_focus(&data, 0, 0);
+
+        assert_eq!(
+            data.move_focus(Some(&opener), SpatialDirection::Down, 3, 1),
+            Some(region.clone()),
+        );
+        assert_eq!(
+            data.move_focus(Some(&region), SpatialDirection::Down, 3, 1),
+            Some(episode.clone()),
+        );
+        assert_eq!(
+            data.move_focus(Some(&episode), SpatialDirection::Up, 3, 1),
+            Some(region.clone()),
+        );
+        assert!(data.activation_for_focus(&region).is_none());
+
+        // A native focus receipt must keep its shell route, not claim the band.
+        use crate::domains::ui::shell_ui::tenfoot::{Message, RemotePoint};
+        let point = RemotePoint {
+            focus: Some(iced::widget::Id::from("retained-native-action")),
+            offsets: HashMap::new(),
+        };
+        let receipt = DomainMessage::Ui(
+            UiShellMessage::TenFoot(Message::RememberRemote {
+                scene: "detail-control-receipt".into(),
+                point: point.clone(),
+                authority: None,
+            })
+            .into(),
+        );
+        assert!(!channel_facade_activation(media, &receipt));
+        assert!(matches!(
+            channel_control_message(media, receipt),
+            UiMessage::Shell(UiShellMessage::TenFoot(Message::RememberRemote {
+                scene,
+                point: retained,
+                authority: None,
+            })) if scene == "detail-control-receipt" && retained == point
+        ));
+    }
+
+    #[test]
+    fn detail_channel_controls_recovery_never_retargets_changed_media() {
+        let mut data = detail_data(&[3]);
+        let id = Uuid::from_u128(5);
+        let movie = MediaID::Movie(MovieID(id));
+        let episode = MediaID::Episode(EpisodeID(id));
+        data.channel_media = Some(movie);
+        data.channel_height = 230.0;
+        let plan = layout_plan(1_280.0, 720.0, 1.0);
+        let lower = panel_focus(&data, 0, 0);
+        let lower_bounds = data.focus_vertical_bounds(&lower, &plan);
+        let detail = TenFootDetailState {
+            focus_id: Some(TenFootDetailFocusId::ChannelControls(movie)),
+            ..Default::default()
+        };
+        assert_eq!(detail.resolved_focus(&data), detail.focus_id);
+
+        // The same UUID with a different media type is a different region.
+        data.channel_media = Some(episode);
+        assert!(!data.contains_focus(detail.focus_id.as_ref().unwrap()));
+        assert_eq!(
+            detail.resolved_focus(&data),
+            Some(TenFootDetailFocusId::Action(TenFootDetailAction::Primary)),
+        );
+        data.channel_media = None;
+        assert_eq!(data.focus_vertical_bounds(&lower, &plan), lower_bounds);
+        assert_eq!(
+            detail.resolved_focus(&data),
+            Some(TenFootDetailFocusId::Action(TenFootDetailAction::Primary)),
+        );
+
+        use crate::domains::ui::channels::{
+            ChannelsMessage, authoring::personal::Message,
+        };
+        let activation = DomainMessage::Ui(
+            ChannelsMessage::Personal(Message::Mark(movie, true)).into(),
+        );
+        assert!(!channel_facade_activation(episode, &activation));
+        assert!(matches!(
+            channel_control_message(episode, activation.clone()),
+            UiMessage::NoOp
+        ));
+        assert!(matches!(
+            channel_control_message(movie, activation),
+            UiMessage::TenFootDetail(TenFootDetailMessage::ChannelCommand {
+                media,
+                message,
+            }) if media == movie && matches!(*message,
+                DomainMessage::Ui(UiMessage::Channels(ChannelsMessage::Personal(
+                    Message::Mark(target, true)
+                ))) if target == movie
+            )
+        ));
     }
 
     #[test]
@@ -4040,6 +4472,8 @@ mod tests {
             ],
             notice: None,
             sections: Vec::new(),
+            channel_media: None,
+            channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
             native_panel_heights: HashMap::new(),

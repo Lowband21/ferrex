@@ -34,6 +34,15 @@ pub fn scope<'a>(
     preferred: Option<Id>,
     search: bool,
 ) -> Element<'a, DomainMessage> {
+    Element::new(scope_widget(state, content, scene, preferred, search))
+}
+fn scope_widget<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+    scene: String,
+    preferred: Option<Id>,
+    search: bool,
+) -> RemoteScope<'a> {
     let content = if search {
         content.map(move |message| {
             super::search_keyboard::bind_native_message(state, message)
@@ -41,7 +50,7 @@ pub fn scope<'a>(
     } else {
         content
     };
-    Element::new(RemoteScope {
+    RemoteScope {
         content,
         saved: state
             .domains
@@ -162,7 +171,152 @@ pub fn scope<'a>(
         authority: crate::common::messages::ContentTaskAuthority::capture(
             state,
         ),
-    })
+        detail: None,
+        detail_binding: None,
+    }
+}
+#[derive(Clone, Copy)]
+struct DetailControls {
+    media: ferrex_core::player_prelude::MediaID,
+    allowed: bool,
+    active: bool,
+}
+#[derive(Clone)]
+struct DetailBinding {
+    window: iced::window::Id,
+    generation: u64,
+    epoch: uuid::Uuid,
+    scene: String,
+    authority: crate::common::messages::ContentTaskAuthority,
+    media: ferrex_core::player_prelude::MediaID,
+    require_active: bool,
+}
+impl DetailBinding {
+    fn message(&self, message: DomainMessage) -> DomainMessage {
+        let reveal = match &message {
+            DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Shell(
+                    UiShellMessage::TenFoot(Message::RememberRemote {
+                        point,
+                        ..
+                    }),
+                ),
+            ) => point.focus.clone(),
+            _ => None,
+        };
+        DomainMessage::Ui(
+            UiShellMessage::TenFoot(Message::NativeInputApplied {
+                window: self.window,
+                generation: self.generation,
+                epoch: self.epoch,
+                scene: self.scene.clone(),
+                authority: self.authority.clone(),
+                outcome: NativeOutcome {
+                    messages: vec![message],
+                    detail: Some((self.media, self.require_active)),
+                    reveal,
+                },
+            })
+            .into(),
+        )
+    }
+}
+fn detail_message(
+    message: crate::domains::ui::views::tenfoot::detail::TenFootDetailMessage,
+) -> DomainMessage {
+    DomainMessage::Ui(crate::domains::ui::messages::UiMessage::TenFootDetail(
+        message,
+    ))
+}
+pub(crate) fn detail_scene_key(
+    state: &State,
+    media: ferrex_core::player_prelude::MediaID,
+) -> String {
+    format!(
+        "detail-controls:{media:?}:{}",
+        state.domains.ui.state.channels.epoch
+    )
+}
+fn detail_scene(
+    state: &State,
+) -> Option<(ferrex_core::player_prelude::MediaID, String)> {
+    if !state.interface_mode.is_tenfoot() {
+        return None;
+    }
+    let media = super::tenfoot::current_detail_context(state)?;
+    if crate::domains::ui::views::tenfoot::detail::channel_controls_target(
+        state,
+    ) != Some(media)
+    {
+        return None;
+    }
+    let authority =
+        crate::common::messages::ContentTaskAuthority::capture(state)?;
+    let channels = &state.domains.ui.state.channels;
+    let bound = channels.personal.authority.as_ref()?;
+    if bound.epoch != channels.epoch
+        || bound.account_id != authority.account_id
+        || bound.server != authority.server_url
+        || bound.api_identity != authority.api_identity
+    {
+        return None;
+    }
+    Some((media, detail_scene_key(state, media)))
+}
+
+/// Measured native child region inside Library's existing Detail focus graph.
+/// Context, actions and caller remain owned by their original feature/leaf.
+pub fn detail_controls<'a>(
+    state: &'a State,
+    media: ferrex_core::player_prelude::MediaID,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let current = detail_scene(state).filter(|(target, _)| *target == media);
+    let allowed = current.is_some();
+    let scene = current
+        .map(|(_, scene)| scene)
+        .unwrap_or_else(|| format!("inactive-detail-controls:{media:?}"));
+    let binding = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .zip(crate::common::messages::ContentTaskAuthority::capture(
+            state,
+        ))
+        .filter(|_| allowed)
+        .map(|(window, authority)| DetailBinding {
+            window,
+            generation: state.focus.input_generation(),
+            epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
+            scene: scene.clone(),
+            authority,
+            media,
+            require_active: crate::domains::ui::views::tenfoot::detail::channel_controls_active(state, media),
+        });
+    let content = if let Some(binding) = binding.clone() {
+        content.map(move |message| {
+            // Only an actual feature action claims Library's semantic region
+            // and caller. Geometry/RememberRemote/native envelopes do not.
+            let message = detail_message(
+                crate::domains::ui::views::tenfoot::detail::TenFootDetailMessage::ChannelCommand {
+                    media,
+                    message: Box::new(message),
+                },
+            );
+            binding.message(message)
+        })
+    } else {
+        content
+    };
+    let mut native = scope_widget(state, content, scene, None, false);
+    native.header = false;
+    native.allow_header = false;
+    native.detail = Some(DetailControls {
+        media,
+        allowed,
+        active: allowed && crate::domains::ui::views::tenfoot::detail::channel_controls_active(state, media),
+    });
+    native.detail_binding = binding;
+    Element::new(native)
 }
 struct RemoteScope<'a> {
     content: Element<'a, DomainMessage>,
@@ -184,6 +338,8 @@ struct RemoteScope<'a> {
     modal: bool,
     back: DomainMessage,
     authority: Option<crate::common::messages::ContentTaskAuthority>,
+    detail: Option<DetailControls>,
+    detail_binding: Option<DetailBinding>,
 }
 #[derive(Default)]
 struct Local {
@@ -193,6 +349,7 @@ struct Local {
     restore: bool,
     last_move: Option<std::time::Instant>,
     last_point: Option<RemotePoint>,
+    last_detail_bounds: Option<Rectangle>,
     keyboard_model:
         Option<crate::domains::search::keyboard::TenFootKeyboardState>,
 }
@@ -350,6 +507,10 @@ struct SetFocus {
 #[derive(Debug, Clone)]
 pub struct NativeOutcome {
     pub messages: Vec<DomainMessage>,
+    /// A measured Detail operation belongs to its current semantic region.
+    pub detail: Option<(ferrex_core::player_prelude::MediaID, bool)>,
+    /// Actual selected child ID; the root measures the outer Detail viewport.
+    pub reveal: Option<Id>,
 }
 struct NativeRequest {
     action: Option<crate::common::focus::SpatialAction>,
@@ -367,6 +528,9 @@ pub fn current_scene(state: &State) -> Option<String> {
     }
     if state.domains.search.state.presentation.is_open() {
         return Some(search_parameters(state).0);
+    }
+    if let Some((_, scene)) = detail_scene(state) {
+        return Some(scene);
     }
     if !matches!(
         state.domains.ui.state.view,
@@ -393,6 +557,13 @@ pub fn input(
         return None;
     }
     let scene = current_scene(state)?;
+    if let Some((media, _)) = detail_scene(state)
+        && !crate::domains::ui::views::tenfoot::detail::channel_controls_active(
+            state, media,
+        )
+    {
+        return None;
+    }
     let window = state
         .windows
         .get(crate::domains::ui::windows::WindowKind::Main)?;
@@ -463,6 +634,8 @@ impl Operation<NativeOutcome> for FocusedAction {
             .map_or(operation::Outcome::None, |message| {
                 operation::Outcome::Some(NativeOutcome {
                     messages: vec![message],
+                    detail: None,
+                    reveal: None,
                 })
             })
     }
@@ -595,6 +768,29 @@ impl Operation for SetFocus {
     }
 }
 impl RemoteScope<'_> {
+    fn detail_boundary(
+        &self,
+        direction: SpatialDirection,
+    ) -> Option<DomainMessage> {
+        let detail = self
+            .detail
+            .filter(|detail| detail.allowed && detail.active)?;
+        matches!(direction, SpatialDirection::Up | SpatialDirection::Down).then(|| {
+            detail_message(crate::domains::ui::views::tenfoot::detail::TenFootDetailMessage::LeaveChannelControls {
+                media: detail.media,
+                direction,
+            })
+        })
+    }
+    fn bind_detail_outcome(&self, message: DomainMessage) -> DomainMessage {
+        // Both keyboard/pointer messages use the same original root admission
+        // as controller operations; a cached tree grants no current action.
+        if let Some(binding) = &self.detail_binding {
+            binding.message(message)
+        } else {
+            message
+        }
+    }
     fn publish_point(
         &mut self,
         tree: &mut Tree,
@@ -628,16 +824,26 @@ impl RemoteScope<'_> {
                 .collect(),
         };
         let local = tree.state.downcast_mut::<Local>();
+        if self.detail.is_some_and(|detail| detail.active)
+            && local.last_detail_bounds != Some(layout.bounds())
+        {
+            // A changed actual native band layout needs fresh outer reveal.
+            // Retain the same native focus point; no estimated scroll geometry.
+            local.last_detail_bounds = Some(layout.bounds());
+            local.last_point = None;
+        }
         if local.last_point.as_ref() != Some(&point) {
             local.last_point = Some(point.clone());
-            shell.publish(DomainMessage::Ui(
-                UiShellMessage::TenFoot(Message::RememberRemote {
-                    scene: self.scene.clone(),
-                    point,
-                    authority: self.authority.clone(),
-                })
-                .into(),
-            ));
+            shell.publish(
+                self.bind_detail_outcome(DomainMessage::Ui(
+                    UiShellMessage::TenFoot(Message::RememberRemote {
+                        scene: self.scene.clone(),
+                        point,
+                        authority: self.authority.clone(),
+                    })
+                    .into(),
+                )),
+            );
         }
     }
     fn move_keyboard(
@@ -675,7 +881,11 @@ impl RemoteScope<'_> {
         use crate::common::focus::{SpatialAction, SpatialDirection};
         let mut messages = vec![];
         if tree.state.downcast_ref::<Local>().composing {
-            return NativeOutcome { messages };
+            return NativeOutcome {
+                messages,
+                detail: self.detail.map(|d| (d.media, d.active)),
+                reveal: None,
+            };
         }
         match action {
             SpatialAction::Move(direction) if self.keyboard => {
@@ -715,7 +925,11 @@ impl RemoteScope<'_> {
                 let before = local.focus.focused().cloned();
                 local.focus.move_focus(direction);
                 let next = local.focus.focused().cloned();
-                if before == next
+                if (before == next || next.is_none())
+                    && let Some(message) = self.detail_boundary(direction)
+                {
+                    messages.push(message);
+                } else if before == next
                     && direction == SpatialDirection::Up
                     && self.allow_header
                     && !self.modal
@@ -800,7 +1014,13 @@ impl RemoteScope<'_> {
             })
             .into(),
         ));
-        NativeOutcome { messages }
+        NativeOutcome {
+            messages,
+            detail: self.detail.map(|d| (d.media, d.active)),
+            reveal: self.detail.and_then(|_| {
+                tree.state.downcast_ref::<Local>().focus.focused().cloned()
+            }),
+        }
     }
     fn measure(
         &mut self,
@@ -936,6 +1156,20 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             }
         }
         let measured = self.measure(tree, Layout::new(&node), renderer);
+        if self
+            .detail
+            .is_some_and(|detail| !detail.active || !detail.allowed)
+        {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                Layout::new(&node),
+                renderer,
+                &mut SetFocus {
+                    id: Id::from("inactive-detail-controls"),
+                },
+            );
+            return node;
+        }
         let local = tree.state.downcast_mut::<Local>();
         let old = local.focus.focused().cloned();
         local.focus.set_focusables(
@@ -992,7 +1226,11 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             Id::from(format!("native-input:{}:{}", self.scene, self.epoch));
         let mut request = NativeRequest { action: None };
         operation.custom(Some(&id), layout.bounds(), &mut request);
-        if let Some(action) = request.action {
+        if let Some(action) = request.action
+            && self
+                .detail
+                .is_none_or(|detail| detail.active && detail.allowed)
+        {
             let mut outcome =
                 self.native_action(tree, layout, renderer, action);
             operation.custom(Some(&id), layout.bounds(), &mut outcome);
@@ -1015,6 +1253,14 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         shell: &mut Shell<'_, DomainMessage>,
         viewport: &Rectangle,
     ) {
+        if self.detail.is_some_and(|detail| !detail.allowed) {
+            return;
+        }
+        if self.detail.is_some_and(|detail| !detail.active)
+            && matches!(event, Event::Keyboard(_))
+        {
+            return;
+        }
         if matches!(
             event,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
@@ -1033,6 +1279,11 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             {
                 self.focus(tree, layout, renderer, id.clone());
                 tree.state.downcast_mut::<Local>().focus.focus(id);
+                if let Some(detail) = self.detail {
+                    shell.publish(self.bind_detail_outcome(detail_message(crate::domains::ui::views::tenfoot::detail::TenFootDetailMessage::Focus(
+                        crate::domains::ui::views::tenfoot::detail::TenFootDetailFocusId::ChannelControls(detail.media),
+                    ))));
+                }
             }
         }
         if (self.active_owner.is_some() || self.keyboard)
@@ -1222,7 +1473,11 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                 let before = local.focus.focused().cloned();
                 local.focus.move_focus(direction);
                 let next = local.focus.focused().cloned();
-                if before == next
+                if (before == next || next.is_none())
+                    && let Some(message) = self.detail_boundary(direction)
+                {
+                    shell.publish(self.bind_detail_outcome(message));
+                } else if before == next
                     && direction == SpatialDirection::Up
                     && !self.modal
                     && self.allow_header
@@ -1252,12 +1507,14 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                 shell.publish(self.back.clone());
                 shell.capture_event();
             } else if matches!(key, Key::Named(Named::Escape)) {
-                shell.publish(DomainMessage::Ui(
-                    UiShellMessage::TenFoot(Message::Input(
-                        crate::common::focus::SpatialAction::Back,
-                    ))
-                    .into(),
-                ));
+                shell.publish(
+                    self.bind_detail_outcome(DomainMessage::Ui(
+                        UiShellMessage::TenFoot(Message::Input(
+                            crate::common::focus::SpatialAction::Back,
+                        ))
+                        .into(),
+                    )),
+                );
                 shell.capture_event();
             } else {
                 self.content.as_widget_mut().update(
@@ -1286,7 +1543,12 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         if matches!(
             event,
             Event::Keyboard(_) | Event::Mouse(_) | Event::Touch(_)
-        ) {
+        ) || (self.detail.is_some_and(|detail| detail.active)
+            && matches!(
+                event,
+                Event::Window(iced::window::Event::RedrawRequested(_))
+            ))
+        {
             self.publish_point(tree, layout, renderer, shell);
         }
     }
