@@ -77,6 +77,452 @@ pub struct PersonalChannelError {
 
 pub type PersonalResult<T> = Result<T, PersonalChannelError>;
 
+pub const STANDARD_DESKTOP_CHANNELS_VERSION: u16 = 1;
+pub const HOME_CHANNEL_SUMMARIES_MAX: usize = 20;
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelPresetV1 {
+    Following,
+    FavoriteReruns,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetSourceDefaultsV1 {
+    pub progress_policy: ferrex_model::channels::ChannelProgressPolicy,
+    /// A recommendation, never a resolved first independent start.
+    pub independent_start: Option<IndependentStart>,
+    pub caught_up: CaughtUpBehavior,
+    pub collection_processing: CollectionProcessing,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetDescriptorV1 {
+    pub preset: ChannelPresetV1,
+    pub source_order: SourceOrder,
+    pub turn_length: TurnLength,
+    pub source_defaults: PresetSourceDefaultsV1,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandardDesktopChannelsCapabilityV1 {
+    pub version: u16,
+    pub presets: Vec<PresetDescriptorV1>,
+    pub home_summaries_version: Option<u16>,
+    pub independent_selection_version: Option<u16>,
+    pub recent_activity_version: Option<u16>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeChannelSummariesRequestV1 {
+    pub version: u16,
+    pub channel_ids: Vec<uuid::Uuid>,
+}
+impl HomeChannelSummariesRequestV1 {
+    pub fn validate(&self) -> PersonalResult<()> {
+        if self.version != 1
+            || self.channel_ids.len() > HOME_CHANNEL_SUMMARIES_MAX
+            || self.channel_ids.iter().any(uuid::Uuid::is_nil)
+            || self
+                .channel_ids
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != self.channel_ids.len()
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::NotDispatched,
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelSummaryKindV1 {
+    Finite,
+    Personal,
+}
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelSummaryServerStateV1 {
+    Finite(ChannelSessionStatus),
+    Personal(PersonalSessionStatus),
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelSummaryItemV1 {
+    pub media_id: ferrex_model::MediaID,
+    pub canonical_media_key: Option<CanonicalMediaKey>,
+    pub title: String,
+    pub occurrence_id: Option<uuid::Uuid>,
+    pub turn_id: Option<uuid::Uuid>,
+    pub source_id: Option<uuid::Uuid>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeChannelSummaryV1 {
+    pub channel_id: uuid::Uuid,
+    pub kind: ChannelSummaryKindV1,
+    pub title: String,
+    pub definition_revision: u64,
+    pub session_id: uuid::Uuid,
+    pub session_revision: u64,
+    pub server_state: ChannelSummaryServerStateV1,
+    pub follow_role: Option<ChannelFollowRole>,
+    pub source_count: u16,
+    pub future_empty: bool,
+    pub current: Option<ChannelSummaryItemV1>,
+    pub next_preview: Option<ChannelSummaryItemV1>,
+    pub preview_revision: Option<String>,
+    pub preview_stale: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeChannelSummariesV1 {
+    pub version: u16,
+    pub mode: ChannelMode,
+    pub cards: Vec<HomeChannelSummaryV1>,
+    pub unavailable_channel_ids: Vec<uuid::Uuid>,
+}
+impl HomeChannelSummariesV1 {
+    pub fn validate_response(
+        &self,
+        request: &HomeChannelSummariesRequestV1,
+    ) -> PersonalResult<()> {
+        let malformed =
+            || PersonalChannelError::protocol(PersonalDelivery::ReadOnly);
+        request.validate().map_err(|_| malformed())?;
+        if self.version != 1
+            || self.cards.len() + self.unavailable_channel_ids.len()
+                != request.channel_ids.len()
+        {
+            return Err(malformed());
+        }
+        let mut disclosed = std::collections::HashSet::new();
+        for card in &self.cards {
+            if !request.channel_ids.contains(&card.channel_id)
+                || !disclosed.insert(card.channel_id)
+                || card.title.trim().is_empty()
+                || card.session_id.is_nil()
+                || card.definition_revision == 0
+                || !matches!(
+                    (card.kind, card.server_state),
+                    (
+                        ChannelSummaryKindV1::Finite,
+                        ChannelSummaryServerStateV1::Finite(_)
+                    ) | (
+                        ChannelSummaryKindV1::Personal,
+                        ChannelSummaryServerStateV1::Personal(_)
+                    )
+                )
+                || (card.kind == ChannelSummaryKindV1::Finite
+                    && (card.follow_role.is_some()
+                        || card.source_count != 1
+                        || card.future_empty))
+                || (card.kind == ChannelSummaryKindV1::Personal
+                    && (card.source_count > 50
+                        || card.future_empty != (card.source_count == 0)))
+                || (card.preview_stale
+                    && card.next_preview.as_ref().is_some_and(|next| {
+                        !(next.occurrence_id.is_some()
+                            && (card.kind == ChannelSummaryKindV1::Finite
+                                || (next.turn_id.is_some()
+                                    && card.current.as_ref().is_none_or(
+                                        |current| {
+                                            current.turn_id.is_none()
+                                                || current.turn_id
+                                                    == next.turn_id
+                                        },
+                                    ))))
+                    }))
+            {
+                return Err(malformed());
+            }
+            for item in
+                [&card.current, &card.next_preview].into_iter().flatten()
+            {
+                if item.media_id.as_uuid().is_nil()
+                    || item.title.trim().is_empty()
+                    || [item.occurrence_id, item.turn_id, item.source_id]
+                        .into_iter()
+                        .flatten()
+                        .any(|id| id.is_nil())
+                    || !matches!(
+                        item.media_id,
+                        ferrex_model::MediaID::Movie(_)
+                            | ferrex_model::MediaID::Episode(_)
+                    )
+                    || item.canonical_media_key.is_some_and(|key| {
+                        !key.is_valid()
+                            || !matches!(
+                                (item.media_id, key),
+                                (
+                                    ferrex_model::MediaID::Movie(_),
+                                    CanonicalMediaKey::Movie { .. }
+                                ) | (
+                                    ferrex_model::MediaID::Episode(_),
+                                    CanonicalMediaKey::Episode { .. }
+                                )
+                            )
+                    })
+                {
+                    return Err(malformed());
+                }
+            }
+        }
+        for id in &self.unavailable_channel_ids {
+            if !request.channel_ids.contains(id) || !disclosed.insert(*id) {
+                return Err(malformed());
+            }
+        }
+        Ok(())
+    }
+}
+
+// e0c5 selection/activity v1 wire. Optional fields serialize as explicit null.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum IndependentSeriesSelectionV1 {
+    All,
+    Only { windows: Vec<SeriesEpisodeWindowV1> },
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeriesEpisodeWindowV1 {
+    pub season_number: u16,
+    pub first_episode: Option<u16>,
+    pub last_episode: Option<u16>,
+}
+impl IndependentSeriesSelectionV1 {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only { windows } => windows.iter().all(|window| {
+                matches!((window.first_episode, window.last_episode), (None, None))
+                    || matches!((window.first_episode, window.last_episode), (Some(first), Some(last)) if first <= last)
+            }),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndependentSelectionEditV1 {
+    pub series_id: ferrex_model::MediaID,
+    pub expected_selection_revision: u64,
+    pub selection: IndependentSeriesSelectionV1,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QualifiedIndependentSelectionV1 {
+    pub canonical_series_key: ferrex_model::channels::CanonicalSeriesKey,
+    pub selection: IndependentSeriesSelectionV1,
+    pub selection_revision: u64,
+    pub content_revision: i64,
+    pub policy_revision: i64,
+    pub series_id: Option<ferrex_model::MediaID>,
+    pub title: Option<String>,
+    pub editable: bool,
+}
+impl QualifiedIndependentSelectionV1 {
+    pub fn valid(&self) -> bool {
+        self.canonical_series_key.is_valid()
+            && self.selection.valid()
+            && match (&self.series_id, &self.title) {
+                (None, None) => !self.editable,
+                (Some(ferrex_model::MediaID::Series(id)), Some(title)) => {
+                    !id.0.is_nil() && !title.trim().is_empty()
+                }
+                _ => false,
+            }
+    }
+}
+fn valid_selection_rows(rows: &[QualifiedIndependentSelectionV1]) -> bool {
+    rows.iter().all(QualifiedIndependentSelectionV1::valid)
+        && rows.windows(2).all(|pair| {
+            pair[0].canonical_series_key.storage_key()
+                < pair[1].canonical_series_key.storage_key()
+        })
+        && rows.first().is_none_or(|first| {
+            rows.iter().all(|row| {
+                row.content_revision == first.content_revision
+                    && row.policy_revision == first.policy_revision
+            })
+        })
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndependentSelectionsV1 {
+    pub version: u16,
+    pub channel_id: uuid::Uuid,
+    pub definition_revision: u64,
+    pub items: Vec<QualifiedIndependentSelectionV1>,
+    pub next_cursor: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectionAwarePersonalPreviewRequestV1 {
+    pub version: u16,
+    pub preview: PersonalChannelPreviewRequest,
+    pub edits: Vec<IndependentSelectionEditV1>,
+}
+impl SelectionAwarePersonalPreviewRequestV1 {
+    pub fn validate(&self) -> PersonalResult<()> {
+        let target = match (
+            self.preview.channel_id,
+            self.preview.expected_definition_revision,
+        ) {
+            (None, None) => true,
+            (Some(id), Some(revision)) => !id.is_nil() && revision > 0,
+            _ => false,
+        };
+        if self.version != 1 || !target || self.edits.len() > 50 || self.edits.iter().any(|edit| {
+            !matches!(edit.series_id, ferrex_model::MediaID::Series(id) if !id.0.is_nil())
+                || !edit.selection.valid()
+                || matches!(&edit.selection, IndependentSeriesSelectionV1::Only { windows } if windows.len() > 100)
+        }) {
+            return Err(PersonalChannelError::protocol(PersonalDelivery::NotDispatched));
+        }
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectionAwarePersonalPreviewV1 {
+    pub version: u16,
+    pub channel_id: Option<uuid::Uuid>,
+    pub expected_definition_revision: Option<u64>,
+    pub preview: PersonalChannelPreviewV2,
+    pub selections: Vec<QualifiedIndependentSelectionV1>,
+}
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelActivityKindV1 {
+    Played,
+    Skipped,
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelActivityItemV1 {
+    pub event_id: uuid::Uuid,
+    pub recorded_at_ms: i64,
+    pub kind: ChannelActivityKindV1,
+    pub occurrence_id: uuid::Uuid,
+    pub viewing_id: Option<uuid::Uuid>,
+    pub turn_id: Option<uuid::Uuid>,
+    pub source_id: Option<uuid::Uuid>,
+    pub item: Option<ChannelSummaryItemV1>,
+}
+impl ChannelActivityItemV1 {
+    pub fn valid(&self) -> bool {
+        !self.event_id.is_nil()
+            && !self.occurrence_id.is_nil()
+            && [self.viewing_id, self.turn_id, self.source_id]
+                .into_iter()
+                .flatten()
+                .all(|id| !id.is_nil())
+            && self.item.as_ref().is_none_or(|item| {
+                !item.media_id.as_uuid().is_nil()
+                    && matches!(
+                        item.media_id,
+                        ferrex_model::MediaID::Movie(_)
+                            | ferrex_model::MediaID::Episode(_)
+                    )
+                    && !item.title.trim().is_empty()
+                    && item.canonical_media_key.is_none_or(|key| {
+                        key.is_valid()
+                            && matches!(
+                                (item.media_id, key),
+                                (
+                                    ferrex_model::MediaID::Movie(_),
+                                    CanonicalMediaKey::Movie { .. }
+                                ) | (
+                                    ferrex_model::MediaID::Episode(_),
+                                    CanonicalMediaKey::Episode { .. }
+                                )
+                            )
+                    })
+                    && item
+                        .occurrence_id
+                        .is_none_or(|id| id == self.occurrence_id)
+                    && item.turn_id.is_none_or(|id| Some(id) == self.turn_id)
+                    && item
+                        .source_id
+                        .is_none_or(|id| Some(id) == self.source_id)
+            })
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelActivityPageV1 {
+    pub version: u16,
+    pub channel_id: uuid::Uuid,
+    pub items: Vec<ChannelActivityItemV1>,
+    pub next_cursor: Option<String>,
+}
+fn feature_fallback(error: &PersonalChannelError, selection: bool) -> bool {
+    if error.status == Some(404) {
+        // Bare/unregistered route only. A known target/refusal code stays an error.
+        return matches!(
+            error.code,
+            PersonalChannelCode::Protocol | PersonalChannelCode::Unsupported
+        );
+    }
+    if error.status != Some(409) {
+        return false;
+    }
+    match &error.code {
+        PersonalChannelCode::UpgradeRequired
+        | PersonalChannelCode::Unsupported => true,
+        PersonalChannelCode::OtherServer(code) => {
+            code == "channel_source_upgrade_required"
+                || if selection {
+                    matches!(
+                        code.as_str(),
+                        "channel_independent_selection_upgrade_required"
+                            | "channel_independent_selection_unavailable"
+                    )
+                } else {
+                    matches!(
+                        code.as_str(),
+                        "channel_activity_upgrade_required"
+                            | "channel_activity_unavailable"
+                    )
+                }
+        }
+        _ => false,
+    }
+}
+
+fn standard_v1<T: serde::de::DeserializeOwned>(
+    value: serde_json::Value,
+) -> PersonalResult<Option<T>> {
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Ok(None);
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(|_| PersonalChannelError::protocol(PersonalDelivery::ReadOnly))
+}
+
 impl PersonalChannelError {
     pub fn unsupported() -> Self {
         Self {
@@ -855,6 +1301,240 @@ impl PersonalChannelApi {
     pub async fn capabilities(&self) -> PersonalResult<ChannelCapabilities> {
         self.read("/api/v1/channels/capabilities", false).await
     }
+    pub async fn standard_desktop_capabilities(
+        &self,
+    ) -> PersonalResult<Option<StandardDesktopChannelsCapabilityV1>> {
+        let mut value: serde_json::Value = match self
+            .read_query(
+                "/api/v1/channels/standard-desktop/capabilities",
+                &[("version", "1".into())],
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(error) if error.status == Some(404) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if let Some(presets) = value
+            .get_mut("presets")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            presets.retain(|preset| {
+                match preset.get("preset").and_then(serde_json::Value::as_str) {
+                    Some("following" | "favorite_reruns") | None => true,
+                    Some(_) => false,
+                }
+            });
+        }
+        let Some(mut capability): Option<StandardDesktopChannelsCapabilityV1> =
+            standard_v1(value)?
+        else {
+            return Ok(None);
+        };
+        capability
+            .presets
+            .retain(|preset| preset.preset != ChannelPresetV1::Unknown);
+        let known = capability
+            .presets
+            .iter()
+            .map(|preset| preset.preset)
+            .collect::<Vec<_>>();
+        if known.len() > 2
+            || known.iter().collect::<std::collections::HashSet<_>>().len()
+                != known.len()
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            ));
+        }
+        Ok(Some(capability))
+    }
+    /// Non-executable, captured-lineage read. No ticket/permit or inferred live
+    /// playback state can be decoded through this summary DTO.
+    pub async fn home_channel_summaries(
+        &self,
+        request: &HomeChannelSummariesRequestV1,
+    ) -> PersonalResult<Option<HomeChannelSummariesV1>> {
+        self.check_current()?;
+        request.validate()?;
+        let body = serde_json::to_vec(request).map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
+        let value = match self
+            .client
+            .personal_request(
+                &self.lineage,
+                reqwest::Method::POST,
+                "/api/v1/channels/home-summaries",
+                &[
+                    ("personal_channels_version", "1".into()),
+                    ("collection_source_version", "1".into()),
+                ],
+                Some(&body),
+                false,
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(error) if error.status == Some(404) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(response): Option<HomeChannelSummariesV1> =
+            standard_v1(value)?
+        else {
+            return Ok(None);
+        };
+        response.validate_response(request)?;
+        Ok(Some(response))
+    }
+    async fn feature_page<T: serde::de::DeserializeOwned>(
+        &self,
+        channel: uuid::Uuid,
+        suffix: &str,
+        limit: Option<u16>,
+        cursor: Option<&str>,
+        selection: bool,
+    ) -> PersonalResult<Option<T>> {
+        self.check_current()?;
+        let maximum = if selection { 100 } else { 50 };
+        if channel.is_nil() || limit.is_some_and(|n| n == 0 || n > maximum) {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::NotDispatched,
+            ));
+        }
+        let mut query = vec![
+            ("version", "1".into()),
+            ("personal_channels_version", "1".into()),
+            ("collection_source_version", "1".into()),
+        ];
+        if let Some(limit) = limit {
+            query.push(("limit", limit.to_string()));
+        }
+        if let Some(cursor) = cursor {
+            query.push(("cursor", cursor.to_owned()));
+        }
+        let value = match self
+            .read_query(&format!("/api/v1/channels/{channel}/{suffix}"), &query)
+            .await
+        {
+            Ok(value) => value,
+            Err(error) if feature_fallback(&error, selection) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        standard_v1(value)
+    }
+    pub async fn independent_selections(
+        &self,
+        channel: uuid::Uuid,
+        limit: Option<u16>,
+        cursor: Option<&str>,
+    ) -> PersonalResult<Option<IndependentSelectionsV1>> {
+        let Some(page): Option<IndependentSelectionsV1> = self
+            .feature_page(
+                channel,
+                "independent-selections",
+                limit,
+                cursor,
+                true,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        if page.channel_id != channel
+            || page.definition_revision == 0
+            || page.items.len() > usize::from(limit.unwrap_or(50))
+            || !valid_selection_rows(&page.items)
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            ));
+        }
+        Ok(Some(page))
+    }
+    pub async fn selection_preview(
+        &self,
+        request: &SelectionAwarePersonalPreviewRequestV1,
+    ) -> PersonalResult<Option<SelectionAwarePersonalPreviewV1>> {
+        self.check_current()?;
+        request.validate()?;
+        let body = serde_json::to_vec(request).map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
+        let value = match self
+            .client
+            .personal_request(
+                &self.lineage,
+                reqwest::Method::POST,
+                "/api/v1/channels/selection-preview",
+                &[
+                    ("version", "1".into()),
+                    ("personal_channels_version", "1".into()),
+                    ("collection_source_version", "1".into()),
+                ],
+                Some(&body),
+                false,
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(error) if feature_fallback(&error, true) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(result): Option<SelectionAwarePersonalPreviewV1> =
+            standard_v1(value)?
+        else {
+            return Ok(None);
+        };
+        if result.channel_id != request.preview.channel_id
+            || result.expected_definition_revision
+                != request.preview.expected_definition_revision
+            || result.preview.channel_id != result.channel_id
+            || result.preview.expected_definition_revision
+                != result.expected_definition_revision
+            || result.preview.schema_version != 2
+            || result.preview.draft != request.preview.draft
+            || result.preview.preview_id.is_nil()
+            || result.preview.content_hash.is_empty()
+            || !valid_selection_rows(&result.selections)
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            ));
+        }
+        Ok(Some(result))
+    }
+    pub async fn channel_activity(
+        &self,
+        channel: uuid::Uuid,
+        limit: Option<u16>,
+        cursor: Option<&str>,
+    ) -> PersonalResult<Option<ChannelActivityPageV1>> {
+        let Some(page): Option<ChannelActivityPageV1> = self
+            .feature_page(channel, "activity", limit, cursor, false)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if page.channel_id != channel
+            || page.items.len() > usize::from(limit.unwrap_or(20))
+            || page.items.iter().any(|item| !item.valid())
+            || page
+                .items
+                .iter()
+                .map(|item| item.event_id)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != page.items.len()
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::ReadOnly,
+            ));
+        }
+        Ok(Some(page))
+    }
     pub async fn list(&self) -> PersonalResult<Vec<ChannelDocument>> {
         self.read("/api/v1/channels", true).await
     }
@@ -1487,6 +2167,818 @@ mod personal_command_tests {
         definite.begin(request).unwrap();
         assert!(
             !definite.observe_failure(&PersonalChannelError::unsupported())
+        );
+    }
+}
+
+#[cfg(test)]
+mod standard_channel_tests {
+    use super::*;
+    use ferrex_core::{api::types::ApiResponse, player_prelude::AuthToken};
+    use ferrex_model::{MediaID, MovieID};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use uuid::Uuid;
+
+    async fn authenticated(base: String) -> ApiClient {
+        let client = ApiClient::new(base);
+        client
+            .set_token(Some(AuthToken {
+                access_token: "fixture-access".into(),
+                refresh_token: "fixture-refresh".into(),
+                expires_in: 3600,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        client
+    }
+    // Every accept/read/write and join has a deadline, including failing clients.
+    async fn fixture(
+        status: u16,
+        payload: serde_json::Value,
+    ) -> (
+        ApiClient,
+        PersonalChannelApi,
+        tokio::task::JoinHandle<Vec<u8>>,
+    ) {
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                loop {
+                    let mut chunk = [0; 4096];
+                    let count = stream.read(&mut chunk).await.unwrap();
+                    assert!(count > 0 && bytes.len() + count <= 32_768);
+                    bytes.extend_from_slice(&chunk[..count]);
+                    if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&bytes[..end]);
+                        let length = headers.lines().find_map(|line| {
+                            line.to_ascii_lowercase().strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        }).unwrap_or(0);
+                        if bytes.len() == end + 4 + length { break; }
+                    }
+                }
+                let body = if status == 200 {
+                    serde_json::to_string(&ApiResponse::success(payload)).unwrap()
+                } else { payload.to_string() };
+                stream.write_all(format!(
+                    "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+                bytes
+            }).await.expect("bounded standard-channel fixture")
+        });
+        let client = authenticated(format!("http://{address}")).await;
+        let api = client.personal_channel_api().unwrap();
+        (client, api, server)
+    }
+    async fn received(server: tokio::task::JoinHandle<Vec<u8>>) -> Vec<u8> {
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("bounded fixture join")
+            .unwrap()
+    }
+    fn summary() -> HomeChannelSummariesV1 {
+        HomeChannelSummariesV1 {
+            version: 1,
+            mode: ChannelMode::default(),
+            unavailable_channel_ids: vec![],
+            cards: vec![HomeChannelSummaryV1 {
+                channel_id: Uuid::from_u128(101),
+                kind: ChannelSummaryKindV1::Personal,
+                title: "A renamed empty Following channel".into(),
+                definition_revision: 9,
+                session_id: Uuid::from_u128(102),
+                session_revision: 7,
+                server_state: ChannelSummaryServerStateV1::Personal(
+                    PersonalSessionStatus::Paused,
+                ),
+                follow_role: Some(ChannelFollowRole::NormalPersonal),
+                source_count: 0,
+                future_empty: true,
+                preview_revision: None,
+                preview_stale: true,
+                current: Some(ChannelSummaryItemV1 {
+                    media_id: MediaID::Movie(MovieID(Uuid::from_u128(103))),
+                    canonical_media_key: Some(CanonicalMediaKey::Movie {
+                        provider:
+                            ferrex_model::channels::CanonicalProvider::Tmdb,
+                        movie_id: 42,
+                    }),
+                    title: "Committed current".into(),
+                    occurrence_id: Some(Uuid::from_u128(104)),
+                    turn_id: Some(Uuid::from_u128(105)),
+                    source_id: Some(Uuid::from_u128(106)),
+                }),
+                next_preview: None,
+            }],
+        }
+    }
+    fn request() -> HomeChannelSummariesRequestV1 {
+        HomeChannelSummariesRequestV1 {
+            version: 1,
+            channel_ids: vec![Uuid::from_u128(101)],
+        }
+    }
+    #[tokio::test]
+    async fn standard_channel_capability_absent_unknown_and_future_presets_fall_back()
+     {
+        for (status, payload, count) in [
+            (
+                404,
+                serde_json::json!({"error": {"code":"not_found"}}),
+                None,
+            ),
+            (
+                200,
+                serde_json::json!({"version":2,"unrecognized":"future schema"}),
+                None,
+            ),
+            (200, serde_json::json!({"presets":[]}), None),
+            (
+                200,
+                serde_json::json!({"version":1,"presets":[
+                {"preset":"future_preset","future_fields":["not v1"]},
+                {"preset":"following","source_order":"shuffled_rounds","turn_length":{"kind":"one_item"},
+                 "source_defaults":{"progress_policy":"ordinary","independent_start":null,
+                    "caught_up":"wait","collection_processing":"after_episode"}}
+            ],"home_summaries_version":1,"independent_selection_version":2,"recent_activity_version":null}),
+                Some(1),
+            ),
+        ] {
+            let (_, api, server) = fixture(status, payload).await;
+            let result = tokio::time::timeout(
+                Duration::from_secs(5),
+                api.standard_desktop_capabilities(),
+            )
+            .await
+            .expect("capability read")
+            .unwrap();
+            assert_eq!(result.as_ref().map(|cap| cap.presets.len()), count);
+            let bytes = received(server).await;
+            let line = String::from_utf8_lossy(&bytes);
+            assert!(line.starts_with(
+                "GET /api/v1/channels/standard-desktop/capabilities?version=1 "
+            ));
+            assert!(
+                line.to_ascii_lowercase()
+                    .contains("authorization: bearer fixture-access")
+            );
+        }
+    }
+    #[tokio::test]
+    async fn standard_channel_known_malformed_capability_is_a_read_failure() {
+        // Known-version errors cannot masquerade as absent support.
+        let descriptor = serde_json::json!({
+            "preset":"following","source_order":"shuffled_rounds","turn_length":{"kind":"one_item"},
+            "source_defaults":{"progress_policy":"ordinary","independent_start":null,
+                "caught_up":"wait","collection_processing":"after_episode"}
+        });
+        for payload in [
+            serde_json::json!({"version":1,"presets":[descriptor.clone(), descriptor]}),
+            serde_json::json!({"version":1,"presets":"invalid"}),
+            serde_json::json!({"version":1,"presets":[{}]}),
+            serde_json::json!({"version":1,"presets":[],"ticket":{"directive_id":"unexpected"}}),
+        ] {
+            let (_, api, server) = fixture(200, payload).await;
+            let error = tokio::time::timeout(
+                Duration::from_secs(5),
+                api.standard_desktop_capabilities(),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error.code, PersonalChannelCode::Protocol);
+            assert_eq!(error.delivery, PersonalDelivery::ReadOnly);
+            received(server).await;
+        }
+    }
+    #[tokio::test]
+    async fn standard_channel_home_read_negotiates_exact_ids_and_retains_committed_empty_current()
+     {
+        let mut expected = summary();
+        let denied = Uuid::from_u128(201);
+        expected.unavailable_channel_ids.push(denied);
+        let mut input = request();
+        input.channel_ids.push(denied);
+        let (_, api, server) =
+            fixture(200, serde_json::to_value(&expected).unwrap()).await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            api.home_channel_summaries(&input),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(result, expected);
+        let bytes = received(server).await;
+        let start = bytes
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap()
+            + 4;
+        let headers = String::from_utf8_lossy(&bytes[..start]);
+        let mut line = headers.lines().next().unwrap().split_whitespace();
+        assert_eq!(line.next(), Some("POST"));
+        let target = reqwest::Url::parse(&format!(
+            "http://fixture{}",
+            line.next().unwrap()
+        ))
+        .unwrap();
+        assert_eq!(target.path(), "/api/v1/channels/home-summaries");
+        let query: std::collections::HashMap<_, _> =
+            target.query_pairs().into_owned().collect();
+        assert_eq!(query.len(), 2);
+        assert_eq!(
+            query.get("personal_channels_version").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            query.get("collection_source_version").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            serde_json::from_slice::<HomeChannelSummariesRequestV1>(
+                &bytes[start..]
+            )
+            .unwrap(),
+            input
+        );
+        assert!(
+            result.cards[0].future_empty && result.cards[0].current.is_some()
+        );
+        assert_eq!(
+            serde_json::to_value(result.cards[0].server_state).unwrap(),
+            serde_json::json!({"personal":"paused"})
+        );
+    }
+    #[tokio::test]
+    async fn standard_channel_home_unknown_version_and_missing_route_are_optional()
+     {
+        for (status, payload) in [
+            (404, serde_json::json!({"error":{"code":"not_found"}})),
+            (
+                200,
+                serde_json::json!({"version":2,"ticket":"unknown schema ignored"}),
+            ),
+        ] {
+            let (_, api, server) = fixture(status, payload).await;
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    api.home_channel_summaries(&request())
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+            );
+            received(server).await;
+        }
+    }
+    #[tokio::test]
+    async fn standard_channel_home_malformed_partition_or_execution_data_is_read_only()
+     {
+        let value = serde_json::to_value(summary()).unwrap();
+        let mut execution = value.clone();
+        execution["cards"][0]["ticket"] = serde_json::json!({});
+        let mut wrong_kind = value.clone();
+        wrong_kind["cards"][0]["kind"] = serde_json::json!("finite");
+        let mut duplicate = value.clone();
+        duplicate["cards"]
+            .as_array_mut()
+            .unwrap()
+            .push(value["cards"][0].clone());
+        let mut extra = value.clone();
+        extra["cards"][0]["channel_id"] =
+            serde_json::json!(Uuid::from_u128(500));
+        let mut missing = value;
+        missing["cards"] = serde_json::json!([]);
+        for payload in [execution, wrong_kind, duplicate, extra, missing] {
+            let (_, api, server) = fixture(200, payload).await;
+            let error = tokio::time::timeout(
+                Duration::from_secs(5),
+                api.home_channel_summaries(&request()),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert_eq!(error.code, PersonalChannelCode::Protocol);
+            assert_eq!(error.delivery, PersonalDelivery::ReadOnly);
+            received(server).await;
+        }
+    }
+    #[test]
+    fn standard_channel_home_stale_forecast_is_omitted_but_committed_remainder_survives()
+     {
+        let mut response = summary();
+        let mut next = response.cards[0].current.clone().unwrap();
+        next.occurrence_id = Some(Uuid::new_v4());
+        response.cards[0].next_preview = Some(next.clone());
+        assert!(response.validate_response(&request()).is_ok());
+        response.cards[0].current = None; // Current may be inaccessible, remainder still authorized.
+        assert!(response.validate_response(&request()).is_ok());
+        next.occurrence_id = None;
+        next.turn_id = None;
+        response.cards[0].next_preview = Some(next);
+        assert!(response.validate_response(&request()).is_err());
+    }
+    #[tokio::test]
+    async fn standard_channel_home_bounds_and_changed_login_refuse_dispatch() {
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            authenticated(format!("http://{}", listener.local_addr().unwrap()))
+                .await;
+        let api = client.personal_channel_api().unwrap();
+        for input in [
+            HomeChannelSummariesRequestV1 {
+                version: 2,
+                ..request()
+            },
+            HomeChannelSummariesRequestV1 {
+                version: 1,
+                channel_ids: vec![Uuid::nil()],
+            },
+            HomeChannelSummariesRequestV1 {
+                version: 1,
+                channel_ids: vec![Uuid::from_u128(101); 2],
+            },
+            HomeChannelSummariesRequestV1 {
+                version: 1,
+                channel_ids: (1..=21).map(Uuid::from_u128).collect(),
+            },
+        ] {
+            let error = api.home_channel_summaries(&input).await.unwrap_err();
+            assert_eq!(error.code, PersonalChannelCode::Protocol);
+            assert_eq!(error.delivery, PersonalDelivery::NotDispatched);
+        }
+        assert!(
+            HomeChannelSummariesRequestV1 {
+                version: 1,
+                channel_ids: vec![]
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            HomeChannelSummariesRequestV1 {
+                version: 1,
+                channel_ids: (1..=20).map(Uuid::from_u128).collect()
+            }
+            .validate()
+            .is_ok()
+        );
+        client.set_token(None).await;
+        let error = api.home_channel_summaries(&request()).await.unwrap_err();
+        assert_eq!(error.code, PersonalChannelCode::Authentication);
+        assert_eq!(error.delivery, PersonalDelivery::NotDispatched);
+        assert_eq!(
+            api.standard_desktop_capabilities().await.unwrap_err().code,
+            PersonalChannelCode::Authentication
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+    fn selector_row() -> QualifiedIndependentSelectionV1 {
+        QualifiedIndependentSelectionV1 {
+            canonical_series_key: ferrex_model::channels::CanonicalSeriesKey {
+                provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+                series_id: 700051,
+            },
+            selection: IndependentSeriesSelectionV1::All,
+            selection_revision: 6,
+            content_revision: 123,
+            policy_revision: 77,
+            series_id: Some(MediaID::Series(ferrex_model::SeriesID(
+                Uuid::from_u128(501),
+            ))),
+            title: Some("Qualified series".into()),
+            editable: true,
+        }
+    }
+    fn selection_request() -> SelectionAwarePersonalPreviewRequestV1 {
+        SelectionAwarePersonalPreviewRequestV1 {
+            version: 1,
+            preview: PersonalChannelPreviewRequest {
+                channel_id: None,
+                expected_definition_revision: None,
+                draft: PersonalChannelDraft {
+                    title: "Independent ranges".into(),
+                    source_order: SourceOrder::ShuffledRounds,
+                    turn_length: TurnLength::OneItem,
+                    sources: vec![SourceEntryDraft {
+                        source_id: Uuid::from_u128(502),
+                        source: PersonalChannelSource::Series {
+                            media_id: MediaID::Series(ferrex_model::SeriesID(
+                                Uuid::from_u128(501),
+                            )),
+                        },
+                        collection_processing: CollectionProcessing::AfterTurn,
+                        progress_policy: ChannelProgressPolicy::Independent,
+                        independent_start: None,
+                        caught_up: CaughtUpBehavior::Repeat,
+                    }],
+                },
+            },
+            edits: vec![IndependentSelectionEditV1 {
+                series_id: selector_row().series_id.unwrap(),
+                expected_selection_revision: 6,
+                selection: IndependentSeriesSelectionV1::Only {
+                    windows: vec![SeriesEpisodeWindowV1 {
+                        season_number: 2,
+                        first_episode: Some(5),
+                        last_episode: Some(10),
+                    }],
+                },
+            }],
+        }
+    }
+    fn selection_result(
+        request: &SelectionAwarePersonalPreviewRequestV1,
+    ) -> SelectionAwarePersonalPreviewV1 {
+        let mut row = selector_row();
+        row.selection = request.edits[0].selection.clone();
+        SelectionAwarePersonalPreviewV1 {
+            version: 1,
+            channel_id: request.preview.channel_id,
+            expected_definition_revision: request
+                .preview
+                .expected_definition_revision,
+            preview: PersonalChannelPreviewV2 {
+                schema_version: 2,
+                preview_id: Uuid::from_u128(503),
+                expires_at: i64::MAX,
+                content_hash: "qualified-selector-plan".into(),
+                channel_id: request.preview.channel_id,
+                expected_definition_revision: request
+                    .preview
+                    .expected_definition_revision,
+                draft: request.preview.draft.clone(),
+                source_evidence: vec![],
+                initialization: vec![],
+                forecast: ChannelForecastV2::default(),
+                warnings: vec![],
+            },
+            selections: vec![row],
+        }
+    }
+    fn activity_page(channel: Uuid) -> ChannelActivityPageV1 {
+        ChannelActivityPageV1 {
+            version: 1,
+            channel_id: channel,
+            next_cursor: Some("opaque-next".into()),
+            items: vec![ChannelActivityItemV1 {
+                event_id: Uuid::from_u128(701),
+                recorded_at_ms: 1000,
+                kind: ChannelActivityKindV1::Skipped,
+                occurrence_id: Uuid::from_u128(702),
+                viewing_id: None,
+                turn_id: None,
+                source_id: None,
+                item: None,
+            }],
+        }
+    }
+    fn query_request(bytes: &[u8]) -> (reqwest::Url, serde_json::Value) {
+        let end = bytes
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap()
+            + 4;
+        let headers = String::from_utf8_lossy(&bytes[..end]);
+        let target = headers
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap();
+        (
+            reqwest::Url::parse(&format!("http://fixture{target}")).unwrap(),
+            if end == bytes.len() {
+                serde_json::Value::Null
+            } else {
+                serde_json::from_slice(&bytes[end..]).unwrap()
+            },
+        )
+    }
+    #[tokio::test]
+    async fn selection_activity_preview_exact_negotiation_nulls_and_base_revisions()
+     {
+        let input = selection_request();
+        let expected = selection_result(&input);
+        let (_, api, server) =
+            fixture(200, serde_json::to_value(&expected).unwrap()).await;
+        let actual = api.selection_preview(&input).await.unwrap().unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.selections[0].selection_revision, 6); // Base, never inferred committed revision.
+        let bytes = received(server).await;
+        assert!(bytes.starts_with(b"POST "));
+        let (url, body) = query_request(&bytes);
+        assert_eq!(url.path(), "/api/v1/channels/selection-preview");
+        let query: std::collections::HashMap<_, _> =
+            url.query_pairs().into_owned().collect();
+        assert_eq!(query.len(), 3);
+        for name in [
+            "version",
+            "personal_channels_version",
+            "collection_source_version",
+        ] {
+            assert_eq!(query.get(name).map(String::as_str), Some("1"));
+        }
+        assert_eq!(body, serde_json::to_value(&input).unwrap());
+        assert!(body["preview"]["channel_id"].is_null());
+        assert!(body["preview"]["expected_definition_revision"].is_null());
+        assert_eq!(
+            body["edits"][0]["series_id"],
+            serde_json::json!({"Series": Uuid::from_u128(501)})
+        );
+        let row = serde_json::to_value(selector_row()).unwrap();
+        assert_eq!(
+            row["canonical_series_key"],
+            serde_json::json!({"provider":"tmdb", "series_id":700051})
+        );
+        let whole = serde_json::to_value(SeriesEpisodeWindowV1 {
+            season_number: 0,
+            first_episode: None,
+            last_episode: None,
+        })
+        .unwrap();
+        assert_eq!(
+            whole,
+            serde_json::json!({"season_number":0,"first_episode":null,"last_episode":null})
+        );
+    }
+    #[tokio::test]
+    async fn selection_activity_paged_reads_keep_opaque_cursor_and_permission_safe_facts()
+     {
+        let channel = Uuid::from_u128(800);
+        let mut retained = selector_row();
+        retained.series_id = None;
+        retained.title = None;
+        retained.editable = false;
+        let expected = IndependentSelectionsV1 {
+            version: 1,
+            channel_id: channel,
+            definition_revision: 9,
+            items: vec![retained],
+            next_cursor: Some("signed-next".into()),
+        };
+        let (_, api, server) =
+            fixture(200, serde_json::to_value(&expected).unwrap()).await;
+        assert_eq!(
+            api.independent_selections(channel, Some(100), Some("opaque= +/"))
+                .await
+                .unwrap()
+                .unwrap(),
+            expected
+        );
+        let (url, _) = query_request(&received(server).await);
+        let query: std::collections::HashMap<_, _> =
+            url.query_pairs().into_owned().collect();
+        assert_eq!(
+            url.path(),
+            format!("/api/v1/channels/{channel}/independent-selections")
+        );
+        assert_eq!(query.get("cursor").map(String::as_str), Some("opaque= +/"));
+        assert_eq!(query.get("limit").map(String::as_str), Some("100"));
+        for name in [
+            "version",
+            "personal_channels_version",
+            "collection_source_version",
+        ] {
+            assert_eq!(query.get(name).map(String::as_str), Some("1"));
+        }
+        let expected = activity_page(channel);
+        let (_, api, server) =
+            fixture(200, serde_json::to_value(&expected).unwrap()).await;
+        assert_eq!(
+            api.channel_activity(channel, None, None)
+                .await
+                .unwrap()
+                .unwrap(),
+            expected
+        );
+        let (url, _) = query_request(&received(server).await);
+        assert_eq!(url.path(), format!("/api/v1/channels/{channel}/activity"));
+        assert_eq!(url.query_pairs().count(), 3);
+        let value = serde_json::to_value(expected).unwrap();
+        assert!(
+            value["items"][0]["item"].is_null()
+                && value["items"][0]["viewing_id"].is_null()
+        );
+    }
+    #[tokio::test]
+    async fn selection_activity_fallback_does_not_hide_known_target_cursor_or_storage_errors()
+     {
+        let channel = Uuid::from_u128(800);
+        for selection in [true, false] {
+            let feature = if selection {
+                "channel_independent_selection_unavailable"
+            } else {
+                "channel_activity_unavailable"
+            };
+            for (status, payload, optional) in [
+                (404, serde_json::Value::Null, true),
+                (200, serde_json::json!({"version":2}), true),
+                (409, serde_json::json!({"error":{"code":feature}}), true),
+                (
+                    404,
+                    serde_json::json!({"error":{"code":"channel_target_unavailable"}}),
+                    false,
+                ),
+                (
+                    409,
+                    serde_json::json!({"error":{"code":"channel_reconcile_required"}}),
+                    false,
+                ),
+                (
+                    400,
+                    serde_json::json!({"error":{"code":"channel_request_invalid"}}),
+                    false,
+                ),
+                (
+                    503,
+                    serde_json::json!({"error":{"code":"channel_storage_unavailable"}}),
+                    false,
+                ),
+            ] {
+                let (_, api, server) = fixture(status, payload).await;
+                let result = if selection {
+                    api.independent_selections(channel, None, None)
+                        .await
+                        .map(|page| page.is_none())
+                } else {
+                    api.channel_activity(channel, None, None)
+                        .await
+                        .map(|page| page.is_none())
+                };
+                if optional {
+                    assert_eq!(result.unwrap(), true);
+                } else {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.status, Some(status));
+                    assert_eq!(error.delivery, PersonalDelivery::ReadOnly);
+                }
+                received(server).await;
+            }
+        }
+        let (_, api, server) = fixture(409, serde_json::json!({"error":{"code":"channel_selection_membership_changed"}})).await;
+        let error = api
+            .selection_preview(&selection_request())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            PersonalChannelCode::OtherServer(
+                "channel_selection_membership_changed".into()
+            )
+        );
+        assert_eq!(error.delivery, PersonalDelivery::ReadOnly);
+        received(server).await;
+    }
+    #[tokio::test]
+    async fn selection_activity_known_malformed_maps_and_execution_data_refuse()
+    {
+        let channel = Uuid::from_u128(800);
+        let good = IndependentSelectionsV1 {
+            version: 1,
+            channel_id: channel,
+            definition_revision: 9,
+            items: vec![selector_row()],
+            next_cursor: None,
+        };
+        let mut hidden = good.clone();
+        hidden.items[0].series_id = None;
+        hidden.items[0].title = None;
+        let mut duplicate = good.clone();
+        duplicate.items.push(selector_row());
+        let mut wrong = good.clone();
+        wrong.channel_id = Uuid::new_v4();
+        for bad in [hidden, duplicate, wrong] {
+            let (_, api, server) =
+                fixture(200, serde_json::to_value(bad).unwrap()).await;
+            assert_eq!(
+                api.independent_selections(channel, None, None)
+                    .await
+                    .unwrap_err()
+                    .delivery,
+                PersonalDelivery::ReadOnly
+            );
+            received(server).await;
+        }
+        let mut execution =
+            serde_json::to_value(activity_page(channel)).unwrap();
+        execution["items"][0]["ticket"] = serde_json::json!({});
+        let mut duplicate = activity_page(channel);
+        duplicate.items.push(duplicate.items[0].clone());
+        for bad in [execution, serde_json::to_value(duplicate).unwrap()] {
+            let (_, api, server) = fixture(200, bad).await;
+            assert_eq!(
+                api.channel_activity(channel, None, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                PersonalChannelCode::Protocol
+            );
+            received(server).await;
+        }
+        let input = selection_request();
+        let mut result = selection_result(&input);
+        result.preview.channel_id = Some(channel);
+        let (_, api, server) =
+            fixture(200, serde_json::to_value(result).unwrap()).await;
+        assert_eq!(
+            api.selection_preview(&input).await.unwrap_err().code,
+            PersonalChannelCode::Protocol
+        );
+        received(server).await;
+    }
+    #[tokio::test]
+    async fn selection_activity_input_bounds_and_revoked_lineage_do_not_dispatch()
+     {
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client =
+            authenticated(format!("http://{}", listener.local_addr().unwrap()))
+                .await;
+        let api = client.personal_channel_api().unwrap();
+        let channel = Uuid::new_v4();
+        for limit in [0, 101] {
+            assert_eq!(
+                api.independent_selections(channel, Some(limit), None)
+                    .await
+                    .unwrap_err()
+                    .delivery,
+                PersonalDelivery::NotDispatched
+            );
+        }
+        assert_eq!(
+            api.channel_activity(channel, Some(51), None)
+                .await
+                .unwrap_err()
+                .delivery,
+            PersonalDelivery::NotDispatched
+        );
+        let mut too_many = selection_request();
+        too_many.edits = vec![too_many.edits[0].clone(); 51];
+        let mut windows = selection_request();
+        windows.edits[0].selection = IndependentSeriesSelectionV1::Only {
+            windows: vec![
+                SeriesEpisodeWindowV1 {
+                    season_number: 1,
+                    first_episode: None,
+                    last_episode: None
+                };
+                101
+            ],
+        };
+        let mut mixed = selection_request();
+        mixed.edits[0].selection = IndependentSeriesSelectionV1::Only {
+            windows: vec![SeriesEpisodeWindowV1 {
+                season_number: 1,
+                first_episode: Some(2),
+                last_episode: None,
+            }],
+        };
+        let mut movie = selection_request();
+        movie.edits[0].series_id = MediaID::Movie(MovieID(Uuid::new_v4()));
+        for bad in [too_many, windows, mixed, movie] {
+            assert_eq!(
+                api.selection_preview(&bad).await.unwrap_err().delivery,
+                PersonalDelivery::NotDispatched
+            );
+        }
+        client.set_token(None).await;
+        assert_eq!(
+            api.selection_preview(&selection_request())
+                .await
+                .unwrap_err()
+                .code,
+            PersonalChannelCode::Authentication
+        );
+        assert_eq!(
+            api.channel_activity(channel, None, None)
+                .await
+                .unwrap_err()
+                .code,
+            PersonalChannelCode::Authentication
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
         );
     }
 }
