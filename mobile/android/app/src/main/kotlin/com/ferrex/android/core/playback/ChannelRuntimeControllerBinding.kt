@@ -12,6 +12,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
+import com.ferrex.android.core.companion.wire.PreparedPlayback as ServicesPreparedPlayback
+import com.ferrex.android.core.companion.wire.connectedJson
+import kotlinx.serialization.encodeToString
 
 /**
  * Foundation constructs this once and shares controller with every channel surface. The released
@@ -80,6 +84,35 @@ internal class ChannelRuntimeControllerBinding(
     }
 
     suspend fun skipCurrent(): ApiResult<Unit> = if (host.remoteControlSelected) stale() else adapter.skipCurrent()
+
+    /** Native fresh dispatcher only. Factual admission returns descriptive data, never a new permit. */
+    suspend fun admitReceiverPrepared(prepared: ServicesPreparedPlayback, endpoint: ReceiverEndpointIdentity,
+        beforeEffectCurrent: () -> Boolean): ChannelResult<ChannelPreparedPlayback> {
+        val binding = controller.admittedState().binding ?: return channelLocalFailure("channel_prepared_binding_unavailable")
+        if (!beforeEffectCurrent() || binding.origin.trimEnd('/') != endpoint.serverOrigin.trimEnd('/') ||
+            binding.route.identity.serverId != endpoint.serverId.value || binding.route.identity.accountId != endpoint.accountId.value ||
+            binding.deviceId != endpoint.clientDeviceId.value) return channelLocalFailure("channel_prepared_receiver_changed")
+        val issued = runCatching {
+            when (prepared) {
+                is ServicesPreparedPlayback.FiniteChannel -> ChannelPreparedPlayback(ChannelPlaybackContext.Finite(binding, prepared.modeRevision,
+                    prepared.sessionRevision, channelJson.decodeFromString<FinitePlaybackTicket>(connectedJson.encodeToString(prepared.ticket))),
+                    prepared.initialViewingRevision, prepared.resumePositionMs)
+                is ServicesPreparedPlayback.PersonalChannel -> ChannelPreparedPlayback(ChannelPlaybackContext.Personal(binding, prepared.modeRevision,
+                    prepared.sessionRevision, channelJson.decodeFromString<PersonalPlaybackTicket>(connectedJson.encodeToString(prepared.ticket))),
+                    prepared.initialViewingRevision, prepared.resumePositionMs)
+                else -> return channelLocalFailure("channel_prepared_context_required")
+            }.also { it.validate() }
+        }.getOrNull() ?: return channelLocalFailure("channel_prepared_invalid")
+        val admitted = controller.admitPrepared(issued)
+        if (!beforeEffectCurrent()) return channelLocalFailure("channel_prepared_receiver_changed")
+        return admitted
+    }
+
+    /** Same allocated player/gen and same controller. Initial factual fence is rechecked immediately before native prepare. */
+    fun launchReceiverPrepared(issued: ChannelPreparedPlayback, nativeGeneration: Long, beforeEffectCurrent: () -> Boolean): Boolean {
+        if (!controller.preparedCurrent(issued) || !beforeEffectCurrent()) return false
+        return adapter.launchPreparedAllocated(issued, nativeGeneration) { beforeEffectCurrent() && controller.preparedCurrent(issued) }
+    }
 
     override fun readState(): ChannelRuntimeReadState {
         val context = (host.context as? ChannelExecutionContext)?.channel?.takeIf { adapter.ownsPlayback(it) && host.player != null }

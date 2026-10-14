@@ -230,7 +230,7 @@ internal class PlaybackSessionHost(
                 override fun ended() {
                     if (accepts(id) && !transferSuspended && !session.terminalReported) {
                         session.terminalReported = true
-                        dependencies.ended(player.durationMs, player.durationMs)
+                        dependencies.ended(player.positionMs, player.durationMs)
                     }
                 }
                 override fun paused() {
@@ -279,7 +279,7 @@ internal class PlaybackSessionHost(
         }
     }
     fun retry(id: Long) {
-        if (!transferSuspended && readiness.isCompleted && accepts(id)) live?.controller?.retry()
+        if (!transferSuspended && !nativeObservationPending && readiness.isCompleted && accepts(id)) live?.controller?.retry()
     }
     fun attach(id: Long): Long? {
         if (!accepts(id)) return null
@@ -342,6 +342,12 @@ internal class PlaybackSessionHost(
     /** Freeze public setters while a receiver queue event/query is being paired to its original scope. */
     fun beginNativeObservation(id: Long, expectedContext: PlaybackContext): Long? {
         if (nativeObservationPending || !acceptsExecution(id, expectedContext)) return null
+        return (++observationSequence).also { observation = NativeObservation(it, nativeGeneration); _updates.value++; onPlaybackChanged() }
+    }
+    /** Read-only final source sample after actual END; terminal reporting never reopens control admission. */
+    fun beginEndedObservation(id: Long, expectedContext: PlaybackContext): Long? {
+        if (nativeObservationPending || transferSuspended || !accepts(id) || context != expectedContext ||
+            player?.playbackState != Player.STATE_ENDED) return null
         return (++observationSequence).also { observation = NativeObservation(it, nativeGeneration); _updates.value++; onPlaybackChanged() }
     }
     fun endNativeObservation(token: Long) {

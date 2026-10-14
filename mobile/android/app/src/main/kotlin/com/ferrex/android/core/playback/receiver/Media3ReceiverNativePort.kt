@@ -29,6 +29,21 @@ internal class Media3ReceiverNativePort(
     fun publicationSnapshot() = snapshots.publicSnapshot()
     override fun localMutationSequence() = host.localMutationSequence
 
+    /** EOF broker's actual final source sample; no normal EOF submission, load or completion delegation. */
+    suspend fun captureEndedSource(expected: ExpectedPlayback): ReceiverSnapshot? = withContext(Dispatchers.Main.immediate + NonCancellable) {
+        val current = snapshot() ?: return@withContext null
+        if (current.fence != expected.fence || current.context != expected.context || current.sequence < expected.snapshotSequence) return@withContext null
+        val player = host.player as? ExoPlayer ?: return@withContext null
+        val context = host.context ?: return@withContext null
+        val token = host.beginEndedObservation(host.launchId, context) ?: return@withContext null
+        try {
+            val queue = try { Media3NativeQueue.after(player) } catch (_: Exception) { brokenQueue = true; return@withContext null }
+            pending += Pending(player, queue)
+            queue.join()
+            snapshots.completed(player, expected)?.takeIf { it.state == RuntimeState.Ended && it.position != null && it.sequence > expected.snapshotSequence }
+        } finally { host.endNativeObservation(token) }
+    }
+
     /** Explicit status sampling after a real native queue event; useful before advertising Seek. */
     suspend fun refreshPosition(): ReceiverSnapshot? = withContext(Dispatchers.Main.immediate + NonCancellable) {
         val expected = snapshot()?.expected() ?: return@withContext null

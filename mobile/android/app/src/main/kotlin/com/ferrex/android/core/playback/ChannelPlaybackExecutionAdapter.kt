@@ -9,7 +9,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
 /** Exact frozen Channel DTO, including personal viewing binding/policy/cursor and issued revisions. */
-internal data class ChannelExecutionContext(val channel: ChannelPlaybackContext) : PlaybackContext {
+internal data class ChannelExecutionContext(val channel: ChannelPlaybackContext, val servicesPrepared: ChannelPreparedPlayback? = null) : PlaybackContext {
+    init { require(servicesPrepared == null || servicesPrepared.context === channel) }
     override val kind get() = when (channel) {
         is ChannelPlaybackContext.Finite -> PlaybackContextKind.FiniteChannel
         is ChannelPlaybackContext.Personal -> PlaybackContextKind.PersonalChannel
@@ -49,7 +50,15 @@ internal class ChannelPlaybackExecutionAdapter(
     }
     private var active: Attempt? = null
 
-    fun launch(context: ChannelPlaybackContext): Boolean {
+    fun launch(context: ChannelPlaybackContext): Boolean = launch(context, null, null) { true }
+
+    /** Existing receiver dispatcher owns freshness; retain the SAME admitted seed/hint in this one reporter. */
+    fun launchPreparedAllocated(issued: ChannelPreparedPlayback, nativeGeneration: Long, beforeEffectCurrent: () -> Boolean): Boolean {
+        if (runCatching { issued.validate() }.isFailure || !beforeEffectCurrent()) return false
+        return launch(issued.context, issued, nativeGeneration, beforeEffectCurrent)
+    }
+
+    private fun launch(context: ChannelPlaybackContext, issued: ChannelPreparedPlayback?, nativeGeneration: Long?, beforeEffectCurrent: () -> Boolean): Boolean {
         if (!port.isCurrent(context)) return false
         val ticket = when (context) {
             is ChannelPlaybackContext.Finite -> context.ticket.also { it.validate() }
@@ -59,7 +68,7 @@ internal class ChannelPlaybackExecutionAdapter(
         if (context.modeRevision < 0 || context.sessionRevision < 0) return false
         val route = port.resolveRoute(context) ?: return false
         if (route.logicalMediaId != ticket.media_id.id || route.mediaType.routeValue != ticket.media_id.kind) return false
-        val attempt = Attempt(ChannelExecutionContext(context), route)
+        val attempt = Attempt(ChannelExecutionContext(context, issued), route)
         fun current() = port.isCurrent(context)
         fun sample(position: Long, duration: Long?): ChannelRuntimeCommand? {
             val generation = attempt.generation ?: return null
@@ -105,11 +114,15 @@ internal class ChannelPlaybackExecutionAdapter(
             expiresInMillis = { port.expiresInMillis(context) }, sessionKey = context.binding.route.sessionKey,
             preparationSource = PlaybackPreparationSource { position ->
                 if (!current()) return@PlaybackPreparationSource stale()
+                val first = attempt.generation == null
                 attempt.generation = host.launchId
-                port.prepare(context, route, position)
+                port.prepare(context, route, if (first && issued != null) issued.resumePositionMs else position)
             },
         )
-        if (!host.launchExecution(PlaybackExecution(attempt.context, route, binding, port.changes))) return false
+        val execution = PlaybackExecution(attempt.context, route, binding, port.changes)
+        val admitted = if (nativeGeneration == null) host.launchExecution(execution)
+            else host.launchAllocatedExecution(execution, nativeGeneration, beforeEffectCurrent)
+        if (!admitted) return false
         active = attempt
         return true
     }

@@ -115,8 +115,9 @@ internal class ReceiverNativeExecutor(
     }
 
     /** Main-loop read for the authorize request; no counter or operation is allocated by this read. */
+    fun acceptsFreshScope(capturedScope: ReceiverExecutionScope): Boolean = open && initialized && capturedScope == scope && authorityCurrent()
     fun authorizationSnapshot(capturedScope: ReceiverExecutionScope): ReceiverAuthorizationSnapshot? =
-        if (open && initialized && capturedScope == scope && authorityCurrent()) native.snapshot()?.let {
+        if (acceptsFreshScope(capturedScope)) native.snapshot()?.let {
             ReceiverAuthorizationSnapshot(it, native.localMutationSequence())
         } else null
 

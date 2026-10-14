@@ -111,6 +111,7 @@ class PlaybackSessionLifetimeTest {
     @Test fun endedThenBackAndFinalStoreClearReportAndReleaseOnce() = runTest(dispatcher) {
         val owner = owner(); owner.launch(route); runCurrent()
         val player = players.single()
+        player.position = player.durationMs
         player.events.ended(); player.events.paused(); player.events.ended()
         runCurrent()
         assertEquals(1, terminals)

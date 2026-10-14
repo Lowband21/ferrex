@@ -131,7 +131,7 @@ class OrdinaryPlaybackOwnerTest {
                 }
             }
             assertTrue(f.owner.installServiceEofOwner(issued.operationId, issued.context, services))
-            f.events.ended(); runCurrent()
+            f.position = 100000; f.events.ended(); runCurrent()
             assertEquals(1, submitted.size)
             assertTrue(f.observations.isEmpty())
             assertNotNull(f.owner.recoverFacts(issued.operationId)!!.pending)
@@ -179,7 +179,7 @@ class OrdinaryPlaybackOwnerTest {
         try {
             val issued = f.start(); runCurrent()
             f.failedTerminalWrites = 1
-            f.events.ended(); runCurrent()
+            f.position = 100000; f.events.ended(); runCurrent()
             val intent = f.owner.state.value!!.terminalIntent!!
             assertTrue(f.observations.isEmpty())
             assertNull(f.owner.recoverFacts(issued.operationId)!!.terminalIntent)
@@ -312,7 +312,7 @@ class OrdinaryPlaybackOwnerTest {
             f.loseObservation = true
             advanceTimeBy(10000); runCurrent()
             val original = f.observations.single()
-            f.events.ended(); runCurrent()
+            f.position = 100000; f.events.ended(); runCurrent()
             f.position = 99
             assertEquals(1, f.observations.size)
             assertNotNull(f.owner.state.value!!.terminalIntent)

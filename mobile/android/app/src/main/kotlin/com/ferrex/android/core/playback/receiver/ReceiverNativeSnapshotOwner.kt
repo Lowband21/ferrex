@@ -30,9 +30,9 @@ internal fun com.ferrex.android.core.playback.PlaybackContext.toReceiverWireCont
     is ServiceIssuedPlaybackContext -> issued
     is ChannelExecutionContext -> when (val context = channel) {
         is ChannelPlaybackContext.Finite -> PlaybackContext.FiniteChannel(context.modeRevision, context.sessionRevision,
-            connectedJson.decodeFromString<ChannelPlaybackTicket>(channelJson.encodeToString(context.ticket)))
+            connectedJson.decodeFromString<ChannelPlaybackTicket>(connectedJson.encodeToString(context.ticket)))
         is ChannelPlaybackContext.Personal -> PlaybackContext.PersonalChannel(context.modeRevision, context.sessionRevision,
-            connectedJson.decodeFromString<PersonalChannelPlaybackTicket>(channelJson.encodeToString(context.ticket)))
+            connectedJson.decodeFromString<PersonalChannelPlaybackTicket>(connectedJson.encodeToString(context.ticket)))
     }
     else -> null // Legacy ordinary routes have no issued viewing binding; never fabricate one.
 }
