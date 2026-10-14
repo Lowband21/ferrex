@@ -47,10 +47,17 @@ class ConnectedPlaybackWireTest {
     }
     @Test fun preparedChannelRevisionsAndServerSuppliedDeliveryDigestRemainDistinctFacts() {
         val ticket = ChannelPlaybackTicket(wireId(1), wireId(2), wireId(3), wireId(4), 5, null, MediaId(MediaId.Kind.Movie, wireId(6)), 7)
-        val prepared: PreparedPlayback = PreparedPlayback.FiniteChannel(8, 9, ticket, 10)
+        val prepared: PreparedPlayback = PreparedPlayback.FiniteChannel(8, 9, ticket, 12, 10)
         val encoded = connectedJson.encodeToJsonElement(prepared).jsonObject
         assertEquals(8, encoded.getValue("mode_revision").jsonPrimitive.int)
         assertEquals(9, encoded.getValue("session_revision").jsonPrimitive.int)
+        assertEquals(12, encoded.getValue("initial_viewing_revision").jsonPrimitive.int)
+        val issued: PreparedPlayback = PreparedPlayback.Ordinary(ordinary().binding, 57, 10)
+        val issuedJson = connectedJson.encodeToJsonElement(issued).jsonObject
+        assertEquals(57, issuedJson.getValue("initial_viewing_revision").jsonPrimitive.int)
+        assertEquals(6, issuedJson.getValue("binding").jsonObject.getValue("revision").jsonPrimitive.int)
+        assertTrue(runCatching { connectedJson.decodeFromJsonElement<PreparedPlayback>(
+            JsonObject(issuedJson.filterKeys { it != "initial_viewing_revision" })) }.isFailure)
         val original = request()
         val receipt = CommandReceipt(1, original.operationId, 1, original.issuedAt, original.expiresAt, original.expected,
             original.action, Execution.Pending, null, null, null)

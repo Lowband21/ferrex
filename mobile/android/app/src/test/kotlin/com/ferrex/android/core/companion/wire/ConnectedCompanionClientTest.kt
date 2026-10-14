@@ -27,7 +27,8 @@ class ConnectedCompanionClientTest {
     @Before fun before() {
         server = MockWebServer(); server.start()
         root = temporary.newFolder("journal")
-        authority = CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login-1")
+        authority = CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login-1",
+                serverAuthSessionId = wireId(90).value, controllerDeviceSessionId = wireId(91).value, controllerClientDeviceId = wireId(92).value)
     }
     @After fun after() { server.shutdown() }
     private fun client(http: OkHttpClient = OkHttpClient(), scope: CompanionAuthority = authority) = ConnectedCompanionClient(

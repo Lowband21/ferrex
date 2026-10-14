@@ -43,23 +43,28 @@ class CompanionHttpBinding(
     companion object {
         /** Existing refresh can change credentialRevision without sessionEpoch; capture both. */
         fun capture(auth: AuthInterceptor, baseUrl: String, accountId: String, loginGeneration: String,
+                    serverAuthSessionId: String? = null, controllerDeviceSessionId: String? = null,
+                    controllerClientDeviceId: String? = null, serverSessionCurrent: () -> String? = { serverAuthSessionId },
                     accountCurrent: () -> Boolean): CompanionHttpBinding? = runCatching {
             val request = auth.bindAuthRequest(baseUrl)
             val credential = auth.contentAccessCredential()
             val token = credential.bearer ?: return@runCatching null
             if (request.bearer != token || request.epoch != credential.epoch || !auth.isCurrent(request) || !accountCurrent()) return@runCatching null
+            listOfNotNull(serverAuthSessionId, controllerDeviceSessionId, controllerClientDeviceId).forEach(::WireUuid)
+            if (serverSessionCurrent() != serverAuthSessionId) return@runCatching null
             val origin = request.baseUrl.toHttpUrl().toString().trimEnd('/')
             CompanionHttpBinding(CompanionAuthority(origin, accountId, loginGeneration,
-                "${request.generation}:${credential.epoch}:${credential.revision}"), origin, token) {
+                "${request.generation}:${credential.epoch}:${credential.revision}", serverAuthSessionId,
+                controllerDeviceSessionId, controllerClientDeviceId), origin, token) {
                 val current = auth.contentAccessCredential()
                 auth.isCurrent(request) && current.epoch == credential.epoch && current.revision == credential.revision &&
-                    current.bearer == token && accountCurrent()
+                    current.bearer == token && serverSessionCurrent() == serverAuthSessionId && accountCurrent()
             }
         }.getOrNull()
     }
 }
 enum class CompanionDelivery { NotDispatched, ReadOnly, Rejected, Uncertain }
-enum class CompanionHttpFailure { BindingChanged, Unavailable, InvalidRequest, Transport, Http, RedirectRefused, InvalidResponse, ResponseTooLarge, JournalUnavailable, AlreadyConsumed }
+enum class CompanionHttpFailure { BindingChanged, Unavailable, InvalidRequest, Transport, Http, RedirectRefused, InvalidResponse, ResponseTooLarge, JournalUnavailable, AlreadyConsumed, MissingIdentity }
 sealed interface CompanionHttpResult<out T> {
     data class Success<T>(val value: T) : CompanionHttpResult<T>
     data class Failure(val reason: CompanionHttpFailure, val delivery: CompanionDelivery, val status: Int? = null, val code: String? = null) : CompanionHttpResult<Nothing>
@@ -116,10 +121,44 @@ class ConnectedCompanionClient(
         it == null || runCatching { it.validate(); it.fence.incarnation == grant.targetIncarnation }.getOrDefault(false)
     }
 
+    /** Own-session factual counters only; never an executable incarnation restore or Play. */
+    suspend fun enrollment(incarnation: WireUuid): CompanionHttpResult<ReceiverEnrollment> =
+        get("$CONNECTED/receivers/${incarnation.value}/enrollment") {
+            it.version == 1 && it.receiver.incarnation == incarnation && it.controlEpoch >= 0 && it.localSequence >= 0 &&
+                (it.snapshotSequence == null || it.snapshotSequence > 0)
+        }
+
+    /** Distinct retired-authority facts route. Matching a local logical login does not authorize it. */
+    suspend fun retiredFacts(recovered: RecoveredCompanionCommand): CompanionHttpResult<RetiredCommandFacts> {
+        if (recovered.authority.recoveryScope != authority.recoveryScope) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        val original = recovered.originalAuthSessionId ?: return failure(CompanionHttpFailure.MissingIdentity, CompanionDelivery.ReadOnly)
+        val current = authority.serverAuthSessionId ?: return failure(CompanionHttpFailure.MissingIdentity, CompanionDelivery.ReadOnly)
+        if (current == original.value) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        val result = get<RetiredCommandFacts>("$CONNECTED/commands/${recovered.operationId.value}/recovery?original_auth_session_id=${original.value}") {
+            runCatching {
+                it.validate()
+                it.originalAuthSessionId == original && it.endpoint == RecoveredEndpoint.Controller && matches(recovered.original, it.lastReceipt)
+            }.getOrDefault(false)
+        }
+        if (result is CompanionHttpResult.Success) {
+            val admitted = try {
+                withContext(io) { journal.retire(authority, recovered.operationId, result.value) }
+            } catch (_: CompanionJournalConflict) { return failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly) }
+            catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.ReadOnly) }
+            if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+            return CompanionHttpResult.Success(admitted)
+        }
+        // Denied/missing lineage and record remain effect-unknown. No ordinary receipt fallback or POST.
+        return result
+    }
+
     /** Serialize once and durably record before any effect dispatch; no network or implicit target selection. */
     suspend fun prepare(request: SubmitCommand): CompanionHttpResult<PreparedConnectedCommand> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
+            return@withContext failure(CompanionHttpFailure.MissingIdentity, CompanionDelivery.NotDispatched)
         try {
+            listOf(authority.serverAuthSessionId, authority.controllerDeviceSessionId, authority.controllerClientDeviceId).forEach { WireUuid(requireNotNull(it)) }
             validateRequest(request)
             val body = connectedJson.encodeToString(request)
             require(body.toByteArray().size <= 65_536)

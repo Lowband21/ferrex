@@ -197,11 +197,14 @@ private fun boundedText(s: String, limit: Int) = s.isNotEmpty() && s.toByteArray
     @SerialName("selection_grant_id") val selectionGrantId: WireUuid, @SerialName("target_incarnation") val targetIncarnation: WireUuid,
     @SerialName("expires_at") val expiresAt: String, val actions: List<ActionKind>)
 @Serializable sealed class PreparedPlayback {
-    @Serializable @SerialName("ordinary") data class Ordinary(val binding: OrdinaryViewingBinding, @SerialName("resume_position_ms") val resumePositionMs: Long) : PreparedPlayback()
+    @Serializable @SerialName("ordinary") data class Ordinary(val binding: OrdinaryViewingBinding, @SerialName("initial_viewing_revision") val initialViewingRevision: Long,
+        @SerialName("resume_position_ms") val resumePositionMs: Long) : PreparedPlayback()
     @Serializable @SerialName("finite_channel") data class FiniteChannel(@SerialName("mode_revision") val modeRevision: Long,
-        @SerialName("session_revision") val sessionRevision: Long, val ticket: ChannelPlaybackTicket, @SerialName("resume_position_ms") val resumePositionMs: Long) : PreparedPlayback()
+        @SerialName("session_revision") val sessionRevision: Long, val ticket: ChannelPlaybackTicket, @SerialName("initial_viewing_revision") val initialViewingRevision: Long,
+        @SerialName("resume_position_ms") val resumePositionMs: Long) : PreparedPlayback()
     @Serializable @SerialName("personal_channel") data class PersonalChannel(@SerialName("mode_revision") val modeRevision: Long,
-        @SerialName("session_revision") val sessionRevision: Long, val ticket: PersonalChannelPlaybackTicket, @SerialName("resume_position_ms") val resumePositionMs: Long) : PreparedPlayback()
+        @SerialName("session_revision") val sessionRevision: Long, val ticket: PersonalChannelPlaybackTicket, @SerialName("initial_viewing_revision") val initialViewingRevision: Long,
+        @SerialName("resume_position_ms") val resumePositionMs: Long) : PreparedPlayback()
 }
 /** Decode-only fact for this phone slice: no authorization HTTP call or executable receiver adapter. */
 @Serializable data class ExecutionPermit(@SerialName("execution_id") val executionId: WireUuid, @SerialName("operation_id") val operationId: WireUuid,

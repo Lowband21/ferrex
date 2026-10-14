@@ -23,7 +23,8 @@ class CompanionJournalOrderingTest {
         val postSeen = CountDownLatch(1); val oldGetSeen = CountDownLatch(1)
         val releasePost = CountDownLatch(1); val releaseOldGet = CountDownLatch(1)
         try {
-            val authority = CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login")
+            val authority = CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login",
+                serverAuthSessionId = wireId(90).value, controllerDeviceSessionId = wireId(91).value, controllerClientDeviceId = wireId(92).value)
             val root = temporary.newFolder()
             fun client() = ConnectedCompanionClient(CompanionHttpBinding(authority, server.url("/").toString(), "fixture", { true }),
                 OkHttpClient(), CompanionCommandJournal(root))

@@ -9,6 +9,10 @@ data class CompanionAuthority(
     val loginGeneration: String,
     /** In-memory publication fence only; never part of the durable journal key. */
     val credentialPublication: String? = null,
+    /** Actual server Full auth-session ID; never inferred from the logical login or JWT text. */
+    val serverAuthSessionId: String? = null,
+    val controllerDeviceSessionId: String? = null,
+    val controllerClientDeviceId: String? = null,
 ) {
     val recoveryScope: CompanionRecoveryScope get() = CompanionRecoveryScope(serverOrigin, accountId, loginGeneration)
 }

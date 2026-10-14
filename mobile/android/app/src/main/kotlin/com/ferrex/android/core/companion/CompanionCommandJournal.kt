@@ -19,10 +19,15 @@ class RecoveredCompanionCommand internal constructor(
     val authority: CompanionAuthority,
     val phase: CompanionJournalPhase,
     internal val original: SubmitCommand,
+    val originalAuthSessionId: WireUuid? = null,
+    val originalDeviceSessionId: WireUuid? = null,
+    val originalClientDeviceId: WireUuid? = null,
+    val lastReceipt: CommandReceipt? = null,
+    val retiredFacts: RetiredCommandFacts? = null,
 ) {
     override fun toString() = "RecoveredCompanionCommand(operationId=${operationId.value}, phase=$phase)"
 }
-@Serializable enum class CompanionJournalPhase { Prepared, DispatchIntent, Uncertain, Settled }
+@Serializable enum class CompanionJournalPhase { Prepared, DispatchIntent, Uncertain, Retired, Settled }
 internal data class CompanionJournalState(val phase: CompanionJournalPhase, val receipt: CommandReceipt?)
 internal class CompanionJournalConflict : IllegalArgumentException("Conflicting companion receipt")
 /** Released Pending -> Expired has no permit/effect. Authorized expiry is Unknown and stays unresolved. */
@@ -30,7 +35,9 @@ internal fun CommandReceipt.definiteTerminal(): Boolean = execution in setOf(Exe
     Execution.Cancelled, Execution.Superseded) || (execution == Execution.Expired && executionId == null)
 
 @Serializable private data class JournalRecord(val schema: Int, val serverOrigin: String, val accountId: String,
-    val loginGeneration: String, val requestJson: String, val phase: CompanionJournalPhase, val receipt: CommandReceipt? = null)
+    val loginGeneration: String, val requestJson: String, val phase: CompanionJournalPhase, val receipt: CommandReceipt? = null,
+    val originalAuthSessionId: WireUuid? = null, val originalDeviceSessionId: WireUuid? = null,
+    val originalClientDeviceId: WireUuid? = null, val retiredFacts: RetiredCommandFacts? = null)
 
 /** One service writer, private app storage supplied by Foundation. Never contains credentials. */
 class CompanionCommandJournal(private val privateRoot: File) {
@@ -42,7 +49,10 @@ class CompanionCommandJournal(private val privateRoot: File) {
         require(!file.exists()) { "Operation already journaled" }
         val entries = file.parentFile!!.listFiles { f -> f.extension == "json" } ?: emptyArray()
         require(entries.size < 256) { "Companion journal capacity reached" }
-        write(file, JournalRecord(1, authority.serverOrigin, authority.accountId, authority.loginGeneration, body, CompanionJournalPhase.Prepared))
+        write(file, JournalRecord(2, authority.serverOrigin, authority.accountId, authority.loginGeneration, body, CompanionJournalPhase.Prepared,
+            originalAuthSessionId = authority.serverAuthSessionId?.let(::WireUuid),
+            originalDeviceSessionId = authority.controllerDeviceSessionId?.let(::WireUuid),
+            originalClientDeviceId = authority.controllerClientDeviceId?.let(::WireUuid)))
     }
     internal fun transition(authority: CompanionAuthority, id: WireUuid, phase: CompanionJournalPhase,
                             receipt: CommandReceipt? = null): CompanionJournalState = synchronized(lock) {
@@ -60,7 +70,7 @@ class CompanionCommandJournal(private val privateRoot: File) {
         val prior = old.receipt
         if (receipt == null) {
             // A transport failure/dispatch callback is not a newer server fact and cannot erase one.
-            if (prior != null || old.phase == CompanionJournalPhase.Settled) return old
+            if (prior != null || old.phase == CompanionJournalPhase.Settled || old.phase == CompanionJournalPhase.Retired) return old
             return if (phase.ordinal > old.phase.ordinal) old.copy(phase = phase) else old
         }
         if (prior != null) {
@@ -75,7 +85,32 @@ class CompanionCommandJournal(private val privateRoot: File) {
         } else if (old.phase == CompanionJournalPhase.Settled) {
             return old // An already definite local rejection cannot be reopened by a delayed reply.
         }
-        return old.copy(phase = if (receipt.definiteTerminal()) CompanionJournalPhase.Settled else CompanionJournalPhase.Uncertain, receipt = receipt)
+        val nextPhase = if (old.retiredFacts != null) {
+            if (receipt.execution in setOf(Execution.Observed, Execution.FailedBeforeEffect)) CompanionJournalPhase.Settled else CompanionJournalPhase.Retired
+        } else if (receipt.definiteTerminal()) CompanionJournalPhase.Settled else CompanionJournalPhase.Uncertain
+        return old.copy(phase = nextPhase, receipt = receipt, retiredFacts = old.retiredFacts?.copy(
+            lastReceipt = receipt,
+            effectUnknown = receipt.execution !in setOf(Execution.Observed, Execution.FailedBeforeEffect)))
+    }
+    /** Factual retirement removes old authority from active command gating, retaining effect uncertainty. */
+    internal fun retire(authority: CompanionAuthority, id: WireUuid, facts: RetiredCommandFacts) = synchronized(lock) {
+        facts.validate()
+        val file = path(authority, id)
+        val old = read(file, authority)
+        val original = connectedJson.decodeFromString<SubmitCommand>(old.requestJson)
+        if (old.originalAuthSessionId != facts.originalAuthSessionId || facts.endpoint != RecoveredEndpoint.Controller ||
+            facts.lastReceipt.operationId != id || facts.lastReceipt.expected != original.expected || facts.lastReceipt.action != original.action)
+            throw CompanionJournalConflict()
+        val merged = merge(old, CompanionJournalPhase.Uncertain, facts.lastReceipt)
+        // Admit the receipt and retirement facts together under the shared storage lock. A delayed
+        // packet proves retirement but cannot replace an already admitted newer historical outcome.
+        val known = merged.receipt ?: throw CompanionJournalConflict()
+        val settled = known.execution in setOf(Execution.Observed, Execution.FailedBeforeEffect)
+        val admitted = merged.retiredFacts?.takeIf { it.lastReceipt == known } ?: facts.copy(
+            lastReceipt = known, effectUnknown = !settled)
+        val next = merged.copy(retiredFacts = admitted, phase = if (settled) CompanionJournalPhase.Settled else CompanionJournalPhase.Retired)
+        if (next != old) write(file, next)
+        admitted
     }
     internal fun recover(authority: CompanionAuthority): List<RecoveredCompanionCommand> = synchronized(lock) {
         val directory = directory(authority)
@@ -85,7 +120,8 @@ class CompanionCommandJournal(private val privateRoot: File) {
             val record = read(file, authority)
             val request = connectedJson.decodeFromString<SubmitCommand>(record.requestJson)
             require(file.nameWithoutExtension == request.operationId.value)
-            RecoveredCompanionCommand(request.operationId, authority, record.phase, request)
+            RecoveredCompanionCommand(request.operationId, authority, record.phase, request, record.originalAuthSessionId,
+                record.originalDeviceSessionId, record.originalClientDeviceId, record.receipt, record.retiredFacts)
         }.filter { it.phase != CompanionJournalPhase.Settled }
     }
     private fun directory(authority: CompanionAuthority): File {
@@ -98,7 +134,7 @@ class CompanionCommandJournal(private val privateRoot: File) {
     private fun read(file: File, authority: CompanionAuthority): JournalRecord {
         require(file.length() in 1..131_072) { "Invalid companion journal" }
         val record = connectedJson.decodeFromString<JournalRecord>(file.readText(Charsets.UTF_8))
-        require(record.schema == 1 && record.serverOrigin == authority.serverOrigin && record.accountId == authority.accountId &&
+        require(record.schema in 1..2 && record.serverOrigin == authority.serverOrigin && record.accountId == authority.accountId &&
             record.loginGeneration == authority.loginGeneration) { "Companion journal scope mismatch" }
         return record
     }
