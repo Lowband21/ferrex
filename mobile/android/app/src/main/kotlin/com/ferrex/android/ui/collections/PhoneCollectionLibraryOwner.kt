@@ -157,7 +157,11 @@ internal fun rememberPhoneCollectionLibrary(
             }
         }, allowMemberEditing && membersEditing && memberDraft != null, allowMemberEditing && memberDraft != null && editableCurrent(), memberDirty && state.canSave && editableCurrent(),
         { if (allowMemberEditing && memberDraft != null && editableCurrent()) membersEditing = true },
-        { if (memberDraft != null && editableCurrent()) { membersEditing = false; controller?.open(memberDraft.plan.snapshot.state.collection_id) } },
+        { if (memberDraft != null && authorityCurrent() && liveCurrent()) {
+            membersEditing = false
+            if (controller?.state?.value?.let { !it.busy && it.pending == null && !it.storageBlocked } == true)
+                controller.open(memberDraft.plan.snapshot.state.collection_id)
+        } },
         { if (membersEditing && memberDirty && editableCurrent() && memberDraft != null) controller?.save(memberDraft.id) },
         { if (authorityCurrent() && collectionId != null && !state.busy) controller?.open(collectionId) },
         { if (authorityCurrent() && !state.busy) controller?.checkPending() },

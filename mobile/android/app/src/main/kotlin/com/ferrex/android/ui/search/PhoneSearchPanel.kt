@@ -42,6 +42,8 @@ internal fun PhoneSearchPanel(
     density: FerrexStageDensityFamily = FerrexStageDensityFamily.Standard,
     leadingContent: LazyListScope.() -> Unit = {},
     trailingContent: LazyListScope.() -> Unit = {},
+    rowActionLabel: String = "Open",
+    showDiscovery: Boolean = true,
 ) {
     val state = presentation.state
     val actions = presentation.actions
@@ -91,7 +93,7 @@ internal fun PhoneSearchPanel(
         }
         item(key = "search:actions", contentType = "actions") {
             Row(horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-                FerrexActionButton(
+                if (showDiscovery) FerrexActionButton(
                     label = when {
                         state.canCancelDiscovery -> "Cancel Discover"
                         state.canRerunDiscovery -> "Run Discover again"
@@ -148,7 +150,7 @@ internal fun PhoneSearchPanel(
         }
         items(state.rows, key = { it.key }, contentType = { if (it.row is SearchResultRow.Resolved) "result" else "cache-miss" }) { entry ->
             when (val row = entry.row) {
-                is SearchResultRow.Resolved -> ResolvedSearchRow(entry, presentation, density)
+                is SearchResultRow.Resolved -> ResolvedSearchRow(entry, presentation, density, rowActionLabel)
                 is SearchResultRow.CacheMiss -> Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
                     CacheMissRow(row, state.canRetry, actions.onRetry, actions.onClear, onOpenDiagnostics,
                         density, selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
@@ -177,7 +179,7 @@ internal fun PhoneSearchPanel(
 }
 
 @Composable
-private fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPresentation, density: FerrexStageDensityFamily) {
+private fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPresentation, density: FerrexStageDensityFamily, actionLabel: String) {
     val row = entry.row as SearchResultRow.Resolved
     val artwork = rememberPhoneSearchRowArtwork(presentation.artwork, entry)
     val typographyDensity = density.toSearchTypographyDensity()
@@ -198,10 +200,10 @@ private fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPr
                     TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8)
                 entry.interpretation?.let { TheaterPlateText(it, TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8) }
             }
-            FerrexActionButton(label = "Open", role = FerrexActionRole.Primary,
+            FerrexActionButton(label = actionLabel, role = FerrexActionRole.Primary,
                 onClick = { presentation.actions.onOpenRow(entry.key) }, modifier = Modifier.width(92.dp),
                 testTag = FerrexQaTags.Phone.searchAction("open-${row.sourceId.type.routeSegment}-${row.sourceId.id}"),
-                contentDescription = "Open ${row.title}")
+                contentDescription = "$actionLabel ${row.title}")
         }
     }
 }

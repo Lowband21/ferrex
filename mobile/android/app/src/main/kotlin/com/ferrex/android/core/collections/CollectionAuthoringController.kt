@@ -14,7 +14,8 @@ internal sealed interface CollectionAuthoringDraft {
         override val id: String, override val title: String, val capture: CollectionBrowseCapture,
         val preview: CollectionBrowsePreview, val base: CollectionAuthoringDefinitionState? = null,
     ) : CollectionAuthoringDraft
-    data class Members(override val id: String, val plan: CollectionEditPlan) : CollectionAuthoringDraft {
+    data class Members(override val id: String, val plan: CollectionEditPlan,
+        val undoPlans: List<CollectionEditPlan> = emptyList()) : CollectionAuthoringDraft {
         override val title get() = plan.title
     }
 }
@@ -137,11 +138,18 @@ internal class CollectionAuthoringController(
         val s = mutable.value
         if (!s.busy && s.draft?.id == expectedDraft) mutable.value = s.copy(draft = null, definition = null, draftNeedsReload = false)
     }
-    private fun edit(expectedDraft: String, change: (CollectionAuthoringDraft) -> CollectionAuthoringDraft) = synchronized(lock) {
+    private fun edit(expectedDraft: String, recordUndo: Boolean = true, change: (CollectionAuthoringDraft) -> CollectionAuthoringDraft) = synchronized(lock) {
         val s = mutable.value; val binding = s.binding ?: return@synchronized
         if (s.busy || s.storageBlocked || s.pending != null || !transport.isCurrent(binding)) return@synchronized
         val draft = s.draft?.takeIf { it.id == expectedDraft } ?: return@synchronized
-        mutable.value = s.copy(draft = change(draft), message = null)
+        val changed = change(draft)
+        val next = if (recordUndo && draft is CollectionAuthoringDraft.Members && changed is CollectionAuthoringDraft.Members && changed.plan != draft.plan)
+            changed.copy(undoPlans = (draft.undoPlans + draft.plan).takeLast(s.capabilities?.max_batch_edits?.coerceIn(1, 512) ?: 512)) else changed
+        mutable.value = s.copy(draft = next, message = null)
+    }
+    fun undo(expectedDraft: String) = edit(expectedDraft, recordUndo = false) { draft ->
+        if (draft !is CollectionAuthoringDraft.Members || draft.undoPlans.isEmpty()) draft
+        else draft.copy(id = UUID.randomUUID().toString(), plan = draft.undoPlans.last(), undoPlans = draft.undoPlans.dropLast(1))
     }
     fun rename(expectedDraft: String, title: String) = edit(expectedDraft) { draft ->
         // Preserve an editable invalid name and expose its error; never journal it.

@@ -17,6 +17,27 @@ import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CollectionAuthoringTest {
+    @Test fun undoRestoresOpaqueOrderAndStagedAddWithoutChangingTheCompleteBase() = runTest {
+        val controller = CollectionAuthoringController(FixtureTransport(), FixtureJournal(), this, StandardTestDispatcher(testScheduler))
+        controller.bind(binding()); advanceUntilIdle(); controller.open(uuid(20)); advanceUntilIdle()
+        val original = controller.state.value.draft as CollectionAuthoringDraft.Members
+        controller.move(original.id, original.plan.orderKeys.last(), -1)
+        val moved = controller.state.value.draft as CollectionAuthoringDraft.Members
+        controller.remove(moved.id, moved.plan.orderKeys.first())
+        val removed = controller.state.value.draft as CollectionAuthoringDraft.Members
+        controller.add(removed.id, CollectionAuthoringAddTarget(binding(), uuid(3), CollectionMediaId("movie", uuid(99))))
+        val added = controller.state.value.draft as CollectionAuthoringDraft.Members
+        assertEquals(3, added.undoPlans.size)
+        controller.undo(original.id) // A stale footer cannot undo a newer draft.
+        assertEquals(added, controller.state.value.draft)
+        repeat(3) { controller.undo(requireNotNull(controller.state.value.draft).id) }
+        val restored = controller.state.value.draft as CollectionAuthoringDraft.Members
+        assertEquals(original.plan, restored.plan)
+        assertSame(original.plan.snapshot, restored.plan.snapshot)
+        assertTrue(restored.undoPlans.isEmpty())
+        val body = collectionAuthoringJson.parseToJsonElement(restored.plan.command(capabilities()).body).jsonObject
+        assertEquals(original.plan.orderKeys, body.getValue("order").jsonArray.map { it.jsonObject.getValue("item_key").jsonPrimitive.content })
+    }
     @Test fun completeBrowsePreviewRejectsChangedOrderAndAuthority() {
         val capture = capture()
         val preview = preview(capture)

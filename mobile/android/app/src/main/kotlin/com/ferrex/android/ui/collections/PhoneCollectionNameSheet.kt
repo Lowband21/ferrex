@@ -1,0 +1,45 @@
+package com.ferrex.android.ui.collections
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+
+/** Approved naming sheet A: one controlled name, no second results preview. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PhoneCollectionNameSheet(
+    heading: String,
+    title: String,
+    error: String?,
+    canEdit: Boolean,
+    canConfirm: Boolean,
+    message: String?,
+    confirmLabel: String,
+    onChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    recoveryContent: (@Composable () -> Unit)? = null,
+    canCancel: Boolean = true,
+) {
+    ModalBottomSheet(onDismissRequest = { if (canCancel) onCancel() },
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canCancel }),
+        containerColor = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).testTag("phone-collection-name-sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(heading, style = MaterialTheme.typography.titleLarge)
+            OutlinedTextField(title, onChange, enabled = canEdit, label = { Text("Collection name") }, singleLine = true,
+                isError = error != null, modifier = Modifier.fillMaxWidth(), supportingText = { error?.let { Text(it) } })
+            message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            recoveryContent?.invoke()
+            Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onCancel, enabled = canCancel) { Text("Cancel") }
+                Spacer(Modifier.weight(1f))
+                Button(enabled = canConfirm, onClick = onConfirm) { Text(confirmLabel) }
+            }
+        }
+    }
+}

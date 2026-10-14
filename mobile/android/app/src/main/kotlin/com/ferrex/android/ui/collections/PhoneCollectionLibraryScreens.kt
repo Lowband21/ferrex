@@ -46,12 +46,7 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
                 TextButton(enabled = !state.busy, onClick = feature.onReload) { Text("Reload") }
             }
             state.storageBlocked -> Text(state.message ?: "Save unavailable; recovery storage needs inspection", color = MaterialTheme.colorScheme.error)
-            feature.membersEditing -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = !state.busy, onClick = feature.onCancelMembers) { Text("Cancel") }
-                Spacer(Modifier.weight(1f))
-                TextButton(enabled = feature.canSaveMembers, onClick = feature.onSaveMembers,
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("phone-collection-save-members")) { Text(if (state.busy) "Saving…" else "Save changes") }
-            }
+            feature.membersEditing -> Unit // Approved actions live in the fixed bottom footer.
             feature.view != null -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(if (feature.queryChanged) "Unsaved changes" else "Saved view", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                 if (feature.queryChanged || feature.savingQuery)
@@ -112,6 +107,7 @@ internal fun PhoneCollectionQueryLibrary(
 }
 
 /** Deliberate manual/live edits keep every opaque occurrence and the complete original order. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneCollectionMemberEditLibrary(
     feature: PhoneCollectionLibraryBinding,
@@ -129,6 +125,9 @@ internal fun PhoneCollectionMemberEditLibrary(
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
     modifier: Modifier = Modifier,
+    onAdd: () -> Unit = {},
+    onRename: () -> Unit = {},
+    stagedFor: (CollectionMediaId) -> com.ferrex.android.core.search.SearchResultRow.Resolved? = { null },
 ) {
     val draft = feature.authoring.draft as? CollectionAuthoringDraft.Members ?: return
     val plan = draft.plan
@@ -137,19 +136,20 @@ internal fun PhoneCollectionMemberEditLibrary(
     val selected = selectedKey?.takeIf { it in plan.orderKeys } ?: plan.orderKeys.firstOrNull()
     val columns = if (layout == CollectionViewMode.Wide) 1 else if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
     Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             CollectionViewMode.entries.forEach { mode -> PhoneViewSwitch(mode.name, mode == layout) { onLayout(mode) } }
-            Spacer(Modifier.weight(1f))
-            Text("Saved order", style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled = actionsCurrent(), onClick = onAdd) { Text("Add") }
+            TextButton(enabled = actionsCurrent(), onClick = onRename) { Text("Rename") }
         }
         HorizontalDivider(color = PhoneMediaColors.Line)
         PhoneCollectionLibraryContext(feature)
         if (selected != null) {
             Column(Modifier.fillMaxWidth().background(Color(0xFF193339)).padding(horizontal = 8.dp)) {
                 val selectedItem = original[selected]
-                Text(if (selectedItem?.availability == "restricted") "Unavailable title" else selectedItem?.title ?: "Selected title",
+                val selectedAddition = plan.additions.firstOrNull { it.clientKey == selected }?.mediaId?.let(stagedFor)
+                Text(if (selectedItem?.availability == "restricted") "Unavailable title" else selectedItem?.title ?: selectedAddition?.title ?: "Selected title",
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.fillMaxWidth()) {
+                FlowRow(Modifier.fillMaxWidth()) {
                     val enabled = actionsCurrent() && feature.authoring.pending == null && !feature.authoring.busy && !feature.authoring.draftNeedsReload
                     TextButton(enabled = enabled && plan.orderKeys.firstOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, -1) }) { Text("Earlier") }
                     TextButton(enabled = enabled && plan.orderKeys.lastOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, 1) }) { Text("Later") }
@@ -165,7 +165,12 @@ internal fun PhoneCollectionMemberEditLibrary(
                 } ?: return@items
                 val available = item.availability == "available" && item.media_id != null
                 val activatable = available && canActivate(item)
-                val card = if (available) cardFor(item) else null
+                val added = item.media_id?.takeIf { plan.additions.any { addition -> addition.clientKey == key } }?.let(stagedFor)
+                val card = if (available) cardFor(item) ?: added?.let { source ->
+                    LibraryMediaCard("collection-edit:$key", source.title, source.subtitle, "",
+                        MediaRouteArgs(BrowseMediaType.fromApi(source.sourceId.type.routeSegment), source.sourceId.id,
+                            source.libraryId, BrowseSourceSurface.Search), source.imageKey, source.publicFallbackPath, null)
+                } else null
                 val title = if (item.availability == "restricted") "Unavailable title" else item.title ?: card?.title ?: "Unavailable title"
                 val poster = MediaArtObject.forCategory(BrowseImageCategory.Poster,
                     request = card?.imageKey?.let { MediaArtRequest(it, card.publicFallbackPath) }, fallbackLabel = "No poster",
@@ -189,6 +194,14 @@ internal fun PhoneCollectionMemberEditLibrary(
                     }
                 }
             }
+        }
+        Row(Modifier.fillMaxWidth().background(Color(0xFF10232B)).padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            TextButton(enabled = !feature.authoring.busy, onClick = feature.onCancelMembers, modifier = Modifier.weight(1f)) { Text("Cancel") }
+            TextButton(enabled = actionsCurrent() && draft.undoPlans.isNotEmpty(),
+                onClick = { if (actionsCurrent()) controller.undo(draft.id) }, modifier = Modifier.weight(1f)) { Text("Undo") }
+            Button(enabled = feature.canSaveMembers, onClick = feature.onSaveMembers,
+                modifier = Modifier.weight(1.7f).heightIn(min = 48.dp).testTag("phone-collection-save-members")) { Text(if (feature.authoring.busy) "Saving…" else "Save changes") }
         }
     }
 }

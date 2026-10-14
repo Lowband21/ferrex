@@ -106,6 +106,7 @@ fun PhoneCollectionsScreen(
     metadataLoading: Boolean = false,
     metadataError: String? = null,
     contextContent: (@Composable () -> Unit)? = null,
+    destinationContent: (@Composable (CollectionSummary) -> Unit)? = null,
 ) {
     val inspection = state.inspection
     val members = inspection?.snapshot?.members.orEmpty()
@@ -160,6 +161,7 @@ fun PhoneCollectionsScreen(
                             }
                             Text("›", color = PhoneMediaColors.Secondary, modifier = Modifier.padding(start = 12.dp))
                         }
+                        destinationContent?.invoke(collection)
                         HorizontalDivider(Modifier.padding(top = 12.dp), color = PhoneMediaColors.Line)
                     }
                 }

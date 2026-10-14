@@ -32,6 +32,8 @@ internal fun rememberPhoneSearchPresentation(
     onQuery: (String) -> Unit,
     onTab: (PhoneSearchResultTab) -> Unit,
     onOpenResult: (SearchDetailTarget) -> Unit,
+    onSelectSource: ((SearchResultRow.Resolved) -> Unit)? = null,
+    selectionVisitKey: String? = null,
 ): PhoneSearchPresentation {
     val jobs = rememberCoroutineScope()
     val fallback = remember(shell, repository) { if (shell == null) repository?.let { PhoneSearchController(jobs, it) } else null }
@@ -94,6 +96,7 @@ internal fun rememberPhoneSearchPresentation(
                 PhoneViewport(viewportKey, first.key.toString(), list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
         }.collectLatest { anchor -> if (anchor != null && liveBinding == captured && liveView()) shell?.recordViewport(anchor) }
     }
+    val liveSelectionVisit by rememberUpdatedState(selectionVisitKey)
     fun bound() = captured != null && liveBinding == captured && owner?.isBound(captured) == true && ContentAccessAuthority.isCurrent(scope) && liveView()
     fun action() = bound() && owner?.accepts(display.identityKey, display.generation) == true
     val callbacks = PhoneSearchActions(
@@ -106,7 +109,9 @@ internal fun rememberPhoneSearchPresentation(
         onDiscover = { if (online && action()) owner?.discover() },
         onCancelDiscovery = { if (action()) owner?.cancelDiscovery() },
         onRerunDiscovery = { if (online && action()) owner?.rerunDiscovery() },
-        onOpenRow = { key -> if (action()) owner?.row(key)?.takeIf { ContentAccessAuthority.permits(scope, it.libraryId) }?.let { liveOpen(it.target) } },
+        onOpenRow = { key -> if (selectionVisitKey == liveSelectionVisit && action()) owner?.row(key)?.takeIf { ContentAccessAuthority.permits(scope, it.libraryId) }?.let {
+            if (onSelectSource != null) onSelectSource(it) else liveOpen(it.target)
+        } },
         onVisibleRows = { keys -> if (action()) visibleRows = keys.take(PhoneSearchArtworkDemand.MAX_KEYS).filter { it in demand.indexByKey }.distinct() },
     )
     val artwork = PhoneSearchArtwork(display.identityKey, scope, imageLoader.takeIf { admitted }) { key ->

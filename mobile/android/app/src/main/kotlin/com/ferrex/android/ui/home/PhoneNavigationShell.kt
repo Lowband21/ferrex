@@ -42,6 +42,8 @@ internal fun AuthenticatedPhoneShell(
     modalVisible: Boolean = false,
     onRefreshCollections: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    onManageHome: (() -> Unit)? = null,
+    onSaveBrowse: (() -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -119,6 +121,10 @@ internal fun AuthenticatedPhoneShell(
                                 if (refresh) onRefreshCollections() else more = true
                             }
                             DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
+                                if (selectedDestination == PhoneShellDestination.Home && onManageHome != null)
+                                    DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
+                                if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && onSaveBrowse != null)
+                                    DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
                                 DropdownMenuItem(text = { Text("Account & Server") }, onClick = { select(PhoneShellDestination.AccountServer) })
                                 DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
                             }
