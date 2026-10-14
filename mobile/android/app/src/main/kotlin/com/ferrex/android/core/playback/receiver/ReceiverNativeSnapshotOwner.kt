@@ -1,0 +1,136 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package com.ferrex.android.core.playback.receiver
+
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import com.ferrex.android.core.playback.ChannelExecutionContext
+import com.ferrex.android.core.playback.PlaybackContextKind
+import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.channels.ChannelPlaybackContext
+import com.ferrex.android.core.channels.channelJson
+import com.ferrex.android.core.companion.wire.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlin.math.roundToInt
+
+/** Exact issued context and distinct mutable reporter seed; only a fresh Applied result may install it. */
+internal data class ServiceIssuedPlaybackContext(val issued: PlaybackContext, val initialViewingRevision: Long) : com.ferrex.android.core.playback.PlaybackContext {
+    init { issued.validate(); require(initialViewingRevision >= 0) }
+    override val kind get() = when (issued) {
+        is PlaybackContext.Ordinary -> PlaybackContextKind.Ordinary
+        is PlaybackContext.FiniteChannel -> PlaybackContextKind.FiniteChannel
+        is PlaybackContext.PersonalChannel -> PlaybackContextKind.PersonalChannel
+    }
+}
+internal fun com.ferrex.android.core.playback.PlaybackContext.toReceiverWireContext(): PlaybackContext? = when (this) {
+    is ServiceIssuedPlaybackContext -> issued
+    is ChannelExecutionContext -> when (val context = channel) {
+        is ChannelPlaybackContext.Finite -> PlaybackContext.FiniteChannel(context.modeRevision, context.sessionRevision,
+            connectedJson.decodeFromString<ChannelPlaybackTicket>(channelJson.encodeToString(context.ticket)))
+        is ChannelPlaybackContext.Personal -> PlaybackContext.PersonalChannel(context.modeRevision, context.sessionRevision,
+            connectedJson.decodeFromString<PersonalChannelPlaybackTicket>(channelJson.encodeToString(context.ticket)))
+    }
+    else -> null // Legacy ordinary routes have no issued viewing binding; never fabricate one.
+}
+internal data class ReceiverTrackAddress(val type: Int, val group: Int, val track: Int, val override: TrackSelectionOverride)
+
+/** One enrolled scope projects actual local engine facts, without another player or progress writer. */
+internal class ReceiverNativeSnapshotOwner(
+    private val host: PlaybackSessionHost,
+    val scope: ReceiverExecutionScope,
+    facts: ReceiverEnrollmentFacts,
+    processScope: CoroutineScope,
+    // Retain across authority reenrollment when native owner/generation is unchanged.
+    private val positions: ReceiverActualPosition = host.receiverActualPositions,
+) {
+    private val localMutationSequence = host.localMutationSequence
+    private var sequence = facts.snapshotSequence ?: 0L // null fact explicitly means no prior published snapshot.
+    private var last: ReceiverSnapshot? = null
+    private var addresses = emptyMap<String, ReceiverTrackAddress>()
+    private var closed = false
+    private val monitor: Job
+    init {
+        require(facts.endpoint == scope.endpoint && facts.receiver.incarnation == scope.incarnation && facts.controlEpoch == scope.controlEpoch)
+        monitor = processScope.launch { combine(host.engine, host.state) { _, _ -> Unit }.collect { capture(null, confirmed = false) } }
+    }
+    fun close() { closed = true; monitor.cancel() }
+    fun snapshot(): ReceiverSnapshot? = last?.takeIf {
+        !closed && host.localMutationSequence == localMutationSequence && it.fence.localGeneration == host.nativeGeneration && it.context == host.context?.toReceiverWireContext()
+    }
+    fun address(id: String): ReceiverTrackAddress? = addresses[id]
+
+    /** Completion stays paired to this original scope, even if its HTTP authority has retired. */
+    fun completed(player: Player, expected: ExpectedPlayback): ReceiverSnapshot? {
+        if (host.localMutationSequence != localMutationSequence || host.player !== player || host.nativeGeneration != expected.fence.localGeneration ||
+            host.context?.toReceiverWireContext() != expected.context) return null
+        return capture(player, confirmed = true)?.takeIf { it.fence == expected.fence && it.context == expected.context }
+    }
+    private fun capture(expectedPlayer: Player?, confirmed: Boolean): ReceiverSnapshot? {
+        if (host.localMutationSequence != localMutationSequence) { last = null; addresses = emptyMap(); return null }
+        val nativeGeneration = host.nativeGeneration
+        val actual = host.player
+        if (expectedPlayer != null && actual !== expectedPlayer) return null
+        val runtimeContext = host.context
+        val context = runtimeContext?.toReceiverWireContext()
+        if (runtimeContext != null && context == null) { last = null; addresses = emptyMap(); return null }
+        val state = if (context == null) RuntimeState.Idle else when (actual?.playbackState) {
+            Player.STATE_READY -> if (actual.isPlaying) RuntimeState.Playing else if (!actual.playWhenReady) RuntimeState.Paused else RuntimeState.Loading
+            Player.STATE_ENDED -> RuntimeState.Ended
+            Player.STATE_IDLE -> if (actual.playerError != null) RuntimeState.Failed else RuntimeState.Loading
+            else -> RuntimeState.Loading
+        }
+        val position = positions.retained(nativeGeneration).let { previous ->
+            if (confirmed && actual != null && context != null && actual.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED)) {
+                positions.sampled(nativeGeneration, actual.currentPosition.coerceAtLeast(0),
+                    actual.duration.takeIf { it >= 0 && it != C.TIME_UNSET })
+            } else previous
+        }.takeIf { context != null }
+        val commands = actual?.availableCommands
+        fun available(command: Int) = commands?.contains(command) == true
+        val tracks = mutableMapOf<String, ReceiverTrackAddress>()
+        fun trackList(type: Int): List<Track> {
+            if (!available(Player.COMMAND_GET_TRACKS)) return emptyList()
+            val result = mutableListOf<Track>()
+            actual!!.currentTracks.groups.forEachIndexed { groupIndex, group ->
+                if (group.type == type) for (trackIndex in 0 until group.length) {
+                    if (!group.isTrackSupported(trackIndex) || result.size >= 64) continue
+                    val format = group.getTrackFormat(trackIndex)
+                    // The complete current native address belongs to this generation, never a title/media surrogate.
+                    val digest = receiverSha256((group.mediaTrackGroup.id + ":" + format.toString()).toByteArray()).take(24)
+                    val id = "$nativeGeneration:$type:$groupIndex:$trackIndex:$digest"
+                    fun text(value: String, limit: Int) = value.filterNot(Char::isISOControl).take(limit).ifEmpty { "Track ${trackIndex + 1}" }
+                    result += Track(id, text(format.label ?: format.language ?: "Track ${trackIndex + 1}", 64), format.language?.let { text(it, 8) })
+                    tracks[id] = ReceiverTrackAddress(type, groupIndex, trackIndex, TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
+                }
+            }
+            return result
+        }
+        val audio = trackList(C.TRACK_TYPE_AUDIO); val subtitle = trackList(C.TRACK_TYPE_TEXT)
+        fun selected(list: List<Track>): String? = list.firstOrNull { track ->
+            val address = tracks.getValue(track.id)
+            actual!!.currentTracks.groups[address.group].isTrackSelected(address.track)
+        }?.id
+        addresses = tracks
+        val actions = buildList {
+            if (context != null && actual != null && state in setOf(RuntimeState.Playing, RuntimeState.Paused)) {
+                if (available(Player.COMMAND_PLAY_PAUSE)) { add(ActionKind.Play); add(ActionKind.Pause) }
+                if (position != null && available(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) add(ActionKind.Seek)
+                if (available(Player.COMMAND_GET_VOLUME) && available(Player.COMMAND_SET_VOLUME)) { add(ActionKind.SetVolume); add(ActionKind.SetMuted) }
+                if (available(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
+                    if (audio.isNotEmpty()) add(ActionKind.SelectAudio)
+                    if (subtitle.isNotEmpty()) add(ActionKind.SelectSubtitle)
+                }
+            }
+        }
+        check(sequence < Long.MAX_VALUE)
+        return ReceiverSnapshot(1, ReceiverFence(scope.incarnation, scope.controlEpoch, nativeGeneration), ++sequence,
+            context, state, position,
+            actual?.volume?.takeIf { available(Player.COMMAND_GET_VOLUME) }?.let { PlayerVolume((it * 1000).roundToInt().coerceIn(0,1000), host.muted) },
+            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(listOfNotNull(context?.contextKind()), actions))
+            .also { it.validate(); last = it }
+    }
+}

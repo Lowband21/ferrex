@@ -172,6 +172,67 @@ class PlaybackNativeReceiverTest {
         assertEquals(1, setters)
     }
 
+    @Test fun localMutationFencesBeforeThePublicSetterTouchesNativeState() = runtimeTest {
+        launch(); runCurrent()
+        var fenced = false
+        host.onLocalMutation = { generation, sequence ->
+            assertEquals(host.nativeGeneration, generation)
+            assertEquals(1L, sequence)
+            assertEquals(0, setters)
+            fenced = true
+        }
+        host.screenPlayer!!.volume = 0.9f
+        assertTrue(fenced)
+        assertEquals(1, setters)
+        assertEquals(1L, host.localMutationSequence)
+    }
+
+    @Test fun nativeObservationBlocksPublicSettersUntilItsExactQueueWitnessIsCaptured() = runtimeTest {
+        launch(); runCurrent()
+        val screen = host.screenPlayer!!
+        val token = host.beginNativeObservation(host.launchId, context)!!
+        screen.volume = 0.9f
+        screen.pause()
+        assertEquals(0, setters)
+        assertFalse(host.notificationControlsCurrent)
+        host.endNativeObservation(token)
+        screen.volume = 0.8f
+        assertEquals(1, setters)
+        assertTrue(host.notificationControlsCurrent)
+    }
+
+    @Test fun nativeObservationRetryRotatesPreparationWithoutChangingIssuedContext() = runtimeTest {
+        launch(); runCurrent()
+        val issuedContext = host.context
+        val previousGeneration = host.nativeGeneration
+        host.receiverActualPositions.sampled(previousGeneration, 12000, 100000)
+        val oldToken = host.beginNativeObservation(host.launchId, context)!!
+        host.retry(host.launchId); runCurrent()
+        assertTrue(host.nativeGeneration > previousGeneration)
+        assertSame(issuedContext, host.context)
+        assertNull(host.receiverActualPositions.retained(host.nativeGeneration))
+        assertTrue(host.notificationControlsCurrent)
+        val freshToken = host.beginNativeObservation(host.launchId, context)!!
+        host.endNativeObservation(oldToken)
+        assertFalse(host.notificationControlsCurrent)
+        host.endNativeObservation(freshToken)
+        assertTrue(host.notificationControlsCurrent)
+    }
+
+    @Test fun nativeObservationFromAnOldGenerationCannotFenceOrUnlockTheReplacement() = runtimeTest {
+        launch(); runCurrent()
+        val previousGeneration = host.nativeGeneration
+        val old = host.beginNativeObservation(host.launchId, context)!!
+        launch(); runCurrent()
+        assertTrue(host.nativeGeneration > previousGeneration)
+        assertTrue(host.notificationControlsCurrent)
+        val currentToken = host.beginNativeObservation(host.launchId, context)!!
+        host.endNativeObservation(old)
+        assertFalse(host.notificationControlsCurrent)
+        host.endNativeObservation(currentToken)
+        assertTrue(host.notificationControlsCurrent)
+    }
+
     @Test fun transferQuiescenceRequiresFreshPausedEventAndNeverWritesCompletion() = runtimeTest {
         launch(); runCurrent()
         assertTrue(host.quiesceForTransfer(host.launchId, context))

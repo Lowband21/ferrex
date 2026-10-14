@@ -15,11 +15,13 @@ internal data class ReceiverEnrollmentFacts(
     val localSequence: Long,
     val snapshotSequence: Long?,
     val serverTime: String,
+    /** Process-local correlation supplied only after the original C1 local events positively settle. */
+    val settledLocalIntentSequence: Long? = null,
 ) {
     companion object {
-        fun captured(endpoint: ReceiverEndpointIdentity, value: ReceiverEnrollment): ReceiverEnrollmentFacts {
+        fun captured(endpoint: ReceiverEndpointIdentity, value: ReceiverEnrollment, settledLocalIntentSequence: Long? = null): ReceiverEnrollmentFacts {
             require(value.version == 1)
-            return ReceiverEnrollmentFacts(endpoint, value.receiver, value.controlEpoch, value.localSequence, value.snapshotSequence, value.serverTime)
+            return ReceiverEnrollmentFacts(endpoint, value.receiver, value.controlEpoch, value.localSequence, value.snapshotSequence, value.serverTime, settledLocalIntentSequence)
         }
     }
 }
@@ -46,12 +48,15 @@ internal class ReceiverAuthoritySupervisor(
     private var executionScope: ReceiverExecutionScope? = null
     private var retiring: Job? = null
     private var generation = 0L
+    private var localFencedScope: ReceiverExecutionScope? = null
+    private var latestLocalIntentSequence = 0L
+    private var pendingEnrollment: Pair<Long, ReceiverExecutionScope>? = null
 
     /** Main-looper call; fencing occurs synchronously, before any drain/IO/registration hop. */
     fun publish(next: ReceiverEndpointIdentity?) {
         if (next == endpoint) return
         val old = endpoint
-        endpoint = next; generation++
+        endpoint = next; generation++; pendingEnrollment = null
         fenceRemoteControls()
         val active = executor
         val scope = executionScope
@@ -76,23 +81,54 @@ internal class ReceiverAuthoritySupervisor(
         }
     }
 
+    /** Called synchronously by host.onLocalMutation before the human's setter. No invented server epoch. */
+    fun localMutation(sequence: Long) {
+        require(sequence > latestLocalIntentSequence)
+        latestLocalIntentSequence = sequence
+        generation++
+        val active = executor
+        val scope = executionScope ?: pendingEnrollment?.second ?: return
+        pendingEnrollment = null
+        localFencedScope = scope
+        if (active == null) {
+            mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, null) } ?: ReceiverAuthorityState.Detached
+            return
+        }
+        active.fence()
+        executor = null; executionScope = null
+        mutable.value = ReceiverAuthorityState.Draining(endpoint, scope)
+        retiring = processScope.launch {
+            try {
+                val witness = active.drain()
+                mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, witness) } ?: ReceiverAuthorityState.Detached
+            } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, scope) }
+        }
+    }
+
     /** Registration response alone is insufficient; install only the explicit own-enrollment facts. */
     suspend fun enroll(facts: ReceiverEnrollmentFacts): Boolean {
+        if (pendingEnrollment != null) return false
         val ready = state.value as? ReceiverAuthorityState.EnrollmentRequired ?: return false
         if (endpoint != facts.endpoint || ready.endpoint != facts.endpoint || facts.receiver.state != PresenceState.Fresh ||
             facts.receiver.deviceSessionId != facts.endpoint.deviceSessionId || facts.receiver.clientDeviceId != facts.endpoint.clientDeviceId ||
             facts.controlEpoch < 0 || facts.localSequence < 0 || facts.snapshotSequence?.let { it <= 0 } == true) return false
+        localFencedScope?.let { previous ->
+            if (facts.receiver.incarnation == previous.incarnation && (facts.controlEpoch <= previous.controlEpoch ||
+                facts.settledLocalIntentSequence != latestLocalIntentSequence)) return false
+        }
         val captured = generation
         val scope = ReceiverExecutionScope(facts.endpoint, facts.receiver.incarnation, facts.controlEpoch)
+        val attempt = captured to scope
+        pendingEnrollment = attempt
         val created = executorFactory(scope, facts)
-        val initialized = created.initialize()
+        val initialized = try { created.initialize() } finally { if (pendingEnrollment == attempt) pendingEnrollment = null }
         if (captured != generation || endpoint != facts.endpoint) { created.fence(); return false }
         if (!initialized) {
             created.fence()
             mutable.value = ReceiverAuthorityState.Recovering(facts.endpoint, scope)
             return false
         }
-        executor = created; executionScope = scope
+        executor = created; executionScope = scope; localFencedScope = null
         mutable.value = ReceiverAuthorityState.Enrolled(facts)
         return true
     }

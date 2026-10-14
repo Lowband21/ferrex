@@ -5,6 +5,7 @@ import com.ferrex.android.core.channels.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -30,14 +31,16 @@ internal class ChannelRuntimeControllerBinding(
     authFailed: (ChannelBinding) -> Unit,
     launchRejected: (ChannelPlaybackContext) -> Unit,
     now: () -> Long = System::currentTimeMillis,
-) {
+) : ChannelRuntimeFeaturePort {
     private val admissions = Mutex()
     private var waiting = 0
     private var admitting: ChannelPlaybackContext? = null
     private lateinit var adapter: ChannelPlaybackExecutionAdapter
     private data class RefusedLaunch(val context: ChannelPlaybackContext, val launchId: Long,
         val previousContext: PlaybackContext?, val previousRoute: PlaybackRouteContract?)
+    private val refusedChanges = MutableStateFlow(0L)
     private var refusedLaunch: RefusedLaunch? = null
+        set(value) { if (field != value) { field = value; refusedChanges.value++ } }
 
     val controller = ChannelController(transport, pendingStore, scope, authorityCurrent,
         effects = object : ChannelEffects {
@@ -62,7 +65,8 @@ internal class ChannelRuntimeControllerBinding(
         }, now = now,
     )
 
-    private val changes = combine(controller.state, authorityChanges.map { Unit }.onStart { emit(Unit) }) { _, _ -> Unit }
+    private val runtimeChanges = combine(host.state, host.updates, host.controlChanges, refusedChanges) { _, _, _, _ -> Unit }
+    override val changes = combine(controller.state, authorityChanges.map { Unit }.onStart { emit(Unit) }, runtimeChanges) { _, _, _ -> Unit }
     init {
         adapter = ChannelPlaybackExecutionAdapter(host, object : ChannelPlaybackRuntimePort {
             override val changes: Flow<*> get() = this@ChannelRuntimeControllerBinding.changes
@@ -75,10 +79,26 @@ internal class ChannelRuntimeControllerBinding(
         }, scope)
     }
 
-    suspend fun skipCurrent(): ApiResult<Unit> = adapter.skipCurrent()
+    suspend fun skipCurrent(): ApiResult<Unit> = if (host.remoteControlSelected) stale() else adapter.skipCurrent()
+
+    override fun readState(): ChannelRuntimeReadState {
+        val context = (host.context as? ChannelExecutionContext)?.channel?.takeIf { adapter.ownsPlayback(it) && host.player != null }
+        return ChannelRuntimeReadState(!host.remoteControlSelected, context,
+            capturedSwitchAvailable = !host.remoteControlSelected && context?.let(adapter::canSteer) == true,
+            refusedLaunchContext = refusedLaunch?.context?.takeIf(::current))
+    }
+    override suspend fun nextTurn(expected: ChannelPlaybackContext): ApiResult<Unit> {
+        if (host.remoteControlSelected || !adapter.ownsPlayback(expected)) return stale()
+        return adapter.skipCurrent()
+    }
+    override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit> {
+        if (host.remoteControlSelected || !adapter.ownsPlayback(expected)) return stale()
+        return adapter.switchCurrent(expected, target)
+    }
 
     /** Explicit retry of this process's acknowledged but refused load. Never issues Begin/Start. */
-    fun retryRefusedLaunch(expected: ChannelPlaybackContext): Boolean {
+    override fun retryRefusedLaunch(expected: ChannelPlaybackContext): Boolean {
+        if (host.remoteControlSelected) return false
         val refused = refusedLaunch ?: return false
         if (refused.context != expected || host.launchId != refused.launchId ||
             host.context != refused.previousContext || host.activeRoute != refused.previousRoute || !current(expected)) return false
@@ -133,11 +153,11 @@ internal class ChannelRuntimeControllerBinding(
                     when (context) {
                         is ChannelPlaybackContext.Finite -> {
                             val finite = command as? ChannelRuntimeCommand.Finite ?: return@withLock stale()
-                            controller.finite(context.binding, context.ticket.channel_id, finite.command, context)
+                            controller.finite(context.binding, (finite.command as? FiniteCommand.Switch)?.channel_id ?: context.ticket.channel_id, finite.command, context)
                         }
                         is ChannelPlaybackContext.Personal -> {
                             val personal = command as? ChannelRuntimeCommand.Personal ?: return@withLock stale()
-                            controller.personal(context.binding, context.ticket.ticket.channel_id, personal.command, context)
+                            controller.personal(context.binding, (personal.command as? PersonalCommand.Switch)?.channel_id ?: context.ticket.ticket.channel_id, personal.command, context)
                         }
                     }
                 } finally { admitting = null }

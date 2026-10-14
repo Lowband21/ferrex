@@ -119,6 +119,42 @@ internal class ChannelPlaybackExecutionAdapter(
         it.context.channel == context && it.generation == host.launchId && host.context == it.context
     } == true
 
+    fun canSteer(context: ChannelPlaybackContext): Boolean = active?.let {
+        it.context.channel == context && !it.steeringConsumed && it.generation?.let { generation ->
+            port.isCurrent(context) && host.acceptsExecution(generation, it.context)
+        } == true && host.player != null
+    } == true
+
+    /** One same-kind Switch, with the outgoing native sample captured before suspension. */
+    suspend fun switchCurrent(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit> {
+        val attempt = active ?: return stale()
+        if (!canSteer(expected)) return stale()
+        val generation = attempt.generation ?: return stale()
+        val destination = when (target) {
+            is ChannelSwitchTarget.Finite -> if (expected is ChannelPlaybackContext.Finite) target.channelId else return stale()
+            is ChannelSwitchTarget.Personal -> if (expected is ChannelPlaybackContext.Personal) target.channelId else return stale()
+        }
+        if (runCatching { channelUuid(destination) }.isFailure) return stale()
+        val source = when (expected) {
+            is ChannelPlaybackContext.Finite -> expected.ticket.channel_id
+            is ChannelPlaybackContext.Personal -> expected.ticket.ticket.channel_id
+        }
+        if (destination == source) return stale()
+        val player = host.player ?: return stale()
+        val position = player.currentPosition.coerceAtLeast(0)
+        val duration = player.duration.takeIf { it > 0 && it != androidx.media3.common.C.TIME_UNSET }
+        val sequence = ++attempt.sequence
+        val command = when (expected) {
+            is ChannelPlaybackContext.Finite -> ChannelRuntimeCommand.Finite(FiniteCommand.Switch(destination,
+                FiniteObservation(expected.ticket, generation, sequence, position, duration)))
+            is ChannelPlaybackContext.Personal -> ChannelRuntimeCommand.Personal(PersonalCommand.Switch(destination,
+                PersonalObservation(expected.ticket, generation, sequence, position, duration)))
+        }
+        if (!host.quiesceForTransfer(generation, attempt.context)) return stale()
+        attempt.steeringConsumed = true
+        return port.submit(expected, command)
+    }
+
     /** Personal Next is ONE skip_turn; finite Next is ONE advance(user_skip). No pre-checkpoint. */
     suspend fun skipCurrent(): ApiResult<Unit> {
         val attempt = active ?: return stale()

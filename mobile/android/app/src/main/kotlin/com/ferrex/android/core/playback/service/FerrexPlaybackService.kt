@@ -76,29 +76,36 @@ class FerrexPlaybackService : MediaSessionService() {
         }.build()
     }
 
+    private fun mutateLocal(player: Player, effect: () -> Unit) {
+        val owner = host ?: return
+        if (!owner.notificationControlsCurrent) return
+        if (owner.player === player) owner.beforeLocalMutation()
+        effect()
+    }
+
     private fun guarded(player: Player): Player {
         require(player.applicationLooper == Looper.getMainLooper()) { "All session delegates must use the main looper" }
         return object : ForwardingPlayer(player) {
             override fun getAvailableCommands() = allowedCommands(player)
             override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
-            override fun play() { if (host?.notificationControlsCurrent == true) player.play() }
-            override fun pause() { if (host?.notificationControlsCurrent == true) player.pause() }
+            override fun play() = mutateLocal(player) { player.play() }
+            override fun pause() = mutateLocal(player) { player.pause() }
             override fun setPlayWhenReady(playWhenReady: Boolean) {
-                if (host?.notificationControlsCurrent == true) player.playWhenReady = playWhenReady
+                mutateLocal(player) { player.playWhenReady = playWhenReady }
             }
             override fun seekTo(positionMs: Long) {
-                if (host?.notificationControlsCurrent == true && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) player.seekTo(positionMs)
+                if (player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) mutateLocal(player) { player.seekTo(positionMs) }
             }
             override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
                 if (mediaItemIndex == player.currentMediaItemIndex) seekTo(positionMs)
             }
-            override fun seekBack() { if (host?.notificationControlsCurrent == true) player.seekBack() }
-            override fun seekForward() { if (host?.notificationControlsCurrent == true) player.seekForward() }
+            override fun seekBack() = mutateLocal(player) { player.seekBack() }
+            override fun seekForward() = mutateLocal(player) { player.seekForward() }
             override fun setTrackSelectionParameters(parameters: androidx.media3.common.TrackSelectionParameters) {
-                if (host?.notificationControlsCurrent == true && player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) player.trackSelectionParameters = parameters
+                if (player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) mutateLocal(player) { player.trackSelectionParameters = parameters }
             }
             override fun setVolume(volume: Float) {
-                if (host?.notificationControlsCurrent == true && player.isCommandAvailable(Player.COMMAND_SET_VOLUME)) {
+                if (player.isCommandAvailable(Player.COMMAND_SET_VOLUME)) mutateLocal(player) {
                     if (host?.player === player) host?.setVolume(volume) else player.volume = volume
                 }
             }
@@ -133,7 +140,7 @@ class FerrexPlaybackService : MediaSessionService() {
             intent.getLongExtra(EXTRA_LAUNCH, -1) == owner.launchId &&
             intent.getStringExtra(EXTRA_NONCE) == notificationNonce && owner.notificationControlsCurrent) {
             owner.notificationPlayer?.takeIf { it.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) }?.let {
-                it.playWhenReady = intent.getBooleanExtra(EXTRA_PLAY, false)
+                mutateLocal(it) { it.playWhenReady = intent.getBooleanExtra(EXTRA_PLAY, false) }
             }
         }
         return START_NOT_STICKY

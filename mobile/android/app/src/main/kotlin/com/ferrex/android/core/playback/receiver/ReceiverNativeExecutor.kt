@@ -38,12 +38,41 @@ internal class ReceiverNativeExecutor(
         true
     }
 
+    /** Fresh authorization POST input for the existing Companion/C1 transport. GET/recovery has no permit path. */
+    fun enqueueFreshAuthorization(
+        capturedScope: ReceiverExecutionScope,
+        capturedSnapshot: ReceiverAuthorizationSnapshot,
+        permitJson: String,
+        authorizationJson: String,
+        expiresAtMonotonicMillis: Long,
+    ): Deferred<ReceiverExecutionRecord?> {
+        if (!open || !initialized || capturedScope != scope || !authorityCurrent() ||
+            permitJson.toByteArray().size !in 1..131072 || authorizationJson.toByteArray().size !in 1..131072) return rejected()
+        val envelope = runCatching {
+            val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
+            val authorization = connectedJson.decodeFromString<AuthorizeCommand>(authorizationJson)
+            authorization.snapshot.validate()
+            require(authorization.snapshot == capturedSnapshot.snapshot && capturedSnapshot.localMutationSequence == native.localMutationSequence())
+            require(authorization.snapshot.fence == permit.expected.fence &&
+                authorization.snapshot.context == permit.expected.context && authorization.snapshot.sequence >= permit.expected.snapshotSequence)
+            require(authorization.payloadDigest.isNotBlank() && expiresAtMonotonicMillis > nowMillis())
+            ReceiverAuthorizedPermit(capturedScope, permit, permitJson, authorization.payloadDigest, authorizationJson, expiresAtMonotonicMillis, capturedSnapshot.localMutationSequence)
+        }.getOrNull() ?: return rejected()
+        return enqueue(envelope)
+    }
+
+    /** Main-loop read for the authorize request; no counter or operation is allocated by this read. */
+    fun authorizationSnapshot(capturedScope: ReceiverExecutionScope): ReceiverAuthorizationSnapshot? =
+        if (open && initialized && capturedScope == scope && authorityCurrent()) native.snapshot()?.let {
+            ReceiverAuthorizationSnapshot(it, native.localMutationSequence())
+        } else null
+
     fun enqueue(envelope: ReceiverAuthorizedPermit): Deferred<ReceiverExecutionRecord?> {
         if (!open || !initialized || envelope.scope != scope || !authorityCurrent()) return rejected()
         val permit = envelope.permit
         if (permit.operationId in acceptedOperations || permit.executionId in acceptedExecutions ||
             connectedJson.decodeFromString<ExecutionPermit>(envelope.originalJson) != permit || !compatible(permit) ||
-            nowMillis() >= envelope.expiresAtMonotonicMillis) return rejected()
+            nowMillis() >= envelope.expiresAtMonotonicMillis || envelope.localMutationSequence != native.localMutationSequence()) return rejected()
         acceptedOperations += permit.operationId; acceptedExecutions += permit.executionId
         require(acceptedDispatch < Long.MAX_VALUE)
         val sequence = ++acceptedDispatch // Actual accepted task, before any dispatcher hop; fence captures this exact counter.
@@ -112,7 +141,8 @@ internal class ReceiverNativeExecutor(
         }
     }
     private fun live(capturedEpoch: Long, envelope: ReceiverAuthorizedPermit) = open && epoch == capturedEpoch &&
-        authorityCurrent() && nowMillis() < envelope.expiresAtMonotonicMillis && compatible(envelope.permit)
+        authorityCurrent() && envelope.localMutationSequence == native.localMutationSequence() &&
+        nowMillis() < envelope.expiresAtMonotonicMillis && compatible(envelope.permit)
 
     private fun compatible(permit: ExecutionPermit): Boolean {
         val current = native.snapshot() ?: return false

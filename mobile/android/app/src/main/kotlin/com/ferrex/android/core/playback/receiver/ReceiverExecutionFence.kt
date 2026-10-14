@@ -20,6 +20,7 @@ internal interface ReceiverNativeTask {
 }
 internal interface ReceiverNativePort {
     fun snapshot(): ReceiverSnapshot?
+    fun localMutationSequence(): Long = 0
     /** Called once after durable DispatchIntent. Every native subtask belongs to this returned handle. */
     fun dispatch(permit: ExecutionPermit): ReceiverNativeTask
     /** Must join native queue work; a requested pause or a coroutine future cancellation is insufficient. */
@@ -32,7 +33,9 @@ internal data class ReceiverAuthorizedPermit(
     val payloadDigest: String,
     val authorizationJson: String,
     val expiresAtMonotonicMillis: Long,
+    val localMutationSequence: Long = 0,
 )
+internal data class ReceiverAuthorizationSnapshot(val snapshot: ReceiverSnapshot, val localMutationSequence: Long)
 
 /** Native retirement inventory. None of these counters comes from an inferred enrollment default. */
 internal data class ReceiverExecutorDrain(

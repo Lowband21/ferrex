@@ -1,0 +1,103 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+package com.ferrex.android.core.playback
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.channels.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.*
+import org.junit.*
+import org.junit.Assert.*
+import java.lang.reflect.Proxy
+
+class ChannelCapturedSwitchTest {
+    private val dispatcher = StandardTestDispatcher()
+    @Before fun setup() { Dispatchers.setMain(dispatcher) }
+    @After fun cleanup() { Dispatchers.resetMain() }
+    @Test fun switchCapturesOutgoingPlayerBeforeQuiescenceAndWaitsForActualReporterAcknowledgement() = runTest(dispatcher) {
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val changes = MutableStateFlow(0)
+        val transport = FakeChannelTransport()
+        val checkpoint = CompletableDeferred<Unit>()
+        val destination = CH_OPERATION
+        var position = 700L; var playing = true; var preparations = 0
+        lateinit var events: SessionPlayer.Events
+        val native = Proxy.newProxyInstance(androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)) { _, method, _ -> when (method.name) {
+                "getCurrentPosition" -> position
+                "getDuration" -> 1000L
+                "isCommandAvailable" -> true
+                "pause" -> { playing = false; events.paused(); null }
+                else -> null
+            } } as androidx.media3.common.Player
+        val host = PlaybackSessionHost({ error("No ordinary fallback") }, changes, {
+            object : SessionPlayer {
+                override val media3 = native
+                override val positionMs get() = position
+                override val durationMs = 1000L
+                override val playing get() = playing
+                override fun prepare(playback: PreparedPlayback) { preparations++ }
+                override fun listen(value: SessionPlayer.Events) { events = value }
+                override fun release() {}
+            }
+        })
+        val channelTransport = object : ChannelTransport by transport {
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) =
+                ChannelResult.Success(ChannelDocument.Personal(personalDefinition().copy(id = channelId, revision = if (channelId == destination) 6 else 1)))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelSessionDocument> {
+                val ticket = personalTicket().copy(ticket = finiteTicket().copy(channel_id = channelId))
+                return ChannelResult.Success(ChannelSessionDocument.Personal(personalSession(ticket = ticket).copy(channel_id = channelId)))
+            }
+        }
+        val binding = ChannelRuntimeControllerBinding(host, channelTransport, MemoryChannelStore(), owner, { true }, changes,
+            { 60000 }, { PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
+            { _, route, offset -> ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", offset ?: 700, 60)) },
+            { _, _, _ -> }, {}, {}, { 100 })
+        transport.answer = { mutation ->
+            val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
+            when (request.command) {
+                is PersonalCommand.Resume -> transport.acknowledge(mutation, directive = true)
+                is PersonalCommand.Checkpoint -> { checkpoint.await(); transport.acknowledge(mutation) }
+                is PersonalCommand.Switch -> ChannelResult.Failure(ChannelFailure("channel_request_uncertain", null, ChannelDelivery.Uncertain, mutation.operationId))
+                else -> error("Unexpected extra writer")
+            }
+        }
+        try {
+            binding.controller.bind(channelBinding()); binding.controller.open(CH_CHANNEL)
+            assertTrue(binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL))); runCurrent()
+            val outgoing = binding.readState().ownedContext as ChannelPlaybackContext.Personal
+            assertTrue(binding.readState().capturedSwitchAvailable)
+            assertTrue(binding.switchChannel(outgoing, ChannelSwitchTarget.Finite(destination)) is ApiResult.HttpError)
+            advanceTimeBy(10000); runCurrent()
+            assertEquals(2, transport.mutations.size)
+            binding.controller.open(destination); runCurrent()
+            position = 850
+            val switching = backgroundScope.async { binding.switchChannel(outgoing, ChannelSwitchTarget.Personal(destination)) }
+            runCurrent()
+            assertFalse(playing)
+            assertFalse(switching.isCompleted)
+            position = 99 // A later engine/query cannot rewrite the outgoing captured sample.
+            checkpoint.complete(Unit); runCurrent()
+            assertTrue(switching.await() is ApiResult.Success)
+            val requests = transport.mutations.map { channelJson.decodeFromString<PersonalCommandRequest>(it.body) }
+            assertEquals(3, requests.size)
+            val request = requests.last()
+            val command = request.command as PersonalCommand.Switch
+            val observation = command.observation!!
+            assertEquals(destination, command.channel_id)
+            assertEquals(850, observation.position_ms)
+            assertEquals(outgoing.ticket, observation.ticket)
+            assertEquals(5, request.expected_mode_revision)
+            assertEquals(4L, request.expected_session_revision)
+            assertEquals(6L, request.expected_definition_revision)
+            assertEquals(host.launchId, observation.local_engine_generation)
+            assertTrue(observation.event_sequence > (requests[1].command as PersonalCommand.Checkpoint).observation.event_sequence)
+            assertEquals(1, preparations)
+            assertFalse(binding.readState().capturedSwitchAvailable)
+            assertTrue(binding.switchChannel(outgoing, ChannelSwitchTarget.Personal(destination)) is ApiResult.HttpError)
+            assertEquals(3, transport.mutations.size)
+            assertNotNull(binding.controller.admittedState().pending)
+        } finally { checkpoint.complete(Unit); host.close(); owner.cancel() }
+    }
+}

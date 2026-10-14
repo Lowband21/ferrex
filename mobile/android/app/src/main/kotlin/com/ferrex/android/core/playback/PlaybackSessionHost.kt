@@ -35,6 +35,17 @@ internal class PlaybackSessionHost(
     private val _engine = MutableStateFlow<PlaybackEngineSnapshot?>(null)
     val engine = _engine.asStateFlow()
     private var eventSequence = 0L
+    // Actual process/native lifecycle counter, including transition to idle. Never restored from C1.
+    var nativeGeneration = 1L
+        private set
+    val receiverActualPositions = com.ferrex.android.core.playback.receiver.ReceiverActualPosition()
+    var localMutationSequence = 0L
+        private set
+    var onLocalMutation: (generation: Long, sequence: Long) -> Unit = { _, _ -> }
+    private var observationSequence = 0L
+    private var observation: NativeObservation? = null
+    private data class NativeObservation(val token: Long, val generation: Long)
+    private val nativeObservationPending get() = observation?.generation == nativeGeneration
     private var transferSuspended = false
     private var transferAfterEvent = 0L
     var muted = false
@@ -66,11 +77,13 @@ internal class PlaybackSessionHost(
     private var remote: RemotePlaybackBinding? = null
     private var remoteMonitor: Job? = null
     private var remoteSelected = false
+    private val _controlChanges = MutableStateFlow(0L)
+    val controlChanges = _controlChanges.asStateFlow()
     var controlGeneration = 0L
-        private set
+        private set(value) { field = value; _controlChanges.value = value }
     val notificationPlayer: Player? get() = if (remoteSelected) remote?.takeIf { it.isCurrent() }?.player else player
     val notificationControlsCurrent get() = if (remoteSelected) remote?.isCurrent() == true
-        else live?.let { !transferSuspended && accepts(it.id) &&
+        else live?.let { !transferSuspended && !nativeObservationPending && accepts(it.id) &&
             (!it.terminalReported || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
     val remoteControlSelected get() = remoteSelected
 
@@ -115,6 +128,7 @@ internal class PlaybackSessionHost(
         muted = false
         volumeBeforeMute = 1f
         val id = ++launchId
+        rotateNativeOwnership()
         val scope = CoroutineScope(ownerScope.coroutineContext + SupervisorJob(ownerScope.coroutineContext[Job]))
         val controller = PlaybackController(
             route = route,
@@ -157,10 +171,10 @@ internal class PlaybackSessionHost(
             val player = makePlayer()
             session.player = player
             session.screenPlayer = player.media3?.let { actual ->
-                FencedPlaybackPlayer(actual) {
-                    accepts(id) && !transferSuspended && state.value is PlaybackPlayerState.Ready &&
+                FencedPlaybackPlayer(actual, {
+                    accepts(id) && !transferSuspended && !nativeObservationPending && state.value is PlaybackPlayerState.Ready &&
                         (!session.terminalReported || dependencies.preparationSource == null)
-                }
+                }, ::beforeLocalMutation)
             }
             onLocalPlayerChanged(player.media3)
             player.listen(object : SessionPlayer.Events {
@@ -202,6 +216,7 @@ internal class PlaybackSessionHost(
                     if (!accepts(id)) return@collect
                     if (state is PlaybackPlayerState.Ready && state.preparationId != session.preparation) {
                         session.preparation = state.preparationId
+                        rotateNativeOwnership() // Same player/context can still replace the native preparation.
                         player.prepare(state.prepared)
                     }
                     _state.value = state
@@ -240,6 +255,7 @@ internal class PlaybackSessionHost(
     fun finish(id: Long = launchId, authorized: Boolean = true) {
         val session = live?.takeIf { it.id == id } ?: return
         live = null // Revoke every callback before cancelling or releasing.
+        rotateNativeOwnership()
         currentAttachment = null
         activeRoute = null
         _engine.value = null
@@ -262,7 +278,33 @@ internal class PlaybackSessionHost(
 
     /** Caller must hold the full authorized receiver fence; runtime additionally checks its engine generation. */
     fun acceptsExecution(id: Long, expectedContext: PlaybackContext): Boolean =
-        !transferSuspended && accepts(id) && live?.terminalReported == false && context == expectedContext && state.value is PlaybackPlayerState.Ready
+        !transferSuspended && !nativeObservationPending && accepts(id) && live?.terminalReported == false && context == expectedContext && state.value is PlaybackPlayerState.Ready
+
+    /** Actual local intent fence before effect. This counter is not a guessed C1 epoch/local_sequence. */
+    fun beforeLocalMutation() {
+        check(localMutationSequence < Long.MAX_VALUE)
+        localMutationSequence++
+        onLocalMutation(nativeGeneration, localMutationSequence)
+    }
+
+    private fun rotateNativeOwnership() {
+        check(nativeGeneration < Long.MAX_VALUE)
+        nativeGeneration++
+        observation = null
+        receiverActualPositions.retained(nativeGeneration)
+    }
+
+    /** Freeze public setters while a receiver queue event/query is being paired to its original scope. */
+    fun beginNativeObservation(id: Long, expectedContext: PlaybackContext): Long? {
+        if (nativeObservationPending || !acceptsExecution(id, expectedContext)) return null
+        return (++observationSequence).also { observation = NativeObservation(it, nativeGeneration); _updates.value++; onPlaybackChanged() }
+    }
+    fun endNativeObservation(token: Long) {
+        if (observation?.token != token) return
+        observation = null
+        _updates.value++
+        onPlaybackChanged()
+    }
 
     fun setVolume(volume: Float) {
         val actual = player ?: return

@@ -43,9 +43,20 @@ fun PhoneTvAuthorizationScreen(
     differentServer: Boolean = false,
 ) {
     var code by remember(identity.binding, initialCode) { mutableStateOf(initialCode.orEmpty()) }
-    var enterNewCode by remember(identity.binding, state.stage) { mutableStateOf(false) }
-    val entry = !differentServer && (state.stage == TvPhoneStage.EnterCode || enterNewCode)
+    // A fresh Account entry after a settled request, or a newly matched QR, starts
+    // the existing code-entry view. Stage updates keep the result of the current request visible.
+    var enterNewCode by remember(identity.binding, initialCode) {
+        mutableStateOf(initialCode != null || state.stage in setOf(TvPhoneStage.Approved, TvPhoneStage.Rejected, TvPhoneStage.Expired, TvPhoneStage.Unavailable))
+    }
+    val acceptedWorkPending = state.stage in setOf(TvPhoneStage.Loading, TvPhoneStage.Submitting, TvPhoneStage.DecisionUnknown)
+    val entry = !differentServer && !acceptedWorkPending && (state.stage == TvPhoneStage.EnterCode || enterNewCode)
     val canAct = nowElapsedMillis >= state.nextActionAtMillis
+    fun reviewEnteredCode() {
+        if (!canAct || acceptedWorkPending || differentServer) return
+        val normalized = normalizeTvCode(code) ?: return
+        enterNewCode = false
+        onReviewCode(normalized)
+    }
     BackHandler(onBack = onBack)
     TvAuthorizationSurface(modifier) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
@@ -69,7 +80,7 @@ fun PhoneTvAuthorizationScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("phone-tv-auth-code"),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { if (canAct) normalizeTvCode(code)?.let(onReviewCode) }),
+                        keyboardActions = KeyboardActions(onGo = { reviewEnteredCode() }),
                     )
                     state.stage == TvPhoneStage.Review -> {
                         Text("This signs the TV in as ${identity.accountName}. " + if (state.rememberDevice == true)
@@ -85,7 +96,7 @@ fun PhoneTvAuthorizationScreen(
             Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when {
                     differentServer -> PhoneAction("Back to account", onBack)
-                    entry -> PhoneAction("Review TV", { normalizeTvCode(code)?.let(onReviewCode) }, canAct && normalizeTvCode(code) != null)
+                    entry -> PhoneAction("Review TV", ::reviewEnteredCode, canAct && normalizeTvCode(code) != null)
                     state.stage == TvPhoneStage.Review -> {
                         PhoneAction("Approve sign-in", { onDecision(true) }, canAct)
                         PhoneAction("Reject request", { onDecision(false) }, canAct, secondary = true)
