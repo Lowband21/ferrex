@@ -28,6 +28,7 @@ data class CompanionTarget(
     val eligibleUntilMillis: Long,
     val capabilities: Set<CompanionCapability> = emptySet(),
     val channelRecovery: CompanionChannelRecoveryOrigin? = null,
+    val transferRecovery: CompanionTransferRecoveryOrigin? = null,
 )
 
 data class CompanionSelection(
@@ -91,7 +92,9 @@ sealed interface CompanionCommand {
     /** Reference is obtained from the current authorized media owner; never a title/URL surrogate. */
     data class PlayItem(val target: CompanionStartTarget, val placement: Placement,
         val recovery: CompanionChannelRecoveryOrigin? = null, val queueReturn: CompanionQueueReturnFrame? = null,
-        val queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null) : CompanionCommand
+        val queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null,
+        val transferRecovery: CompanionTransferRecoveryFrame? = null,
+        val playbackRecovery: CompanionPlaybackRecoveryFrame? = null) : CompanionCommand
     data class RemoveOneOff(val id: String) : CompanionCommand
     data class MoveOneOff(val id: String, val beforeId: String?) : CompanionCommand
     /** Source can be any explicitly selected eligible receiver, including TV -> Iced. */
@@ -130,8 +133,11 @@ data class CompanionOperation(
 )
 
 enum class CompanionOperationStatus { Sending, Accepted, Observed, Rejected, Unknown, Superseded }
-data class CompanionReceipt(val operationId: String, val status: CompanionOperationStatus)
-data class CompanionPendingOperation(val operation: CompanionOperation, val status: CompanionOperationStatus)
+data class CompanionReceipt(val operationId: String, val status: CompanionOperationStatus,
+    /** Actual validated server receipt sequence; a transport failure has no sequence. */
+    val serverSequence: Long? = null)
+data class CompanionPendingOperation(val operation: CompanionOperation, val status: CompanionOperationStatus,
+    val serverSequence: Long? = null)
 
 data class CompanionState(
     val authority: CompanionAuthority? = null,
@@ -146,6 +152,8 @@ data class CompanionState(
     val operation: CompanionPendingOperation? = null,
     val problem: String? = null,
     val operationJournal: List<CompanionPendingOperation> = emptyList(),
+    /** Factual successor issuance consumes only its recorded repair origin, without rewriting history. */
+    internal val consumedRepairOrigins: Set<String> = emptySet(),
     /** Actual explicit-choice fence published in the same state as its displayed observation. */
     val selectionSequence: Long = 0,
 )
@@ -157,7 +165,7 @@ data class CompanionActionFence private constructor(
     val sessionId: String?, val sessionRevision: Long, val controlEpoch: Long, val localGeneration: Long,
     val contextReference: String?, val contextKind: CompanionContextKind?, val queueRevision: Long,
 ) {
-    internal fun matches(state: CompanionState, command: CompanionCommand): Boolean {
+    private fun matchesIdentity(state: CompanionState): Boolean {
         val selection = state.selection ?: return false
         val observation = state.observation ?: return false
         if (state.authority != readFence.authority || state.generation != readFence.generation ||
@@ -166,9 +174,15 @@ data class CompanionActionFence private constructor(
             observation.receiver != receiver || observation.sessionId != sessionId || observation.sessionRevision != sessionRevision ||
             observation.controlEpoch != controlEpoch || observation.localGeneration != localGeneration ||
             observation.contextReference != contextReference || observation.contextKind != contextKind) return false
+        return true
+    }
+    internal fun matchesRead(state: CompanionState): Boolean = matchesIdentity(state) && state.observation?.queueRevision == queueRevision
+    internal fun matches(state: CompanionState, command: CompanionCommand): Boolean {
+        if (!matchesIdentity(state)) return false
+        val observation = state.observation ?: return false
         return when (command) {
             is CompanionCommand.RemoveOneOff, is CompanionCommand.MoveOneOff -> observation.queueRevision == queueRevision
-            is CompanionCommand.PlayItem -> command.placement != Placement.Next && command.recovery == null && command.queueReturn == null && command.queuedRecovery == null || observation.queueRevision == queueRevision
+            is CompanionCommand.PlayItem -> command.placement != Placement.Next && command.recovery == null && command.queueReturn == null && command.queuedRecovery == null && command.transferRecovery == null && command.playbackRecovery == null || observation.queueRevision == queueRevision
             is CompanionCommand.Transfer -> false // Explicit pair has its separately captured choice fence.
             else -> true
         }

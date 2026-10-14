@@ -124,6 +124,26 @@ class CompanionControllerTest {
         assertEquals(CompanionOperationStatus.Accepted, controller.state.value.operation?.status)
     }
 
+    @Test fun newerFactualUnknownUpdatesAcceptanceWhileTransportFailureAndStaleReceiptDoNot() {
+        ready(); controller.request(CompanionCommand.Pause)
+        val (operation, callback) = submitted.single()
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Accepted, 2))
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown))
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown, 1))
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown, 2))
+        assertEquals(CompanionOperationStatus.Accepted, controller.state.value.operation!!.status)
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown, 3))
+        assertEquals(CompanionOperationStatus.Unknown, controller.state.value.operation!!.status)
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Accepted, 2))
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Observed, 2))
+        assertEquals(CompanionOperationStatus.Unknown, controller.state.value.operation!!.status)
+        assertEquals(3L, controller.state.value.operation!!.serverSequence)
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Observed, 4))
+        assertEquals(CompanionOperationStatus.Observed, controller.state.value.operation!!.status)
+        assertNull(controller.state.value.problem)
+        assertEquals(CompanionPlaybackStatus.Playing, controller.state.value.observation!!.status)
+    }
+
     @Test fun receiptCorrelationAndRemoteSupersessionPreventOldSuccessFromTakingOver() {
         ready(); val fence = controller.readFence()!!
         controller.request(CompanionCommand.Pause)

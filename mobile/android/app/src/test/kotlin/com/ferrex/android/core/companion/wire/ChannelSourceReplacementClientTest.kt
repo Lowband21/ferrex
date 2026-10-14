@@ -60,6 +60,73 @@ class ChannelSourceReplacementClientTest {
     private fun pending(personal: Boolean, target: StartTarget) = CommandReceipt(1, wireId(20), 1, request().issuedAt, request().expiresAt,
         source(personal).expected(), Action.PlaySelected(target, Placement.Now), Execution.Pending, null, null, null)
 
+    @Test fun lostSecondReplyReadsOnlyCorrelatedTargetFactsAndRetiresItsSeparateAllocationWithoutRecreatingPermit() = runBlocking {
+        for (personal in listOf(false, true)) {
+            val server = MockWebServer(); server.start()
+            try {
+                val active = client(server, temporary.newFolder()); negotiate(server, active)
+                val original = pending(personal, StartTarget.FiniteChannel(wireId(101)))
+                val delivery = CommandDelivery(1, original, "a".repeat(64))
+                val sourceExpiry = java.time.Instant.parse(original.acceptedAt).plusSeconds(15).toString()
+                val source = ExecutionPermit(wireId(201), original.operationId, sourceExpiry, original.expected, original.action, null)
+                val authorization = "\n " + connectedJson.encodeToString(packet(personal, source))
+                val sourceBytes = " " + connectedJson.encodeToString(source)
+                val saved = CompanionChannelSourceTargetCapture.fromCaptured(active.authority.serverOrigin, wireId(90),
+                    original.expected, sourceBytes, authorization)!!
+                assertEquals(sourceBytes, saved.sourcePermitJson); assertEquals(authorization, saved.authorizationJson)
+                assertNotEquals(original.expiresAt, source.expiresAt)
+                server.enqueue(MockResponse().setResponseCode(503))
+                assertTrue(active.authorizeChannelSourceReplacement(delivery, source, authorization) is CompanionHttpResult.Failure)
+                assertEquals(authorization, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+                val target = original.copy(sequence = 4, execution = Execution.Unknown, executionId = wireId(204), reason = "channel_source_suspended_before_load")
+                val proof = ReplacementTargetBeforeEffect(wireId(204), saved.allocatedTarget.fence)
+                server.enqueue(reply(target))
+                assertTrue(active.receiverReceipt(active.authority.serverOrigin, wireId(90), original.expected, source) is CompanionHttpResult.Failure)
+                server.takeRequest(1, TimeUnit.SECONDS)
+                val known = ChannelStartReply.Facts(target, ChannelStartOutcome.Prepared, proof)
+                server.enqueue(reply<ChannelStartReply>(known))
+                assertEquals(known, (active.receiverChannelSourceTargetFacts(saved) as CompanionHttpResult.Success).value)
+                assertEquals("/api/v1/companion/connected/commands/${original.operationId.value}/selected", server.takeRequest(1, TimeUnit.SECONDS)!!.path)
+                for (wrong in listOf(known.copy(targetFailedBeforeEffect = proof.copy(expected = proof.expected.copy(localGeneration = 18))),
+                    known.copy(receipt = target.copy(executionId = source.executionId), targetFailedBeforeEffect = null),
+                    known.copy(receipt = target.copy(action = Action.PlaySelected(StartTarget.PersonalChannel(wireId(301)), Placement.Now))))) {
+                    server.enqueue(reply<ChannelStartReply>(wrong)); assertTrue(active.receiverChannelSourceTargetFacts(saved) is CompanionHttpResult.Failure)
+                    server.takeRequest(1, TimeUnit.SECONDS)
+                }
+                server.enqueue(reply<ChannelStartReply>(ChannelStartReply.Prepare(target, source.copy(executionId = wireId(204), expected = saved.allocatedTarget, prepared = channel(false)))))
+                assertTrue(active.receiverChannelSourceTargetFacts(saved) is CompanionHttpResult.Failure); server.takeRequest(1, TimeUnit.SECONDS)
+                val renewed = ConnectedCompanionClient(CompanionHttpBinding(active.authority.copy(credentialPublication = "renewed", serverAuthSessionId = wireId(93).value),
+                    server.url("/").toString(), "fixture", { true }), OkHttpClient(), CompanionCommandJournal(temporary.newFolder()))
+                val count = server.requestCount
+                assertTrue(renewed.receiverChannelSourceTargetFacts(saved) is CompanionHttpResult.Failure); assertEquals(count, server.requestCount)
+                val coldFacts = RetiredCommandFacts(1, wireId(90), RecoveredEndpoint.Receiver, true, true, target, true, proof)
+                server.enqueue(reply(coldFacts))
+                assertEquals(coldFacts, (renewed.retiredChannelSourceTargetFacts(saved) as CompanionHttpResult.Success).value)
+                assertEquals("/api/v1/companion/connected/commands/${original.operationId.value}/recovery?original_auth_session_id=${wireId(90).value}", server.takeRequest(1, TimeUnit.SECONDS)!!.path)
+                val identity = issue(); val witness = issue()
+                val retirement = RetireReceiverCommand(1, WireUuid(identity.id), identity.issuedAt, wireId(90), wireId(204), saved.allocatedTarget.fence,
+                    RetiredExecutorQuiescence(WireUuid(witness.id), wireId(205), 0, 0))
+                val before = server.requestCount
+                val sourceClosure = connectedJson.decodeFromString<AuthorizeChannelSourceReplacement>(authorization).closedExecutor
+                for (wrong in listOf(retirement.copy(executionId = source.executionId), retirement.copy(expected = source.expected.fence),
+                    retirement.copy(quiescence = sourceClosure), retirement.copy(quiescence = retirement.quiescence.copy(executorInstanceId = sourceClosure.executorInstanceId))))
+                    assertTrue(renewed.retireChannelSourceTargetMetadata(saved, known, connectedJson.encodeToString(wrong)) is CompanionHttpResult.Failure)
+                assertEquals(before, server.requestCount)
+                val retirementBytes = "\n " + connectedJson.encodeToString(retirement)
+                val retiredReceipt = target.copy(sequence = 5, execution = Execution.Superseded, reason = "retired_authority_effect_unknown")
+                val facts = RetiredReceiverFacts(1, original.operationId, retirement.requestId, retirement.quiescence.witnessId, true, true, true, retiredReceipt, proof)
+                server.enqueue(reply(facts)); assertEquals(facts, (renewed.retireChannelSourceTargetMetadata(saved, known, retirementBytes) as CompanionHttpResult.Success).value)
+                val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+                assertEquals("/api/v1/companion/connected/commands/${original.operationId.value}/retire-receiver", sent.path); assertEquals(retirementBytes, sent.body.readUtf8())
+                server.enqueue(reply(RetiredCommandFacts(1, wireId(90), RecoveredEndpoint.Receiver, true, true, retiredReceipt, true, proof)))
+                assertTrue(renewed.retiredChannelSourceTargetFacts(saved, known) is CompanionHttpResult.Success); server.takeRequest(1, TimeUnit.SECONDS)
+                server.enqueue(reply(facts)); assertTrue(renewed.retireChannelSourceTargetMetadata(saved, coldFacts, retirementBytes) is CompanionHttpResult.Success)
+                assertEquals(retirementBytes, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+                assertTrue((active.recover() as CompanionHttpResult.Success).value.isEmpty())
+            } finally { server.shutdown() }
+        }
+    }
+
     @Test fun channelCheckpointAndDrainAreRequiredBeforeEitherTargetAndOnlyFirstPrepareCanLoad() = runBlocking {
         for (personal in listOf(false, true)) for (targetKind in ContextKind.entries) {
             val server = MockWebServer(); server.start()

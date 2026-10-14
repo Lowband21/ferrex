@@ -109,6 +109,7 @@ class QueueReturnResumeClientTest {
                     "/api/v1/companion/connected/grants" -> reply(grant)
                     "/api/v1/companion/connected/grants/${grant.grantId.value}/state" -> reply(empty())
                     "/api/v1/companion/connected/grants/${grant.grantId.value}/queue" -> reply(QueueSnapshot(1, queueRevision.get(), if (futurePresent.get()) listOf(future) else emptyList(), emptyList(), ContextKind.PersonalChannel, false))
+                    "/api/v1/companion/connected/grants/${grant.grantId.value}/queue/return-target" -> reply<QueueReturnTargetFacts?>(QueueReturnTargetFacts(1, queueRevision.get(), StartTarget.PersonalChannel(wireId(101))))
                     "/api/v1/companion/connected/queue-return-resumes" -> {
                         val intent = connectedJson.decodeFromString<SubmitQueueReturnResume>(request.body.readUtf8()); submitted += intent
                         reply(CommandReceipt(1, intent.command.operationId, 1, at, until, intent.command.expected, intent.command.action, Execution.Pending, null, null, null))
@@ -126,6 +127,7 @@ class QueueReturnResumeClientTest {
             futurePresent.set(false); queueRevision.set(4); assertTrue(gateway.refresh())
             val displayed = CompanionActionFence.capture(gateway.controller.state.value)!!
             assertFalse(actions.stageDisplayedQueueReturnResume(CompanionStartTarget.FiniteChannel(wireId(101).value), displayed))
+            assertFalse(actions.stageDisplayedQueueReturnResume(CompanionStartTarget.PersonalChannel(wireId(102).value), displayed))
             assertTrue(actions.stageDisplayedQueueReturnResume(target, displayed)); val oldChoice = actions.playChoice.value!!
             assertFalse(oldChoice.nextAvailable)
             queueRevision.set(5); assertTrue(gateway.refresh()); val before = server.requestCount

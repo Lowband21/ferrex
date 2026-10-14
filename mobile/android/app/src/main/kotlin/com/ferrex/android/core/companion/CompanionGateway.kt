@@ -17,7 +17,7 @@ data class CompanionHistory(val operationId: String, val phase: CompanionJournal
     val retiredFacts: RetiredCommandFacts?, val problem: CompanionHttpFailure? = null,
     val channelRecovery: CompanionChannelRecoveryOrigin? = null)
 data class CompanionTransferHistory(val operationId: String, val phase: CompanionJournalPhase, val receipt: TransferReceipt?,
-    val retiredFacts: RetiredTransferFacts?, val problem: CompanionHttpFailure? = null)
+    val retiredFacts: RetiredTransferFacts?, val problem: CompanionHttpFailure? = null, val recovery: CompanionTransferRecoveryOrigin? = null)
 data class CompanionGatewayState(val refreshing: Boolean = false, val selectionRequestId: String? = null,
     val selectionProblem: CompanionHttpFailure? = null, val history: List<CompanionHistory> = emptyList(),
     val transferHistory: List<CompanionTransferHistory> = emptyList())
@@ -27,7 +27,8 @@ class CompanionTransferFrame internal constructor(val source: CompanionPairEndpo
 fun capturedTransferCommand(from: CompanionPairEndpoint, to: CompanionPairEndpoint, replaceBusy: Boolean): CompanionCommand.Transfer =
     CompanionCommand.Transfer(to.selection, from.selection, from.observation, to.observation.sessionId != null, replaceBusy, CompanionTransferFrame(from, to))
 data class CompanionQueueFacts(val expected: ExpectedPlayback, val revision: Long, val entries: List<CompanionOneOff>,
-    val continuation: CompanionContinuation? = null, val boundaryPending: Boolean = false, internal val originalQueue: QueueSnapshot? = null)
+    val continuation: CompanionContinuation? = null, val boundaryPending: Boolean = false, internal val originalQueue: QueueSnapshot? = null,
+    val returnTarget: QueueReturnTargetFacts? = null, val returnTargetGrantId: WireUuid? = null, val returnTargetGrantRevision: Long? = null)
 data class CompanionPlayAvailability(val now: Boolean = false, val next: Boolean = false) { val available get() = now || next }
 /** Bound only to a released server/channel queue adapter; no queue protocol is serialized here. */
 fun interface CompanionQueuePort { suspend fun read(grant: ConnectedGrant, snapshot: ReceiverSnapshot): CompanionQueueFacts? }
@@ -56,8 +57,11 @@ class CompanionGateway(
         @Volatile var unresolvedIncarnations = emptySet<String>()
         @Volatile var unresolvedOperations = emptyMap<String, Set<String>>()
         @Volatile var recoverableChannels = emptyList<CompanionChannelRecoveryOrigin>()
+        @Volatile var recoverableTransfers = emptyList<CompanionTransferRecoveryOrigin>()
+        @Volatile var commandFacts = emptyMap<String, RecoveredCompanionCommand>()
         val samples = ConcurrentHashMap<ReceiverKey, Sample>()
         val queueFrames = ConcurrentHashMap<ReceiverKey, CompanionQueueFacts>()
+        val resolvedReturns = ConcurrentHashMap<String, CompanionQueueReturnFrame>()
         val commandIssues = ConcurrentHashMap<String, CompanionRequestIdentity>()
         lateinit var transport: ConnectedOperationTransport
     }
@@ -153,10 +157,12 @@ class CompanionGateway(
                 else runCatching {
                     val recovery = p.recoverableChannels.singleOrNull { it.receiverDeviceSessionId == target.deviceSessionId &&
                         (p.unresolvedOperations[target.incarnation.value] ?: emptySet()).all { id -> id == it.operationId.value } }
+                    val transferRecovery = p.recoverableTransfers.singleOrNull { it.receiver.deviceSessionId == target.deviceSessionId.value &&
+                        (p.unresolvedOperations[target.incarnation.value] ?: emptySet()).all { id -> id == it.operationId.value } }
                     val allowed = if (target.incarnation.value in p.unresolvedIncarnations) {
-                        if (recovery != null && CompanionCapability.PlayNow in available(p)) setOf(CompanionCapability.PlayNow) else emptySet()
+                        if ((recovery != null || transferRecovery != null) && CompanionCapability.PlayNow in available(p)) setOf(CompanionCapability.PlayNow) else emptySet()
                     } else available(p)
-                    target.neutral(clock, allowed).copy(channelRecovery = recovery)
+                    target.neutral(clock, allowed).copy(channelRecovery = recovery, transferRecovery = transferRecovery)
                 }.getOrNull()
             }
             if (!current(p, fence) || !controller.publishTargets(fence, mapped)) return@withLock false
@@ -322,8 +328,17 @@ class CompanionGateway(
         if (queued != null && (queued.authority != operation.authority || queued.receiver != operation.selection.target.key ||
                 queued.expected != sample.snapshot.expected() || queued.queue.revision != operation.expectedQueueRevision ||
                 p.queueFrames[queued.receiver]?.originalQueue != queued.queue)) return@run null
+        val transferRepair = (operation.command as? CompanionCommand.PlayItem)?.transferRecovery
+        val playbackRepair = (operation.command as? CompanionCommand.PlayItem)?.playbackRecovery
+        if (transferRepair != null && (transferRepair.authority != operation.authority || transferRepair.receiver != operation.selection.target.key ||
+            transferRepair.expected != sample.snapshot.expected() || p.queueFrames[transferRepair.receiver]?.originalQueue != transferRepair.queue ||
+            p.recoverableTransfers.none { it.operationId == transferRepair.origin.operationId && it.sequence == transferRepair.origin.sequence && it.targetFailure == transferRepair.origin.targetFailure })) return@run null
+        if (playbackRepair != null && (playbackRepair.authority != operation.authority || playbackRepair.receiver != operation.selection.target.key ||
+            playbackRepair.expected != sample.snapshot.expected() || p.queueFrames[playbackRepair.receiver]?.originalQueue != playbackRepair.queue ||
+            !knownPlaybackRecovery(p, playbackRepair.origin))) return@run null
         val unresolved = p.unresolvedOperations[operation.selection.target.key.incarnation] ?: emptySet()
-        if (unresolved.isNotEmpty() && (recovery == null || unresolved != setOf(recovery.operationId.value))) return@run null
+        val repairId = recovery?.operationId?.value ?: transferRepair?.origin?.operationId?.value ?: playbackRepair?.origin?.operationId?.value
+        if (unresolved.isNotEmpty() && (repairId == null || unresolved != setOf(repairId))) return@run null
         if (recovery != null && p.recoverableChannels.none { it.operationId == recovery.operationId && it.sequence == recovery.sequence &&
                 it.targetFailure == recovery.targetFailure && it.target == recovery.target }) return@run null
         val clock = p.clock ?: return@run null
@@ -410,10 +425,11 @@ class CompanionGateway(
     fun displayedPlayAvailability(target: CompanionStartTarget, displayed: CompanionActionFence): CompanionPlayAvailability =
         displayedPlayAvailability(target, displayed, null, null)
     internal fun displayedPlayAvailability(target: CompanionStartTarget, displayed: CompanionActionFence,
-        recovery: CompanionChannelRecoveryOrigin?, queueReturn: CompanionQueueReturnFrame?, queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null): CompanionPlayAvailability {
+        recovery: CompanionChannelRecoveryOrigin?, queueReturn: CompanionQueueReturnFrame?, queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null,
+        transferRecovery: CompanionTransferRecoveryFrame? = null, playbackRecovery: CompanionPlaybackRecoveryFrame? = null): CompanionPlayAvailability {
         val p = publication ?: return CompanionPlayAvailability()
         val state = controller.state.value
-        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery, queueReturn, queuedRecovery)
+        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)
         if (!current(p, displayed.readFence) || !displayed.matches(state, nowCommand)) return CompanionPlayAvailability()
         val sample = p.samples[displayed.receiver] ?: return CompanionPlayAvailability()
         val observation = state.observation ?: return CompanionPlayAvailability()
@@ -431,15 +447,74 @@ class CompanionGateway(
             ActionKind.PlaySelected !in service.actions || ActionKind.PlaySelected !in snapshot.capabilities.actions) return CompanionPlayAvailability()
         val idle = snapshot.state == RuntimeState.Idle && snapshot.context == null
         val channel = kind != ContextKind.Ordinary
-        val nowSource = idle || !channel && recovery == null && queueReturn == null && queuedRecovery == null && snapshot.context is PlaybackContext.Ordinary &&
+        val nowSource = idle || !channel && recovery == null && queueReturn == null && queuedRecovery == null && transferRecovery == null && playbackRecovery == null && snapshot.context is PlaybackContext.Ordinary &&
             snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
         val now = nowSource && CompanionController.canRequest(state, nowCommand, nowMillis())
-        val next = !channel && recovery == null && queueReturn == null && queuedRecovery == null && service.queue && p.queue != null &&
+        val next = !channel && recovery == null && queueReturn == null && queuedRecovery == null && transferRecovery == null && playbackRecovery == null && service.queue && p.queue != null &&
             CompanionController.canRequest(state, CompanionCommand.PlayItem(target, Placement.Next), nowMillis())
         return CompanionPlayAvailability(now, next)
     }
     fun captureDisplayedQueueReturn(target: CompanionStartTarget, displayed: CompanionActionFence): CompanionQueueReturnFrame? {
         return captureDisplayedQueuePlaybackResume(target, displayed, false)
+    }
+    private fun knownPlaybackRecovery(p: Publication, origin: CompanionPlaybackRecoveryOrigin): Boolean {
+        val known = p.commandFacts[origin.operationId.value] ?: return false
+        return known.lastReceipt?.sequence == origin.sequence && known.lastReceipt?.observed == null &&
+            (known.channelFacts?.targetFailedBeforeEffect ?: known.retiredFacts?.targetFailedBeforeEffect) == origin.targetFailure
+    }
+    private fun repairQueue(originId: WireUuid, originScope: CompanionRecoveryScope, oldReceiver: ReceiverKey,
+        failed: ReplacementTargetBeforeEffect, oldQueue: QueueSnapshot?, displayed: CompanionActionFence,
+        explicitCarry: Boolean): Pair<ExpectedPlayback, QueueSnapshot>? {
+        val p = publication ?: return null
+        if (originScope != p.client.authority.recoveryScope || oldReceiver.deviceSessionId != displayed.receiver.deviceSessionId ||
+            !current(p, displayed.readFence) || !displayed.matchesRead(controller.state.value) ||
+            (p.unresolvedOperations[displayed.receiver.incarnation] ?: emptySet()).any { it != originId.value }) return null
+        val sample = p.samples[displayed.receiver]?.snapshot ?: return null
+        val facts = p.queueFrames[displayed.receiver] ?: return null
+        val queue = facts.originalQueue ?: return null
+        if (sample.context != null || sample.state != RuntimeState.Idle || facts.expected != sample.expected() ||
+            queue.revision != displayed.queueRevision || queue.revision <= 0 || queue.boundaryPending) return null
+        if (oldReceiver.incarnation == displayed.receiver.incarnation) {
+            if (explicitCarry || sample.fence.controlEpoch < failed.expected.controlEpoch ||
+                sample.fence.controlEpoch == failed.expected.controlEpoch && sample.fence.localGeneration <= failed.expected.localGeneration) return null
+        } else if (!explicitCarry || oldQueue == null || oldQueue.revision <= 0 || oldQueue.boundaryPending || queue.entries.isNotEmpty() || queue.continuation != null) return null
+        return sample.expected() to queue
+    }
+    fun captureDisplayedTransferRecovery(origin: CompanionTransferRecoveryOrigin, displayed: CompanionActionFence,
+        explicitRetiredCarry: Boolean = false): CompanionTransferRecoveryFrame? {
+        val p = publication ?: return null
+        if (p.recoverableTransfers.none { it.operationId == origin.operationId && it.sequence == origin.sequence && it.targetFailure == origin.targetFailure }) return null
+        val (expected, queue) = repairQueue(origin.operationId, origin.scope, origin.receiver, origin.targetFailure, origin.retiredQueue, displayed, explicitRetiredCarry) ?: return null
+        return CompanionTransferRecoveryFrame(origin, p.client.authority, displayed.receiver, expected, queue, if (explicitRetiredCarry) origin.retiredQueue?.revision else null)
+    }
+    fun captureDisplayedPlaybackRecovery(origin: CompanionPlaybackRecoveryOrigin, displayed: CompanionActionFence,
+        explicitRetiredCarry: Boolean = false): CompanionPlaybackRecoveryFrame? {
+        val p = publication ?: return null
+        if (!knownPlaybackRecovery(p, origin)) return null
+        val (expected, queue) = repairQueue(origin.operationId, origin.scope, origin.receiver, origin.targetFailure, origin.retiredQueue, displayed, explicitRetiredCarry) ?: return null
+        return CompanionPlaybackRecoveryFrame(origin, p.client.authority, displayed.receiver, expected, queue, if (explicitRetiredCarry) origin.retiredQueue?.revision else null)
+    }
+    /** Explicit original displayed-scope read, including only a supplied known old Waiting origin. */
+    suspend fun resolveDisplayedQueueReturn(displayed: CompanionActionFence,
+        origin: CompanionRetiredWaitingOrigin? = null): CompanionQueueReturnFrame? = reads.withLock {
+        val p = publication ?: return@withLock null
+        if (!current(p, displayed.readFence) || !displayed.matchesRead(controller.state.value)) return@withLock null
+        val sample = p.samples[displayed.receiver] ?: return@withLock null
+        val queue = p.queueFrames[displayed.receiver]?.originalQueue ?: return@withLock null
+        val grant = p.connected?.takeIf { it.grantId.value == displayed.grantId && it.revision == displayed.grantRevision } ?: return@withLock null
+        if (queue.revision != displayed.queueRevision || queue.boundaryPending || queue.revision <= 0 ||
+            origin != null && (origin.scope != p.client.authority.recoveryScope || origin.receiver.deviceSessionId != displayed.receiver.deviceSessionId ||
+                origin.receiver.incarnation == displayed.receiver.incarnation)) return@withLock null
+        val facts = (p.client.queueReturnTarget(grant, origin?.operationId) as? CompanionHttpResult.Success)?.value ?: return@withLock null
+        val after = (p.client.state(grant) as? CompanionHttpResult.Success)?.value ?: return@withLock null
+        val afterQueue = (p.client.queue(grant) as? CompanionHttpResult.Success)?.value ?: return@withLock null
+        if (!current(p, displayed.readFence) || !displayed.matchesRead(controller.state.value) || after.expected() != sample.snapshot.expected() ||
+            afterQueue != queue || facts.queueRevision != queue.revision || facts.retiredQueue != origin?.locator() ||
+            p.queueFrames[displayed.receiver]?.originalQueue != queue) return@withLock null
+        val frame = CompanionQueueReturnFrame(p.client.authority, displayed.receiver, sample.snapshot.expected(), queue,
+            (origin?.queue ?: queue).entries.isNotEmpty(), origin, facts, displayed)
+        p.resolvedReturns["${displayed.receiver.incarnation}:${origin?.operationId?.value.orEmpty()}"] = frame
+        frame
     }
     /** Explicit restoration request. Target comes from the authorized card; server resolves the exact retained ref. */
     fun captureDisplayedRetiredQueuePlaybackResume(origin: CompanionRetiredWaitingOrigin, target: CompanionStartTarget,
@@ -454,7 +529,10 @@ class CompanionGateway(
         if (facts.expected != sample.snapshot.expected() || facts.revision != displayed.queueRevision || sample.snapshot.state != RuntimeState.Idle ||
             sample.snapshot.context != null || queue.revision <= 0 || queue.boundaryPending || queue.entries.isNotEmpty() || queue.continuation != null) return null
         val frame = CompanionQueueReturnFrame(p.client.authority, displayed.receiver, sample.snapshot.expected(), queue,
-            origin.queue.entries.isNotEmpty(), origin)
+            origin.queue.entries.isNotEmpty(), origin,
+            p.resolvedReturns["${displayed.receiver.incarnation}:${origin.operationId.value}"]?.takeIf {
+                it.authority == p.client.authority && it.expected == sample.snapshot.expected() && it.queue == queue && it.displayed == displayed
+            }?.returnTarget)
         return frame.takeIf { it.matchesTarget(target) }
     }
     fun captureDisplayedQueuePlaybackResume(target: CompanionStartTarget, displayed: CompanionActionFence): CompanionQueueReturnFrame? =
@@ -474,7 +552,12 @@ class CompanionGateway(
         }
         val kind = when (target) { is CompanionStartTarget.FiniteChannel -> ContextKind.FiniteChannel; is CompanionStartTarget.PersonalChannel -> ContextKind.PersonalChannel; else -> return null }
         if (queue.continuation != kind) return null
-        return CompanionQueueReturnFrame(p.client.authority, displayed.receiver, sample.snapshot.expected(), queue)
+        val frame = CompanionQueueReturnFrame(p.client.authority, displayed.receiver, sample.snapshot.expected(), queue,
+            returnTarget = facts.returnTarget?.takeIf { facts.returnTargetGrantId?.value == displayed.grantId && facts.returnTargetGrantRevision == displayed.grantRevision }
+                ?: p.resolvedReturns["${displayed.receiver.incarnation}:"]?.takeIf {
+                it.authority == p.client.authority && it.expected == sample.snapshot.expected() && it.queue == queue && it.displayed == displayed
+            }?.returnTarget)
+        return frame.takeIf { it.matchesTarget(target) }
     }
     fun captureDisplayedQueuedRecovery(origin: CompanionQueuedPlaybackRecoveryOrigin, displayed: CompanionActionFence,
                                       explicitRetiredCarry: Boolean = false): CompanionQueuedPlaybackRecoveryFrame? {
@@ -532,9 +615,10 @@ class CompanionGateway(
             }
         }
         val latest = (p.client.recover() as? CompanionHttpResult.Success)?.value ?: return false
+        val latestTransfers = (p.client.recoverTransfers() as? CompanionHttpResult.Success)?.value ?: return false
         synchronized(lock) { if (!current(p)) return false; mutable.value = state.value.copy(history = history.map { item ->
             item.copy(channelRecovery = latest.singleOrNull { it.operationId.value == item.operationId }?.let(CompanionChannelRecoveryOrigin::fromCommand))
-        }, transferHistory = transferHistory) }
+        }, transferHistory = transferHistory.map { item -> item.copy(recovery = latestTransfers.singleOrNull { it.operationId.value == item.operationId }?.let(CompanionTransferRecoveryOrigin::fromTransfer)) }) }
         loadRecovery(p)
         return true
     }
@@ -543,19 +627,24 @@ class CompanionGateway(
         if (recovered !is CompanionHttpResult.Success || !current(p)) return false
         val transfers = p.client.recoverTransfers()
         if (transfers !is CompanionHttpResult.Success || !current(p)) return false
+        val repairHistory = p.client.recoverRepairHistory()
+        if (repairHistory !is CompanionHttpResult.Success || !current(p)) return false
         synchronized(lock) {
             if (!current(p)) return false
-            p.unresolvedIncarnations = recovered.value.filter { it.phase != CompanionJournalPhase.Retired && it.phase != CompanionJournalPhase.Settled }
-                .map { it.original.expected.fence.incarnation.value }.toSet() + transfers.value.filter {
-                    it.phase != CompanionJournalPhase.Retired && it.phase != CompanionJournalPhase.Settled
-                }.flatMap { listOf(it.original.source.expected.fence.incarnation.value, it.original.destination.expected.fence.incarnation.value) }
-            val active = recovered.value.filter { it.phase != CompanionJournalPhase.Retired && it.phase != CompanionJournalPhase.Settled }
-                .map { it.original.expected.fence.incarnation.value to it.operationId.value } + transfers.value.filter {
-                    it.phase != CompanionJournalPhase.Retired && it.phase != CompanionJournalPhase.Settled
-                }.flatMap { listOf(it.original.source.expected.fence.incarnation.value to it.operationId.value,
+            val consumed = repairHistory.value.filter { it.lastReceipt?.executionId != null }.mapNotNull { it.transferRecoveryIntent?.originOperationId?.value }.toSet()
+            val consumedCommands = repairHistory.value.filter { it.lastReceipt?.executionId != null }.mapNotNull { it.playbackRecoveryIntent?.originOperationId?.value }.toSet()
+            val activeCommands = recovered.value.filter { it.phase != CompanionJournalPhase.Retired && it.phase != CompanionJournalPhase.Settled && it.operationId.value !in consumedCommands }
+            val activeTransfers = transfers.value.filter { it.phase != CompanionJournalPhase.Retired && it.phase != CompanionJournalPhase.Settled && it.operationId.value !in consumed }
+            p.unresolvedIncarnations = activeCommands.map { it.original.expected.fence.incarnation.value }.toSet() + activeTransfers.flatMap {
+                listOf(it.original.source.expected.fence.incarnation.value, it.original.destination.expected.fence.incarnation.value) }
+            val active = activeCommands.map { it.original.expected.fence.incarnation.value to it.operationId.value } + activeTransfers
+                .flatMap { listOf(it.original.source.expected.fence.incarnation.value to it.operationId.value,
                     it.original.destination.expected.fence.incarnation.value to it.operationId.value) }
             p.unresolvedOperations = active.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
-            p.recoverableChannels = recovered.value.mapNotNull(CompanionChannelRecoveryOrigin::fromCommand)
+            p.recoverableChannels = recovered.value.filter { it.operationId.value !in consumedCommands }.mapNotNull(CompanionChannelRecoveryOrigin::fromCommand)
+            p.recoverableTransfers = transfers.value.filter { it.operationId.value !in consumed }.mapNotNull(CompanionTransferRecoveryOrigin::fromTransfer)
+            p.commandFacts = recovered.value.filter { it.operationId.value !in consumedCommands }.associateBy { it.operationId.value }
+            controller.readFence()?.let { controller.publishConsumedRepairOrigins(it, consumed + consumedCommands) }
             p.recoveryLoaded = true
         }
         return true

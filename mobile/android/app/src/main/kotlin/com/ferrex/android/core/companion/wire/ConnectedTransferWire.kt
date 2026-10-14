@@ -134,6 +134,14 @@ internal fun QuiescedTransferSource.validHeartbeat(): Boolean = runCatching {
     } // Channel SDK Checkpoint JSON remains unchanged; canonical server validates its exact ticket/sample.
 }.isSuccess
 @Serializable data class CancelCommand(@SerialName("expected_sequence") val expectedSequence: Long)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable data class SubmitTransferRecovery(val command: SubmitCommand,
+    @SerialName("origin_operation_id") val originOperationId: WireUuid,
+    @SerialName("expected_origin_sequence") val expectedOriginSequence: Long,
+    @SerialName("expected_queue_revision") val expectedQueueRevision: Long,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("retired_queue_revision") val retiredQueueRevision: Long? = null)
+typealias SubmitPlaybackRecovery = SubmitTransferRecovery
 internal fun PreparedPlayback.validForTransfer(source: PlaybackContext?, clientDeviceId: String?): Boolean = runCatching {
     val context = boundaryContext(); context.validate()
     when (this) {

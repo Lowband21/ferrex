@@ -13,12 +13,22 @@ class PreparedQueueReturnResume private constructor(val authority: CompanionAuth
 /** Immutable actual correlated read, never reconstructed from neutral queue labels. */
 class CompanionQueueReturnFrame internal constructor(val authority: CompanionAuthority, val receiver: ReceiverKey,
     val expected: ExpectedPlayback, val queue: QueueSnapshot, val acceptedHead: Boolean = false,
-    val retiredWaiting: CompanionRetiredWaitingOrigin? = null) {
+    val retiredWaiting: CompanionRetiredWaitingOrigin? = null, val returnTarget: QueueReturnTargetFacts? = null,
+    internal val displayed: CompanionActionFence? = null) {
+    val factualTarget: CompanionStartTarget? get() = when (val target = returnTarget?.target) {
+        is StartTarget.FiniteChannel -> CompanionStartTarget.FiniteChannel(target.channelId.value)
+        is StartTarget.PersonalChannel -> CompanionStartTarget.PersonalChannel(target.channelId.value)
+        else -> null
+    }
     internal fun sourceQueue() = retiredWaiting?.queue ?: queue
     internal fun matchesTarget(target: CompanionStartTarget): Boolean = runCatching {
         val source = sourceQueue(); val selected = target.wireTarget()
         if (source.entries.isNotEmpty()) require(acceptedHead && selected == source.entries.first().target && source.entries.first().entryId !in source.unavailableEntryIds)
-        else require(!acceptedHead && Action.PlaySelected(selected, com.ferrex.android.core.companion.wire.Placement.Now).channelStartContext() == source.continuation && source.continuation != null)
+        else {
+            val facts = requireNotNull(returnTarget)
+            require(!acceptedHead && Action.PlaySelected(selected, com.ferrex.android.core.companion.wire.Placement.Now).channelStartContext() == source.continuation &&
+                source.continuation != null && facts.target == selected && facts.queueRevision == queue.revision && facts.retiredQueue == retiredWaiting?.locator())
+        }
     }.isSuccess
 }
 

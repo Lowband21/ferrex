@@ -26,6 +26,26 @@ class ConnectedOperationTransport(
             complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
         }
         serviceScope.launch {
+            val playbackRecovery = (operation.command as? CompanionCommand.PlayItem)?.playbackRecovery
+            if (playbackRecovery != null) {
+                val origin = playbackRecovery.origin
+                val intent = SubmitPlaybackRecovery(request, origin.operationId, origin.sequence, playbackRecovery.queue.revision, playbackRecovery.retiredQueueRevision)
+                val result = when (val prepared = client.preparePlaybackRecovery(intent, origin, operation.selection.target.key, playbackRecovery.queue)) {
+                    is CompanionHttpResult.Success -> client.submitPlaybackRecovery(prepared.value)
+                    is CompanionHttpResult.Failure -> prepared
+                }
+                deliver(operation.id, result, complete, false); return@launch
+            }
+            val transferRecovery = (operation.command as? CompanionCommand.PlayItem)?.transferRecovery
+            if (transferRecovery != null) {
+                val origin = transferRecovery.origin
+                val intent = SubmitTransferRecovery(request, origin.operationId, origin.sequence, transferRecovery.queue.revision, transferRecovery.retiredQueueRevision)
+                val result = when (val prepared = client.prepareTransferRecovery(intent, origin, operation.selection.target.key, transferRecovery.queue)) {
+                    is CompanionHttpResult.Success -> client.submitTransferRecovery(prepared.value)
+                    is CompanionHttpResult.Failure -> prepared
+                }
+                deliver(operation.id, result, complete, false); return@launch
+            }
             val queuedRecovery = (operation.command as? CompanionCommand.PlayItem)?.queuedRecovery
             if (queuedRecovery != null) {
                 val queue = queuedRecovery.queue; val origin = queuedRecovery.origin
@@ -106,7 +126,7 @@ class ConnectedOperationTransport(
                 CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
         }
         if (status in setOf(CompanionOperationStatus.Observed, CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded)) originals.remove(id)
-        complete(CompanionReceipt(id, status))
+        complete(CompanionReceipt(id, status, (result as? CompanionHttpResult.Success)?.value?.sequence))
     }
 }
 

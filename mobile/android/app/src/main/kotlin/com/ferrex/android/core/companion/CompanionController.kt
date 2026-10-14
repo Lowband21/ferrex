@@ -55,6 +55,13 @@ class CompanionController(
         true
     }
 
+    /** Gateway derives these IDs from saved Resume intents with factual issued successor executions. */
+    internal fun publishConsumedRepairOrigins(fence: CompanionReadFence, ids: Set<String>): Boolean = synchronized(lock) {
+        if (!current(fence)) return@synchronized false
+        mutable.value = state.value.copy(consumedRepairOrigins = state.value.consumedRepairOrigins + ids)
+        true
+    }
+
     /** Call only from an explicit human choice, including for the local phone participant. */
     fun chooseDestination(key: ReceiverKey): CompanionReadFence? = synchronized(lock) {
         expireLocked()
@@ -132,7 +139,7 @@ class CompanionController(
             (expectedChoice != null && !current(expectedChoice)) || !runCatching(stillChosen).getOrDefault(false))
             return@synchronized failedFuture(IllegalStateException("Displayed companion context changed"))
         val selected = (command as? CompanionCommand.Transfer)?.source ?: s.selection
-        if (selected == null || s.operationJournal.count { it.status in unsettled } >= 64 || !canRequest(s, command, nowMillis())) {
+        if (selected == null || s.operationJournal.count { it.status in unsettled && it.operation.id !in s.consumedRepairOrigins } >= 64 || !canRequest(s, command, nowMillis())) {
             return@synchronized failedFuture(IllegalStateException("Companion command unavailable"))
         }
         val observation = (command as? CompanionCommand.Transfer)?.sourceObservation ?: s.observation
@@ -203,10 +210,17 @@ class CompanionController(
         if (s.authority != operation.authority || s.generation != operation.generation ||
             pending.operation != operation || receipt.operationId != operation.id ||
             pending.status !in unsettled || receipt.status == CompanionOperationStatus.Sending ||
-            (pending.status == CompanionOperationStatus.Accepted && receipt.status == CompanionOperationStatus.Unknown)) return@synchronized
-        record(pending.copy(status = receipt.status), currentOperation = s.operation?.operation == operation)
+            (pending.status == CompanionOperationStatus.Accepted && receipt.status == CompanionOperationStatus.Unknown && receipt.serverSequence == null)) return@synchronized
+        receipt.serverSequence?.let { sequence ->
+            if (sequence <= 0 || pending.serverSequence?.let { sequence < it || sequence == it && receipt.status != pending.status } == true)
+                return@synchronized
+        }
+        record(pending.copy(status = receipt.status, serverSequence = receipt.serverSequence ?: pending.serverSequence),
+            currentOperation = s.operation?.operation == operation)
         if (s.operation?.operation == operation && receipt.status == CompanionOperationStatus.Unknown)
             mutable.value = state.value.copy(problem = "Outcome unknown. Check status before another command.")
+        else if (s.operation?.operation == operation && receipt.serverSequence != null)
+            mutable.value = state.value.copy(problem = null)
         // Acceptance settles the local invocation, but never fabricates an observation or watch progress.
         if (s.operation?.operation == operation) { pendingCompletion?.complete(receipt); pendingCompletion = null }
     }
@@ -267,16 +281,28 @@ class CompanionController(
         fun canRequest(s: CompanionState, command: CompanionCommand, now: Long): Boolean {
             val selection = (command as? CompanionCommand.Transfer)?.source ?: s.selection ?: return false
             val recovery = (command as? CompanionCommand.PlayItem)?.recovery
-            fun originalOnly(p: CompanionPendingOperation) = recovery != null && p.status == CompanionOperationStatus.Unknown &&
-                p.operation.id == recovery.operationId.value && p.operation.selection.target.key.deviceSessionId == recovery.receiverDeviceSessionId.value
+            val transferRepair = (command as? CompanionCommand.PlayItem)?.transferRecovery
+            val playbackRepair = (command as? CompanionCommand.PlayItem)?.playbackRecovery
+            fun originalOnly(p: CompanionPendingOperation): Boolean {
+                if (p.status != CompanionOperationStatus.Unknown) return false
+                if (recovery != null) return p.operation.id == recovery.operationId.value && p.operation.selection.target.key.deviceSessionId == recovery.receiverDeviceSessionId.value
+                if (transferRepair != null) return p.operation.id == transferRepair.origin.operationId.value &&
+                    (p.operation.command as? CompanionCommand.Transfer)?.destination?.target?.key?.deviceSessionId == transferRepair.origin.receiver.deviceSessionId
+                return playbackRepair != null && p.operation.id == playbackRepair.origin.operationId.value &&
+                    p.operation.selection.target.key.deviceSessionId == playbackRepair.origin.receiver.deviceSessionId
+            }
             if (selection.validUntilMillis <= now || s.authority == null || selection.authority != s.authority ||
                 s.targets.none { it.key == selection.target.key && it.eligibleUntilMillis > now } ||
-                s.operation?.let { it.status in unsettled && !originalOnly(it) } == true ||
-                s.operationJournal.any { it.operation.selection.target.key == selection.target.key && it.status in unsettled && !originalOnly(it) }) return false
+                s.operation?.let { it.status in unsettled && it.operation.id !in s.consumedRepairOrigins && !originalOnly(it) } == true ||
+                s.operationJournal.any { it.operation.selection.target.key == selection.target.key && it.status in unsettled &&
+                    it.operation.id !in s.consumedRepairOrigins && !originalOnly(it) }) return false
             val currentTarget = s.targets.singleOrNull { it.key == selection.target.key && it.eligibleUntilMillis > now } ?: return false
             val offered = currentTarget.channelRecovery
             if (offered != null && (recovery == null || offered.operationId != recovery.operationId || offered.sequence != recovery.sequence ||
                     offered.targetFailure != recovery.targetFailure || offered.target != recovery.target)) return false
+            val offeredTransfer = currentTarget.transferRecovery
+            if (offeredTransfer != null && (transferRepair == null || offeredTransfer.operationId != transferRepair.origin.operationId ||
+                offeredTransfer.sequence != transferRepair.origin.sequence || offeredTransfer.targetFailure != transferRepair.origin.targetFailure)) return false
             val candidate = (command as? CompanionCommand.Transfer)?.sourceObservation ?: s.observation
             val observation = candidate?.takeIf { it.receiver == selection.target.key && it.freshUntilMillis > now &&
                 ((command is CompanionCommand.Transfer && command.sourceObservation != null) || s.observationFresh) }
@@ -294,7 +320,7 @@ class CompanionController(
                 is CompanionCommand.MoveOneOff -> CompanionCapability.MoveOneOff
                 is CompanionCommand.Transfer -> CompanionCapability.Transfer
             }
-            if (capability !in selection.allowed || capability !in currentTarget.capabilities) return false
+            if (capability !in selection.allowed || capability !in currentTarget.capabilities && !(capability == CompanionCapability.PlayNow && playbackRepair != null)) return false
             if (observation == null || capability !in observation.capabilities) return false
             if (observation.queueBoundaryPending && (command is CompanionCommand.RemoveOneOff || command is CompanionCommand.MoveOneOff ||
                 command is CompanionCommand.PlayItem && command.placement == Placement.Next)) return false
@@ -309,7 +335,15 @@ class CompanionController(
                 }
                 is CompanionCommand.AudioTrack -> observation?.audioTracks?.any { it.id == command.id } == true
                 is CompanionCommand.SubtitleTrack -> command.id == null || observation?.subtitleTracks?.any { it.id == command.id } == true
-                is CompanionCommand.PlayItem -> listOfNotNull(command.recovery, command.queueReturn, command.queuedRecovery).size <= 1 &&
+                is CompanionCommand.PlayItem -> listOfNotNull(command.recovery, command.queueReturn, command.queuedRecovery, command.transferRecovery, command.playbackRecovery).size <= 1 &&
+                    (transferRepair == null || command.placement == Placement.Now && command.target == transferRepair.origin.target &&
+                        transferRepair.authority == s.authority && transferRepair.receiver == selection.target.key && transferRepair.queue.revision == observation.queueRevision &&
+                        !transferRepair.queue.boundaryPending && observation.status == CompanionPlaybackStatus.Idle && observation.sessionId == null &&
+                        transferRepair.expected.fence.controlEpoch == observation.controlEpoch && transferRepair.expected.fence.localGeneration == observation.localGeneration) &&
+                    (playbackRepair == null || command.placement == Placement.Now && command.target == playbackRepair.origin.target &&
+                        playbackRepair.authority == s.authority && playbackRepair.receiver == selection.target.key && playbackRepair.queue.revision == observation.queueRevision &&
+                        !playbackRepair.queue.boundaryPending && observation.status == CompanionPlaybackStatus.Idle && observation.sessionId == null &&
+                        playbackRepair.expected.fence.controlEpoch == observation.controlEpoch && playbackRepair.expected.fence.localGeneration == observation.localGeneration) &&
                     (command.queuedRecovery == null || command.placement == Placement.Now && command.target == command.queuedRecovery.origin.target &&
                         command.queuedRecovery.authority == s.authority && command.queuedRecovery.receiver == selection.target.key &&
                         command.queuedRecovery.queue.revision == observation.queueRevision && !command.queuedRecovery.queue.boundaryPending &&
@@ -321,6 +355,7 @@ class CompanionController(
                         !observation.queueBoundaryPending &&
                         observation.status == CompanionPlaybackStatus.Idle && observation.sessionId == null &&
                         command.queueReturn.expected.fence.controlEpoch == observation.controlEpoch && command.queueReturn.expected.fence.localGeneration == observation.localGeneration &&
+                        command.queueReturn.matchesTarget(command.target) &&
                         if (command.queueReturn.retiredWaiting != null) {
                             command.queueReturn.retiredWaiting.scope == s.authority?.recoveryScope &&
                                 command.queueReturn.retiredWaiting.receiver.deviceSessionId == selection.target.key.deviceSessionId &&

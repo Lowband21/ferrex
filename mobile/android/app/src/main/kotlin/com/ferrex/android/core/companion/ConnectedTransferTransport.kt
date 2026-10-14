@@ -23,7 +23,8 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
             complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
         }
         scope.launch {
-            val prepared = client.prepareTransfer(requireNotNull(request))
+            val frame = operation.command.frame
+            val prepared = client.prepareTransfer(requireNotNull(request), frame?.source?.selection?.target?.key, frame?.destination?.selection?.target?.key)
             val result = when (prepared) {
                 is CompanionHttpResult.Success -> client.submitTransfer(prepared.value)
                 is CompanionHttpResult.Failure -> prepared
@@ -65,7 +66,7 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
             is CompanionHttpResult.Failure -> if (!readback && result.delivery in setOf(CompanionDelivery.NotDispatched, CompanionDelivery.Rejected))
                 CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
         }
-        complete(CompanionReceipt(operation.id, status))
+        complete(CompanionReceipt(operation.id, status, (result as? CompanionHttpResult.Success)?.value?.sequence))
         if (result is CompanionHttpResult.Success && result.value.state == TransferState.DestinationStarted && followsCurrent(operation)) {
             val pending = PendingFollow(operation, result.value)
             pendingFollow.set(pending)

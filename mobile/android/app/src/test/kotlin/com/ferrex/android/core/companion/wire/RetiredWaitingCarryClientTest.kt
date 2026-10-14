@@ -94,6 +94,7 @@ class RetiredWaitingCarryClientTest {
             val receiver = ReceiverPresence(wireId(23), wireId(91), wireId(92), "This phone", ReceiverPlatform.AndroidPhone, 1, "2026-10-14T02:05:00Z", PresenceState.Fresh)
             val selected = SelectionGrant(wireId(70), 1, receiver, emptyList(), receiver.expiresAt, SelectionState.Active)
             val grant = ConnectedGrant(wireId(71), 1, selected.grantId, receiver.incarnation, receiver.expiresAt, listOf(ActionKind.PlaySelected))
+            val origin = CompanionRetiredWaitingOrigin.fromBoundary(source(server, QueueSnapshot(1, 7, emptyList(), emptyList(), ContextKind.FiniteChannel, false)))!!
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
                     "/api/v1/companion/capabilities" -> reply(PresenceCapabilities(1, true, true, emptyList(), false, false, 10, 30, 300, 16, 64, 30, 256, at))
@@ -103,6 +104,8 @@ class RetiredWaitingCarryClientTest {
                     "/api/v1/companion/connected/grants" -> reply(grant)
                     "/api/v1/companion/connected/grants/${grant.grantId.value}/state" -> reply(idle())
                     "/api/v1/companion/connected/grants/${grant.grantId.value}/queue" -> reply(QueueSnapshot(1, revision.get(), emptyList(), emptyList(), null, false))
+                    "/api/v1/companion/connected/grants/${grant.grantId.value}/queue/return-target?origin_operation_id=${origin.operationId.value}" ->
+                        reply<QueueReturnTargetFacts?>(QueueReturnTargetFacts(1, revision.get(), StartTarget.FiniteChannel(wireId(101)), origin.locator()))
                     "/api/v1/companion/connected/queue-return-resumes" -> {
                         val intent = connectedJson.decodeFromString<SubmitQueueReturnResume>(request.body.readUtf8()); submitted += intent; reply(receipt(intent.command))
                     }
@@ -112,14 +115,14 @@ class RetiredWaitingCarryClientTest {
             val gateway = CompanionGateway(scope, { 1000 }, queueFactory = { ConnectedQueuePort(it) }); gateway.bind(client(server))
             assertTrue(gateway.refresh()); assertTrue(gateway.chooseDestination(ReceiverKey(wireId(91).value, wireId(23).value)))
             withTimeout(5000) { while (gateway.controller.state.value.observation?.queueRevision != 2L) delay(10) }
-            val origin = CompanionRetiredWaitingOrigin.fromBoundary(source(server, QueueSnapshot(1, 7, emptyList(), emptyList(), ContextKind.FiniteChannel, false)))!!
             val actions = PhoneCompanionActions(gateway, { 1000 }); val target = CompanionStartTarget.FiniteChannel(wireId(101).value)
             val displayed = CompanionActionFence.capture(gateway.controller.state.value)!!
-            assertTrue(actions.stageDisplayedRetiredQueuePlaybackResume(origin, target, displayed)); assertFalse(actions.playChoice.value!!.nextAvailable)
+            assertFalse(actions.stageDisplayedRetiredQueuePlaybackResume(origin, target, displayed))
+            assertTrue(actions.stageDisplayedResolvedQueueReturn(displayed, origin)); assertFalse(actions.playChoice.value!!.nextAvailable)
             val choice = actions.playChoice.value!!; revision.set(3); assertTrue(gateway.refresh())
             val count = server.requestCount
             assertNull(actions.choosePlacement(choice, com.ferrex.android.core.companion.Placement.Now)); assertEquals(count, server.requestCount); assertTrue(submitted.isEmpty())
-            assertTrue(actions.stageDisplayedRetiredQueuePlaybackResume(origin, target, CompanionActionFence.capture(gateway.controller.state.value)!!))
+            assertTrue(actions.stageDisplayedResolvedQueueReturn(CompanionActionFence.capture(gateway.controller.state.value)!!, origin))
             assertNotNull(actions.choosePlacement(com.ferrex.android.core.companion.Placement.Now))
             withTimeout(5000) { while (submitted.isEmpty()) delay(10) }
             assertEquals(3L, submitted.single().expectedQueueRevision); assertEquals(origin.locator(), submitted.single().retiredQueue)

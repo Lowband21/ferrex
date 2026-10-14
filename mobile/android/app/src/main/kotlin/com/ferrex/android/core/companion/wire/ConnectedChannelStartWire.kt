@@ -26,6 +26,11 @@ import kotlinx.serialization.Serializable
 @Serializable data class RetiredWaitingQueue(@SerialName("origin_operation_id") val originOperationId: WireUuid,
     @SerialName("expected_queue_revision") val expectedQueueRevision: Long)
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@Serializable data class QueueReturnTargetFacts(val version: Int, @SerialName("queue_revision") val queueRevision: Long,
+    val target: StartTarget,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("retired_queue") val retiredQueue: RetiredWaitingQueue? = null)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class SubmitQueuedPlaybackRecovery(val command: SubmitCommand,
     @SerialName("origin_operation_id") val originOperationId: WireUuid,
     @SerialName("expected_origin_sequence") val expectedOriginSequence: Long,
@@ -38,15 +43,15 @@ internal fun Action.channelStartContext(): ContextKind? = when (val target = (th
     else -> null
 }
 internal fun ChannelStartReply.Facts.validFor(id: WireUuid, expected: ExpectedPlayback, action: Action): Boolean = runCatching {
-    val selected = action as? Action.PlaySelected ?: error("Selected Now absent")
-    require(selected.placement == Placement.Now && (action.channelStartContext() != null ||
-        selected.target is StartTarget.OrdinaryMedia && expected.context.isChannelSource()) && receipt.version == 1 && receipt.sequence > 0 &&
+    val selected = action as? Action.PlaySelected
+    val next = action.channelNextContext(expected.context) != null
+    require((next || selected?.placement == Placement.Now) && receipt.version == 1 && receipt.sequence > 0 &&
         receipt.operationId == id && receipt.expected == expected && receipt.action == action)
     if (outcome in setOf(ChannelStartOutcome.Waiting, ChannelStartOutcome.Exhausted, ChannelStartOutcome.NeedsAttention)) {
-        require(action.channelStartContext() != null && receipt.execution == Execution.Observed &&
+        require((next || action.channelStartContext() != null) && receipt.execution == Execution.Observed &&
             (receipt.executionId == null || expected.context.isChannelSource()) && receipt.observed == null && targetFailedBeforeEffect == null)
     } else require(receipt.observedWitnessPresent())
-    require(selected.target !is StartTarget.OrdinaryMedia || outcome == null)
+    require(selected?.target !is StartTarget.OrdinaryMedia || outcome == null)
     targetFailedBeforeEffect?.validateFor(receipt)
 }.isSuccess
 internal fun PreparedPlayback.validForChannel(target: StartTarget): Boolean = runCatching {

@@ -11,7 +11,8 @@ data class PhonePlayChoice(val target: CompanionStartTarget, val destination: St
     val nowAvailable: Boolean, val nextAvailable: Boolean, internal val fence: CompanionReadFence,
     internal val source: CompanionObservation, val title: String? = null, internal val actionFence: CompanionActionFence? = null,
     internal val recovery: CompanionChannelRecoveryOrigin? = null, internal val queueReturn: CompanionQueueReturnFrame? = null,
-    internal val queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null)
+    internal val queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null,
+    internal val transferRecovery: CompanionTransferRecoveryFrame? = null, internal val playbackRecovery: CompanionPlaybackRecoveryFrame? = null)
 data class PhoneTransferChoice(val from: CompanionPairEndpoint, val to: CompanionPairEndpoint,
     val replacesPlayback: Boolean, internal val fence: CompanionReadFence)
 data class PhoneTransferDraft(val from: ReceiverKey? = null, val to: ReceiverKey? = null)
@@ -53,6 +54,12 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         val frame = gateway.captureDisplayedQueueReturn(target, displayed) ?: return false
         return stageDisplayedPlay(target, displayed, title, null, frame)
     }
+    suspend fun stageDisplayedResolvedQueueReturn(displayed: CompanionActionFence,
+        origin: CompanionRetiredWaitingOrigin? = null, title: String? = null): Boolean {
+        val frame = gateway.resolveDisplayedQueueReturn(displayed, origin) ?: return false
+        if (frame.acceptedHead) return false // Accepted head uses its actual queue entry, independent of this identity read.
+        return stageDisplayedPlay(frame.factualTarget ?: return false, displayed, title, null, frame)
+    }
     fun stageDisplayedQueuePlaybackResume(target: CompanionStartTarget, displayed: CompanionActionFence, title: String? = null): Boolean {
         val frame = gateway.captureDisplayedQueuePlaybackResume(target, displayed) ?: return false
         return stageDisplayedPlay(target, displayed, title, null, frame)
@@ -67,25 +74,36 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         val frame = gateway.captureDisplayedQueuedRecovery(origin, displayed) ?: return false
         return stageDisplayedPlay(origin.target, displayed, title, null, null, frame)
     }
+    fun stageDisplayedTransferRecovery(origin: CompanionTransferRecoveryOrigin, displayed: CompanionActionFence,
+        title: String? = null, explicitRetiredCarry: Boolean = false): Boolean {
+        val frame = gateway.captureDisplayedTransferRecovery(origin, displayed, explicitRetiredCarry) ?: return false
+        return stageDisplayedPlay(origin.target, displayed, title, null, transferRecovery = frame)
+    }
+    fun stageDisplayedPlaybackRecovery(origin: CompanionPlaybackRecoveryOrigin, displayed: CompanionActionFence,
+        title: String? = null, explicitRetiredCarry: Boolean = false): Boolean {
+        val frame = gateway.captureDisplayedPlaybackRecovery(origin, displayed, explicitRetiredCarry) ?: return false
+        return stageDisplayedPlay(origin.target, displayed, title, null, playbackRecovery = frame)
+    }
     /** Caller visibly opted into restoring the proved old queue; normal retry never enables this implicitly. */
     fun stageDisplayedRetiredQueuedPlaybackRecovery(origin: CompanionQueuedPlaybackRecoveryOrigin, displayed: CompanionActionFence, title: String? = null): Boolean {
         val frame = gateway.captureDisplayedQueuedRecovery(origin, displayed, explicitRetiredCarry = true) ?: return false
         return stageDisplayedPlay(origin.target, displayed, title, null, null, frame)
     }
     private fun stageDisplayedPlay(target: CompanionStartTarget, displayed: CompanionActionFence, title: String?, recovery: CompanionChannelRecoveryOrigin?,
-        queueReturn: CompanionQueueReturnFrame? = null, queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null): Boolean {
+        queueReturn: CompanionQueueReturnFrame? = null, queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null,
+        transferRecovery: CompanionTransferRecoveryFrame? = null, playbackRecovery: CompanionPlaybackRecoveryFrame? = null): Boolean {
         gateway.tick()
         val state = gateway.controller.state.value
-        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery, queueReturn, queuedRecovery)
+        val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)
         if (!displayed.matches(state, nowCommand)) return false
         val fence = displayed.readFence
-        val availability = gateway.displayedPlayAvailability(target, displayed, recovery, queueReturn, queuedRecovery)
+        val availability = gateway.displayedPlayAvailability(target, displayed, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)
         val now = availability.now
         val next = availability.next
         if (!now && !next) return false
         mutablePlay.value = PhonePlayChoice(target, state.destination?.label ?: return false,
             state.observation?.takeIf { it.sessionId != null }?.let { listOfNotNull(it.subtitle, it.title).joinToString(" · ") },
-            now, next, fence, state.observation ?: return false, title, displayed, recovery, queueReturn, queuedRecovery)
+            now, next, fence, state.observation ?: return false, title, displayed, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)
         return true
     }
     fun choosePlacement(placement: Placement): CompletableFuture<CompanionReceipt>? {
@@ -95,7 +113,7 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
     fun choosePlacement(choice: PhonePlayChoice, placement: Placement): CompletableFuture<CompanionReceipt>? {
         if (mutablePlay.value !== choice) return null
         if (!current(choice)) { mutablePlay.value = null; return null }
-        val command = CompanionCommand.PlayItem(choice.target, placement, choice.recovery, choice.queueReturn, choice.queuedRecovery)
+        val command = CompanionCommand.PlayItem(choice.target, placement, choice.recovery, choice.queueReturn, choice.queuedRecovery, choice.transferRecovery, choice.playbackRecovery)
         if (!placementAvailable(placement)) return null
         val result = gateway.request(CompanionDisplayedCommand(command, choice.actionFence ?: return null), choice.fence) { mutablePlay.value === choice }
         mutablePlay.compareAndSet(choice, null)
@@ -103,9 +121,9 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
     }
     fun placementAvailable(placement: Placement): Boolean {
         val choice = playChoice.value ?: return false
-        val command = CompanionCommand.PlayItem(choice.target, placement, choice.recovery, choice.queueReturn, choice.queuedRecovery)
+        val command = CompanionCommand.PlayItem(choice.target, placement, choice.recovery, choice.queueReturn, choice.queuedRecovery, choice.transferRecovery, choice.playbackRecovery)
         val frame = choice.actionFence ?: return false
-        val available = gateway.displayedPlayAvailability(choice.target, frame, choice.recovery, choice.queueReturn, choice.queuedRecovery)
+        val available = gateway.displayedPlayAvailability(choice.target, frame, choice.recovery, choice.queueReturn, choice.queuedRecovery, choice.transferRecovery, choice.playbackRecovery)
         return current(choice) && frame.matches(gateway.controller.state.value, command) &&
             if (placement == Placement.Now) available.now else available.next
     }
