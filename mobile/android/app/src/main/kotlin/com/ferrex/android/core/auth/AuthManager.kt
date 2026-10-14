@@ -39,6 +39,11 @@ private enum class AuthValidationOutcome {
     RecoverableFailure,
 }
 
+internal data class AuthenticatedDeviceIdentity(
+    val serverUrl: String, val accountId: String, val loginGeneration: String, val sessionKey: String,
+    val serverAuthSessionId: String, val deviceSessionId: String, val clientDeviceId: String,
+) { override fun toString() = "AuthenticatedDeviceIdentity(redacted)" }
+
 class AuthManager(
     private val api: FerrexApi,
     storage: AuthStorage,
@@ -103,6 +108,18 @@ class AuthManager(
     private fun attempt() = Attempt(revision, serverConfig.serverUrl)
     private fun current(a: Attempt) = a.revision == revision && a.server == serverConfig.serverUrl
     private fun current(intent: CommandIntent) = intent.generation == commandGeneration && current(intent.acceptedAt)
+
+    /** Factual registered-device identity; a local UUID alone does not establish registration. */
+    internal fun authenticatedDeviceIdentity(): AuthenticatedDeviceIdentity? = synchronized(lock) {
+        val session = _sessionState.value as? SessionState.Authenticated ?: return@synchronized null
+        val stored = record ?: return@synchronized null
+        val login = session.loginGeneration ?: return@synchronized null
+        if (pendingClear || stored.accessToken == null || stored.userId != session.user.id || stored.loginGeneration != login ||
+            stored.serverUrl?.let(ServerConfig::normalize) != ServerConfig.normalize(session.serverUrl) ||
+            !canonicalTvUuid(stored.sessionId) || !canonicalTvUuid(stored.deviceSessionId) || !canonicalTvUuid(stored.localDeviceId)) return@synchronized null
+        AuthenticatedDeviceIdentity(session.serverUrl, session.user.id, login, session.sessionKey,
+            stored.sessionId!!, stored.deviceSessionId!!, stored.localDeviceId!!)
+    }
 
     private fun advance(invalidateTv: Boolean = true) {
         revision++

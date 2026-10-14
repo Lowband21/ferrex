@@ -206,6 +206,16 @@ internal class AndroidAuthDependencies(
         },
     )
 
+    @Volatile private var connectedPlaybackRoot: AndroidConnectedPlaybackRoot? = null
+    /** Main-looper singleton shared by the service and all phone/TV attachments. */
+    internal fun connectedPlayback(): AndroidConnectedPlaybackRoot {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        check(!closed) { "Android dependencies are closed" }
+        return connectedPlaybackRoot ?: AndroidConnectedPlaybackRoot(context, authManager, authInterceptor,
+            libraryRepository, playbackSessions, streamingHttpClient, httpClient, authScope, watchStateInvalidationBus)
+            .also { connectedPlaybackRoot = it }
+    }
+
     private fun collectionAuthority(): CollectionAuthority? =
         (authManager.sessionState.value as? SessionState.Authenticated)?.let {
             CollectionAuthority.fromVerifiedSession(it.serverUrl, it.user.id, it.sessionKey)
@@ -300,6 +310,7 @@ internal class AndroidAuthDependencies(
         started = true
         (context as? Application)?.registerActivityLifecycleCallbacks(leaseLifecycle)
         contentAccessMonitor.start(authScope)
+        authScope.launch(Dispatchers.Main.immediate) { if (!closed) connectedPlayback() }
         authScope.launch {
             combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ -> homeBinding() }
                 .distinctUntilChanged().collectLatest { binding ->
@@ -338,6 +349,7 @@ internal class AndroidAuthDependencies(
                 connectivityManager?.unregisterNetworkCallback(reconnectNetworkCallback)
             }
         } finally {
+            connectedPlaybackRoot?.close()
             tvAuthorization.close()
             playbackSessions.close()
             com.ferrex.android.core.playback.service.PlaybackServiceConnection.close()

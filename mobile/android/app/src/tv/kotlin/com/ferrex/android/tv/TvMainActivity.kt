@@ -20,6 +20,7 @@ class TvMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dependencies = this.dependencies
+        dependencies.connectedPlayback()
         val playbackSession = ViewModelProvider(this, viewModelFactory {
             initializer { PlaybackSessionViewModel(applicationContext, dependencies.playbackSessions, dependencies.streamingHttpClient) }
         })[PlaybackSessionViewModel::class.java]

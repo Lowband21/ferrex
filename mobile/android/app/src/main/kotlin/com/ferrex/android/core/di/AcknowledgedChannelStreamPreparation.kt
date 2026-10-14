@@ -1,0 +1,87 @@
+package com.ferrex.android.core.di
+
+import com.ferrex.android.core.api.ApiEnvelope
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.FerrexApiClient
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.android.core.playback.PreparedPlayback
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+internal class ChannelStreamCredentials(val bearer: String, val current: () -> Boolean) {
+    override fun toString() = "ChannelStreamCredentials(redacted)"
+}
+
+/** Stream access is separate from the acknowledged viewing ticket; no Channel Start or ordinary resume/progress. */
+internal class AcknowledgedChannelStreamPreparation(
+    private val capture: (ChannelPlaybackContext) -> ChannelStreamCredentials?,
+) {
+    @Serializable private data class StreamTicket(@SerialName("access_token") val token: String,
+        @SerialName("expires_in") val expiresIn: Long)
+    private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
+        .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        .callTimeout(10, TimeUnit.SECONDS).build()
+
+    suspend fun prepare(context: ChannelPlaybackContext, route: PlaybackRouteContract, positionMs: Long?): ApiResult<PreparedPlayback> {
+        val ticket = when (context) {
+            is ChannelPlaybackContext.Finite -> context.ticket
+            is ChannelPlaybackContext.Personal -> context.ticket.ticket
+        }
+        try {
+            ticket.validate(); context.binding.validate(); channelUuid(route.targetMediaId)
+            require(route.logicalMediaId == ticket.media_id.id && route.mediaType.routeValue == ticket.media_id.kind)
+            require(positionMs == null || positionMs >= 0)
+        } catch (_: Exception) { return ApiResult.ParseError("Channel stream context was not admitted") }
+        val credentials = capture(context) ?: return ApiResult.NetworkError("Channel preparation authority changed")
+        val origin = try { context.binding.origin.toHttpUrl().also {
+            require(it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null)
+        } } catch (_: Exception) { return ApiResult.ParseError("Channel stream origin was not admitted") }
+        if (!credentials.current()) return ApiResult.NetworkError("Channel preparation authority changed")
+        val request = Request.Builder().url(origin.newBuilder().addPathSegments("api/v1/stream")
+            .addPathSegment(route.targetMediaId).addPathSegment("ticket").build())
+            .header("Authorization", "Bearer ${credentials.bearer}").header("Accept", "application/json").get().build()
+        val scoped = client.newBuilder().addNetworkInterceptor { chain ->
+            if (!credentials.current()) throw IOException("Channel preparation authority changed")
+            chain.proceed(chain.request())
+        }.build()
+        return suspendCancellableCoroutine { waiter ->
+            val call = scoped.newCall(request)
+            waiter.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) { waiter.resume(ApiResult.NetworkError("Channel stream authorization unavailable")) }
+                override fun onResponse(call: Call, response: Response) {
+                    val result = response.use { reply ->
+                        try {
+                            if (!credentials.current()) return@use ApiResult.NetworkError("Channel preparation authority changed")
+                            if (!reply.isSuccessful) return@use ApiResult.HttpError(reply.code, "Channel stream authorization refused")
+                            val body = reply.body ?: return@use ApiResult.EmptyBody
+                            val bytes = body.byteStream().use { input ->
+                                val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(4096)
+                                while (true) { val n = input.read(buffer); if (n < 0) break; require(out.size() + n <= 131072); out.write(buffer, 0, n) }
+                                out.toByteArray()
+                            }
+                            val envelope = FerrexApiClient.DefaultJson.decodeFromString<ApiEnvelope<StreamTicket>>(bytes.toString(Charsets.UTF_8))
+                            require(envelope.status == null || envelope.status == "success")
+                            val stream = requireNotNull(envelope.data)
+                            require(stream.token.isNotBlank() && stream.token.length <= 65536 && stream.expiresIn > 0)
+                            if (!credentials.current()) return@use ApiResult.NetworkError("Channel preparation authority changed")
+                            val url = origin.newBuilder().addPathSegments("api/v1/stream").addPathSegment(route.targetMediaId)
+                                .addQueryParameter("access_token", stream.token).build().toString()
+                            ApiResult.Success(PreparedPlayback(route, url, positionMs ?: ticket.resume_position_ms, stream.expiresIn))
+                        } catch (_: IOException) { ApiResult.NetworkError("Channel stream authorization unavailable") }
+                        catch (_: Exception) { ApiResult.ParseError("Channel stream authorization was not understood") }
+                    }
+                    waiter.resume(result)
+                }
+            })
+        }
+    }
+}
