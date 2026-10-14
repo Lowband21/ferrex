@@ -1,0 +1,370 @@
+package com.ferrex.android.core.channels
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.collections.*
+import com.ferrex.android.core.library.LibraryRepositoryState
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
+import kotlinx.serialization.decodeFromString
+import org.junit.Assert.*
+import org.junit.Test
+
+private fun featurePreview(binding: ChannelBinding, request: PersonalPreviewRequest, disposition: InitializationDisposition = InitializationDisposition.Initialize) =
+    previewResult(binding, request).copy(
+        source_evidence = request.draft.sources.map { SourceEvidence(it.source_id, 1, "program", binding.policyRevision, binding.corpusRevision, complete = true, evaluated_at = 100) },
+        initialization = request.draft.sources.filter { it.progress_policy == ProgressPolicy.Independent }.map {
+            CursorInitialization(it.source_id, disposition = disposition, selected_start = it.independent_start,
+                cursor_id = CH_VIEWING.takeIf { disposition == InitializationDisposition.RetainExisting }, cursor_revision = 4L.takeIf { disposition == InitializationDisposition.RetainExisting })
+        },
+        forecast = channelForecast(binding, (request.expected_definition_revision ?: 0) + 1).copy(turns = emptyList()),
+    )
+private class FeatureRuntime : ChannelRuntimeFeaturePort {
+    var local = true
+    var owned: ChannelPlaybackContext? = null
+    var refused: ChannelPlaybackContext? = null
+    val launchRetries = mutableListOf<ChannelPlaybackContext>()
+    var changeBeforeRetry: (() -> Unit)? = null
+    val received = mutableListOf<ChannelPlaybackContext>()
+    var canSwitch = false
+    val switches = mutableListOf<Pair<ChannelPlaybackContext, ChannelSwitchTarget>>()
+    var changeBeforeNext: (() -> Unit)? = null
+    override val changes: Flow<*> = emptyFlow<Unit>()
+    override fun readState() = ChannelRuntimeReadState(local, owned, canSwitch, refused)
+    override fun retryRefusedLaunch(expected: ChannelPlaybackContext): Boolean {
+        launchRetries += expected; changeBeforeRetry?.invoke()
+        if (refused != expected) return false
+        refused = null; owned = expected; return true
+    }
+    override suspend fun nextTurn(expected: ChannelPlaybackContext): ApiResult<Unit> {
+        received += expected; changeBeforeNext?.invoke()
+        return if (owned == expected) ApiResult.Success(Unit) else ApiResult.HttpError(409, "stale")
+    }
+    override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit> {
+        switches += expected to target
+        return if (owned == expected) ApiResult.Success(Unit) else ApiResult.HttpError(409, "stale")
+    }
+}
+private class FeatureSources : ChannelSourceReader {
+    var calls = 0
+    var answer: suspend (ChannelBinding, ChannelSourceQuery) -> ChannelResult<ChannelSourcePage> = { binding, query ->
+        ChannelResult.Success(ChannelSourcePage(binding, query, emptyList(), 0, null, ChannelSourceCoverage.CachedOnly))
+    }
+    override suspend fun read(binding: ChannelBinding, query: ChannelSourceQuery, refresh: Boolean): ChannelResult<ChannelSourcePage> { calls++; return answer(binding, query) }
+}
+private class FeatureRig(val scope: CoroutineScope) {
+    val transport = FakeChannelTransport()
+    val store = MemoryChannelStore()
+    val runtime = FeatureRuntime()
+    val sources = FeatureSources()
+    val events = mutableListOf<ChannelSavedEvent>()
+    var active = channelBinding()
+    lateinit var adapter: ChannelFeatureAdapter
+    val controller = ChannelController(transport, store, scope, { it == active }, object : ChannelEffects {
+        override fun onPlayback(context: ChannelPlaybackContext) { runtime.owned = context }
+        override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) { adapter.onAcknowledged(binding, mutation, value) }
+        override fun onAuthFailure(binding: ChannelBinding) {}
+    })
+    init {
+        transport.previewAnswer = { ChannelResult.Success(featurePreview(active, it)) }
+        adapter = ChannelFeatureAdapter(controller, sources, runtime, { _, _, _ -> null }, scope, { 100 })
+        scope.launch { adapter.savedEvents.collect { events += it } }
+    }
+    fun bind() { controller.bind(active) }
+    fun fence() = adapter.snapshot().fence!!
+    fun key() = adapter.snapshot().authoring!!.form.key
+    fun new(draft: ChannelAuthoringDraft) = adapter.beginNew(fence(), draft)
+}
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChannelFeatureAdapterTest {
+    @Test fun incompleteAndOversizeUtf8FormsRemainEditableWithoutARequestOrJournal() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        assertTrue(rig.new(emptyPersonalDraft(SourceOrder.ShuffledRounds, TurnLength.OneItem)))
+        val initial = rig.key()
+        assertFalse(rig.adapter.previewCurrent(initial)); assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+        val settings = ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait)
+        assertTrue(rig.adapter.edit(initial, ChannelFormEdit.Title("💙".repeat(51))))
+        // Both rapid native edits use the same form identity, without dropping the second edit.
+        assertTrue(rig.adapter.edit(initial, ChannelFormEdit.AddSource(PersonalSource.Series(CollectionMediaId("series", CH_MEDIA)), settings)))
+        assertEquals("💙".repeat(51), rig.adapter.snapshot().authoring!!.form.draft.title())
+        assertTrue(rig.adapter.snapshot().authoring!!.issues.any { it.code == "channel_title_too_long" })
+        assertFalse(rig.adapter.previewCurrent(rig.key())); assertEquals(0, rig.transport.mutations.size)
+        assertTrue(rig.adapter.edit(initial, ChannelFormEdit.Title("💙".repeat(50))))
+        assertFalse(rig.adapter.previewCurrent(initial)) // asynchronous preflight requires the actual revision.
+        assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        assertTrue(rig.adapter.snapshot().authoring!!.canSave)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+    @Test fun overlappingReferencesKeepDistinctSourceIdsAndServerRetainedCursorEvidence() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        val original = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))
+        val settings = ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Independent, IndependentStart.Beginning, CaughtUp.Wait)
+        val added = applyChannelFormEdit(original, ChannelFormEdit.AddSource(original.request.draft.sources.single().source, settings)) { CH_OPERATION }!!
+        val reordered = applyChannelFormEdit(added, ChannelFormEdit.SourceOrderIds(listOf(CH_OPERATION, CH_SOURCE))) as ChannelAuthoringDraft.Personal
+        assertEquals(listOf(CH_OPERATION, CH_SOURCE), reordered.request.draft.sources.map { it.source_id })
+        assertEquals(1, reordered.request.draft.sources.map { it.source }.distinct().size)
+        rig.transport.previewAnswer = { ChannelResult.Success(featurePreview(rig.active, it, InitializationDisposition.RetainExisting)) }
+        assertTrue(rig.new(reordered)); assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        val model = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        assertTrue(model.sources.all { it.startingPointState == ChannelStartingPointState.Retained })
+        assertTrue(model.sources.all { it.initialization.single().cursor_id == CH_VIEWING })
+        assertTrue(model.canSave); assertTrue(rig.transport.mutations.isEmpty())
+    }
+    @Test fun newCursorChoiceIsRequiredAndUnadvertisedPoliciesNeverBecomeAvailable() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        rig.transport.previewAnswer = { ChannelResult.Success(featurePreview(rig.active, it, InitializationDisposition.RequiresChoice)) }
+        assertTrue(rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft(start = null)))))
+        rig.adapter.previewCurrent(rig.key()); runCurrent()
+        val model = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        assertEquals(ChannelStartingPointState.RequiresChoice, model.sources.single().startingPointState)
+        assertEquals(listOf("one_item"), model.choices.turnLengthKinds)
+        assertEquals(listOf(CollectionProcessing.AfterTurn), model.choices.processing)
+        assertEquals(listOf(CaughtUp.Wait), model.choices.caughtUp)
+        assertFalse(model.canSave); assertFalse(rig.adapter.saveCurrent(rig.key()))
+        rig.adapter.edit(rig.key(), ChannelFormEdit.TurnLengthEdit(TurnLength.EpisodeCount(3)))
+        assertFalse(rig.adapter.previewCurrent(rig.key())); assertTrue(rig.transport.mutations.isEmpty())
+    }
+    @Test fun finiteAndPersonalRoutesRemainTypedAndReadTicketsCannotEnableRuntimeSteering() {
+        val binding = channelBinding(); val entry = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Derek", 1000, 0, CollectionMediaId("series", CH_MEDIA))
+        val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL, source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
+        val definition = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1, preview, false))
+        val session = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 1, "hash", listOf(entry)), 1, true, 0, 1000, FiniteSessionStatus.Exhausted)
+        val state = ChannelFeatureState(binding, ChannelScene(1, ChannelSurface.TurnBoard, CH_CHANNEL), ChannelFeatureStatus.Ready, channelCapabilities(),
+            listOf(definition, ChannelDocument.Personal(personalDefinition().copy(id = CH_SOURCE))), definition, ChannelMode(3, null, null, 3), ChannelSessionDocument.Finite(session), recoveryRestored = true)
+        val read = channelFeatureReadModel(state, null, emptyList(), ChannelRuntimeReadState(true), { _, _, _ -> null }, 100)
+        assertTrue(read.board is ChannelBoardReadModel.Finite); assertEquals(ChannelLocalPlayAction.Start, read.board!!.localPlay.action)
+        assertEquals(listOf(ChannelProgramKind.Finite, ChannelProgramKind.Personal), read.directory!!.items.map { it.kind })
+        assertFalse(read.board.canNextTurn)
+        val remote = channelFeatureReadModel(state, null, emptyList(), ChannelRuntimeReadState(false), { _, _, _ -> null }, 100)
+        assertNull(remote.board!!.localPlay.action)
+        val conflict = state.copy(mode = ChannelMode(3, CH_SOURCE, CH_DEVICE, 3))
+        assertEquals("channel_cross_kind_switch_unavailable", channelFeatureReadModel(conflict, null, emptyList(), ChannelRuntimeReadState(true), { _, _, _ -> null }, 100).board!!.localPlay.reason)
+    }
+    @Test fun onlyCorrelatedDefinitionAcknowledgementCompletesSaveNotAnEqualRead() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft())))
+        rig.adapter.previewCurrent(rig.key()); runCurrent()
+        rig.transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
+        assertTrue(rig.adapter.saveCurrent(rig.key())); runCurrent()
+        val mutation = rig.transport.mutations.single(); assertEquals(mutation.operationId, rig.adapter.snapshot().authoring!!.form.saveOperationId)
+        rig.controller.reload(); runCurrent()
+        assertTrue(rig.events.isEmpty()); assertNotNull(rig.adapter.snapshot().authoring)
+        val fake = ChannelMutation.save(CH_OPERATION, true, ChannelNegotiation(true, true), CH_SESSION)
+        rig.adapter.onAcknowledged(rig.active, fake, ChannelMutationValue.Definition(ChannelDocument.Personal(personalDefinition())))
+        assertTrue(rig.events.isEmpty()); assertNotNull(rig.adapter.snapshot().authoring)
+        rig.transport.answer = { ChannelResult.Success(ChannelMutationValue.Definition(ChannelDocument.Personal(personalDefinition()))) }
+        assertTrue(rig.adapter.retryRecovery(rig.fence())); runCurrent()
+        assertEquals(1, rig.events.size); assertEquals(mutation.operationId, rig.events.single().operationId)
+        assertNull(rig.adapter.snapshot().authoring); assertEquals(mutation.body, rig.transport.mutations.last().body)
+    }
+    @Test fun discardedSaveSettlesWithoutEditorEventAndAuthorityResetRetainsOriginalRecovery() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        val draft = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft()))
+        assertTrue(rig.new(draft)); assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        val delayed = CompletableDeferred<ChannelResult<ChannelMutationValue>>()
+        rig.transport.answer = { delayed.await() }
+        val firstKey = rig.key(); assertTrue(rig.adapter.saveCurrent(firstKey)); runCurrent()
+        val first = rig.transport.mutations.single()
+        assertTrue(rig.adapter.hideEditor(firstKey, discard = true)); runCurrent()
+        assertNull(rig.adapter.snapshot().authoring)
+        assertEquals(first.operationId, rig.controller.admittedState().pending!!.mutation.operationId)
+        assertEquals(first.operationId, rig.store.records.values.single().mutation.operationId)
+        assertFalse(rig.new(draft)); assertTrue(rig.events.isEmpty())
+        delayed.complete(ChannelResult.Success(ChannelMutationValue.Definition(ChannelDocument.Personal(personalDefinition())))); runCurrent()
+        assertNull(rig.controller.admittedState().pending); assertTrue(rig.store.records.isEmpty()); assertTrue(rig.events.isEmpty())
+        assertTrue(rig.new(draft)) // Settled capture cannot block a new form after discard.
+
+        assertTrue(rig.adapter.previewCurrent(rig.key())); runCurrent()
+        rig.transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
+        val secondKey = rig.key(); assertTrue(rig.adapter.saveCurrent(secondKey)); runCurrent()
+        val oldBinding = rig.active; val second = rig.transport.mutations.last()
+        assertTrue(rig.adapter.hideEditor(secondKey, discard = true)); runCurrent()
+        assertEquals(second.operationId, rig.controller.admittedState().pending!!.mutation.operationId)
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        assertTrue(rig.new(draft)) // Authority replacement clears even a capture with no remaining form.
+        val newKey = rig.key()
+        rig.adapter.onAcknowledged(oldBinding, second, ChannelMutationValue.Definition(ChannelDocument.Personal(personalDefinition())))
+        assertEquals(newKey, rig.key()); assertTrue(rig.events.isEmpty())
+        assertEquals(second.operationId, rig.store.records.values.single().mutation.operationId)
+        assertTrue(rig.store.records.values.single().hadUncertainDelivery)
+        assertEquals(listOf(first, second), rig.transport.mutations)
+    }
+    @Test fun existingEmptyPersonalReadAndUpdateKeepCommittedTurnWhileNewEmptyCreationIsRefused() = runTest {
+        val binding = channelBinding(); val delegate = FakeChannelTransport(); val store = MemoryChannelStore()
+        var document = ChannelDocument.Personal(personalDefinition().copy(sources = emptyList()))
+        val session = personalSession(binding).copy(future = channelForecast(binding).copy(turns = emptyList(), has_more = false))
+        val previewRequests = mutableListOf<PersonalPreviewRequest>()
+        val transport = object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(document))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(document)
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelSessionDocument.Personal(session))
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), listOf(ChannelSessionDocument.Personal(session))))
+            override suspend fun forecast(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation, limit: Int) = ChannelResult.Success(channelForecast(binding, document.revision).copy(turns = emptyList(), has_more = false))
+            override suspend fun personalPreview(binding: ChannelBinding, request: PersonalPreviewRequest, negotiation: ChannelNegotiation): ChannelResult<PersonalChannelPreview> {
+                previewRequests += request
+                return ChannelResult.Success(PersonalChannelPreview(2, CH_OPERATION, Long.MAX_VALUE, "hash", request.channel_id,
+                    request.expected_definition_revision, request.draft, emptyList(), emptyList(),
+                    channelForecast(binding, request.expected_definition_revision!! + 1).copy(turns = emptyList(), has_more = false), emptyList()))
+            }
+        }
+        lateinit var feature: ChannelFeatureAdapter
+        val playback = mutableListOf<ChannelPlaybackContext>()
+        val controller = ChannelController(transport, store, backgroundScope, { it == binding }, object : ChannelEffects {
+            override fun onPlayback(context: ChannelPlaybackContext) { playback += context }
+            override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) { feature.onAcknowledged(binding, mutation, value) }
+            override fun onAuthFailure(binding: ChannelBinding) {}
+        })
+        feature = ChannelFeatureAdapter(controller, FeatureSources(), FeatureRuntime(), { _, _, _ -> null }, backgroundScope)
+        controller.bind(binding); runCurrent()
+        assertEquals(ChannelFeatureStatus.Ready, controller.admittedState().status)
+        assertTrue((controller.admittedState().definitions.single() as ChannelDocument.Personal).definition.sources.isEmpty())
+        val create = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft().copy(sources = emptyList())))
+        assertFalse(validDraft(create, channelCapabilities()))
+        assertFalse(validDraft(create.copy(request = create.request.copy(channel_id = CH_CHANNEL)), channelCapabilities()))
+        assertFalse(validDraft(create.copy(request = create.request.copy(expected_definition_revision = 1)), channelCapabilities()))
+        assertTrue(feature.beginNew(feature.snapshot().fence!!, create))
+        val createForm = feature.snapshot().authoring!!
+        assertTrue(createForm.issues.any { it.code == "channel_source_required" })
+        assertFalse(feature.previewCurrent(createForm.form.key)); assertFalse(feature.saveCurrent(createForm.form.key))
+        assertTrue(previewRequests.isEmpty()); assertTrue(delegate.mutations.isEmpty()); assertTrue(store.records.isEmpty())
+        assertTrue(feature.hideEditor(createForm.form.key, discard = true)); runCurrent()
+        controller.open(CH_CHANNEL); runCurrent()
+        val board = feature.snapshot().board as ChannelBoardReadModel.Personal
+        val current = board.board.current!!
+        assertEquals(session.current_turn!!.turn_id, current.key)
+        assertEquals(session.position_ms, current.items.first().positionMs)
+        assertTrue(feature.editSelected(feature.snapshot().fence!!))
+        val edit = feature.snapshot().authoring!!
+        assertTrue(edit.issues.isEmpty()); assertTrue(edit.canPreview)
+        assertTrue(feature.previewCurrent(edit.form.key)); runCurrent(); assertTrue(feature.snapshot().authoring!!.canSave)
+        delegate.answer = { mutation ->
+            assertEquals(ChannelMutationKind.UpdatePersonal, mutation.kind)
+            val request = channelRequestJson.decodeFromString<ChannelUpdateRequest>(mutation.body)
+            assertEquals(1L, request.expected_revision); assertEquals(CH_OPERATION, request.preview_id)
+            document = ChannelDocument.Personal(document.definition.copy(revision = 2))
+            ChannelResult.Success(ChannelMutationValue.Definition(document))
+        }
+        assertTrue(feature.saveCurrent(edit.form.key)); runCurrent()
+        assertEquals(1, previewRequests.size); assertEquals(CH_CHANNEL, previewRequests.single().channel_id)
+        assertEquals(1L, previewRequests.single().expected_definition_revision); assertTrue(previewRequests.single().draft.sources.isEmpty())
+        assertEquals(1, delegate.mutations.size); assertNull(controller.admittedState().pending)
+        assertEquals(2L, controller.admittedState().selected!!.revision)
+        assertEquals(session, (controller.admittedState().session as ChannelSessionDocument.Personal).session)
+        assertTrue(playback.isEmpty()); assertTrue(store.records.isEmpty()); assertNull(feature.snapshot().authoring)
+    }
+    @Test fun stalePickerRepliesAndCallbacksCannotEnrollIntoAChangedScope() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)); val form = rig.key()
+        val blocked = CompletableDeferred<ChannelResult<ChannelSourcePage>>()
+        rig.sources.answer = { binding, query -> if (query.text == "old") withContext(NonCancellable) { blocked.await() }
+            else ChannelResult.Success(ChannelSourcePage(binding, query, listOf(ChannelSourceOption("new", PersonalSource.Collection(CH_SOURCE), "New")), 1, null, ChannelSourceCoverage.CompleteDirectory)) }
+        val old = ChannelSourceQuery(ChannelSourceCatalogKind.Collections, text = "old")
+        rig.adapter.loadSources(rig.fence(), old); runCurrent(); val oldKey = rig.adapter.sourcePicker.value.key!!
+        rig.adapter.loadSources(rig.fence(), old.copy(text = "new")); runCurrent(); val current = rig.adapter.sourcePicker.value.key!!
+        blocked.complete(ChannelResult.Success(ChannelSourcePage(rig.active, old, listOf(ChannelSourceOption("old", PersonalSource.Collection(CH_CHANNEL), "Old")), 1, null, ChannelSourceCoverage.CompleteDirectory))); runCurrent()
+        assertEquals("new", rig.adapter.sourcePicker.value.page!!.items.single().key)
+        val settings = ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait)
+        assertFalse(rig.adapter.addPickedSource(form, oldKey, "old", settings)); assertTrue(rig.adapter.addPickedSource(form, current, "new", settings))
+        val fence = rig.fence(); rig.active = channelBinding(login = "new-login"); rig.bind(); runCurrent()
+        assertNull(rig.adapter.snapshot().authoring); assertNull(rig.adapter.sourcePicker.value.page)
+        assertFalse(rig.adapter.loadSources(fence, old)); assertFalse(rig.adapter.edit(form, ChannelFormEdit.Title("Late")))
+    }
+    @Test fun nextTurnUsesTheCapturedActualRuntimeContextWithoutCreatingAnotherCommand() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val expected = ChannelPlaybackContext.Personal(rig.active, 3, 2, personalTicket())
+        assertFalse(rig.adapter.snapshot().board!!.canNextTurn)
+        rig.runtime.owned = expected; assertTrue(rig.adapter.snapshot().board!!.canNextTurn)
+        rig.runtime.changeBeforeNext = { rig.runtime.owned = null }
+        assertTrue(rig.adapter.nextTurn(rig.fence()) is ApiResult.HttpError)
+        assertEquals(listOf(expected), rig.runtime.received); assertTrue(rig.transport.mutations.isEmpty())
+    }
+    @Test fun refusedLaunchRetriesOnlyRuntimeAndNeverIssuesAChannelCommand() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val expected = ChannelPlaybackContext.Personal(rig.active, 3, 2, personalTicket())
+        assertNotEquals(ChannelLocalPlayAction.RetryRefusedLaunch, rig.adapter.snapshot().board!!.localPlay.action)
+        rig.runtime.refused = expected
+        assertEquals(ChannelLocalPlayAction.RetryRefusedLaunch, rig.adapter.snapshot().board!!.localPlay.action)
+        rig.runtime.changeBeforeRetry = { rig.runtime.refused = null }
+        assertTrue(rig.adapter.playLocal(rig.fence()) is ApiResult.HttpError)
+        assertEquals(listOf(expected), rig.runtime.launchRetries)
+        rig.runtime.changeBeforeRetry = null
+        rig.runtime.refused = expected.copy(binding = channelBinding(login = "replaced"))
+        assertEquals("channel_launch_retry_stale", rig.adapter.snapshot().board!!.localPlay.reason)
+        assertTrue(rig.adapter.playLocal(rig.fence()) is ApiResult.HttpError)
+        assertEquals(1, rig.runtime.launchRetries.size)
+        rig.runtime.refused = expected
+        assertTrue(rig.adapter.playLocal(rig.fence()) is ApiResult.Success)
+        assertEquals(listOf(expected, expected), rig.runtime.launchRetries); assertEquals(expected, rig.runtime.owned)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+    @Test fun reopeningAnEditedFiniteDefinitionDoesNotRebaseTheLocalDraftOntoANewerRevision() = runTest {
+        val binding = channelBinding(); val delegate = FakeChannelTransport(); var revision = 1L
+        val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash", FinitePreviewRequest("Finite", CH_CHANNEL,
+            source = FiniteSource.Manual(listOf(CollectionMediaId("series", CH_MEDIA)))), emptyList(), emptyList())
+        fun definition() = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, revision, preview, false))
+        val session = FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2, ChannelLineup(CH_TURN, 1, "hash", emptyList()), 0, false, 0, status = FiniteSessionStatus.Paused)
+        val transport = object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(definition()))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(definition())
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(ChannelMode(3, null, null, 3), listOf(ChannelSessionDocument.Finite(session))))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelSessionDocument.Finite(session))
+        }
+        val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
+        val feature = ChannelFeatureAdapter(controller, FeatureSources(), FeatureRuntime(), { _, _, _ -> null }, backgroundScope)
+        controller.bind(binding); runCurrent(); controller.open(CH_CHANNEL); runCurrent()
+        assertTrue(feature.editSelected(feature.snapshot().fence!!)); val key = feature.snapshot().authoring!!.form.key
+        feature.edit(key, ChannelFormEdit.Title("My retained draft")); feature.hideEditor(key); runCurrent()
+        revision = 2; controller.reload(); runCurrent(); assertTrue(feature.editSelected(feature.snapshot().fence!!))
+        val read = feature.snapshot().authoring!!
+        assertEquals("My retained draft", read.form.draft.title()); assertEquals(1L, read.form.expectedDefinitionRevision)
+        assertTrue(read.issues.any { it.code == "channel_definition_changed" }); assertFalse(feature.previewCurrent(read.form.key))
+        assertTrue(delegate.mutations.isEmpty())
+    }
+    @Test fun anOwnedOutgoingPlayerRequiresTheCapturedTypedSwitchPort() = runTest {
+        val delegate = FakeChannelTransport(); val binding = channelBinding(); val runtime = FeatureRuntime()
+        val target = personalDefinition().copy(id = CH_SOURCE)
+        val transport = object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition()), ChannelDocument.Personal(target)))
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelModeResponse(ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3),
+                listOf(ChannelSessionDocument.Personal(personalSession()), ChannelSessionDocument.Personal(personalSession().copy(channel_id = CH_SOURCE, current_turn = null, ticket = null)))))
+            override suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelDocument.Personal(target))
+            override suspend fun session(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation) = ChannelResult.Success(ChannelSessionDocument.Personal(personalSession().copy(channel_id = CH_SOURCE, current_turn = null, ticket = null)))
+        }
+        val controller = ChannelController(transport, MemoryChannelStore(), backgroundScope, { true }, RecordingChannelEffects())
+        val feature = ChannelFeatureAdapter(controller, FeatureSources(), runtime, { _, _, _ -> null }, backgroundScope)
+        controller.bind(binding); runCurrent(); controller.open(CH_SOURCE); runCurrent()
+        val outgoing = ChannelPlaybackContext.Personal(binding, 3, 2, personalTicket()); runtime.owned = outgoing
+        assertEquals("channel_switch_capture_unavailable", feature.snapshot().board!!.localPlay.reason)
+        assertTrue(feature.playLocal(feature.snapshot().fence!!) is ApiResult.HttpError); assertTrue(delegate.mutations.isEmpty())
+        runtime.canSwitch = true
+        assertTrue(feature.playLocal(feature.snapshot().fence!!) is ApiResult.Success)
+        assertEquals(listOf(outgoing to ChannelSwitchTarget.Personal(CH_SOURCE)), runtime.switches)
+        assertTrue(delegate.mutations.isEmpty()) // only the runtime port may capture and submit the actual Switch.
+    }
+    @Test fun collectionReaderReusesTheRealDirectoryAndFencesLateAuthorityWithoutMutations() = runTest {
+        val binding = channelBinding(); var current = true; var calls = 0; var captured: CollectionAuthority? = null
+        var gate: CompletableDeferred<Unit>? = null
+        val transport = object : CollectionTransport {
+            override suspend fun directory(authority: CollectionAuthority): ApiResult<List<CollectionSummary>> {
+                calls++; captured = authority; gate?.await()
+                return ApiResult.Success(listOf(CollectionSummary(CollectionIdentity(CH_SOURCE), "A", "manual", CollectionOwner("user", CH_CHANNEL), CollectionVersion(1)),
+                    CollectionSummary(CollectionIdentity(CH_CHANNEL), "B", "dynamic", CollectionOwner("user", CH_CHANNEL), CollectionVersion(2))))
+            }
+            override suspend fun destinations(authority: CollectionAuthority) = directory(authority)
+            override suspend fun snapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot> = error("unexpected membership read")
+            override suspend fun add(authority: CollectionAuthority, collectionId: String, request: CollectionAddRequest): ApiResult<CollectionAddResponse> = error("unexpected mutation")
+            override suspend fun remove(authority: CollectionAuthority, collectionId: String, request: CollectionRemoveRequest): ApiResult<CollectionRemoveResponse> = error("unexpected mutation")
+        }
+        val reader = ReadOnlyChannelSources(transport, { LibraryRepositoryState() }, { current }, StandardTestDispatcher(testScheduler))
+        val query = ChannelSourceQuery(ChannelSourceCatalogKind.Collections, limit = 1)
+        val first = reader.read(binding, query) as ChannelResult.Success
+        assertEquals(ChannelSourceCoverage.CompleteDirectory, first.value.coverage); assertEquals(2, first.value.matchingCount); assertEquals(1, first.value.nextOffset)
+        assertEquals(binding.route.grantKey, captured!!.contentAccessKey); assertEquals(binding.route.epoch, captured!!.contentAccessEpoch)
+        val next = reader.read(binding, query.copy(text = "B")) as ChannelResult.Success
+        assertEquals("B", next.value.items.single().title); assertEquals(1, calls)
+        gate = CompletableDeferred(); val pending = async { reader.read(binding, query, refresh = true) }; runCurrent()
+        current = false; gate!!.complete(Unit)
+        assertTrue(pending.await() is ChannelResult.Failure)
+        assertTrue(reader.read(binding, query) is ChannelResult.Failure); assertEquals(2, calls)
+    }
+}

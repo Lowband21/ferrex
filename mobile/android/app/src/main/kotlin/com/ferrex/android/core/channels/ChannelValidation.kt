@@ -10,15 +10,15 @@ internal fun validDefinition(document: ChannelDocument): Boolean = runCatching {
     channelUuid(document.id); require(document.revision >= 0)
     when (document) {
         is ChannelDocument.Finite -> { require(document.definition.schema_version == 1 && document.definition.preview.schema_version == 1 && document.definition.preview.entries.size <= 50); document.definition.preview.entries.forEach { validEntry(it) } }
-        is ChannelDocument.Personal -> { require(document.definition.schema_version == 2); validateSources(document.definition.sources) }
+        is ChannelDocument.Personal -> { require(document.definition.schema_version == 2); validateSources(document.definition.sources, allowEmpty = true) }
     }
 }.isSuccess
 private fun validEntry(entry: FiniteEntry) {
     channelUuid(entry.occurrence_id); require(entry.media_id.kind in setOf("movie", "episode")); require(entry.resume_position_ms >= 0)
     require(entry.duration_ms == null || entry.duration_ms > 0)
 }
-private fun validateSources(sources: List<ChannelSourceEntry>) {
-    require(sources.size in 1..50 && sources.map { it.source_id }.distinct().size == sources.size)
+private fun validateSources(sources: List<ChannelSourceEntry>, allowEmpty: Boolean = false) {
+    require(sources.size in (if (allowEmpty) 0..50 else 1..50) && sources.map { it.source_id }.distinct().size == sources.size)
     sources.forEach { source ->
         channelUuid(source.source_id)
         when (val locator = source.source) {
@@ -63,7 +63,7 @@ internal fun validForecast(binding: ChannelBinding, forecast: ChannelForecast, d
 internal fun validDraft(draft: ChannelAuthoringDraft, capabilities: ChannelCapabilities): Boolean = runCatching {
     require(capabilities.finiteSupported)
     fun policy(value: FiniteChannelPolicy) { require(value.max_entries in 1..capabilities.max_entries && value.repeat in capabilities.repeat) }
-    fun title(value: String) { require(value.isNotBlank() && value.toByteArray().size <= 1024) }
+    fun title(value: String) { require(value.isNotBlank() && value.toByteArray(Charsets.UTF_8).size <= CHANNEL_TITLE_MAX_BYTES) }
     when (draft) {
         is ChannelAuthoringDraft.Finite -> draft.request.let {
             title(it.title); policy(it.policy); channelUuid(it.library_id); require(it.additional_library_ids.size <= 49); it.additional_library_ids.forEach(::channelUuid)
@@ -80,7 +80,7 @@ internal fun validDraft(draft: ChannelAuthoringDraft, capabilities: ChannelCapab
             require((it.channel_id == null) == (it.expected_definition_revision == null)); it.channel_id?.let(::channelUuid)
             require(it.expected_definition_revision == null || it.expected_definition_revision >= 0)
             val capability = capabilities.personal_channels!!; val program = it.draft
-            validateSources(program.sources); require(program.sources.size <= capability.max_sources)
+            validateSources(program.sources, allowEmpty = it.channel_id != null); require(program.sources.size <= capability.max_sources)
             require(program.source_order in capability.source_orders && program.turn_length.wireKind in capability.turn_lengths)
             when (val length = program.turn_length) {
                 is TurnLength.EpisodeCount -> require(length.episodes in 1..capability.max_turn_items)

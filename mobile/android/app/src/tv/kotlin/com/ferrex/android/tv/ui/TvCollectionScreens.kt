@@ -30,32 +30,17 @@ internal data class TvCollectionAction(val id: String, val label: String, val en
 @Composable
 internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: CollectionSaveController,
     cards: List<LibraryMediaCard>, images: Map<ImageRequestKey,ImageResolution>, imageLoader: ImageLoader?, scope: ServerCacheScope,
-    onInspect: (CollectionSaveOperation) -> Unit, onDismissed: () -> Unit, onFocusObserved: (String)->Unit = {}) {
+    onInspect: (CollectionSaveOperation) -> Unit, onDismissed: () -> Unit, onFocusObserved: (String)->Unit = {},
+    viewCurrent: () -> Boolean = { true }) {
     val chooser = state.chooser
     val operation = state.visibleOperation
     if (chooser == null && operation == null) return
-    val id = chooser?.id ?: operation!!.id
-    val target = chooser?.target ?: operation!!.target
-    val restorer = rememberTvFocusRestorer("collection-modal:$id")
+    val presentation = tvCollectionSavePresentation(state, controller, viewCurrent, onInspect, onDismissed) ?: return
+    val target = presentation.target
+    val restorer = rememberTvFocusRestorer("collection-modal:${presentation.layerId}")
     val focused = restorer.state.lastTarget(restorer.screen)?.item.orEmpty()
     SideEffect { onFocusObserved(focused) }
-    fun current() = controller.state.value.authority == state.authority &&
-        (controller.state.value.chooser?.id == id || controller.state.value.visibleOperationId == id)
-    fun dismiss() { if (current()) { controller.dismiss(id); onDismissed() } }
-    val actions = buildList {
-        chooser?.let { c ->
-            c.destinations.forEach { d -> add(TvCollectionAction("destination:${d.identity.id}", d.title, !c.loading) { if (current()) controller.choose(c.id,d.identity.id) }) }
-            if (c.error != null) add(TvCollectionAction("retry", "Retry") { if (current()) controller.open(c.target) })
-        }
-        operation?.let { op ->
-            if (op.canRead) add(TvCollectionAction("read", "Check again") { if (current()) controller.readMembership(op.id) })
-            if (op.canRetrySave) add(TvCollectionAction("retry-save", "Save") { if (current()) controller.retryAbsent(op.id) })
-            if (op.canUndo) add(TvCollectionAction("undo", "Undo") { if (current()) controller.undo(op.id) })
-            add(TvCollectionAction("inspect", "View collection", !op.busy) { if (current()) onInspect(op) })
-        }
-        add(TvCollectionAction("close", "Close", select = ::dismiss))
-    }
-    Dialog(onDismissRequest = ::dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = presentation.dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
             Surface(modifier = Modifier.widthIn(max=760.dp).fillMaxWidth().padding(24.dp), color=MaterialTheme.colorScheme.surface) {
                 Column(Modifier.padding(24.dp), verticalArrangement=Arrangement.spacedBy(16.dp)) {
@@ -71,7 +56,7 @@ internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: Col
                             chooser?.error?.let { Text("Couldn't load collections") }
                         }
                     }
-                    TvCollectionActions(actions,restorer,"modal",true)
+                    TvCollectionActions(presentation.actions,restorer,"modal",true)
                 }
             }
         }

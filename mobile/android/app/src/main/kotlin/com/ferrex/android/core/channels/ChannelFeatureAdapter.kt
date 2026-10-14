@@ -1,0 +1,270 @@
+package com.ferrex.android.core.channels
+
+import com.ferrex.android.core.api.ApiResult
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.decodeFromString
+
+internal interface ChannelRuntimeFeaturePort {
+    val changes: Flow<*>
+    fun readState(): ChannelRuntimeReadState
+    /** Foundation verifies the expected actual service context, then calls binding.skipCurrent(). */
+    suspend fun nextTurn(expected: ChannelPlaybackContext): ApiResult<Unit>
+    /** Runtime captures/quiesces the actual old player and submits one typed Switch to this controller. */
+    suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit>
+    /** Calls binding.retryRefusedLaunch(expected) from the real launchRejected diagnostic. */
+    fun retryRefusedLaunch(expected: ChannelPlaybackContext): Boolean
+}
+internal sealed interface ChannelSwitchTarget {
+    data class Finite(val channelId: String) : ChannelSwitchTarget
+    data class Personal(val channelId: String) : ChannelSwitchTarget
+}
+internal data class ChannelPickerKey(val binding: ChannelBinding, val generation: Long)
+internal data class ChannelSourcePickerState(val key: ChannelPickerKey? = null, val loading: Boolean = false,
+    val page: ChannelSourcePage? = null, val failure: ChannelFailure? = null)
+internal data class ChannelSavedEvent(val binding: ChannelBinding, val formGeneration: Long, val operationId: String,
+    val definition: ChannelDocument, val editorWasVisible: Boolean)
+
+/** Neutral phone feature adapter, also supplying typed shared reads to TV.
+ * Inject runtimeBinding.controller; never instantiate another ChannelController here.
+ * Foundation retains this view state on its native main scope and fans out the real ACK callback.
+ */
+internal class ChannelFeatureAdapter(
+    val controller: ChannelController,
+    private val sources: ChannelSourceReader,
+    private val runtime: ChannelRuntimeFeaturePort,
+    private val identityResolver: ChannelMediaIdentityResolver,
+    private val scope: CoroutineScope,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val lock = Any()
+    private val form = MutableStateFlow<ChannelAuthoringForm?>(null)
+    private val picker = MutableStateFlow(ChannelSourcePickerState())
+    val sourcePicker: StateFlow<ChannelSourcePickerState> = picker.asStateFlow()
+    private val saved = MutableSharedFlow<ChannelSavedEvent>(extraBufferCapacity = 4)
+    val savedEvents: SharedFlow<ChannelSavedEvent> = saved.asSharedFlow()
+    val changes: Flow<Unit> = merge(controller.state.map { Unit }, form.map { Unit }, picker.map { Unit }, runtime.changes.map { Unit })
+    private var formGeneration = 0L
+    private var pickerGeneration = 0L
+    private var sourceJob: Job? = null
+    private val names = linkedMapOf<String, ChannelSourceOption>()
+    private data class SaveCapture(val binding: ChannelBinding, val generation: Long, val revision: Long,
+        val previewId: String, val kind: ChannelMutationKind, val channelId: String?, val definitionRevision: Long?, var operationId: String? = null)
+    private var saveCapture: SaveCapture? = null
+    init {
+        scope.launch {
+            controller.state.collect {
+                synchronized(lock) {
+                    val state = controller.admittedState(); val active = form.value
+                    if (active != null && active.key.binding != state.binding) form.value = null
+                    if (saveCapture?.binding != state.binding) saveCapture = null
+                    if (picker.value.key?.binding != state.binding) { sourceJob?.cancel(); picker.value = ChannelSourcePickerState(); names.clear() }
+                    val capture = saveCapture; val failure = state.failure
+                    if (capture != null && capture.operationId != null && state.pending == null && failure != null && failure.operationId == capture.operationId &&
+                        failure.delivery in setOf(ChannelDelivery.Rejected, ChannelDelivery.NotDispatched)) {
+                        saveCapture = null; form.value = form.value?.copy(saveOperationId = null)
+                    }
+                }
+            }
+        }
+    }
+    fun snapshot(): ChannelFeatureReadModel = synchronized(lock) {
+        val state = controller.admittedState()
+        val options = names.values.takeIf { picker.value.key?.binding == state.binding }.orEmpty()
+        channelFeatureReadModel(state, form.value, options.toList(), runtime.readState(), identityResolver, now())
+    }
+    private fun accepts(fence: ChannelFeatureFence) = controller.admittedState().let { it.binding == fence.binding && it.scene == fence.scene }
+    fun open(fence: ChannelFeatureFence, id: String): Boolean = synchronized(lock) {
+        if (!accepts(fence)) return false
+        form.value = form.value?.copy(visible = false); controller.open(id); true
+    }
+    fun beginNew(fence: ChannelFeatureFence, draft: ChannelAuthoringDraft): Boolean = synchronized(lock) {
+        val state = controller.admittedState()
+        if (!accepts(fence) || !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
+        // Incomplete/invalid inputs stay editable locally; they cannot enter preview/save admission.
+        formGeneration++; form.value = ChannelAuthoringForm(ChannelFormKey(fence.binding, formGeneration, 0), null, draft); true
+    }
+    fun editSelected(fence: ChannelFeatureFence): Boolean = synchronized(lock) {
+        val state = controller.admittedState(); val selected = state.selected ?: return false
+        if (!accepts(fence) || !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
+        val existing = form.value
+        if (existing?.key?.binding == fence.binding && existing.editingChannelId == selected.id) {
+            form.value = existing.copy(visible = true, stagedScene = null, stagedDraftRevision = null, stagedFormRevision = null); return true
+        }
+        formGeneration++; form.value = ChannelAuthoringForm(ChannelFormKey(fence.binding, formGeneration, 0), selected.id, channelDraftForDefinition(selected), expectedDefinitionRevision = selected.revision); true
+    }
+    /** Apply native edits to the latest revision of the same form; do not drop rapid text edits. */
+    fun edit(expected: ChannelFormKey, edit: ChannelFormEdit): Boolean = synchronized(lock) {
+        val active = form.value ?: return false; val state = controller.admittedState()
+        if (active.key.binding != expected.binding || active.key.generation != expected.generation || state.binding != expected.binding ||
+            !active.visible || state.pending != null || state.sending || saveCapture != null) return false
+        val changed = applyChannelFormEdit(active.draft, edit) ?: return false
+        form.value = active.copy(key = active.key.copy(revision = Math.addExact(active.key.revision, 1)), draft = changed, stagedFormRevision = null); true
+    }
+    fun hideEditor(expected: ChannelFormKey, discard: Boolean = false): Boolean = synchronized(lock) {
+        val active = form.value ?: return false
+        if (active.key.binding != expected.binding || active.key.generation != expected.generation || controller.admittedState().binding != expected.binding) return false
+        form.value = if (discard) null else active.copy(visible = false)
+        if (active.editingChannelId == null) controller.showDirectory() else controller.open(active.editingChannelId)
+        true
+    }
+    fun previewCurrent(expected: ChannelFormKey): Boolean = synchronized(lock) {
+        val active = form.value ?: return false; val state = controller.admittedState()
+        if (active.key != expected || !active.visible || state.binding != expected.binding || state.pending != null || state.sending || saveCapture != null ||
+            channelAuthoringIssues(state, active).isNotEmpty()) return false
+        var staged = active
+        val matches = active.stagedScene == state.scene && active.stagedDraftRevision == state.draftRevision && state.draft == active.draft
+        if (!matches) {
+            val sameEditor = state.scene.surface == ChannelSurface.Authoring && state.scene.channelId == active.editingChannelId && active.stagedScene == state.scene
+            val accepted = if (sameEditor) controller.updateDraft(state.draftRevision, active.draft) else controller.beginAuthoring(active.draft, active.editingChannelId)
+            if (!accepted) return false
+            val updated = controller.admittedState()
+            staged = active.copy(stagedScene = updated.scene, stagedDraftRevision = updated.draftRevision, stagedFormRevision = active.key.revision)
+            form.value = staged
+        } else if (active.stagedFormRevision != active.key.revision) {
+            staged = active.copy(stagedFormRevision = active.key.revision); form.value = staged
+        }
+        controller.preview()
+    }
+    /** Direct Save once the live preview is valid. Viewing/typing/preview never calls this. */
+    fun saveCurrent(expected: ChannelFormKey): Boolean = synchronized(lock) {
+        val active = form.value ?: return false
+        if (active.key != expected || !active.visible || saveCapture != null) return false
+        val state = controller.admittedState(); val model = snapshot().authoring ?: return false
+        if (!model.canSave || state.binding != expected.binding) return false
+        val personal = active.draft is ChannelAuthoringDraft.Personal
+        val kind = if (active.editingChannelId == null) {
+            if (personal) ChannelMutationKind.SavePersonal else ChannelMutationKind.SaveFinite
+        } else if (personal) ChannelMutationKind.UpdatePersonal else ChannelMutationKind.UpdateFinite
+        val capture = SaveCapture(expected.binding, expected.generation, expected.revision, state.preview!!.id, kind, active.editingChannelId, active.expectedDefinitionRevision)
+        saveCapture = capture // Captured before admission, including the synchronous ACK case.
+        if (!controller.save()) { saveCapture = null; return false }
+        val after = controller.admittedState()
+        after.pending?.mutation?.takeIf { matches(capture, it) }?.let { mutation ->
+            capture.operationId = mutation.operationId
+            form.value?.takeIf { it.key == expected }?.let { form.value = it.copy(saveOperationId = mutation.operationId) }
+        }
+        // A definitive synchronous rejection can complete before save() returns; preserve editable input.
+        if (saveCapture === capture && after.pending == null && after.failure?.operationId != null &&
+            after.failure.delivery in setOf(ChannelDelivery.Rejected, ChannelDelivery.NotDispatched)) {
+            saveCapture = null; form.value = form.value?.copy(saveOperationId = null)
+        }
+        true
+    }
+    private fun matches(capture: SaveCapture, mutation: ChannelMutation): Boolean = runCatching {
+        require(mutation.kind == capture.kind && mutation.channelId == capture.channelId &&
+            (capture.operationId == null || mutation.operationId == capture.operationId))
+        val previewId = if (mutation.kind in setOf(ChannelMutationKind.SaveFinite, ChannelMutationKind.SavePersonal))
+            channelRequestJson.decodeFromString<ChannelSaveRequest>(mutation.body).preview_id
+        else channelRequestJson.decodeFromString<ChannelUpdateRequest>(mutation.body).let {
+            require(it.expected_revision == capture.definitionRevision); it.preview_id
+        }
+        require(previewId == capture.previewId)
+    }.isSuccess
+    /** Foundation calls this from the ONE runtime binding's actual onAcknowledged callback. */
+    fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) = synchronized(lock) {
+        val capture = saveCapture ?: return@synchronized
+        val definition = (value as? ChannelMutationValue.Definition)?.value ?: return@synchronized
+        if (binding != capture.binding || controller.admittedState().binding != binding || !matches(capture, mutation)) return@synchronized
+        if ((definition is ChannelDocument.Personal) != (capture.kind in setOf(ChannelMutationKind.SavePersonal, ChannelMutationKind.UpdatePersonal)) ||
+            (capture.channelId != null && definition.id != capture.channelId)) return@synchronized
+        // The real ACK settles the capture even after explicit discard; editor completion is separate.
+        saveCapture = null
+        val active = form.value?.takeIf { it.key.binding == binding && it.key.generation == capture.generation && it.key.revision == capture.revision }
+            ?: return@synchronized
+        form.value = null
+        saved.tryEmit(ChannelSavedEvent(binding, capture.generation, mutation.operationId, definition, active.visible))
+    }
+    fun loadSources(fence: ChannelFeatureFence, query: ChannelSourceQuery, refresh: Boolean = false): Boolean = synchronized(lock) {
+        if (!accepts(fence) || runCatching { query.validate(fence.binding) }.isFailure) return false
+        sourceJob?.cancel(); pickerGeneration++; val key = ChannelPickerKey(fence.binding, pickerGeneration)
+        picker.value = ChannelSourcePickerState(key, loading = true)
+        sourceJob = scope.launch {
+            val result = try { sources.read(fence.binding, query, refresh) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_source_catalog_unavailable", null, ChannelDelivery.ReadOnly)) }
+            synchronized(lock) {
+                if (picker.value.key != key || controller.admittedState().binding != fence.binding) return@launch
+                when (result) {
+                    is ChannelResult.Failure -> picker.value = ChannelSourcePickerState(key, failure = result.error)
+                    is ChannelResult.Success -> {
+                        if (result.value.binding != fence.binding || result.value.query != query) {
+                            picker.value = ChannelSourcePickerState(key, failure = ChannelFailure("channel_source_response_invalid", null, ChannelDelivery.ReadOnly)); return@launch
+                        }
+                        result.value.items.forEach { names[it.key] = it }
+                        picker.value = ChannelSourcePickerState(key, page = result.value)
+                    }
+                }
+            }
+        }; true
+    }
+    fun addPickedSource(formKey: ChannelFormKey, pickerKey: ChannelPickerKey, optionKey: String, settings: ChannelSourceSettings): Boolean = synchronized(lock) {
+        if (picker.value.key != pickerKey || pickerKey.binding != formKey.binding) return false
+        val option = picker.value.page?.takeIf { it.binding == formKey.binding }?.items?.find { it.key == optionKey } ?: return false
+        val active = form.value ?: return false
+        when (val draft = active.draft) {
+            is ChannelAuthoringDraft.Personal -> edit(formKey, ChannelFormEdit.AddSource(option.reference, settings))
+            is ChannelAuthoringDraft.Collection -> (option.reference as? PersonalSource.Collection)?.let { edit(formKey, ChannelFormEdit.Collection(it.collection_id)) } ?: false
+            is ChannelAuthoringDraft.Finite -> {
+                val manual = draft.request.source as? FiniteSource.Manual ?: return false
+                val media = (option.reference as? PersonalSource.Series)?.media_id ?: return false
+                if (option.libraryId != draft.request.library_id && option.libraryId !in draft.request.additional_library_ids) return false
+                if (media in manual.media_ids) return false
+                edit(formKey, ChannelFormEdit.ManualMedia(manual.media_ids + media))
+            }
+        }
+    }
+    /** Success reports local admission, never HTTP acknowledgement or observed native playback. */
+    suspend fun playLocal(fence: ChannelFeatureFence): ApiResult<Unit> {
+        val plan = synchronized(lock) {
+            if (!accepts(fence)) null else {
+                val owned = runtime.readState()
+                val state = controller.admittedState()
+                val model = channelFeatureReadModel(state, form.value, names.values.toList(), owned, identityResolver, now()).board
+                model?.takeIf { it.localPlay.action != null }?.let { it to owned }
+            }
+        } ?: return ApiResult.HttpError(409, "Current channel action is unavailable")
+        val model = plan.first; val outgoing = plan.second.ownedContext
+        if (model.localPlay.action == ChannelLocalPlayAction.RetryRefusedLaunch) {
+            val refused = plan.second.refusedLaunchContext ?: return ApiResult.HttpError(409, "Channel retry is no longer current")
+            return if (runtime.retryRefusedLaunch(refused)) ApiResult.Success(Unit)
+                else ApiResult.HttpError(409, "Channel retry is no longer current")
+        }
+        if (model.localPlay.action == ChannelLocalPlayAction.Switch && outgoing != null) {
+            val target = when (model) {
+                is ChannelBoardReadModel.Finite -> ChannelSwitchTarget.Finite(model.definition.id)
+                is ChannelBoardReadModel.Personal -> ChannelSwitchTarget.Personal(model.definition.id)
+            }
+            return runtime.switchChannel(outgoing, target)
+        }
+        val accepted = synchronized(lock) {
+            if (!accepts(fence)) false else when (model) {
+                is ChannelBoardReadModel.Finite -> when (model.localPlay.action) {
+                    ChannelLocalPlayAction.Start -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Start(model.definition.id))
+                    ChannelLocalPlayAction.Resume -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Resume(model.definition.id))
+                    ChannelLocalPlayAction.Switch -> controller.finite(fence.binding, model.definition.id, FiniteCommand.Switch(model.definition.id))
+                    else -> false
+                }
+                is ChannelBoardReadModel.Personal -> when (model.localPlay.action) {
+                    ChannelLocalPlayAction.Start -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Start(model.definition.id))
+                    ChannelLocalPlayAction.Resume -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Resume(model.definition.id))
+                    ChannelLocalPlayAction.Switch -> controller.personal(fence.binding, model.definition.id, PersonalCommand.Switch(model.definition.id))
+                    ChannelLocalPlayAction.RetryCurrent -> model.session?.ticket?.let { controller.personal(fence.binding, model.definition.id, PersonalCommand.RetryCurrent(it)) } ?: false
+                    ChannelLocalPlayAction.RetryRefusedLaunch, null -> false
+                }
+            }
+        }
+        return if (accepted) ApiResult.Success(Unit) else ApiResult.HttpError(409, "Channel action was not admitted")
+    }
+    suspend fun nextTurn(fence: ChannelFeatureFence): ApiResult<Unit> {
+        val context = synchronized(lock) {
+            val owned = runtime.readState()
+            val state = controller.admittedState()
+            val model = channelFeatureReadModel(state, form.value, names.values.toList(), owned, identityResolver, now())
+            if (!accepts(fence) || model.board?.canNextTurn != true) null else owned.ownedContext
+        } ?: return ApiResult.HttpError(409, "Current channel playback is unavailable")
+        return runtime.nextTurn(context)
+    }
+    fun reload(fence: ChannelFeatureFence): Boolean = synchronized(lock) { if (!accepts(fence)) false else { controller.reload(); true } }
+    fun retryRecovery(fence: ChannelFeatureFence): Boolean = synchronized(lock) { accepts(fence) && controller.retryPending() }
+}

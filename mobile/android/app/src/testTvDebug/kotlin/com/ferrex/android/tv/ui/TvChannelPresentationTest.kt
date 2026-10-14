@@ -1,0 +1,117 @@
+package com.ferrex.android.tv.ui
+
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.tv.ui.channels.*
+import org.junit.Assert.*
+import org.junit.Test
+
+/** New view-to-owner admission behavior; no rerun of the shared command/engine suites. */
+class TvChannelPresentationTest {
+    private val resolver = ChannelMediaIdentityResolver { _, _, _ -> null }
+    private fun personal() = ChannelFeatureState(binding = channelBinding(),
+        scene = ChannelScene(1, ChannelSurface.TurnBoard, CH_CHANNEL), status = ChannelFeatureStatus.Ready,
+        selected = ChannelDocument.Personal(personalDefinition()), session = ChannelSessionDocument.Personal(personalSession()),
+        mode = ChannelMode(3, CH_CHANNEL, CH_DEVICE, 3), recoveryRestored = true)
+    private fun finite(): ChannelFeatureState {
+        val entry = FiniteEntry(CH_OCCURRENCE, finiteTicket().media_id, "Episode", 1000, 700, CollectionMediaId("series", CH_MEDIA))
+        val preview = FiniteChannelPreview(CH_OPERATION, 1, Long.MAX_VALUE, "hash",
+            FinitePreviewRequest("Lineup", CH_CHANNEL, source = FiniteSource.Manual(listOf(entry.source_media_id))), listOf(entry), emptyList())
+        return personal().copy(selected = ChannelDocument.Finite(FiniteChannelDefinition(CH_CHANNEL, 1, 1, preview, false)),
+            session = ChannelSessionDocument.Finite(FiniteChannelSession(CH_SESSION, CH_CHANNEL, 2,
+                ChannelLineup(CH_TURN, 1, "hash", listOf(entry)), 0, true, 700, 1000, FiniteSessionStatus.Playing, finiteTicket())))
+    }
+
+    private fun model(state: ChannelFeatureState, runtime: ChannelRuntimeReadState = ChannelRuntimeReadState(true)) =
+        channelFeatureReadModel(state, null, emptyList(), runtime, resolver, 100)
+    private fun owned(state: ChannelFeatureState): ChannelPlaybackContext = when (val session = state.session) {
+        is ChannelSessionDocument.Finite -> ChannelPlaybackContext.Finite(state.binding!!, 3, 2, session.session.ticket!!)
+        is ChannelSessionDocument.Personal -> ChannelPlaybackContext.Personal(state.binding!!, 3, 2, session.session.ticket!!)
+        null -> error("fixture needs session")
+    }
+
+    @Test fun finiteAndPersonalBoardsAndIntentsRemainDistinct() {
+        var state = finite()
+        val played = mutableListOf<TvChannelPlaybackIntent>()
+        val inspected = mutableListOf<TvChannelItemIntent>()
+        val ports = TvChannelPlaybackActions(play = { played += it; true }, details = { inspected += it })
+        fun view() = tvChannelPresentation({ state }, { model(state) }, ports, { true }, { _, _ -> true }, { true }, { false }, {})
+        val finite = view()
+        assertTrue(finite.board is ChannelBoardReadModel.Finite)
+        assertTrue(finite.actions.play())
+        assertTrue(played.single() is TvChannelPlaybackIntent.Finite)
+        assertTrue(finite.actions.details(CH_OCCURRENCE))
+        assertTrue(inspected.single() is TvChannelItemIntent.Finite)
+        state = personal()
+        assertFalse(finite.actions.play())
+        val personal = view()
+        assertTrue(personal.board is ChannelBoardReadModel.Personal)
+        assertTrue(personal.actions.play())
+        assertTrue(played.last() is TvChannelPlaybackIntent.Personal)
+        assertTrue(personal.actions.details(CH_OCCURRENCE))
+        assertTrue(inspected.last() is TvChannelItemIntent.Personal)
+        val unbound = tvChannelPresentation({ state }, { model(state) }, TvChannelPlaybackActions(), { true }, { _, _ -> true }, { true }, { false }, {})
+        assertFalse(unbound.playBound)
+        assertFalse(unbound.actions.play())
+    }
+
+    @Test fun capturedCallbacksCannotTargetAnotherVisitAuthorityOrHiddenView() {
+        val original = personal(); var state = original; var visible = true; var calls = 0
+        val p = tvChannelPresentation({ state }, { model(state) },
+            TvChannelPlaybackActions(play = { calls++; true }, nextTurn = { calls++; true }),
+            { visible }, { _, _ -> true }, { calls++; true }, { calls++; true }, {})
+        state = original.copy(scene = original.scene.copy(generation = 2))
+        assertFalse(p.actions.play()); assertFalse(p.actions.reload())
+        state = original.copy(binding = original.binding!!.copy(policyRevision = 99))
+        assertFalse(p.actions.nextTurn()); assertFalse(p.actions.reload())
+        state = original; visible = false
+        assertFalse(p.actions.play()); assertFalse(p.actions.nextTurn())
+        assertEquals(0, calls)
+    }
+
+    @Test fun nextTurnRequiresCurrentSharedRuntimeOwnership() {
+        val state = personal(); var ready = false; var calls = 0
+        val ports = TvChannelPlaybackActions(nextTurn = { calls++; true })
+        fun view() = tvChannelPresentation({ state }, { model(state, ChannelRuntimeReadState(true, ownedContext = owned(state).takeIf { ready })) }, ports, { true }, { _, _ -> true }, { true }, { false }, {})
+        val cold = view()
+        assertFalse(cold.nextTurnBound); assertFalse(cold.actions.nextTurn())
+        ready = true
+        val active = view()
+        assertTrue(active.nextTurnBound); assertTrue(active.actions.nextTurn())
+        ready = false
+        assertFalse(active.actions.nextTurn()); assertEquals(1, calls)
+    }
+
+    @Test fun capturedRefusedLaunchRetryCannotBecomeANewResumeCommand() {
+        val state = personal(); var refused: ChannelPlaybackContext? = owned(state); var calls = 0
+        fun view() = tvChannelPresentation({ state }, { model(state, ChannelRuntimeReadState(true, refusedLaunchContext = refused)) },
+            TvChannelPlaybackActions(play = { calls++; true }), { true }, { _, _ -> true }, { true }, { false }, {})
+        val retry = view()
+        assertEquals(ChannelLocalPlayAction.RetryRefusedLaunch, retry.board!!.localPlay.action)
+        assertTrue(retry.actions.play())
+        refused = null
+        assertEquals(ChannelLocalPlayAction.Resume, view().board!!.localPlay.action)
+        assertFalse(retry.actions.play())
+        assertEquals(1, calls)
+    }
+
+    @Test fun futureReadFailurePreservesControlsButRecoveryGatesThemAndRetryStaysOriginal() {
+        val original = personal(); var state = original; var plays = 0; var retries = 0
+        fun view() = tvChannelPresentation({ state }, { model(state) }, TvChannelPlaybackActions(play = { plays++; true }),
+            { true }, { _, _ -> true }, { true }, { retries++; true }, {})
+        val ready = view()
+        state = original.copy(forecastFailure = ChannelFailure("offline", null, ChannelDelivery.ReadOnly))
+        assertTrue(ready.actions.play())
+        val pending = ChannelPendingRecord(ChannelJournalScope.from(original.binding!!), 1, 2, personalSkip(), true)
+        state = state.copy(pending = pending, status = ChannelFeatureStatus.RecoveryRequired)
+        assertFalse(ready.actions.play())
+        val recovery = view()
+        val different = ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_SOURCE, 3, 2, 1, CH_DEVICE,
+            PersonalCommand.Resume(CH_CHANNEL)), ChannelNegotiation(personal = true, collection = false))
+        state = state.copy(pending = pending.copy(mutation = different))
+        assertFalse(recovery.actions.retryPending())
+        state = state.copy(pending = pending)
+        assertTrue(recovery.actions.retryPending())
+        assertEquals(1, plays); assertEquals(1, retries)
+    }
+}
