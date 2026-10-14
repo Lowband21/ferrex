@@ -33,6 +33,8 @@ struct StoredBoundary {
     incarnation: Uuid,
     operation: BoundaryOperation,
 }
+#[path = "connected_boundary_failure.rs"]
+mod failure;
 fn negotiation() -> ChannelNegotiation {
     ChannelNegotiation {
         collection_source_version: Some(1),
@@ -54,8 +56,8 @@ fn execution(operation: &BoundaryOperation) -> &'static str {
     match operation.receipt.state {
         QueueBoundaryState::Selected => "pending",
         QueueBoundaryState::LoadAuthorized => "authorized",
-        QueueBoundaryState::LoadUnknown
-        | QueueBoundaryState::LoadFailedBeforeEffect => "unknown",
+        QueueBoundaryState::LoadUnknown => "unknown",
+        QueueBoundaryState::LoadFailedBeforeEffect => "failed_before_effect",
         QueueBoundaryState::Superseded => "superseded",
         _ => "observed",
     }

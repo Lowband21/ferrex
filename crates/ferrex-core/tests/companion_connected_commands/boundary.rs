@@ -547,6 +547,44 @@ async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
     };
     assert_eq!(permit.prepared.context().media_id(), oneoff);
     started(&mut f, permit, preparation.runtime).await?;
+    f.repo = f
+        .repo
+        .clone()
+        .with_connected_idle_starts()
+        .with_connected_ordinary_replacements();
+    let queue_before_now = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    let watch_before_now = watch_snapshot(&pool, f.owner).await?;
+    assert!(matches!(
+        f.repo
+            .submit_connected_command(
+                f.controller,
+                &f.corpus,
+                command(
+                    &f,
+                    Action::PlaySelected {
+                        target: StartTarget::OrdinaryMedia {
+                            media_id: second,
+                            intent: OrdinaryViewingStartIntent::Resume
+                        },
+                        placement: Placement::Now,
+                    }
+                )
+            )
+            .await,
+        Err(CompanionError::Conflict(
+            "queue_return_requires_reconciliation"
+        ))
+    ));
+    assert_eq!(
+        f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?,
+        queue_before_now
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before_now);
     let outgoing = eof(&pool, &f).await?;
     f.repo
         .submit_connected_queue_boundary(
@@ -572,5 +610,432 @@ async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
     assert!(!queue.boundary_pending);
     let session = repository.session(f.owner, definition.id).await?;
     assert_eq!(session.cursor, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_boundary_no_dispatch_cancels_only_target_atomically_and_keeps_accepted_eof(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let target = movie(&pool, &f, 554).await?;
+    enable(&mut f).await?;
+    enqueue(&f, target).await?;
+    let request = eof(&pool, &f).await?;
+    f.repo
+        .submit_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            f.incarnation,
+            request.clone(),
+        )
+        .await?;
+    let (preparation, reply) = prepare(&f, &request).await?;
+    let QueueBoundaryReply::Prepare { permit, .. } = reply else {
+        panic!("load authorization")
+    };
+    let PreparedPlayback::Ordinary { binding, .. } = &permit.prepared else {
+        unreachable!()
+    };
+    let unknown = f
+        .repo
+        .fail_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            ReportFailure {
+                execution_id: permit.execution_id,
+                kind: FailureKind::Unknown,
+            },
+        )
+        .await?;
+    assert_eq!(unknown.state, QueueBoundaryState::LoadUnknown);
+    assert!(
+        unknown.eof_accepted && unknown.target_failed_before_effect.is_none()
+    );
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let queue = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    let failure = ReportFailure {
+        execution_id: permit.execution_id,
+        kind: FailureKind::BeforeEffect,
+    };
+    sqlx::raw_sql("CREATE FUNCTION boundary_failure_test_abort() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.kind='queue_boundary' AND NEW.document#>'{start_cancellation,receipt}' IS NOT NULL AND NEW.document#>'{start_cancellation,receipt}'<>'null'::jsonb THEN RAISE EXCEPTION 'fixture boundary cancellation final save failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER boundary_failure_test_abort BEFORE UPDATE ON companion_connected_operations FOR EACH ROW EXECUTE FUNCTION boundary_failure_test_abort();").execute(&pool).await?;
+    assert!(
+        f.repo
+            .fail_connected_queue_boundary(
+                f.receiver,
+                &f.corpus,
+                request.operation_id,
+                failure.clone()
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    assert_eq!(
+        f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?,
+        queue
+    );
+    sqlx::raw_sql("DROP TRIGGER boundary_failure_test_abort ON companion_connected_operations; DROP FUNCTION boundary_failure_test_abort();").execute(&pool).await?;
+    let receipt = f
+        .repo
+        .fail_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            failure.clone(),
+        )
+        .await?;
+    assert_eq!(receipt.state, QueueBoundaryState::LoadFailedBeforeEffect);
+    assert!(receipt.eof_accepted);
+    assert_eq!(
+        receipt.target_failed_before_effect,
+        Some(ReplacementTargetBeforeEffect {
+            execution_id: permit.execution_id,
+            expected: permit.expected.fence.clone()
+        })
+    );
+    let (closed, delivery, generation): (bool, Option<Uuid>, i64) = sqlx::query_as("SELECT playback_closed,delivery_id,server_generation FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
+    assert!(
+        closed
+            && delivery.is_none()
+            && generation > binding.server_generation as i64
+    );
+    let committed = watch_snapshot(&pool, f.owner).await?;
+    assert_eq!(
+        f.repo
+            .fail_connected_queue_boundary(
+                f.receiver,
+                &f.corpus,
+                request.operation_id,
+                failure
+            )
+            .await?,
+        receipt
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, committed);
+    let mut impossible = preparation.runtime.clone();
+    impossible.sequence += 1;
+    impossible.context = Some(permit.prepared.context());
+    impossible.state = RuntimeState::Playing;
+    assert!(
+        f.repo
+            .observe_connected_queue_boundary(
+                f.receiver,
+                &f.corpus,
+                request.operation_id,
+                ObservedCommand {
+                    execution_id: permit.execution_id,
+                    progress: None,
+                    effect: ObservedEffect::Started {
+                        context: permit.prepared.context(),
+                        first_position: None
+                    },
+                    snapshot: impossible,
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, committed);
+    assert!(
+        !f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?
+            .boundary_pending
+    );
+    f.snapshot = preparation.runtime;
+    f.repo = f.repo.clone().with_connected_idle_starts();
+    f.repo
+        .submit_connected_command(
+            f.controller,
+            &f.corpus,
+            command(
+                &f,
+                Action::PlaySelected {
+                    target: StartTarget::OrdinaryMedia {
+                        media_id: target,
+                        intent: OrdinaryViewingStartIntent::Resume,
+                    },
+                    placement: Placement::Now,
+                },
+            ),
+        )
+        .await?;
+    let crypto = recovery::crypto()?;
+    let token = recovery::refresh_token(&pool, &crypto, f.receiver).await?;
+    let renewed = recovery::rotate(&pool, crypto, &token).await?;
+    let facts = f
+        .repo
+        .recover_connected_queue_boundary(
+            renewed,
+            &f.corpus,
+            request.operation_id,
+            RecoverCommand {
+                original_auth_session_id: f.receiver.auth_session_id,
+            },
+        )
+        .await?;
+    assert!(!facts.load_effect_unknown);
+    assert_eq!(
+        facts.last_receipt.target_failed_before_effect,
+        receipt.target_failed_before_effect
+    );
+    assert!(facts.last_receipt.eof_accepted);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_boundary_actual_refresh_and_executor_retirement_are_factual_only(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let target = movie(&pool, &f, 555).await?;
+    enable(&mut f).await?;
+    enqueue(&f, target).await?;
+    let request = eof(&pool, &f).await?;
+    f.repo
+        .submit_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            f.incarnation,
+            request.clone(),
+        )
+        .await?;
+    let (preparation, reply) = prepare(&f, &request).await?;
+    let QueueBoundaryReply::Prepare { permit, .. } = reply else {
+        unreachable!()
+    };
+    let locator = RecoverCommand {
+        original_auth_session_id: f.receiver.auth_session_id,
+    };
+    assert!(
+        f.repo
+            .recover_connected_queue_boundary(
+                f.receiver,
+                &f.corpus,
+                request.operation_id,
+                locator.clone()
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        f.repo
+            .recover_connected_queue_boundary(
+                f.sibling,
+                &f.corpus,
+                request.operation_id,
+                locator.clone()
+            )
+            .await
+            .is_err()
+    );
+    let crypto = recovery::crypto()?;
+    let token = recovery::refresh_token(&pool, &crypto, f.receiver).await?;
+    let renewed = recovery::rotate(&pool, crypto, &token).await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let old_operation: serde_json::Value = sqlx::query_scalar("SELECT document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2").bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
+    let facts = f
+        .repo
+        .recover_connected_queue_boundary(
+            renewed,
+            &f.corpus,
+            request.operation_id,
+            locator.clone(),
+        )
+        .await?;
+    assert!(
+        facts.authority_retired
+            && facts.requires_fresh_selection
+            && facts.load_effect_unknown
+    );
+    assert_eq!(facts.last_receipt.state, QueueBoundaryState::LoadAuthorized);
+    assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2").bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?, old_operation);
+    assert!(
+        f.repo
+            .connected_queue_boundary_receipt(renewed, request.operation_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        f.repo
+            .prepare_connected_queue_boundary(
+                renewed,
+                &f.corpus,
+                request.operation_id,
+                preparation
+            )
+            .await
+            .is_err()
+    );
+    let retirement = RetireQueueBoundary {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        original_auth_session_id: f.receiver.auth_session_id,
+        execution_id: Some(permit.execution_id),
+        expected: permit.expected.fence,
+        quiescence: RetiredExecutorQuiescence {
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: Uuid::now_v7(),
+            dispatch_barrier: 3,
+            drained_through: 3,
+        },
+    };
+    let mut not_joined = retirement.clone();
+    let mut source_witness = retirement.clone();
+    source_witness.quiescence.witness_id = request.closed_executor.witness_id;
+    let mut source_instance = retirement.clone();
+    source_instance.quiescence.executor_instance_id =
+        request.closed_executor.executor_instance_id;
+    for source_only in [source_witness, source_instance] {
+        assert!(
+            f.repo
+                .retire_connected_queue_boundary(
+                    renewed,
+                    &f.corpus,
+                    request.operation_id,
+                    source_only
+                )
+                .await
+                .is_err(),
+            "a target execution/fence cannot promote the source EOF closure into a target-stage join"
+        );
+    }
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    not_joined.quiescence.drained_through = 2;
+    assert!(
+        f.repo
+            .retire_connected_queue_boundary(
+                renewed,
+                &f.corpus,
+                request.operation_id,
+                not_joined
+            )
+            .await
+            .is_err()
+    );
+    let retired = f
+        .repo
+        .retire_connected_queue_boundary(
+            renewed,
+            &f.corpus,
+            request.operation_id,
+            retirement.clone(),
+        )
+        .await?;
+    assert_eq!(retired.last_receipt.state, QueueBoundaryState::Superseded);
+    assert!(
+        retired.load_effect_unknown
+            && retired.last_receipt.target_failed_before_effect.is_none()
+    );
+    assert!(retired.last_receipt.eof_accepted);
+    assert_eq!(retired.witness_id, Some(retirement.quiescence.witness_id));
+    assert_eq!(
+        f.repo
+            .retire_connected_queue_boundary(
+                renewed,
+                &f.corpus,
+                request.operation_id,
+                retirement
+            )
+            .await?,
+        retired
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_queue_boundary_retirement_before_target_authorization_preserves_accepted_queue(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let target = movie(&pool, &f, 556).await?;
+    enable(&mut f).await?;
+    enqueue(&f, target).await?;
+    let request = eof(&pool, &f).await?;
+    let QueueBoundaryReply::AwaitRuntime { receipt } = f
+        .repo
+        .submit_connected_queue_boundary(
+            f.receiver,
+            &f.corpus,
+            f.incarnation,
+            request.clone(),
+        )
+        .await?
+    else {
+        unreachable!()
+    };
+    assert!(receipt.execution_id.is_none() && receipt.eof_accepted);
+    let watch_before = watch_snapshot(&pool, f.owner).await?;
+    let queue_before = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    let crypto = recovery::crypto()?;
+    let token = recovery::refresh_token(&pool, &crypto, f.receiver).await?;
+    let renewed = recovery::rotate(&pool, crypto, &token).await?;
+    let locator = RecoverCommand {
+        original_auth_session_id: f.receiver.auth_session_id,
+    };
+    let facts = f
+        .repo
+        .recover_connected_queue_boundary(
+            renewed,
+            &f.corpus,
+            request.operation_id,
+            locator,
+        )
+        .await?;
+    assert!(!facts.load_effect_unknown);
+    assert_eq!(facts.queue, queue_before);
+    let retirement = RetireQueueBoundary {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        original_auth_session_id: f.receiver.auth_session_id,
+        execution_id: None,
+        expected: request.snapshot.fence,
+        quiescence: request.closed_executor,
+    };
+    let mut fabricated_load = retirement.clone();
+    fabricated_load.execution_id = Some(Uuid::now_v7());
+    assert!(
+        f.repo
+            .retire_connected_queue_boundary(
+                renewed,
+                &f.corpus,
+                request.operation_id,
+                fabricated_load
+            )
+            .await
+            .is_err()
+    );
+    let retired = f
+        .repo
+        .retire_connected_queue_boundary(
+            renewed,
+            &f.corpus,
+            request.operation_id,
+            retirement,
+        )
+        .await?;
+    assert_eq!(retired.last_receipt.state, QueueBoundaryState::Superseded);
+    assert!(retired.last_receipt.eof_accepted && !retired.load_effect_unknown);
+    assert_eq!(retired.queue.entries, queue_before.entries);
+    assert_eq!(retired.queue.continuation, queue_before.continuation);
+    assert!(
+        retired.queue.boundary_pending,
+        "retired facts do not silently clear or migrate the accepted decision"
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
     Ok(())
 }

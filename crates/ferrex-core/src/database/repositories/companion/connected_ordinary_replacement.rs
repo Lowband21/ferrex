@@ -164,6 +164,12 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::Conflict("unsupported_action"));
         };
         let target = StartTarget::OrdinaryMedia { media_id, intent };
+        Self::require_connected_now_queue(
+            &mut tx,
+            actor.owner_id,
+            receiver.incarnation,
+        )
+        .await?;
         Self::ordinary_replacement_authority(
             &mut tx, corpus, &receiver, &packet, &target,
         )

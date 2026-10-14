@@ -43,16 +43,30 @@ impl PostgresCompanionRepository {
         id: Uuid,
         original: Uuid,
     ) -> Result<(StoredCommand, RecoveredEndpoint)> {
+        let endpoint = self
+            .retired_operation_authority(tx, actor, corpus, id, original)
+            .await?;
+        let stored = Self::load_command(tx, actor.owner_id, id).await?;
+        Self::command_content(tx, actor.owner_id, &stored).await?;
+        Ok((stored, endpoint))
+    }
+    pub(crate) async fn retired_operation_authority(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+        original: Uuid,
+    ) -> Result<RecoveredEndpoint> {
         let current =
             Self::authority(tx, actor.owner_id, actor.auth_session_id).await?;
-        let stored = Self::load_command(tx, actor.owner_id, id).await?;
         if original == actor.auth_session_id
             || corpus.account_id() != actor.owner_id
         {
             return Err(CompanionError::NotFound);
         }
-        let identity = sqlx::query("SELECT endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
-            .bind(actor.owner_id).bind(id).fetch_one(&mut **tx).await?;
+        let identity = sqlx::query("SELECT controller_session_id,receiver_session_id,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+            .bind(actor.owner_id).bind(id).fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?;
         if identity.try_get::<Option<i16>, _>("endpoint_identity_version")?
             != Some(1)
             || identity.try_get::<Option<Uuid>, _>("origin_server_id")?
@@ -60,7 +74,9 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        let (endpoint, device, client) = if original == stored.receiver {
+        let (endpoint, device, client) = if original
+            == identity.try_get::<Uuid, _>("receiver_session_id")?
+        {
             (
                 RecoveredEndpoint::Receiver,
                 identity
@@ -68,7 +84,9 @@ impl PostgresCompanionRepository {
                 identity
                     .try_get::<Option<Uuid>, _>("receiver_client_device_id")?,
             )
-        } else if original == stored.controller {
+        } else if original
+            == identity.try_get::<Uuid, _>("controller_session_id")?
+        {
             (
                 RecoveredEndpoint::Controller,
                 identity.try_get::<Option<Uuid>, _>(
@@ -129,8 +147,7 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::NotFound);
         }
-        Self::command_content(tx, actor.owner_id, &stored).await?;
-        Ok((stored, endpoint))
+        Ok(endpoint)
     }
 }
 

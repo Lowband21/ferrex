@@ -543,6 +543,14 @@ impl PostgresCompanionRepository {
         if count >= MAX_OPERATIONS || (!queue_command && active >= MAX_ACTIVE) {
             return Err(CompanionError::Capacity);
         }
+        if selected_start {
+            Self::require_connected_now_queue(
+                &mut tx,
+                actor.owner_id,
+                receiver.incarnation,
+            )
+            .await?;
+        }
         let channel_selection = if selected_start
             && matches!(
                 &request.action,
@@ -816,6 +824,12 @@ impl PostgresCompanionRepository {
                 ..
             }
         ) {
+            Self::require_connected_now_queue(
+                &mut tx,
+                actor.owner_id,
+                receiver.incarnation,
+            )
+            .await?;
             if stored.operation.request().expected.context.is_some() {
                 if !self.connected_ordinary_replacements {
                     return Err(CompanionError::Conflict("unsupported_action"));

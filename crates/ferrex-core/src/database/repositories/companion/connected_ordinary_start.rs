@@ -85,6 +85,49 @@ async fn resume_hint(
 }
 
 impl PostgresCompanionRepository {
+    /// Join a positive original execution witness to the actual sealed Begin
+    /// fact. Boundary and ordinary callers never infer issuance from readback.
+    pub(crate) async fn connected_ordinary_cancellation_request(
+        tx: &mut Tx<'_>,
+        corpus: &AuthorizedCorpus,
+        device: Uuid,
+        id: Uuid,
+        prepared: &PreparedPlayback,
+        command_id: Uuid,
+    ) -> Result<CancelUnobservedOrdinaryViewingRequest> {
+        let (phase, fact) = Self::load_connected_phase::<OrdinaryStartPhase>(
+            tx,
+            corpus.account_id(),
+            id,
+        )
+        .await?;
+        let fact = fact.ok_or(CompanionError::Conflict(
+            "domain_phase_evidence_unavailable",
+        ))?;
+        let PreparedPlayback::Ordinary {
+            binding,
+            initial_viewing_revision,
+            ..
+        } = prepared
+        else {
+            return Err(CompanionError::Conflict("unsupported_context"));
+        };
+        if phase.device_id != device
+            || phase.request.command_id != fact.command_id
+            || fact.binding != *binding
+            || fact.initial_viewing_revision != *initial_viewing_revision
+        {
+            return Err(CompanionError::Conflict("domain_phase_fact_changed"));
+        }
+        Ok(CancelUnobservedOrdinaryViewingRequest {
+            command_id,
+            start_command_id: phase.request.command_id,
+            device_id: device,
+            binding: fact.binding,
+            initial_viewing_revision: fact.initial_viewing_revision,
+            dispatch_evidence: OrdinaryStartDispatchEvidence::NoDispatchProven,
+        })
+    }
     /// Called only after original-receiver/execution BeforeEffect admission.
     /// The private Start fact also covers a lost authorization response.
     pub(crate) async fn cancel_connected_ordinary_start(

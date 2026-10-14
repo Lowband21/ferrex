@@ -38,6 +38,21 @@ fn target(action: &Action) -> Result<(Uuid, StartChannelTarget)> {
 }
 
 impl PostgresCompanionRepository {
+    pub(super) async fn require_connected_now_queue(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        incarnation: Uuid,
+    ) -> Result<()> {
+        let queue = Self::queue_preflight(tx, owner, incarnation).await?;
+        if queue.retained_token_id().is_some()
+            || queue.snapshot().boundary_pending
+        {
+            return Err(CompanionError::Conflict(
+                "queue_return_requires_reconciliation",
+            ));
+        }
+        Ok(())
+    }
     pub fn with_connected_channel_starts(mut self) -> Self {
         self.connected_channel_starts = true;
         self
@@ -50,17 +65,10 @@ impl PostgresCompanionRepository {
         incarnation: Uuid,
         channel: Uuid,
     ) -> Result<ChannelMode> {
-        let preview =
-            Self::queue_preflight(tx, corpus.account_id(), incarnation).await?;
         // Permanent Now cannot silently discard a temporary return. Its domain
         // supersession transition must be composed before enabling that case.
-        if preview.retained_token_id().is_some()
-            || preview.snapshot().boundary_pending
-        {
-            return Err(CompanionError::Conflict(
-                "queue_return_requires_reconciliation",
-            ));
-        }
+        Self::require_connected_now_queue(tx, corpus.account_id(), incarnation)
+            .await?;
         PostgresChannelRepository::new(self.pool.clone())
             .lock_connected_sources_in_transaction(tx, corpus, &[channel], &[])
             .await

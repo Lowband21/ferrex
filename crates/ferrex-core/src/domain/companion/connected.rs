@@ -22,6 +22,7 @@ pub(crate) mod queue;
 #[path = "connected_selected.rs"]
 mod selected;
 pub(crate) use selected::ChannelSelection;
+pub(crate) use selected::OrdinaryStartCancellation;
 
 #[path = "connected_boundary.rs"]
 pub(crate) mod boundary;

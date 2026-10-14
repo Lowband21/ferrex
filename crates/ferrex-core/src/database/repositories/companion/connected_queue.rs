@@ -159,7 +159,7 @@ impl PostgresCompanionRepository {
         Self::finish(tx, actor).await?;
         Ok(snapshot)
     }
-    async fn queue_snapshot_on(
+    pub(super) async fn queue_snapshot_on(
         tx: &mut Tx<'_>,
         owner: Uuid,
         incarnation: Uuid,

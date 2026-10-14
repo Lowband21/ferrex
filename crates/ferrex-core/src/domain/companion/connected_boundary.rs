@@ -15,6 +15,10 @@ pub(crate) struct BoundaryOperation {
     prepared: Option<PreparedPlayback>,
     report: Option<ObservedCommand>,
     deadline: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cancellation: Option<OrdinaryStartCancellation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement: Option<RetireQueueBoundary>,
 }
 
 pub(crate) fn fresh_id(
@@ -38,6 +42,108 @@ pub(crate) fn fresh_id(
 }
 
 impl BoundaryOperation {
+    pub fn load_effect_unknown(&self) -> bool {
+        self.receipt.execution_id.is_some()
+            && self.receipt.observed.is_none()
+            && self.receipt.target_failed_before_effect.is_none()
+    }
+    pub fn retire(&mut self, request: RetireQueueBoundary) -> Result<bool> {
+        if let Some(old) = &self.retirement {
+            return if old == &request {
+                Ok(false)
+            } else {
+                Err(ConnectedError::ObservationMismatch)
+            };
+        }
+        let expected = self
+            .runtime()
+            .map(|r| &r.fence)
+            .unwrap_or(&self.request.snapshot.fence);
+        // The EOF proof closed the source executor only. Once a fresh target
+        // runtime has been authorized, its separate executor must actually join.
+        if self.receipt.execution_id.is_some()
+            && (request.quiescence.witness_id
+                == self.request.closed_executor.witness_id
+                || request.quiescence.executor_instance_id
+                    == self.request.closed_executor.executor_instance_id)
+        {
+            return Err(ConnectedError::ObservationMismatch);
+        }
+        require(
+            request.version == VERSION
+                && request.execution_id == self.receipt.execution_id
+                && request.execution_id.is_none_or(|id| !id.is_nil())
+                && &request.expected == expected
+                && request.quiescence.witness_id.get_version_num() == 7
+                && !request.quiescence.executor_instance_id.is_nil()
+                && number(request.quiescence.dispatch_barrier)
+                && request.quiescence.dispatch_barrier
+                    == request.quiescence.drained_through,
+        )?;
+        if matches!(
+            self.receipt.state,
+            QueueBoundaryState::Selected
+                | QueueBoundaryState::LoadAuthorized
+                | QueueBoundaryState::LoadUnknown
+        ) {
+            self.advance(QueueBoundaryState::Superseded)?;
+            self.receipt.reason =
+                Some("boundary_receiver_authority_retired".into());
+        }
+        self.retirement = Some(request);
+        Ok(true)
+    }
+    pub fn prepared(&self) -> Option<&PreparedPlayback> {
+        self.prepared.as_ref()
+    }
+    pub fn fail(&mut self, report: &ReportFailure) -> Result<bool> {
+        require(self.receipt.execution_id == Some(report.execution_id))?;
+        if self.receipt.state == QueueBoundaryState::LoadFailedBeforeEffect {
+            return if report.kind == FailureKind::BeforeEffect {
+                Ok(false)
+            } else {
+                Err(ConnectedError::ObservationMismatch)
+            };
+        }
+        require(
+            matches!(
+                self.receipt.state,
+                QueueBoundaryState::LoadAuthorized
+                    | QueueBoundaryState::LoadUnknown
+            ) && self.report.is_none(),
+        )?;
+        let state = match report.kind {
+            FailureKind::Unknown => QueueBoundaryState::LoadUnknown,
+            FailureKind::BeforeEffect => {
+                self.receipt.target_failed_before_effect =
+                    Some(ReplacementTargetBeforeEffect {
+                        execution_id: report.execution_id,
+                        expected: self
+                            .preparation
+                            .as_ref()
+                            .ok_or(ConnectedError::ObservationMismatch)?
+                            .runtime
+                            .fence
+                            .clone(),
+                    });
+                QueueBoundaryState::LoadFailedBeforeEffect
+            }
+        };
+        if self.receipt.state == state {
+            return Ok(false);
+        }
+        self.advance(state)?;
+        self.receipt.reason = Some(
+            match report.kind {
+                FailureKind::Unknown => "eof_accepted_load_unconfirmed",
+                FailureKind::BeforeEffect => {
+                    "eof_accepted_load_failed_before_effect"
+                }
+            }
+            .into(),
+        );
+        Ok(true)
+    }
     pub fn runtime(&self) -> Option<&ReceiverSnapshot> {
         self.preparation.as_ref().map(|p| &p.runtime)
     }
@@ -126,6 +232,8 @@ impl BoundaryOperation {
             prepared: None,
             report: None,
             deadline: None,
+            start_cancellation: None,
+            retirement: None,
         })
     }
     fn validate_eof(request: &SubmitQueueBoundary) -> Result<()> {

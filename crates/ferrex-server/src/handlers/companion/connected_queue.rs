@@ -27,6 +27,72 @@ pub(super) fn routes() -> Router<AppState> {
             "/api/v1/companion/connected/queue-boundaries/{id}/observed",
             post(observe_boundary),
         )
+        .route(
+            "/api/v1/companion/connected/queue-boundaries/{id}/failed",
+            post(fail_boundary),
+        )
+        .route(
+            "/api/v1/companion/connected/queue-boundaries/{id}/retired",
+            get(recover_boundary),
+        )
+        .route(
+            "/api/v1/companion/connected/queue-boundaries/{id}/retire",
+            post(retire_boundary),
+        )
+}
+
+async fn recover_boundary(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(id): Path<Uuid>,
+    Query(request): Query<RecoverCommand>,
+) -> Result<RetiredQueueBoundaryFacts> {
+    response(
+        repo(&s)
+            .recover_connected_queue_boundary(actor(u, c), &corpus, id, request)
+            .await,
+        false,
+    )
+}
+
+async fn retire_boundary(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(id): Path<Uuid>,
+    Json(request): Json<RetireQueueBoundary>,
+) -> Result<RetiredQueueBoundaryFacts> {
+    response(
+        repo(&s)
+            .retire_connected_queue_boundary(actor(u, c), &corpus, id, request)
+            .await,
+        true,
+    )
+}
+
+async fn fail_boundary(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ReportFailure>,
+) -> Result<QueueBoundaryReceipt> {
+    response(
+        repo(&s)
+            .fail_connected_queue_boundary(actor(u, c), &corpus, id, request)
+            .await,
+        true,
+    )
 }
 
 async fn read_own_queue(

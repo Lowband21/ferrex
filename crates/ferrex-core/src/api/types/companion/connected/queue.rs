@@ -1,8 +1,8 @@
 //! Queue readback contains facts; domain continuation locators stay server-only.
 use super::{
     ContextKind, ExpectedPlayback, IdentifiedObservation, ObservedEffect,
-    PreparedPlayback, ReceiverSnapshot, ReplacementTargetBeforeEffect,
-    RetiredExecutorQuiescence, StartTarget,
+    PreparedPlayback, ReceiverFence, ReceiverSnapshot,
+    ReplacementTargetBeforeEffect, RetiredExecutorQuiescence, StartTarget,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -127,4 +127,37 @@ pub enum QueueBoundaryReply {
     Facts {
         receipt: QueueBoundaryReceipt,
     },
+}
+
+/// Facts after the original receiver's Full authority was replaced. No permit
+/// or refreshed grant is carried across the session family.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetiredQueueBoundaryFacts {
+    pub version: u16,
+    pub original_auth_session_id: Uuid,
+    pub authority_retired: bool,
+    pub requires_fresh_selection: bool,
+    pub last_receipt: QueueBoundaryReceipt,
+    /// Accepted old queue facts remain visible without making that old endpoint
+    /// eligible or moving entries to the refreshed receiver automatically.
+    pub queue: QueueSnapshot,
+    pub load_effect_unknown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retirement_request_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetireQueueBoundary {
+    pub version: u16,
+    pub request_id: Uuid,
+    pub issued_at: DateTime<Utc>,
+    pub original_auth_session_id: Uuid,
+    /// None only when no target load was authorized for this boundary.
+    pub execution_id: Option<Uuid>,
+    pub expected: ReceiverFence,
+    pub quiescence: RetiredExecutorQuiescence,
 }
