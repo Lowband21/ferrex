@@ -1,0 +1,266 @@
+package com.ferrex.android.core.collections
+
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.*
+import java.util.UUID
+
+internal sealed interface CollectionAuthoringDraft {
+    val id: String
+    val title: String
+    data class Browse(
+        override val id: String, override val title: String, val capture: CollectionBrowseCapture,
+        val preview: CollectionBrowsePreview, val base: CollectionAuthoringDefinitionState? = null,
+    ) : CollectionAuthoringDraft
+    data class Members(override val id: String, val plan: CollectionEditPlan) : CollectionAuthoringDraft {
+        override val title get() = plan.title
+    }
+}
+internal data class CollectionAuthoringState(
+    val binding: CollectionAuthoringBinding? = null, val generation: Long = 0,
+    val busy: Boolean = false, val capabilities: CollectionAuthoringCapabilities? = null,
+    val definition: CollectionAuthoringDefinitionState? = null, val draft: CollectionAuthoringDraft? = null,
+    val draftNeedsReload: Boolean = false, val priorDraft: CollectionAuthoringDraft? = null,
+    val pending: CollectionAuthoringRecord? = null, val lastReceipt: CollectionAuthoringReceipt? = null,
+    val storageBlocked: Boolean = false, val message: String? = null,
+) {
+    val titleError get() = draft?.title?.let(::collectionTitleError)
+    val canSave get() = binding != null && draft != null && titleError == null && !busy && !storageBlocked && pending == null && !draftNeedsReload
+}
+internal data class CollectionAuthoringAddTarget(val binding: CollectionAuthoringBinding, val libraryId: String, val mediaId: CollectionMediaId)
+
+/** IO is serialized separately from immediate authority invalidation. View dismissal never clears recovery. */
+internal class CollectionAuthoringController(
+    private val transport: CollectionAuthoringTransport,
+    private val journal: CollectionAuthoringJournal,
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val lock = Any()
+    private val io = Mutex()
+    private val mutable = MutableStateFlow(CollectionAuthoringState())
+    val state: StateFlow<CollectionAuthoringState> = mutable.asStateFlow()
+    private var closed = false
+    fun bind(binding: CollectionAuthoringBinding?) {
+        val generation = synchronized(lock) {
+            if (closed || mutable.value.binding == binding) return
+            val generation = mutable.value.generation + 1
+            mutable.value = CollectionAuthoringState(binding = binding, generation = generation)
+            generation
+        }
+        if (binding != null) scope.launch(dispatcher) { io.withLock { restore(binding, generation) } }
+    }
+    fun close() = synchronized(lock) {
+        closed = true; mutable.value = CollectionAuthoringState(generation = mutable.value.generation + 1)
+    }
+    private fun current(binding: CollectionAuthoringBinding, generation: Long) = synchronized(lock) {
+        !closed && mutable.value.binding == binding && mutable.value.generation == generation && transport.isCurrent(binding)
+    }
+    private fun publish(binding: CollectionAuthoringBinding, generation: Long, change: (CollectionAuthoringState) -> CollectionAuthoringState) = synchronized(lock) {
+        if (current(binding, generation)) mutable.value = change(mutable.value)
+    }
+    private fun restore(binding: CollectionAuthoringBinding, generation: Long) {
+        if (!current(binding, generation)) return
+        try {
+            val saved = journal.read(binding.scope)
+            publish(binding, generation) { it.copy(pending = saved?.takeIf { r -> r.resolution == null },
+                lastReceipt = saved?.resolution?.receipt, storageBlocked = false) }
+        } catch (_: Exception) { publish(binding, generation) { it.copy(storageBlocked = true, message = "Collection recovery storage needs inspection; Save is unavailable") } }
+    }
+    private fun action(expectedDraft: String? = null, work: suspend (CollectionAuthoringBinding, Long) -> Unit): Job? {
+        val captured = synchronized(lock) {
+            val s = mutable.value
+            val binding = s.binding ?: return null
+            if (closed || s.busy || s.storageBlocked || !transport.isCurrent(binding) || (expectedDraft != null && (s.draft?.id != expectedDraft || s.draftNeedsReload || s.titleError != null))) return null
+            mutable.value = s.copy(busy = true, message = null)
+            binding to s.generation
+        }
+        return scope.launch(dispatcher) {
+            io.withLock {
+                val (binding, generation) = captured
+                try {
+                    if (current(binding, generation)) work(binding, generation)
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { publish(binding, generation) { it.copy(message = "Collection operation needs review; no automatic retry") } }
+                finally { publish(binding, generation) { it.copy(busy = false) } }
+            }
+        }
+    }
+    private suspend fun capabilities(binding: CollectionAuthoringBinding, generation: Long): CollectionAuthoringCapabilities {
+        val reply = transport.capabilities(binding)
+        val capabilities = (reply as? CollectionAuthoringReply.Success)?.value
+        require(capabilities?.schema_version == 1) { "Collection authoring unsupported" }
+        publish(binding, generation) { it.copy(capabilities = capabilities) }
+        return capabilities
+    }
+    /** Caller supplies the exact admitted shared Browse result again if filters/order change. */
+    fun beginBrowse(capture: CollectionBrowseCapture, title: String, base: CollectionAuthoringDefinitionState? = null) = action { binding, generation ->
+        require(capture.binding == binding)
+        if (base != null) {
+            val current = synchronized(lock) { mutable.value }
+            require(!current.draftNeedsReload && current.definition == base)
+            authoringUuid(base.collection_id)
+            require(base.schema_version == 1 && base.authority == binding.observationAuthority && base.definition_revision >= 0)
+            require(base.definition["kind"]?.jsonPrimitive?.content == "browse_query")
+        }
+        val supported = capabilities(binding, generation)
+        require(supported.supports(capture.order.query, capture.mediaType) && capture.order.items.size <= supported.max_query_members)
+        val preview = (transport.preview(binding, capture.input) as? CollectionAuthoringReply.Success)?.value
+            ?: error("Collection preview unavailable")
+        capture.validate(preview)
+        publish(binding, generation) { it.copy(definition = base,
+            draft = CollectionAuthoringDraft.Browse(UUID.randomUUID().toString(), title, capture, preview, base),
+            priorDraft = if (it.draftNeedsReload) it.draft else it.priorDraft, draftNeedsReload = false) }
+    }
+    /** Open is read-only. A Browse query is handed to the shared Library view; no Save is inferred. */
+    fun open(collectionId: String) = action { binding, generation ->
+        authoringUuid(collectionId)
+        val supported = capabilities(binding, generation)
+        val definition = (transport.definition(binding, collectionId) as? CollectionAuthoringReply.Success)?.value
+            ?: error("Collection definition unavailable")
+        require(definition.schema_version == 1 && definition.collection_id == collectionId && definition.authority == binding.observationAuthority)
+        val kind = definition.definition["kind"]?.jsonPrimitive?.content
+        val plan = if (supported.atomic_edit_v1 && (kind == "manual" || kind == "live")) {
+            val snapshot = (transport.members(binding, collectionId) as? CollectionAuthoringReply.Success)?.value
+                ?: error("Complete collection edit base unavailable")
+            snapshot.validate(binding)
+            require(snapshot.state == definition)
+            CollectionAuthoringDraft.Members(UUID.randomUUID().toString(), CollectionEditPlan(snapshot))
+        } else null
+        publish(binding, generation) { it.copy(definition = definition, draft = plan,
+            priorDraft = if (it.draftNeedsReload) it.draft else it.priorDraft, draftNeedsReload = false,
+            message = if (plan == null && kind != "browse_query") "This collection's definition is preserved; editing is unavailable" else null) }
+    }
+    fun dismiss(expectedDraft: String) = synchronized(lock) {
+        val s = mutable.value
+        if (!s.busy && s.draft?.id == expectedDraft) mutable.value = s.copy(draft = null, definition = null, draftNeedsReload = false)
+    }
+    private fun edit(expectedDraft: String, change: (CollectionAuthoringDraft) -> CollectionAuthoringDraft) = synchronized(lock) {
+        val s = mutable.value; val binding = s.binding ?: return@synchronized
+        if (s.busy || s.storageBlocked || s.pending != null || !transport.isCurrent(binding)) return@synchronized
+        val draft = s.draft?.takeIf { it.id == expectedDraft } ?: return@synchronized
+        mutable.value = s.copy(draft = change(draft), message = null)
+    }
+    fun rename(expectedDraft: String, title: String) = edit(expectedDraft) { draft ->
+        // Preserve an editable invalid name and expose its error; never journal it.
+        if (title.toByteArray(Charsets.UTF_8).size > 4096) return@edit draft
+        when (draft) {
+            is CollectionAuthoringDraft.Browse -> draft.copy(id = UUID.randomUUID().toString(), title = title)
+            is CollectionAuthoringDraft.Members -> draft.copy(id = UUID.randomUUID().toString(), plan = draft.plan.copy(title = title))
+        }
+    }
+    fun remove(expectedDraft: String, key: String) = edit(expectedDraft) { draft ->
+        require(draft is CollectionAuthoringDraft.Members && key in draft.plan.orderKeys)
+        val plan = draft.plan
+        draft.copy(id = UUID.randomUUID().toString(), plan = plan.copy(
+            removedKeys = if (plan.snapshot.items.any { it.item_key == key }) plan.removedKeys + key else plan.removedKeys,
+            additions = plan.additions.filterNot { it.clientKey == key }, orderKeys = plan.orderKeys - key))
+    }
+    fun move(expectedDraft: String, key: String, delta: Int) = edit(expectedDraft) { draft ->
+        require(draft is CollectionAuthoringDraft.Members && delta in setOf(-1, 1))
+        val keys = draft.plan.orderKeys.toMutableList(); val from = keys.indexOf(key); require(from >= 0)
+        val to = (from + delta).coerceIn(keys.indices)
+        keys.removeAt(from); keys.add(to, key)
+        draft.copy(id = UUID.randomUUID().toString(), plan = draft.plan.copy(orderKeys = keys))
+    }
+    fun add(expectedDraft: String, target: CollectionAuthoringAddTarget) = edit(expectedDraft) { draft ->
+        require(draft is CollectionAuthoringDraft.Members && target.binding == mutable.value.binding &&
+            target.libraryId in target.binding.index.route.permittedLibraries)
+        val plan = draft.plan
+        val existing = plan.snapshot.items.firstOrNull { it.media_id == target.mediaId }
+        when {
+            existing != null && existing.item_key in plan.removedKeys -> draft.copy(id = UUID.randomUUID().toString(),
+                plan = plan.copy(removedKeys = plan.removedKeys - existing.item_key, orderKeys = plan.orderKeys + existing.item_key))
+            existing != null || plan.additions.any { it.mediaId == target.mediaId } -> draft
+            else -> {
+                val added = CollectionStagedAddition(UUID.randomUUID().toString(), target.mediaId)
+                draft.copy(id = UUID.randomUUID().toString(), plan = plan.copy(
+                    additions = plan.additions + added, orderKeys = plan.orderKeys + added.clientKey))
+            }
+        }
+    }
+    fun save(expectedDraft: String) = action(expectedDraft) { binding, generation ->
+        // Re-read recovery on the IO owner before minting a command. A restored pending write wins.
+        restore(binding, generation)
+        val s = synchronized(lock) { mutable.value }
+        require(s.binding == binding && s.generation == generation && s.pending == null && !s.storageBlocked)
+        val draft = requireNotNull(s.draft).also { require(it.id == expectedDraft) }
+        val command = when (draft) {
+            is CollectionAuthoringDraft.Browse -> {
+                require(draft.capture.binding == binding)
+                draft.capture.validate(draft.preview)
+                collectionBrowseCommand(draft.title, draft.capture.input, draft.preview, draft.base?.collection_id, draft.base?.definition_revision)
+            }
+            is CollectionAuthoringDraft.Members -> { draft.plan.snapshot.validate(binding); draft.plan.command(requireNotNull(s.capabilities)) }
+        }
+        val record = CollectionAuthoringRecord.pending(binding.scope, command)
+        if (!current(binding, generation)) return@action
+        try { journal.pending(record) }
+        catch (_: Exception) {
+            publish(binding, generation) { it.copy(storageBlocked = true, message = "Save was not sent; collection recovery could not be stored") }
+            return@action
+        }
+        publish(binding, generation) { it.copy(pending = record) }
+        if (!current(binding, generation)) return@action
+        when (val reply = transport.submit(binding, command)) {
+            is CollectionAuthoringReply.Success -> accept(binding, generation, record, CollectionAuthoringResolution(receipt = reply.value))
+            else -> publish(binding, generation) { it.copy(message = "Save outcome unknown; Check saved result keeps this operation identity") }
+        }
+    }
+    /** GET only: absence, offline or generic rejection is not permission to send the write again. */
+    fun checkPending() = action { binding, generation ->
+        restore(binding, generation)
+        val record = synchronized(lock) { mutable.value.pending } ?: return@action
+        val supported = capabilities(binding, generation)
+        if (supported.terminal_operation_resolution_v1) {
+            val reply = transport.outcome(binding, record.command)
+            if (reply is CollectionAuthoringReply.Success) acceptOutcome(binding, generation, record, reply.value)
+            else publish(binding, generation) { it.copy(message = "Saved result is still unknown; operation retained") }
+        } else {
+            val reply = transport.receipt(binding, record.command)
+            if (reply is CollectionAuthoringReply.Success) accept(binding, generation, record, CollectionAuthoringResolution(receipt = reply.value))
+            else publish(binding, generation) { it.copy(message = "No confirmed receipt; operation retained. This server does not support terminal resolution") }
+        }
+    }
+    /** Explicit exact resolution is negotiated separately; never invoked by bind, reconnect or Back. */
+    fun resolvePending() = action { binding, generation ->
+        restore(binding, generation)
+        val record = synchronized(lock) { mutable.value.pending } ?: return@action
+        require(capabilities(binding, generation).terminal_operation_resolution_v1)
+        val reply = transport.resolve(binding, record.command)
+        if (reply is CollectionAuthoringReply.Success) acceptOutcome(binding, generation, record, reply.value)
+        else publish(binding, generation) { it.copy(message = "Resolution remains unknown; operation retained") }
+    }
+    private fun acceptOutcome(binding: CollectionAuthoringBinding, generation: Long, record: CollectionAuthoringRecord, result: CollectionAuthoringOperationResult) {
+        require(result.schema_version == 1 && result.server_id == record.scope.server && result.account_id == record.scope.account)
+        when (result.outcome.getValue("kind").jsonPrimitive.content) {
+            "committed" -> accept(binding, generation, record, CollectionAuthoringResolution(receipt = collectionAuthoringJson.decodeFromJsonElement(result.outcome.getValue("receipt"))))
+            "rejected" -> {
+                val rejection = result.outcome.getValue("rejection").jsonObject
+                require(rejection.getValue("operation_id").jsonPrimitive.content == record.command.operation)
+                require(rejection.getValue("payload_hash").jsonPrimitive.content == record.command.payloadHash)
+                accept(binding, generation, record, CollectionAuthoringResolution(rejection = rejection.getValue("reason").jsonPrimitive.content))
+            }
+            "unresolved" -> {
+                require(result.outcome.getValue("operation_id").jsonPrimitive.content == record.command.operation)
+                publish(binding, generation) { it.copy(message = "Operation is unresolved; keep its identity") }
+            }
+            else -> error("Unsupported collection outcome")
+        }
+    }
+    private fun accept(binding: CollectionAuthoringBinding, generation: Long, record: CollectionAuthoringRecord, resolution: CollectionAuthoringResolution) {
+        resolution.validate(record.command)
+        // Persist even if UI authority changed after a request completed; never disclose across scopes.
+        try { journal.resolve(record, resolution) }
+        catch (_: Exception) {
+            publish(binding, generation) { it.copy(storageBlocked = true, message = "Server result received; local recovery durability is uncertain") }
+            return
+        }
+        publish(binding, generation) { s -> s.copy(pending = null, lastReceipt = resolution.receipt,
+            draft = if (resolution.receipt != null) null else s.draft,
+            draftNeedsReload = resolution.rejection != null,
+            message = if (resolution.receipt != null) "Collection saved" else "Collection changed; reload and review before saving again") }
+    }
+}
