@@ -497,6 +497,24 @@ impl ApiService for ApiClientAdapter {
     fn resolve_media_cards(&self, request: crate::media_cards::CardSummaryRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardSummaryResponse>> + Send + 'static>> {
         Box::pin(self.client.resolve_media_cards(request))
     }
+    fn read_home_layout(
+        &self,
+        request: crate::home_layout::HomeLayoutReadRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::home_layout::HomeLayoutReadResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let client = self.client.clone();
+        // Call synchronously: the reviewed method captures lineage before future polling.
+        Box::pin(client.read_home_layout(request))
+    }
+
     fn read_home_rows(&self, request: crate::home_rows::HomeRowsRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::home_rows::HomeRowsResponse>> + Send + 'static>> {
         Box::pin(self.client.read_home_rows(request))
     }
@@ -1681,5 +1699,92 @@ impl ApiClientAdapter {
                 stored_at: Instant::now(),
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod home_layout_service_tests {
+    use super::*;
+    use crate::home_layout::HomeLayoutReadRequest;
+    use ferrex_core::domain::content_access::ContentAccessSnapshot;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn trait_read_owns_static_capture_before_queue_and_delegates_fresh_read()
+     {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = Arc::new(ApiClient::new(format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        )));
+        let owner = Uuid::new_v4();
+        let token = |access: &str| AuthToken {
+            access_token: access.into(),
+            refresh_token: "fixture".into(),
+            expires_in: 900,
+            session_id: None,
+            device_session_id: None,
+            user_id: Some(owner),
+            scope: Default::default(),
+        };
+        client.set_token(Some(token("original"))).await;
+        let now = chrono::Utc::now();
+        let request = HomeLayoutReadRequest::new(ContentAccessSnapshot {
+            account_id: owner,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+        let service: Arc<dyn ApiService> =
+            Arc::new(ApiClientAdapter::new(client.clone()));
+        let queued = service.read_home_layout(request.clone());
+        drop(service);
+        client.set_token(Some(token("replacement"))).await;
+        assert!(tokio::spawn(queued).await.unwrap().is_err());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "trait bridge must not defer capture until future polling"
+        );
+
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.windows(4).any(|part| part == b"\r\n\r\n") {
+                let mut chunk = [0; 1024];
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert!(n > 0 && bytes.len() + n < 8192);
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            let request = String::from_utf8(bytes).unwrap();
+            assert!(request.starts_with(
+                "GET /api/v1/home?include_hidden=true&limit=20 HTTP/1.1\r\n"
+            ));
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer replacement\r\n")
+            );
+            socket.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+        });
+        let service: Arc<dyn ApiService> =
+            Arc::new(ApiClientAdapter::new(client));
+        let pending = service.read_home_layout(request);
+        drop(service);
+        let result = tokio::spawn(pending).await.unwrap();
+        assert!(matches!(
+            result,
+            Err(RepositoryError::HttpStatus { status: 503, .. })
+        ));
+        server.await.unwrap();
     }
 }

@@ -154,6 +154,26 @@ pub trait ApiService: Send + Sync + Debug {
     fn resolve_media_cards(&self, _request: crate::media_cards::CardSummaryRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardSummaryResponse>> + Send + 'static>> {
         Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Card summaries are unavailable".into()))))
     }
+    /// Capture the active login before queuing this read-only personalized Home request.
+    fn read_home_layout(
+        &self,
+        _request: crate::home_layout::HomeLayoutReadRequest,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = RepositoryResult<
+                        crate::home_layout::HomeLayoutReadResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(
+            "Personalized Home reads are unsupported by this API service"
+                .into(),
+        ))))
+    }
+
     fn read_home_rows(&self, _request: crate::home_rows::HomeRowsRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::home_rows::HomeRowsResponse>> + Send + 'static>> {
         Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Home rows are unavailable".into()))))
     }
