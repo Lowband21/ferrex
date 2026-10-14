@@ -12,7 +12,7 @@ import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.collections.CollectionTransport
 import com.ferrex.android.core.companion.*
-import com.ferrex.android.core.companion.wire.ReceiverSnapshot
+import com.ferrex.android.core.companion.wire.PlaybackContext as WirePlaybackContext
 import com.ferrex.android.core.companion.wire.ReceiverPresence
 import com.ferrex.android.core.companion.wire.PresenceState
 import com.ferrex.android.core.companion.wire.ReceiverPlatform
@@ -27,6 +27,7 @@ import com.ferrex.android.core.playback.receiver.ReceiverExecutionFileStore
 import com.ferrex.android.core.playback.service.PlaybackServiceConnection
 import com.ferrex.android.core.watch.WatchStateInvalidationBus
 import com.ferrex.android.navigation.RouteRestoreBinding
+import com.ferrex.android.ui.companion.PhoneCompanionActions
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.decodeFromString
@@ -43,7 +44,7 @@ internal class AndroidConnectedPlaybackRoot(
     private val watchChanges: WatchStateInvalidationBus,
 ) : AutoCloseable {
     private val closed = AtomicBoolean()
-    private val scope = CoroutineScope(parent.coroutineContext + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.Main.immediate)
     private val now: () -> Long = SystemClock::elapsedRealtime
     private val changes = combine(auth.sessionState, auth.serverAuthSessionId, interceptor.credentialRevision,
         ContentAccessAuthority.state) { _, _, _, _ -> Unit }
@@ -119,6 +120,25 @@ internal class AndroidConnectedPlaybackRoot(
             else -> null
         }
     }
+    private fun companionDisplay(context: WirePlaybackContext): CompanionDisplay? {
+        val binding = channelBinding() ?: return null
+        val media = when (context) {
+            is WirePlaybackContext.Ordinary -> context.binding.mediaId
+            is WirePlaybackContext.FiniteChannel -> context.ticket.mediaId
+            is WirePlaybackContext.PersonalChannel -> context.ticket.mediaId
+        }
+        val state = library.state.value
+        val cache = state.scope ?: return null
+        if (!ContentAccessAuthority.isCurrent(cache) || !LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(cache)) return null
+        return when (val detail = DetailCache.resolve(state, MediaRouteArgs(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value, null, BrowseSourceSurface.LibraryGrid))) {
+            is DetailLoadResult.Movie -> if (ContentAccessAuthority.permits(cache, detail.detail.libraryId)) CompanionDisplay(detail.detail.title) else null
+            is DetailLoadResult.Episode -> if (ContentAccessAuthority.permits(cache, detail.detail.libraryId)) {
+                val label = "S${detail.detail.seasonNumber.toString().padStart(2, '0')} E${detail.detail.episodeNumber.toString().padStart(2, '0')}"
+                CompanionDisplay(detail.detail.title, listOfNotNull(detail.parentSeries?.title, label).joinToString(" • "))
+            } else null
+            else -> null
+        }
+    }
     private fun channelCredential(binding: ChannelBinding): ChannelStreamCredentials? = synchronized(interceptor) {
         if (!current(binding)) return@synchronized null
         val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null
@@ -177,29 +197,21 @@ internal class AndroidConnectedPlaybackRoot(
     })
     private val companionClientMutable = MutableStateFlow<ConnectedCompanionClient?>(null)
     val companionClient: StateFlow<ConnectedCompanionClient?> = companionClientMutable.asStateFlow()
-    private var companionTransport: ConnectedOperationTransport? = null
-    private data class CommandFact(val fence: CompanionReadFence, val snapshot: ReceiverSnapshot,
-        val serverTime: Instant, val receivedAtMillis: Long, val expiresAt: Instant)
-    private var commandFact: CommandFact? = null
     private val localReceiverMutable = MutableStateFlow<ReceiverKey?>(null)
     private val ownEnrollmentMutable = MutableStateFlow<ReceiverEnrollment?>(null)
     val ownEnrollment: StateFlow<ReceiverEnrollment?> = ownEnrollmentMutable.asStateFlow()
     internal data class EnrollmentClockReceipt(val serverTimeAtReceiptUpperBound: Instant, val receivedAtMillis: Long)
     private val enrollmentClockMutable = MutableStateFlow<EnrollmentClockReceipt?>(null)
     val enrollmentClock: StateFlow<EnrollmentClockReceipt?> = enrollmentClockMutable.asStateFlow()
-    val companion = CompanionController(object : CompanionOperationTransport {
-        override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
-            val transport = companionTransport
-            if (closed.get() || transport == null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected))
-            else transport.submit(operation, complete)
-        }
-        override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
-            val transport = companionTransport
-            if (closed.get() || transport == null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown))
-            else transport.readback(operation, complete)
-        }
-    }, now)
+    val companionGateway = CompanionGateway(scope, now, CompanionDisplayCache(::companionDisplay))
+    val companion get() = companionGateway.controller
+    val companionActions = PhoneCompanionActions(companionGateway, now)
     private val companionPublications = CompanionRootPublications(companion)
+    private fun clearCompanionFacts() {
+        localReceiverMutable.value = null
+        ownEnrollmentMutable.value = null
+        enrollmentClockMutable.value = null
+    }
 
     init {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -241,6 +253,20 @@ internal class AndroidConnectedPlaybackRoot(
             }, ChannelMediaIdentityResolver(::channelIdentity), scope)
         host.bindCompanion(companion, now) { it == localReceiverMutable.value }
         scope.launch {
+            while (isActive && !closed.get()) {
+                // A real authority expiry is a null publication. Later equal-key renewal can then
+                // bind afresh; an uninterrupted equal lease renewal retains the publication.
+                if (companionClientMutable.value?.isCurrent() == false) {
+                    companionPublications.publish(null)
+                    clearCompanionFacts()
+                    companionGateway.bind(null)
+                    companionClientMutable.value = null
+                }
+                companionGateway.tick()
+                delay(1000)
+            }
+        }
+        scope.launch {
             changes.collect {
                 val channel = channelBinding()
                 channels.bind(channel)
@@ -255,33 +281,16 @@ internal class AndroidConnectedPlaybackRoot(
                         contentCurrent = ::channelBinding)
                 }
                 if (!companionPublications.publish(captured)) return@collect
-                companionTransport = null; commandFact = null; localReceiverMutable.value = null
-                ownEnrollmentMutable.value = null; enrollmentClockMutable.value = null
+                clearCompanionFacts()
                 val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal) }
                 companionClientMutable.value = client
-                companionTransport = client?.let { scopedClient -> ConnectedOperationTransport(scope, scopedClient) { operation ->
-                    val fact = commandFact ?: return@ConnectedOperationTransport null
-                    if (closed.get() || companion.readFence() != fact.fence || operation.authority != scopedClient.authority) return@ConnectedOperationTransport null
-                    val serverNow = fact.serverTime.plusMillis((now() - fact.receivedAtMillis).coerceAtLeast(0))
-                    if (!serverNow.isBefore(fact.expiresAt)) return@ConnectedOperationTransport null
-                    captureConnectedCommand(operation, fact.snapshot.expected(), serverNow.toString(), fact.expiresAt.toString())
-                } }
-                // Capability discovery is read-only; it never selects a target or restores a submit permit.
-                if (client != null) scope.launch { client.capabilities() }
+                companionGateway.bind(client)
+                // Read-only discovery never selects a target or restores a playback permit.
+                if (client != null) scope.launch { companionGateway.refresh() }
             }
         }
     }
 
-    /** Incoming wire owner supplies a complete admitted snapshot and actual response clock/expiry. */
-    fun retainCommandSnapshot(fence: CompanionReadFence, snapshot: ReceiverSnapshot, serverTime: Instant,
-        receivedAtMillis: Long, expiresAt: Instant): Boolean {
-        check(Looper.myLooper() == Looper.getMainLooper())
-        val selection = companion.state.value.selection ?: return false
-        if (closed.get() || companion.readFence() != fence || snapshot.fence.incarnation.value != selection.target.key.incarnation ||
-            receivedAtMillis > now() || !serverTime.isBefore(expiresAt) || runCatching { snapshot.validate() }.isFailure) return false
-        commandFact = CommandFact(fence, snapshot, serverTime, receivedAtMillis, expiresAt)
-        return true
-    }
     /** Use only a factual current own-receiver enrollment; never the local UUID as an incarnation. */
     fun retainOwnReceiverPresence(fence: CompanionReadFence, presence: ReceiverPresence,
         serverTime: Instant, receivedAtMillis: Long): Boolean {
@@ -323,10 +332,12 @@ internal class AndroidConnectedPlaybackRoot(
         val dispose = {
             channels.bind(null); channelLaunchRefusalMutable.value = null
             channelDispatchFailureMutable.value = null
-            companionTransport = null; commandFact = null; localReceiverMutable.value = null
-            ownEnrollmentMutable.value = null
-            enrollmentClockMutable.value = null
-            companionPublications.publish(null); companionClientMutable.value = null
+            clearCompanionFacts()
+            companionPublications.publish(null)
+            companionActions.closeChoices()
+            companionGateway.close()
+            companionClientMutable.value = null
+            scope.cancel()
         }
         if (Looper.myLooper() == Looper.getMainLooper()) dispose() else android.os.Handler(Looper.getMainLooper()).post { dispose() }
     }

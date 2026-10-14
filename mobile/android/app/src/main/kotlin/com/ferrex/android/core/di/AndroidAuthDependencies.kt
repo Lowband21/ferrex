@@ -241,6 +241,27 @@ internal class AndroidAuthDependencies(
         authorityStillCurrent = { collectionAuthority() == it },
     )
 
+    private fun collectionAuthoringBinding(): com.ferrex.android.core.collections.CollectionAuthoringBinding? {
+        val authority = collectionAuthority() ?: return null
+        val index = libraryIndexBinding() ?: return null
+        return runCatching { com.ferrex.android.core.collections.CollectionAuthoringBinding(authority, index) }.getOrNull()
+    }
+    private val collectionAuthoringTransport = com.ferrex.android.core.collections.OkHttpCollectionAuthoringTransport(collectionHttpClient) { binding ->
+        synchronized(authInterceptor) {
+            if (collectionAuthoringBinding() != binding) null else runCatching {
+                val credential = authInterceptor.bindAuthRequest(binding.scope.origin)
+                credential.bearer?.let { bearer -> com.ferrex.android.core.collections.CollectionAuthoringCredentials(bearer) {
+                    collectionAuthoringBinding() == binding && authInterceptor.isCurrent(credential)
+                } }
+            }.getOrNull()
+        }
+    }
+    internal val collectionAuthoringController = com.ferrex.android.core.collections.CollectionAuthoringController(
+        collectionAuthoringTransport,
+        com.ferrex.android.core.collections.FileCollectionAuthoringJournal({ context.noBackupFilesDir.toPath().resolve("ferrex/collection-authoring-pending/v1") }),
+        collectionScope,
+    )
+
     private fun homeBinding(): HomeBinding? {
         val state = ContentAccessAuthority.state.value
         val route = RouteRestoreBinding.current(authManager.sessionState.value, state, System.currentTimeMillis()) ?: return null
@@ -331,8 +352,11 @@ internal class AndroidAuthDependencies(
         }
         authScope.launch(Dispatchers.Main.immediate) {
             combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ ->
-                collectionAuthority()
-            }.distinctUntilChanged().collect { collectionSaveController.bind(it) }
+                collectionAuthority() to collectionAuthoringBinding()
+            }.distinctUntilChanged().collect { (membership, authoring) ->
+                collectionSaveController.bind(membership)
+                collectionAuthoringController.bind(authoring)
+            }
         }
     }
 
@@ -356,6 +380,7 @@ internal class AndroidAuthDependencies(
             tvAuthorization.close()
             playbackSessions.close()
             com.ferrex.android.core.playback.service.PlaybackServiceConnection.close()
+            collectionAuthoringController.close()
             homeController.close()
             layoutPreferences.close()
             authDurability.close()

@@ -196,6 +196,8 @@ internal fun PhoneHomeScreen(
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
     collectionSaveController: CollectionSaveController? = null,
+    collectionAuthoringController: com.ferrex.android.core.collections.CollectionAuthoringController? = null,
+    collectionMemberEditingApproved: Boolean = false,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
     homeController: com.ferrex.android.core.home.HomeController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
@@ -443,6 +445,70 @@ internal fun PhoneHomeScreen(
         onCancel = ::cancelBrowseEditor,
         onClearFilters = { if (browseEditorVisitCurrent() && browseViewCurrent()) browseQuery.controls?.clearFilters() },
     )
+    val collectionAuthoringBinding = indexBinding?.let { index ->
+        collectionState.authority?.let { authority -> runCatching { com.ferrex.android.core.collections.CollectionAuthoringBinding(authority, index) }.getOrNull() }
+    }
+    val inspectedCollectionId = collectionState.inspection?.collectionId
+    fun collectionViewCurrent() = inspectedCollectionId != null && collectionAuthoringBinding != null &&
+        libraryIndexTransport?.isCurrent(collectionAuthoringBinding.index) == true &&
+        collectionAuthoringController?.state?.value?.binding == collectionAuthoringBinding &&
+        collectionSaveController?.state?.value?.inspection?.collectionId == inspectedCollectionId &&
+        routes.selectedDestination == selectedDestination && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+        shell?.isAdmitted() != false
+    val collectionLibrary = com.ferrex.android.ui.collections.rememberPhoneCollectionLibrary(
+        collectionAuthoringController, collectionAuthoringBinding, inspectedCollectionId, libraryIndexTransport, collectionOccurrenceResolver,
+        browseLibraries, movieLibraries, seriesLibraries, repositoryState?.scope, browseBackdropSize,
+        state.connectionHealth == AuthConnectionHealth.Online,
+        inspectedCollectionId != null && selectedDetailRoute == null && activePlaybackContract == null,
+        ::collectionViewCurrent, onConfirmed = { id ->
+            if (collectionViewCurrent() && collectionSaveController?.state?.value?.inspection?.collectionId == id)
+                collectionSaveController.refreshInspection()
+        }, allowMemberEditing = collectionMemberEditingApproved)
+    RememberBrowseMovieCacheEntry(libraryRepository, collectionAuthoringBinding?.index, collectionLibrary.library,
+        visible = inspectedCollectionId != null && selectedDetailRoute == null && activePlaybackContract == null,
+        online = state.connectionHealth == AuthConnectionHealth.Online,
+        cacheReady = movieLibraries.any { it.library.id == collectionLibrary.library?.id } &&
+            collectionAuthoringBinding?.index?.matchesCache(repositoryState?.scope) == true) {
+        val library = collectionLibrary.library
+        if (collectionViewCurrent() && library?.kind == LibraryKind.Movies)
+            libraryRepository?.syncMovieLibrary(scope, library, browseLibraries)
+    }
+    val collectionQueryKeys = remember(collectionLibrary.query.admittedOrder, collectionLibrary.query.cards) {
+        val tab = if (collectionLibrary.library?.kind == LibraryKind.Series) HomeLibraryTab.Series else HomeLibraryTab.Movies
+        if (collectionLibrary.query.admittedOrder == null) emptyList()
+        else listOf("browse-section:${tab.name}") + collectionLibrary.query.cards.map { it.stableKey }
+    }
+    val collectionQueryVisit = collectionLibrary.view?.viewportKey ?: "collection-library:unavailable"
+    val collectionQueryViewportKey = "$collectionQueryVisit:${collectionLibrary.query.state.applied.identityKey}:${collectionMode.name}"
+    val collectionQueryGrid = rememberRetainedPhoneGrid(shell, collectionQueryViewportKey, collectionQueryKeys,
+        if (shell == null) fallbackCollectionLayouts.get(collectionRetentionAuthority, collectionQueryVisit, collectionMode) else null,
+        collectionLibrary.query.admittedOrder?.generation)
+    val collectionQueryVisibleKeys by remember(collectionQueryGrid) { derivedStateOf { collectionQueryGrid.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
+    LaunchedEffect(collectionLibrary.query.controls, collectionLibrary.query.admittedOrder, collectionQueryVisibleKeys, selectedDetailRoute, activePlaybackContract) {
+        if (collectionViewCurrent()) collectionLibrary.query.loadVisible(collectionQueryVisibleKeys)
+    }
+    fun changeCollectionQueryLayout(next: CollectionViewMode) {
+        if (!collectionViewCurrent() || next == collectionMode || collectionRetentionAuthority == null) return
+        val item = collectionQueryGrid.layoutInfo.visibleItemsInfo.firstOrNull { it.index == collectionQueryGrid.firstVisibleItemIndex }
+        val anchor = PhoneViewport(collectionQueryViewportKey, item?.key?.toString(), collectionQueryGrid.firstVisibleItemIndex, collectionQueryGrid.firstVisibleItemScrollOffset)
+        if (shell != null) shell.recordViewport(anchor)
+        else fallbackCollectionLayouts.put(collectionRetentionAuthority, collectionQueryVisit, collectionMode, anchor)
+        val nextKey = "$collectionQueryVisit:${collectionLibrary.query.state.applied.identityKey}:${next.name}"
+        if (shell?.viewport(nextKey) == null) CollectionLayoutAnchor(item?.key?.toString(), anchor.index, anchor.offset).forUnvisitedLayout(collectionQueryKeys)?.let { seed ->
+            val viewport = PhoneViewport(nextKey, seed.itemKey, seed.index, seed.offset)
+            if (shell != null) shell.recordViewport(viewport)
+            else if (fallbackCollectionLayouts.get(collectionRetentionAuthority, collectionQueryVisit, next) == null)
+                fallbackCollectionLayouts.put(collectionRetentionAuthority, collectionQueryVisit, next, viewport)
+        }
+        changeCollectionLayout(next)
+    }
+    val collectionEditDraft = collectionLibrary.authoring.draft as? com.ferrex.android.core.collections.CollectionAuthoringDraft.Members
+    val collectionEditGrid = rememberRetainedPhoneGrid(shell, "collection-edit:$inspectedCollectionId:${collectionMode.name}", collectionEditDraft?.plan?.orderKeys.orEmpty())
+    val collectionEditVisibleKeys by remember(collectionEditGrid) { derivedStateOf { collectionEditGrid.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
+    val collectionEditDisplay = remember(collectionLibrary.authoring, collectionState.authority, collectionState.inspection) {
+        com.ferrex.android.core.collections.collectionEditDisplayIndex(collectionLibrary.authoring, collectionState)
+    }
+    val collectionActiveMemberKeys = if (collectionLibrary.membersEditing) collectionEditDisplay.legacyKeysFor(collectionEditVisibleKeys) else collectionVisibleKeys
     val cachedBrowse = remember(repositoryState, browseBackdropSize) { CachedBrowseProjection(repositoryState, browseBackdropSize) }
     val collectionDemandIndex = remember(collectionState.inspection?.snapshot) { BrowseViewportIndex(collectionState.inspection?.snapshot?.members.orEmpty()) { it.itemKey } }
     val collectionCardBinding = collectionState.inspection?.snapshot?.let { snapshot ->
@@ -460,8 +526,8 @@ internal fun PhoneHomeScreen(
     val observedCollectionCards by collectionCardController?.state?.collectAsState() ?: emptyMediaCardState
     val collectionCardState = observedCollectionCards.takeIf { it.binding == collectionCardBinding } ?: com.ferrex.android.core.collections.MediaCardState()
     val collectionSummaries = collectionCardState.cards
-    val summaryDemand = remember(collectionDemandIndex, collectionVisibleKeys) {
-        collectionDemandIndex.window(collectionVisibleKeys).sortedBy { if (it.itemKey in collectionVisibleKeys) 0 else 1 }.map { it.mediaId }.filter { it.kind in setOf("movie", "series") }.distinct().take(50)
+    val summaryDemand = remember(collectionDemandIndex, collectionActiveMemberKeys) {
+        collectionDemandIndex.window(collectionActiveMemberKeys).sortedBy { if (it.itemKey in collectionActiveMemberKeys) 0 else 1 }.map { it.mediaId }.filter { it.kind in setOf("movie", "series") }.distinct().take(50)
     }
     LaunchedEffect(collectionCardController, collectionCardBinding, collectionState.inspection?.id, collectionState.inspection?.loading, selectedDetailRoute, activePlaybackContract, summaryDemand) {
         collectionCardController?.bind(collectionCardBinding)
@@ -471,8 +537,11 @@ internal fun PhoneHomeScreen(
     fun collectionCard(member: CollectionMember) = cachedBrowse.cardForMember(member)
         ?: collectionSummaries[member.mediaId]?.card(browseBackdropSize)
     fun cardPresentation(card: LibraryMediaCard) = cachedBrowse.presentation(card)
-        ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() ?: seriesSummaryState.cards[it]?.presentation() }
-    val collectionCards = collectionDemandIndex.window(collectionVisibleKeys).mapNotNull(::collectionCard)
+        ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() ?: seriesSummaryState.cards[it]?.presentation() ?: collectionLibrary.query.summaries.cards[it]?.presentation() }
+    val collectionMemberCards = collectionDemandIndex.window(collectionActiveMemberKeys).mapNotNull(::collectionCard)
+    val collectionQueryDemand = remember(collectionLibrary.query.cards) { BrowseViewportIndex(collectionLibrary.query.cards) { it.stableKey } }
+    val collectionQueryImageCards = if (collectionViewCurrent()) collectionQueryDemand.window(collectionQueryVisibleKeys) else emptyList()
+    val collectionCards = collectionMemberCards + collectionQueryImageCards
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
     val gridCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
     val libraryItemKeys = remember(selectedTab, gridCards, currentSeriesOrder) {
@@ -659,9 +728,10 @@ internal fun PhoneHomeScreen(
             if (routes.selectedDetailRoute == card.route) playResolved(detail)
         }
     }
-    fun openBrowseCard(card: LibraryMediaCard, play: Boolean) {
-        val sourceOrder = browseQuery.controls?.state?.value?.order ?: return
-        if (!browseViewCurrent() || browseQuery.controls.admitted(sourceOrder) != true || sourceOrder.items.none {
+    fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false) {
+        val controls = if (fromCollection) collectionLibrary.query.controls else browseQuery.controls
+        val sourceOrder = controls?.state?.value?.order ?: return
+        if (!(if (fromCollection) collectionViewCurrent() else browseViewCurrent()) || controls.admitted(sourceOrder) != true || sourceOrder.items.none {
             it.media_id.id == card.route.mediaId && it.media_id.kind == card.route.mediaType.routeValue && it.library_id == card.route.libraryId
         }) return
         if (card.route.mediaType != BrowseMediaType.Series) {
@@ -671,12 +741,13 @@ internal fun PhoneHomeScreen(
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
         val requestId = java.util.UUID.randomUUID().toString()
         collectionActionId = requestId; collectionActionBusy = true; collectionActionError = null
-        collectionActionRetry = { openBrowseCard(card, play) }
+        collectionActionRetry = { openBrowseCard(card, play, fromCollection) }
         fun current(): Boolean {
-            val order = browseQuery.controls?.state?.value?.order ?: return false
-            return collectionActionId == requestId && routes.selectedDestination == PhoneShellDestination.Libraries && routes.selectedTab == HomeLibraryTab.Series &&
-                routes.selectedSeriesLibraryId == card.route.libraryId && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
-                CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority && order === sourceOrder && browseQuery.controls.admitted(order) &&
+            val order = controls.state.value.order ?: return false
+            val sourceCurrent = if (fromCollection) collectionViewCurrent() && collectionLibrary.library?.id == card.route.libraryId
+                else routes.selectedDestination == PhoneShellDestination.Libraries && routes.selectedTab == HomeLibraryTab.Series && routes.selectedSeriesLibraryId == card.route.libraryId
+            return collectionActionId == requestId && sourceCurrent && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+                CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority && order === sourceOrder && controls.admitted(order) &&
                 order.items.any { it.media_id.id == card.route.mediaId && it.media_id.kind == "series" && it.library_id == card.route.libraryId }
         }
         coroutineScope.launch {
@@ -1008,13 +1079,40 @@ internal fun PhoneHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
             ) { contentPadding ->
                 if (collectionState.inspection != null && collectionSaveController != null) {
+                    when {
+                        collectionLibrary.view != null -> com.ferrex.android.ui.collections.PhoneCollectionQueryLibrary(
+                            collectionLibrary, contentPadding, homeConnectionUi, movieLibraries, seriesLibraries, imageResolutions, imageLoader, scope,
+                            collectionQueryGrid, repositoryState?.takeIf { it.selectedLibraryId == collectionLibrary.library?.id }?.freshness ?: LibraryFreshness.Empty,
+                            collectionMode, ::changeCollectionQueryLayout, ::cardPresentation,
+                            onDetails = { openBrowseCard(it, false, true) }, onPlay = { openBrowseCard(it, true, true) },
+                            onRefresh = { coroutineScope.launch {
+                                if (!collectionViewCurrent()) return@launch
+                                val library = collectionLibrary.library
+                                if (library?.kind == LibraryKind.Movies) libraryRepository?.syncMovieLibrary(scope, library, browseLibraries)
+                                if (collectionViewCurrent()) collectionLibrary.query.controls?.refreshApplied()
+                            } },
+                            onClearSelected = { collectionLibrary.library?.id?.let { libraryRepository?.clearSelectedCache(scope, it) } },
+                            onChangeServer = onChangeServer, onResetConnection = onResetConnection, onOpenDiagnostics = onOpenDiagnostics)
+                        collectionMemberEditingApproved && collectionLibrary.membersEditing && collectionAuthoringController != null -> com.ferrex.android.ui.collections.PhoneCollectionMemberEditLibrary(
+                            collectionLibrary, collectionAuthoringController, collectionEditGrid, collectionMode, ::changeCollectionLayout,
+                            cardFor = { item -> collectionEditDisplay.memberFor(item)?.let(::collectionCard) },
+                            presentationFor = ::cardPresentation,
+                            onDetails = { item -> com.ferrex.android.core.collections.collectionEditDisplayIndex(collectionAuthoringController.state.value, collectionSaveController.state.value).memberFor(item)?.let { resolveCollectionMember(it, false) } },
+                            onPlay = { item -> com.ferrex.android.core.collections.collectionEditDisplayIndex(collectionAuthoringController.state.value, collectionSaveController.state.value).memberFor(item)?.let { resolveCollectionMember(it, true) } },
+                            canActivate = { item -> collectionEditDisplay.memberFor(item) != null },
+                            actionsCurrent = { collectionViewCurrent() && collectionAuthoringController.state.value.let { it.pending == null && !it.busy && !it.draftNeedsReload && !it.storageBlocked } },
+                            imageResolutions = imageResolutions, imageLoader = imageLoader, scope = scope, modifier = Modifier.padding(contentPadding))
+                        else -> {
                     PhoneCollectionsScreen(collectionState, collectionSaveController, imageResolutions, imageLoader,
                         scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
                         cardForMember = ::collectionCard, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                         modifier = Modifier.padding(contentPadding), layout = collectionMode,
                         onLayout = ::changeCollectionLayout,
                         metadataLoading = collectionCardState.loading, metadataError = collectionCardState.error,
-                        presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
+                        presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope,
+                        contextContent = { com.ferrex.android.ui.collections.PhoneCollectionLibraryContext(collectionLibrary) })
+                        }
+                    }
                 } else when (selectedDestination) {
                     PhoneShellDestination.Home -> HomeDestinationContent(
                         listState = homeListState,
@@ -1111,7 +1209,8 @@ internal fun PhoneHomeScreen(
                             modifier = Modifier.padding(contentPadding), layout = collectionMode,
                             onLayout = ::changeCollectionLayout,
                             metadataLoading = collectionCardState.loading, metadataError = collectionCardState.error,
-                        presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
+                        presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope,
+                        contextContent = { com.ferrex.android.ui.collections.PhoneCollectionLibraryContext(collectionLibrary) })
                     } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
                     PhoneShellDestination.AccountServer -> Column(Modifier.fillMaxSize().padding(contentPadding)) {
                         onOpenTvAuthorization?.let { open ->
@@ -1153,6 +1252,15 @@ internal fun PhoneHomeScreen(
                 com.ferrex.android.ui.theme.ModernBrowseTypography {
                     SelectedBackgroundHost(enabled = true) {
                         com.ferrex.android.ui.library.PhoneBrowseQueryEditor(browseQuery.state, browseCallbacks)
+                    }
+                }
+            }
+        }
+        if (collectionLibrary.editorOpen && collectionViewCurrent()) {
+            PhoneBrowseEditorDialog(onDismissRequest = collectionLibrary.editorCallbacks.onCancel) {
+                com.ferrex.android.ui.theme.ModernBrowseTypography {
+                    SelectedBackgroundHost(enabled = true) {
+                        com.ferrex.android.ui.library.PhoneBrowseQueryEditor(collectionLibrary.query.state, collectionLibrary.editorCallbacks)
                     }
                 }
             }

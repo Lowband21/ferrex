@@ -30,10 +30,8 @@ class CompanionRootPublicationTest {
                 CH_SESSION, CH_OPERATION, CH_DEVICE)
             fun capture() = requireNotNull(captureCompanionRootPublication(auth, device, current.get(),
                 { device.serverAuthSessionId }, { device }, { current.get() }))
-            val controller = CompanionController(object : CompanionOperationTransport {
-                override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) = error("No command authorized")
-                override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) = error("No command authorized")
-            }, { 0L })
+            val gateway = CompanionGateway(this, { 0L })
+            val controller = gateway.controller
             val publications = CompanionRootPublications(controller)
             val first = capture()
             assertTrue(publications.publish(first))
@@ -57,6 +55,7 @@ class CompanionRootPublicationTest {
             }
             val journal = CompanionCommandJournal(temporary.newFolder())
             val old = ConnectedCompanionClient(first.http, OkHttpClient(), journal)
+            gateway.bind(old)
             val delayed = async(Dispatchers.Default) { old.targets() }
             try {
                 val sent = withContext(Dispatchers.IO) { requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
@@ -77,13 +76,14 @@ class CompanionRootPublicationTest {
                 assertEquals(CompanionHttpFailure.BindingChanged, stale.reason)
                 assertEquals(CompanionDelivery.ReadOnly, stale.delivery)
                 val latest = ConnectedCompanionClient(replacement.http, OkHttpClient(), journal)
+                gateway.bind(latest)
                 assertTrue(latest.targets() is CompanionHttpResult.Success)
                 val fresh = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
                 assertEquals("GET", fresh.method)
                 assertEquals(sent.path, fresh.path)
                 assertEquals("Bearer unchanged", fresh.getHeader("Authorization"))
                 assertEquals(2, server.requestCount)
-            } finally { release.countDown() }
+            } finally { release.countDown(); gateway.close() }
         }
     }
 }
