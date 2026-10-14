@@ -31,6 +31,7 @@ internal data class TvSearchActions(
     val open: (SearchDetailTarget) -> Unit,
     val visibleRows: (List<String>) -> Unit = {},
     val selectTab: (PhoneSearchResultTab) -> Unit = {},
+    val openRow: ((SearchResultRow.Resolved) -> Unit)? = null,
 )
 
 /** Pure leaf inputs. Shared request/artwork/viewport ownership stays outside this composition. */
@@ -61,7 +62,8 @@ internal data class TvSearchPresentation(
 /** Phone-named shared interface is reused, never cloned into a TV request controller. */
 internal fun tvSearchPresentation(shared: PhoneSearchPresentation): TvSearchPresentation {
     val state = shared.state
-    val keyed = state.rows.associateBy { it.row.searchStableKey() }
+    // Group/context fields distinguish owner-admitted occurrences even with the same media target.
+    val keyed = state.rows.associateBy { it.row }
     val displayRows = state.rows.map { it.row }
     val outcome = when (val value = state.outcome) {
         is MediaSearchOutcome.Results -> value.copy(rows = displayRows,
@@ -83,15 +85,16 @@ internal fun tvSearchPresentation(shared: PhoneSearchPresentation): TvSearchPres
             discoverOrCancel = { if (state.canCancelDiscovery) shared.actions.onCancelDiscovery() else shared.actions.onDiscover() },
             rerunDiscovery = shared.actions.onRerunDiscovery,
             loadMore = { if (state.canLoadMore && it == state.nextCursor) shared.actions.onLoadMore() },
-            open = { target -> state.rows.firstOrNull { (it.row as? SearchResultRow.Resolved)?.target == target }
-                ?.let { shared.actions.onOpenRow(it.key) } },
+            open = { target -> state.rows.filter { (it.row as? SearchResultRow.Resolved)?.target == target }
+                .singleOrNull()?.let { shared.actions.onOpenRow(it.key) } },
             visibleRows = shared.actions.onVisibleRows, selectTab = shared.actions.onResultTab,
+            openRow = { row -> keyed[row]?.let { shared.actions.onOpenRow(it.key) } },
         ),
         enabled = state.phase != PhoneSearchPhase.Unavailable,
         discoveryRunning = state.canCancelDiscovery, identity = state.identityKey, generation = state.generation,
-        rowKey = { row -> keyed[row.searchStableKey()]?.key ?: row.searchStableKey() },
+        rowKey = { row -> keyed[row]?.key ?: row.searchStableKey() },
         typedTab = state.resultTab, canDiscover = state.canDiscover || state.canCancelDiscovery,
         canSubmit = state.canRetry, canLoadMore = state.canLoadMore,
         appending = state.appending, appendError = state.appendError?.message,
-        artwork = shared.artwork, materialRow = { keyed[it.searchStableKey()] })
+        artwork = shared.artwork, materialRow = { keyed[it] })
 }
