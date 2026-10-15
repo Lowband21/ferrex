@@ -1080,7 +1080,20 @@ impl<T> PreparedPersonal<T> {
     pub fn command_id(&self) -> uuid::Uuid {
         self.command_id
     }
+    /// Immutable bytes retained at first preparation, without credentials.
+    pub fn body(&self) -> &[u8] {
+        &self.body
+    }
 }
+
+/// The finite command body stays finite; only the existing receipt envelope is
+/// negotiated. Personal variants are never unwrapped into the finite port.
+#[derive(Debug, Clone)]
+pub struct FiniteObservationResponse {
+    pub response: ChannelCommandResponse,
+    pub receipt: ChannelCommandReceipt,
+}
+
 impl ApiClient {
     pub fn personal_channel_api(&self) -> PersonalResult<PersonalChannelApi> {
         let lineage = self
@@ -1120,6 +1133,71 @@ fn personal_lineage_error(
     }
 }
 impl PersonalChannelApi {
+    /// Factual read of the saved command receipt on the existing POST route.
+    /// An old-server refusal is not retried without this query.
+    pub async fn execute_receipt_only(
+        &self,
+        prepared: &PreparedPersonal<NegotiatedChannelCommandResponse>,
+    ) -> PersonalResult<NegotiatedChannelCommandResponse> {
+        if !self.lineage.same(&prepared.lineage) {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::NotDispatched,
+            ));
+        }
+        let response: NegotiatedChannelCommandResponse = self
+            .client
+            .personal_request(
+                &prepared.lineage,
+                prepared.method.clone(),
+                &prepared.path,
+                &[
+                    ("personal_channels_version", "1".into()),
+                    ("collection_source_version", "1".into()),
+                    ("receipt_only_version", "1".into()),
+                ],
+                Some(&prepared.body),
+                true,
+            )
+            .await?;
+        if response.receipt.command_id != prepared.command_id()
+            || !response.receipt.replayed
+            || response.receipt.directive_current
+            || response.mode.revision != response.receipt.mode_revision
+            || response.session.is_some()
+            || response.directive.is_some()
+        {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+        }
+        Ok(response)
+    }
+    pub fn prepare_finite_command(
+        &self,
+        request: &ChannelCommandRequest,
+    ) -> PersonalResult<PreparedPersonal<NegotiatedChannelCommandResponse>>
+    {
+        self.prepare(
+            request.command_id,
+            reqwest::Method::POST,
+            "/api/v1/channel-mode/commands".into(),
+            request,
+        )
+    }
+
+    pub async fn execute_finite_command(
+        &self,
+        prepared: &PreparedPersonal<NegotiatedChannelCommandResponse>,
+    ) -> PersonalResult<FiniteObservationResponse> {
+        let response = self.execute(prepared).await?;
+        if response.receipt.command_id != prepared.command_id() {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+        }
+        normalize_finite_command_response(response)
+    }
+
     pub fn check_current(&self) -> PersonalResult<()> {
         self.client
             .check_native_lineage(
@@ -1297,6 +1375,12 @@ impl PersonalChannelApi {
                 true,
             )
             .await
+    }
+    /// Exact additive signal; unknown or absent does not authorize boundaries.
+    pub async fn receipt_only_supported(&self) -> PersonalResult<bool> {
+        let capabilities = self.capabilities().await?;
+        Ok(capabilities.schema_version == CHANNEL_SCHEMA_VERSION
+            && capabilities.receipt_only_version == Some(1))
     }
     pub async fn capabilities(&self) -> PersonalResult<ChannelCapabilities> {
         self.read("/api/v1/channels/capabilities", false).await
@@ -2981,4 +3065,36 @@ mod standard_channel_tests {
                 .is_err()
         );
     }
+}
+
+pub fn normalize_finite_command_response(
+    response: NegotiatedChannelCommandResponse,
+) -> PersonalResult<FiniteObservationResponse> {
+    let session = match response.session {
+        None => None,
+        Some(ChannelSessionDocument::Finite(session)) => Some(session),
+        Some(ChannelSessionDocument::Personal(_)) => {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+        }
+    };
+    let directive = match response.directive {
+        None => None,
+        Some(ChannelPlaybackDirective::Finite(ticket)) => Some(ticket),
+        Some(ChannelPlaybackDirective::Personal(_)) => {
+            return Err(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+        }
+    };
+
+    Ok(FiniteObservationResponse {
+        response: ChannelCommandResponse {
+            mode: response.mode,
+            session,
+            directive,
+        },
+        receipt: response.receipt,
+    })
 }

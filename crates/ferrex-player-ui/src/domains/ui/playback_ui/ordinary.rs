@@ -19,6 +19,7 @@ use ferrex_player_playback::{
 use iced::Task;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
+pub(crate) mod connected;
 pub mod legacy;
 
 #[derive(Debug, Clone)]
@@ -135,6 +136,10 @@ pub(crate) struct Controller {
     identified_media: HashSet<ferrex_model::MediaID>,
     // Immutable delivery issuance, separate from advancing watch-row revisions.
     connected_issued: Option<OrdinaryViewingBinding>,
+    pub(crate) connected:
+        Option<crate::companion_receiver_root::normal::Boundary>,
+    pub(crate) connected_eof:
+        Option<crate::companion_receiver_root::normal::DeferredEof>,
     legacy: legacy::Registry,
     pub error: Option<PersonalChannelError>,
 }
@@ -471,6 +476,9 @@ fn observe(
     {
         return Task::none();
     }
+    if connected::holds(state, &request) {
+        return Task::none();
+    }
     let delivery = request.binding.delivery_id;
     if state.ordinary_playback.writes.contains_key(&delivery) {
         return Task::none();
@@ -500,6 +508,14 @@ fn observe(
     submit_sample(state, delivery)
 }
 fn submit_sample(state: &mut State, delivery: Uuid) -> Task<DomainMessage> {
+    let boundary_owned = state
+        .ordinary_playback
+        .writes
+        .get(&delivery)
+        .is_some_and(|write| connected::holds(state, &write.request));
+    if boundary_owned {
+        return connected::submit(state);
+    }
     let Some(write) = state.ordinary_playback.writes.get_mut(&delivery) else {
         return Task::none();
     };
@@ -685,6 +701,9 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             }
         }
         Message::Retry => {
+            if let Some(b) = state.ordinary_playback.connected.as_mut() {
+                b.submit = true;
+            }
             state.ordinary_playback.error = None;
             let deliveries: Vec<_> =
                 state.ordinary_playback.writes.keys().copied().collect();

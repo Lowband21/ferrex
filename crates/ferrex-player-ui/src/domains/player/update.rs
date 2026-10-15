@@ -77,6 +77,14 @@ struct PlayerPlaybackPort;
 
 impl PlaybackUpdatePort for PlayerPlaybackPort {
     type AppMessage = DomainMessage;
+    fn supports_companion_eof_broker() -> bool {
+        true
+    }
+    fn companion_eof_boundary(
+        eof: ferrex_player_playback::companion_receiver::NativeEofBoundary,
+    ) -> iced::Task<Self::AppMessage> {
+        iced::Task::done(crate::companion_receiver_root::normal::eof(eof))
+    }
     fn supports_identified_playback() -> bool {
         true
     }

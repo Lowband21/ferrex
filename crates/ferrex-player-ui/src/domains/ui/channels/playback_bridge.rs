@@ -475,3 +475,83 @@ pub(super) fn after_ack(state: &mut State) -> Task<DomainMessage> {
 
 #[cfg(test)]
 mod tests;
+
+/// Full finite context comes from its SDK mode/session, not an engine ticket alone.
+pub(crate) fn connected_context(
+    state: &State,
+) -> Option<ferrex_core::api::types::companion::connected::PlaybackContext> {
+    if personal::retained_ticket(state).is_some() {
+        return None;
+    }
+    let channels = &state.domains.ui.state.channels;
+    if channels.device_id.is_nil()
+        || channels.mode.mode.device_id != Some(channels.device_id)
+    {
+        return None;
+    }
+    let ticket = active_ticket(state)?;
+    if !local_ticket_matches(state, &ticket) {
+        return None;
+    }
+    let session = channels.mode.sessions.iter().find(|s| {
+        s.id == ticket.session_id
+            && s.channel_id == ticket.channel_id
+            && s.ticket.as_ref() == Some(&ticket)
+    })?;
+    Some(ferrex_core::api::types::companion::connected::PlaybackContext::FiniteChannel{mode_revision:channels.mode.mode.revision,session_revision:session.revision,ticket})
+}
+pub(crate) fn connected_command(
+    context: &ferrex_core::api::types::companion::connected::PlaybackContext,
+    generation: u64,
+    position: &ferrex_core::api::types::companion::connected::ConfirmedPosition,
+    eof: bool,
+) -> Option<ChannelCommand> {
+    let ferrex_core::api::types::companion::connected::PlaybackContext::FiniteChannel{ticket,..}=context else{return None};
+    let observation = ChannelPlaybackObservation {
+        ticket: ticket.clone(),
+        local_engine_generation: generation,
+        event_sequence: position.event_sequence,
+        position_ms: position.position_ms,
+        duration_ms: position.duration_ms,
+    };
+    Some(if eof {
+        ChannelCommand::Advance {
+            ticket: ticket.clone(),
+            reason: ChannelAdvanceReason::Eof,
+            observation: Some(observation),
+        }
+    } else {
+        ChannelCommand::Checkpoint { observation }
+    })
+}
+/// Re-admit only the same original normal EOF response to the existing port's
+/// once-directive delivery path. No new command ID/body or HTTP is created.
+pub(crate) fn deliver_connected_directive(
+    state: &mut State,
+    request: ChannelCommandRequest,
+    response: ChannelCommandResponse,
+) -> Task<DomainMessage> {
+    let channels = &mut state.domains.ui.state.channels;
+    if channels.commands.pending.is_some()
+        || channels.commands.begin(request.clone()).is_err()
+    {
+        return Task::none();
+    }
+    if !channels.commands.acknowledge(request.command_id, &response) {
+        return Task::none();
+    }
+    let Some(ticket) =
+        state.domains.ui.state.channels.commands.take_directive()
+    else {
+        return Task::none();
+    };
+    let result = play_acknowledged(state, ticket);
+    crate::companion_receiver_root::normal::finish(state, result)
+}
+
+pub(crate) fn eof_ticket_matches(
+    native: &engine::ChannelPlaybackTicket,
+    ticket: &ChannelPlaybackTicket,
+) -> bool {
+    &engine_ticket(ticket.clone()) == native
+}

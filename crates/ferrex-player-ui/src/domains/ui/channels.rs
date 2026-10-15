@@ -38,6 +38,26 @@ pub struct ChannelsState {
     pub definitions: Vec<ChannelDefinition>,
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
+    pub(crate) connected_eof:
+        Option<crate::companion_receiver_root::normal::DeferredEof>,
+    pub(crate) connected_capability:
+        Option<(ferrex_player_api::channels::PersonalChannelApi, bool)>,
+    pub(crate) connected_capability_loading: bool,
+    pub(crate) connected_start: Option<(
+        crate::domains::companion_receiver::runtime::StartedChannel,
+        ferrex_player_playback::companion_receiver::NativeBinding,
+        ferrex_player_playback::companion_receiver::NativeOwnerIdentity,
+    )>,
+    pub(crate) connected_finite:
+        Option<crate::companion_receiver_root::normal::Boundary>,
+    pub(crate) connected_finite_response: Option<ChannelCommandResponse>,
+    pub(crate) connected_finite_prepared: Option<(
+        ferrex_player_api::channels::PersonalChannelApi,
+        ferrex_player_api::channels::PreparedPersonal<
+            NegotiatedChannelCommandResponse,
+        >,
+    )>,
+
     pub(crate) terminal_binding: Option<playback_bridge::TerminalBinding>,
     pub queued_commands: std::collections::VecDeque<ChannelCommand>,
     pub device_id: Uuid,
@@ -336,7 +356,8 @@ pub(crate) fn home_play_or_resume(
     session: ChannelSession,
     device: Uuid,
 ) -> Task<DomainMessage> {
-    if !personal_playback::home_action_available(state)
+    if state.domains.ui.state.channels.connected_finite.is_some()
+        || !personal_playback::home_action_available(state)
         || device.is_nil()
         || definition.archived
         || definition.id != session.channel_id
@@ -548,6 +569,10 @@ fn send_command(
     retry_command(state)
 }
 fn retry_command(state: &mut State) -> Task<DomainMessage> {
+    if let Some(b) = state.domains.ui.state.channels.connected_finite.as_mut() {
+        b.submit = true;
+        return submit_connected(state);
+    }
     let s = &mut state.domains.ui.state.channels;
     let Some(request) = s.commands.pending.clone() else {
         return Task::none();
@@ -3058,4 +3083,436 @@ mod tests {
         state.mode.mode.active_channel_id = Some(Uuid::new_v4());
         assert!(!command_matches_active(&state, &old_eof));
     }
+}
+
+// The finite SDK's existing command port remains the one request owner.
+pub(crate) fn connected_inputs(
+    state: &State,
+) -> (
+    Option<ferrex_core::api::types::companion::connected::PlaybackContext>,
+    Option<
+        ferrex_core::api::types::companion::connected::IdentifiedObservation,
+    >,
+) {
+    let context = playback_bridge::connected_context(state);
+    let progress=state.domains.ui.state.channels.commands.pending.as_ref().filter(|r|matches!(r.command,ChannelCommand::Checkpoint{..})).cloned().map(|request|ferrex_core::api::types::companion::connected::IdentifiedObservation::FiniteChannel{request});
+    (context, progress)
+}
+pub(crate) fn can_receive_connected(state: &State) -> bool {
+    crate::companion_receiver_root::normal::capacity(
+        &state.domains.ui.state.channels.connected_finite,
+    )
+}
+pub(crate) fn hold_connected_eof(
+    state: &mut State,
+    eof: ferrex_player_playback::companion_receiver::NativeEofBoundary,
+    context: ferrex_core::api::types::companion::connected::PlaybackContext,
+) -> Result<(), ferrex_player_playback::companion_receiver::NativeEofBoundary> {
+    if state.domains.ui.state.channels.connected_finite.is_some() {
+        return Err(eof);
+    }
+    let mut b = crate::companion_receiver_root::normal::Boundary::new(
+        crate::companion_receiver_root::normal::Purpose::Eof,
+        context,
+    );
+    b.original_native = Some(eof.readback().binding.clone());
+    b.original_owner = Some(eof.owner());
+    b.native = Some(eof);
+    state.domains.ui.state.channels.connected_finite = Some(b);
+    Ok(())
+}
+fn freeze_connected(
+    state: &mut State,
+    context: ferrex_core::api::types::companion::connected::PlaybackContext,
+    purpose: crate::companion_receiver_root::normal::Purpose,
+    generation: u64,
+    position: ferrex_core::api::types::companion::connected::ConfirmedPosition,
+) -> Option<crate::domains::companion_receiver::runtime::SourceObservationInput>
+{
+    use crate::companion_receiver_root::normal::{Boundary, Purpose};
+    use ferrex_core::api::types::companion::connected::{
+        IdentifiedObservation, PlaybackContext,
+    };
+    let PlaybackContext::FiniteChannel {
+        mode_revision,
+        session_revision,
+        ticket,
+    } = context.clone()
+    else {
+        return None;
+    };
+    let c = &state.domains.ui.state.channels;
+    if let Some(b) = &c.connected_finite {
+        if b.purpose != purpose || b.context != context {
+            return None;
+        }
+        if b.observation.is_some() {
+            return b.source_input();
+        }
+    }
+    if c.commands.pending.is_some() || !c.queued_commands.is_empty() || c.busy {
+        return None;
+    }
+    let session = c.mode.sessions.iter().find(|s| {
+        s.id == ticket.session_id
+            && s.ticket.as_ref() == Some(&ticket)
+            && s.revision >= session_revision
+    })?;
+    if c.mode.mode.revision < mode_revision
+        || c.mode.mode.active_channel_id != Some(ticket.channel_id)
+        || c.mode.mode.device_id != Some(c.device_id)
+    {
+        return None;
+    }
+    let mode_revision = c.mode.mode.revision;
+    let session_revision = session.revision;
+    let command = playback_bridge::connected_command(
+        &context,
+        generation,
+        &position,
+        purpose == Purpose::Eof,
+    )?;
+    let request = ChannelCommandRequest {
+        command_id: Uuid::new_v4(),
+        device_id: c.device_id,
+        expected_mode_revision: mode_revision,
+        expected_session_revision: Some(session_revision),
+        expected_definition_revision: None,
+        command,
+    };
+    let api = state.api_service.personal_channel_api().ok()?;
+    let prepared = api.prepare_finite_command(&request).ok()?;
+    let c = &mut state.domains.ui.state.channels;
+    if c.commands.begin(request.clone()).is_err() {
+        return None;
+    }
+    let mut b = c
+        .connected_finite
+        .take()
+        .unwrap_or_else(|| Boundary::new(purpose, context));
+    b.bytes = prepared.body().to_vec();
+    b.observation = Some(IdentifiedObservation::FiniteChannel { request });
+    let input = b.source_input();
+    c.connected_finite_prepared = Some((api, prepared));
+    c.connected_finite = Some(b);
+    input
+}
+pub(crate) fn stage_connected_source(
+    state: &mut State,
+    source: &crate::domains::companion_receiver::driver::PausedSource,
+) -> Option<crate::domains::companion_receiver::runtime::SourceObservationInput>
+{
+    freeze_connected(
+        state,
+        source.snapshot().context.clone()?,
+        crate::companion_receiver_root::normal::Purpose::Source(
+            source.operation(),
+        ),
+        source.native_binding().generation.get(),
+        source.snapshot().position.clone()?,
+    )
+}
+pub(crate) fn stage_connected_transfer(
+    state: &mut State,
+    source: &crate::domains::companion_receiver::driver::PausedTransferSource,
+) -> Option<crate::domains::companion_receiver::runtime::SourceObservationInput>
+{
+    freeze_connected(
+        state,
+        source.snapshot().context.clone()?,
+        crate::companion_receiver_root::normal::Purpose::Transfer(
+            source.operation(),
+        ),
+        source.native_binding().generation.get(),
+        source.snapshot().position.clone()?,
+    )
+}
+pub(crate) fn take_connected_eof(
+    state: &mut State,
+) -> Option<crate::domains::companion_receiver::runtime::EofInput> {
+    use crate::companion_receiver_root::normal::Purpose;
+    use ferrex_core::api::types::companion::connected::ConfirmedPosition;
+    let b = state.domains.ui.state.channels.connected_finite.as_ref()?;
+    if b.purpose != Purpose::Eof {
+        return None;
+    }
+    if b.observation.is_none() {
+        let frame = &b.native.as_ref()?.readback().snapshot;
+        let position = ConfirmedPosition {
+            event_sequence: frame.last_sequence?.get(),
+            position_ms: frame.position.as_millis().min(u64::MAX as u128)
+                as u64,
+            duration_ms: frame
+                .duration
+                .map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+        };
+        let generation = frame.generation.get();
+        let context = b.context.clone();
+        freeze_connected(state, context, Purpose::Eof, generation, position);
+    }
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .connected_finite
+        .as_mut()?
+        .take_eof()
+}
+pub(crate) fn restore_connected_eof(
+    state: &mut State,
+    input: crate::domains::companion_receiver::runtime::EofInput,
+) {
+    if let Some(b) = state.domains.ui.state.channels.connected_finite.as_mut() {
+        b.returned_eof = Some(input)
+    }
+}
+pub(crate) fn accept_connected_packet(
+    state: &mut State,
+    value: crate::companion_receiver_root::normal::Accepted,
+) {
+    crate::companion_receiver_root::normal::retain_accepted(
+        &mut state.domains.ui.state.channels.connected_finite,
+        value,
+    );
+
+    prepare_historical(state);
+}
+fn prepare_historical(state: &mut State) {
+    let c = &state.domains.ui.state.channels;
+    let Some(b) = c.connected_finite.as_ref().filter(|b| {
+        b.historical
+            && b.accepted.as_ref().is_some_and(|value| {
+                crate::companion_receiver_root::normal::scope_current(
+                    state,
+                    &value.scope,
+                )
+            })
+    }) else {
+        return;
+    };
+    let Some(ferrex_core::api::types::companion::connected::IdentifiedObservation::FiniteChannel{request})=b.observation.clone()else{return};
+    if c.commands.pending.is_some() || c.connected_finite_prepared.is_some() {
+        return;
+    }
+    let Ok(api) = state.api_service.personal_channel_api() else {
+        return;
+    };
+    let Ok(prepared) = api.prepare_finite_command(&request) else {
+        return;
+    };
+    if prepared.body() != b.bytes {
+        return;
+    }
+    let c = &mut state.domains.ui.state.channels;
+    if c.commands.begin(request).is_ok() {
+        c.connected_finite_prepared = Some((api, prepared));
+    }
+}
+pub(crate) fn delegate_connected_eof(
+    state: &mut State,
+    value: crate::domains::companion_receiver::driver::NormalEofDelegation,
+) {
+    crate::companion_receiver_root::normal::retain_delegate(
+        &mut state.domains.ui.state.channels.connected_finite,
+        value,
+    )
+}
+pub(crate) fn submit_connected(state: &mut State) -> Task<DomainMessage> {
+    prepare_historical(state);
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .connected_finite
+        .as_ref()
+        .and_then(|b| b.accepted.as_ref())
+        .is_some_and(|value| {
+            !crate::companion_receiver_root::normal::scope_current(
+                state,
+                &value.scope,
+            )
+        })
+    {
+        return Task::none();
+    }
+    use crate::companion_receiver_root::normal::{self, Owner, Response};
+    if state.endpoint.retiring {
+        return Task::none();
+    }
+    let c = &mut state.domains.ui.state.channels;
+    let Some(b) = c.connected_finite.as_ref() else {
+        return Task::none();
+    };
+    if !b.submit || b.receipt.is_some() || c.busy {
+        return Task::none();
+    }
+    let Some((api, prepared)) = c.connected_finite_prepared.clone() else {
+        return Task::none();
+    };
+    let command = prepared.command_id();
+    let factual = b.accepted.is_some();
+    c.busy = true;
+    c.connected_finite.as_mut().unwrap().submit = false;
+    Task::perform(
+        async move {
+            if factual {
+                api.execute_receipt_only(&prepared).await.and_then(ferrex_player_api::channels::normalize_finite_command_response)
+            } else {
+                api.execute_finite_command(&prepared).await
+            }
+        },
+        move |value| {
+            normal::completed(Owner::Finite, command, Response::Finite(value))
+        },
+    )
+}
+pub(crate) fn complete_connected(
+    state: &mut State,
+    command: Uuid,
+    response: crate::companion_receiver_root::normal::Response,
+) -> Task<DomainMessage> {
+    use crate::companion_receiver_root::normal::Response;
+    use crate::domains::companion_receiver::journal::NormalObservationReceipt;
+    let Response::Finite(response) = response else {
+        return Task::none();
+    };
+    let fence = state
+        .domains
+        .ui
+        .state
+        .channels
+        .connected_finite
+        .as_ref()
+        .and_then(
+        crate::companion_receiver_root::normal::Boundary::continuation_fence,
+    );
+    let native_current =
+        crate::companion_receiver_root::normal::continuation_current(
+            state, fence,
+        );
+    let c = &mut state.domains.ui.state.channels;
+    let Some(b) = c
+        .connected_finite
+        .as_mut()
+        .filter(|b| b.command() == Some(command))
+    else {
+        return Task::none();
+    };
+    c.busy = false;
+    let response = match response {
+        Ok(value) => value,
+        Err(error) => {
+            c.error = Some(error.to_string());
+            return Task::none();
+        }
+    };
+    if response.receipt.command_id != command
+        || c.commands
+            .pending
+            .as_ref()
+            .is_none_or(|r| r.command_id != command)
+    {
+        return Task::none();
+    }
+    let mut quiet = response.response.clone();
+    quiet.directive = None;
+    if !c.commands.acknowledge(command, &quiet) {
+        return Task::none();
+    }
+    // Keep the existing SDK's queued directive only for original delegated EOF.
+    if native_current
+        && b.delegate.is_some()
+        && response.response.mode.revision >= c.mode.mode.revision
+    {
+        c.mode.mode = response.response.mode.clone();
+        if let Some(session) = response.response.session.clone() {
+            c.mode
+                .sessions
+                .retain(|s| s.channel_id != session.channel_id);
+            c.mode.sessions.push(session);
+        }
+    }
+    if b.delegate.is_some() {
+        c.connected_finite_response = Some(response.response);
+    }
+    b.receipt = Some(NormalObservationReceipt::FiniteChannel {
+        receipt: response.receipt,
+    });
+    b.request_ack();
+    Task::none()
+}
+pub(crate) fn take_connected_ack(
+    state: &mut State,
+) -> Option<(Uuid, crate::companion_receiver_root::normal::Ack)> {
+    let b = state.domains.ui.state.channels.connected_finite.as_mut()?;
+    let command = b.command()?;
+    Some((command, b.ack.take()?))
+}
+pub(crate) fn restore_connected_ack(
+    state: &mut State,
+    ack: crate::companion_receiver_root::normal::Ack,
+) {
+    if let Some(b) = state.domains.ui.state.channels.connected_finite.as_mut() {
+        b.ack = Some(ack)
+    }
+}
+pub(crate) fn connected_ack_submitted(state: &mut State) {
+    if let Some(b) = state.domains.ui.state.channels.connected_finite.as_mut() {
+        b.ack_submitted = true
+    }
+}
+pub(crate) fn connected_ack_returned(
+    state: &mut State,
+    command: Uuid,
+    ready: bool,
+) -> Task<DomainMessage> {
+    if !ready {
+        return Task::none();
+    }
+    let Some(b) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .connected_finite
+        .as_ref()
+        .filter(|b| b.command() == Some(command) && b.receipt.is_some())
+    else {
+        return Task::none();
+    };
+    if b.original_scope.as_ref().is_some_and(|scope| {
+        !crate::companion_receiver_root::normal::scope_current(state, scope)
+    }) {
+        state.domains.ui.state.error_message = Some(
+            "Playback ended. Original continuation needs reconciliation."
+                .into(),
+        );
+        return Task::none();
+    }
+    let fence = b.continuation_fence();
+    let request=match b.observation.clone(){Some(ferrex_core::api::types::companion::connected::IdentifiedObservation::FiniteChannel{request})=>request,_=>return Task::none()};
+    let current = crate::companion_receiver_root::normal::continuation_current(
+        state, fence,
+    ) && !state.endpoint.retiring;
+    let c = &mut state.domains.ui.state.channels;
+    c.connected_finite = None;
+    c.connected_finite_prepared = None;
+    c.error = None;
+    let response = c.connected_finite_response.take();
+    if current && let Some(response) = response {
+        if response.directive.is_some() {
+            return playback_bridge::deliver_connected_directive(
+                state, request, response,
+            );
+        } else {
+            return crate::domains::player::update::update_player(
+                state,
+                crate::domains::player::messages::PlayerMessage::ResetAfterStop,
+            )
+            .task;
+        }
+    }
+    Task::none()
 }

@@ -492,3 +492,117 @@ impl Acknowledged {
 #[cfg(test)]
 #[path = "personal_playback_bridge_tests.rs"]
 mod tests;
+
+/// Original broker samples do not call the normal suspension/reset path again.
+pub(crate) fn connected_capture(
+    state: &State,
+    command_id: Uuid,
+    command: PersonalChannelCommand,
+    ticket: PersonalChannelPlaybackTicket,
+) -> PersonalResult<Capture> {
+    let observation = match &command {
+        PersonalChannelCommand::Checkpoint { observation }
+        | PersonalChannelCommand::CompleteItem { observation, .. } => {
+            Some(observation.clone())
+        }
+        PersonalChannelCommand::SkipTurn { observation, .. } => {
+            observation.clone()
+        }
+        _ => return Err(invalid()),
+    };
+    if retained_ticket(state) != Some(&ticket)
+        || observation.as_ref().is_none_or(|o| o.ticket != ticket)
+    {
+        return Err(invalid());
+    }
+    Ok(Capture {
+        command_id,
+        command: Command::Engine(command),
+        ticket: Some(ticket),
+        observation,
+        fence: PlayerFence::capture(state),
+    })
+}
+impl Pending {
+    pub(crate) fn connected_packet(
+        &self,
+        runtime: &Runtime,
+    ) -> Option<(PersonalChannelCommandRequest, Vec<u8>)> {
+        let request = runtime
+            .commands
+            .pending
+            .as_ref()
+            .filter(|r| r.command_id == self.command_id())?
+            .clone();
+        Some((request, self.prepared.body().to_vec()))
+    }
+    pub(crate) fn submit_receipt_only(
+        &self,
+        api: ferrex_player_api::channels::PersonalChannelApi,
+    ) -> Task<Completion> {
+        let prepared = self.prepared.clone();
+        let command_id = self.command_id();
+        Task::perform(
+            async move {
+                api.execute_receipt_only(&prepared).await.and_then(ferrex_player_api::channels::normalize_personal_command_response)
+            },
+            move |result| Completion { command_id, result },
+        )
+    }
+    pub(crate) fn acknowledge_connected(
+        &self,
+        runtime: &mut Runtime,
+        response: PersonalChannelCommandResponse,
+    ) -> PersonalResult<Option<PersonalChannelCommandResponse>> {
+        if response.receipt.command_id != self.command_id() {
+            return Ok(None);
+        }
+        let mut quiet = response.clone();
+        quiet.directive = None;
+        Ok(runtime
+            .acknowledge(quiet, response.receipt.mode_revision)?
+            .map(|_| response))
+    }
+    pub(crate) fn apply_connected_eof(
+        self,
+        state: &mut State,
+        request: PersonalChannelCommandRequest,
+        response: PersonalChannelCommandResponse,
+    ) -> (DomainUpdateResult, Option<Capture>) {
+        let mut ack = Acknowledged {
+            response: response.clone(),
+            directive: response.directive.clone(),
+            capture: self.capture,
+            current: true,
+        };
+        if ack.capture.fence.scope != authoring::Scope::capture(state) {
+            return (DomainUpdateResult::task(Task::none()), None);
+        }
+        // The existing once-directive port has consumed the receipt with a quiet
+        // response. Re-admit the same original response for SDK delivery only.
+        let Some(runtime) =
+            state.domains.ui.state.channels.personal_runtime.as_mut()
+        else {
+            return (DomainUpdateResult::task(Task::none()), None);
+        };
+        {
+            if runtime.commands.pending.is_some() {
+                return (DomainUpdateResult::task(Task::none()), None);
+            }
+            // Preserve original command identity; no network preparation is made.
+            if runtime.commands.begin(request).is_err() {
+                return (DomainUpdateResult::task(Task::none()), None);
+            }
+            if let Ok(Some(accepted)) =
+                runtime.acknowledge(response.clone(), response.mode.revision)
+            {
+                ack.directive = accepted.directive;
+            } else {
+                return (DomainUpdateResult::task(Task::none()), None);
+            }
+        }
+        let mode = response.mode.clone();
+        let session = response.session.clone();
+        ack.apply(state, &mode, session.as_ref())
+    }
+}

@@ -76,6 +76,15 @@ pub(crate) struct Controller {
     finite_exit_expected_mode: Option<u64>,
     continuation_fence: Option<ContinuationFence>,
     pub error: Option<PersonalChannelError>,
+    connected: Option<crate::companion_receiver_root::normal::Boundary>,
+    connected_eof: Option<crate::companion_receiver_root::normal::DeferredEof>,
+    connected_response: Option<PersonalChannelCommandResponse>,
+    connected_factual_prepared: Option<(
+        PersonalChannelApi,
+        ferrex_player_api::channels::PreparedPersonal<
+            NegotiatedChannelCommandResponse,
+        >,
+    )>,
 }
 impl Controller {
     pub fn new(api: PersonalChannelApi) -> Self {
@@ -111,6 +120,8 @@ pub(crate) fn home_action_available(state: &State) -> bool {
             .personal_runtime
             .as_ref()
             .is_none_or(|r| r.commands.pending.is_none())
+        && c.connected.is_none()
+        && channels.connected_finite.is_none()
         && c.queue.is_empty()
         && c.preparing.is_none()
         && c.pending.is_none()
@@ -752,6 +763,18 @@ pub(crate) fn update(
             update(state, Message::Retry)
         }
         Message::Retry => {
+            if let Some(b) = state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .connected
+                .as_mut()
+            {
+                b.submit = true;
+                return submit_connected(state);
+            }
             if let Some(id) = state
                 .domains
                 .ui
@@ -1050,3 +1073,692 @@ fn complete(
 #[cfg(test)]
 #[path = "personal_playback_return_tests.rs"]
 mod return_tests;
+
+pub(crate) fn connected_inputs(
+    state: &State,
+) -> (
+    Option<ferrex_core::api::types::companion::connected::PlaybackContext>,
+    Option<
+        ferrex_core::api::types::companion::connected::IdentifiedObservation,
+    >,
+) {
+    use ferrex_core::api::types::companion::connected::{
+        IdentifiedObservation, PlaybackContext,
+    };
+    let c = &state.domains.ui.state.channels.personal_playback;
+    let ticket = bridge::retained_ticket(state).cloned();
+    let context = ticket.and_then(|ticket| {
+        if !c.context_valid
+            || c.device_id.is_nil()
+            || c.mode.device_id != Some(c.device_id)
+            || c.mode.active_channel_id != Some(ticket.ticket.channel_id)
+        {
+            return None;
+        }
+        let session =
+            c.sessions.get(&ticket.ticket.channel_id).filter(|s| {
+                s.id == ticket.ticket.session_id
+                    && s.ticket.as_ref() == Some(&ticket)
+            })?;
+        Some(PlaybackContext::PersonalChannel {
+            mode_revision: c.mode.revision,
+            session_revision: session.revision,
+            ticket,
+        })
+    });
+    let observation = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_runtime
+        .as_ref()
+        .and_then(|r| r.commands.pending.as_ref())
+        .filter(|r| {
+            matches!(r.command, PersonalChannelCommand::Checkpoint { .. })
+        })
+        .cloned()
+        .map(|request| IdentifiedObservation::PersonalChannel { request });
+    (context, observation)
+}
+pub(crate) fn can_receive_connected(state: &State) -> bool {
+    crate::companion_receiver_root::normal::capacity(
+        &state.domains.ui.state.channels.personal_playback.connected,
+    )
+}
+pub(crate) fn hold_connected_eof(
+    state: &mut State,
+    eof: ferrex_player_playback::companion_receiver::NativeEofBoundary,
+    context: ferrex_core::api::types::companion::connected::PlaybackContext,
+) -> Result<(), ferrex_player_playback::companion_receiver::NativeEofBoundary> {
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .is_some()
+    {
+        return Err(eof);
+    }
+    let mut b = crate::companion_receiver_root::normal::Boundary::new(
+        crate::companion_receiver_root::normal::Purpose::Eof,
+        context,
+    );
+    b.original_native = Some(eof.readback().binding.clone());
+    b.original_owner = Some(eof.owner());
+    b.native = Some(eof);
+    state.domains.ui.state.channels.personal_playback.connected = Some(b);
+    Ok(())
+}
+fn freeze_connected(
+    state: &mut State,
+    context: ferrex_core::api::types::companion::connected::PlaybackContext,
+    purpose: crate::companion_receiver_root::normal::Purpose,
+    generation: u64,
+    position: ferrex_core::api::types::companion::connected::ConfirmedPosition,
+    next_turn: bool,
+) -> Option<crate::domains::companion_receiver::runtime::SourceObservationInput>
+{
+    use crate::companion_receiver_root::normal::{Boundary, Purpose};
+    use ferrex_core::api::types::companion::connected::{
+        IdentifiedObservation, PlaybackContext,
+    };
+    let PlaybackContext::PersonalChannel { ticket, .. } = context.clone()
+    else {
+        return None;
+    };
+    let c = &state.domains.ui.state.channels.personal_playback;
+    if let Some(b) = &c.connected {
+        if b.purpose != purpose || b.context != context {
+            return None;
+        }
+        if b.observation.is_some() {
+            return b.source_input();
+        }
+    }
+    if !c.queue.is_empty()
+        || c.preparing.is_some()
+        || c.pending.is_some()
+        || c.sending
+        || c.transition.is_some()
+        || !c.context_valid
+    {
+        return None;
+    }
+    let session = c.sessions.get(&ticket.ticket.channel_id).filter(|s| {
+        s.id == ticket.ticket.session_id && s.ticket.as_ref() == Some(&ticket)
+    })?;
+    let input = bridge::Context {
+        device_id: c.device_id,
+        mode: c.mode.clone(),
+        session_revision: Some(session.revision),
+        definition_revision: c
+            .definitions
+            .get(&ticket.ticket.channel_id)
+            .map(|d| d.revision),
+        active_ticket: Some(ticket.clone()),
+    };
+    let observation = PersonalChannelPlaybackObservation {
+        ticket: ticket.clone(),
+        local_engine_generation: generation,
+        event_sequence: position.event_sequence,
+        position_ms: position.position_ms,
+        duration_ms: position.duration_ms,
+    };
+    let command = if purpose == Purpose::Eof {
+        PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            reason: PersonalCompletionReason::Eof,
+            observation,
+        }
+    } else if next_turn {
+        PersonalChannelCommand::SkipTurn {
+            ticket: ticket.clone(),
+            observation: Some(observation),
+        }
+    } else {
+        PersonalChannelCommand::Checkpoint { observation }
+    };
+    let capture = bridge::connected_capture(
+        state,
+        Uuid::new_v4(),
+        command,
+        ticket.clone(),
+    )
+    .ok()?;
+    let channels = &mut state.domains.ui.state.channels;
+    let runtime = channels.personal_runtime.as_mut()?;
+    let pending = capture.prepare(runtime, input).ok()?;
+    let (request, bytes) = pending.connected_packet(runtime)?;
+    let c = &mut channels.personal_playback;
+    let mut b = c
+        .connected
+        .take()
+        .unwrap_or_else(|| Boundary::new(purpose, context));
+    b.observation = Some(IdentifiedObservation::PersonalChannel { request });
+    b.bytes = bytes;
+    let result = b.source_input();
+    c.pending_target = Some(ticket.ticket.channel_id);
+    c.pending = Some(pending);
+    c.connected = Some(b);
+    result
+}
+pub(crate) fn stage_connected_source(
+    state: &mut State,
+    source: &crate::domains::companion_receiver::driver::PausedSource,
+) -> Option<crate::domains::companion_receiver::runtime::SourceObservationInput>
+{
+    freeze_connected(
+        state,
+        source.snapshot().context.clone()?,
+        crate::companion_receiver_root::normal::Purpose::Source(
+            source.operation(),
+        ),
+        source.native_binding().generation.get(),
+        source.snapshot().position.clone()?,
+        matches!(
+            source.action(),
+            ferrex_core::api::types::companion::connected::Action::NextTurn
+        ),
+    )
+}
+pub(crate) fn stage_connected_transfer(
+    state: &mut State,
+    source: &crate::domains::companion_receiver::driver::PausedTransferSource,
+) -> Option<crate::domains::companion_receiver::runtime::SourceObservationInput>
+{
+    freeze_connected(
+        state,
+        source.snapshot().context.clone()?,
+        crate::companion_receiver_root::normal::Purpose::Transfer(
+            source.operation(),
+        ),
+        source.native_binding().generation.get(),
+        source.snapshot().position.clone()?,
+        false,
+    )
+}
+pub(crate) fn take_connected_eof(
+    state: &mut State,
+) -> Option<crate::domains::companion_receiver::runtime::EofInput> {
+    use crate::companion_receiver_root::normal::Purpose;
+    use ferrex_core::api::types::companion::connected::ConfirmedPosition;
+    let b = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_ref()?;
+    if b.purpose != Purpose::Eof {
+        return None;
+    }
+    if b.observation.is_none() {
+        let frame = &b.native.as_ref()?.readback().snapshot;
+        let position = ConfirmedPosition {
+            event_sequence: frame.last_sequence?.get(),
+            position_ms: frame.position.as_millis().min(u64::MAX as u128)
+                as u64,
+            duration_ms: frame
+                .duration
+                .map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+        };
+        let generation = frame.generation.get();
+        let context = b.context.clone();
+        freeze_connected(
+            state,
+            context,
+            Purpose::Eof,
+            generation,
+            position,
+            false,
+        );
+    }
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_mut()?
+        .take_eof()
+}
+pub(crate) fn restore_connected_eof(
+    state: &mut State,
+    input: crate::domains::companion_receiver::runtime::EofInput,
+) {
+    if let Some(b) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_mut()
+    {
+        b.returned_eof = Some(input)
+    }
+}
+pub(crate) fn accept_connected_packet(
+    state: &mut State,
+    value: crate::companion_receiver_root::normal::Accepted,
+) {
+    crate::companion_receiver_root::normal::retain_accepted(
+        &mut state.domains.ui.state.channels.personal_playback.connected,
+        value,
+    );
+
+    prepare_historical(state);
+}
+fn prepare_historical(state: &mut State) {
+    let c = &state.domains.ui.state.channels.personal_playback;
+    let Some(b) = c.connected.as_ref().filter(|b| {
+        b.historical
+            && b.accepted.as_ref().is_some_and(|value| {
+                crate::companion_receiver_root::normal::scope_current(
+                    state,
+                    &value.scope,
+                )
+            })
+    }) else {
+        return;
+    };
+    let Some(ferrex_core::api::types::companion::connected::IdentifiedObservation::PersonalChannel{request})=b.observation.clone()else{return};
+    if c.pending.is_some()
+        || c.preparing.is_some()
+        || c.connected_factual_prepared.is_some()
+    {
+        return;
+    }
+    let Ok(api) = state.api_service.personal_channel_api() else {
+        return;
+    };
+    let Ok(prepared) = api.prepare_command(&request) else {
+        return;
+    };
+    if prepared.body() != b.bytes {
+        return;
+    }
+    let channels = &mut state.domains.ui.state.channels;
+    let Some(runtime) = channels.personal_runtime.as_mut() else {
+        return;
+    };
+    if runtime.commands.pending.is_some() {
+        return;
+    }
+    if runtime.commands.begin(request).is_ok() {
+        channels.personal_playback.connected_factual_prepared =
+            Some((api, prepared));
+    }
+}
+pub(crate) fn delegate_connected_eof(
+    state: &mut State,
+    value: crate::domains::companion_receiver::driver::NormalEofDelegation,
+) {
+    crate::companion_receiver_root::normal::retain_delegate(
+        &mut state.domains.ui.state.channels.personal_playback.connected,
+        value,
+    )
+}
+pub(crate) fn submit_connected(state: &mut State) -> Task<DomainMessage> {
+    prepare_historical(state);
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_ref()
+        .and_then(|b| b.accepted.as_ref())
+        .is_some_and(|value| {
+            !crate::companion_receiver_root::normal::scope_current(
+                state,
+                &value.scope,
+            )
+        })
+    {
+        return Task::none();
+    }
+    use crate::companion_receiver_root::normal::{self, Owner, Response};
+    if state.endpoint.retiring {
+        return Task::none();
+    }
+    let channels = &mut state.domains.ui.state.channels;
+    let c = &mut channels.personal_playback;
+    let Some(b) = c.connected.as_ref() else {
+        return Task::none();
+    };
+    if !b.submit || b.receipt.is_some() || c.sending {
+        return Task::none();
+    }
+    if let Some((api, prepared)) = c.connected_factual_prepared.clone() {
+        if !b.historical || b.accepted.is_none() {
+            return Task::none();
+        }
+        c.sending = true;
+        c.connected.as_mut().unwrap().submit = false;
+        let command = prepared.command_id();
+        return Task::perform(
+            async move {
+                api.execute_receipt_only(&prepared).await.and_then(ferrex_player_api::channels::normalize_personal_command_response)
+            },
+            move |value| {
+                normal::completed(
+                    Owner::Personal,
+                    command,
+                    Response::Personal(value),
+                )
+            },
+        );
+    }
+    let (Some(pending), Some(runtime)) =
+        (&c.pending, &channels.personal_runtime)
+    else {
+        return Task::none();
+    };
+    c.sending = true;
+    let task = if b.accepted.is_some() {
+        let Some(api) = c.api.clone() else {
+            return Task::none();
+        };
+        pending.submit_receipt_only(api)
+    } else {
+        pending.submit(runtime)
+    };
+    c.connected.as_mut().unwrap().submit = false;
+    task.map(|completion| {
+        normal::completed(
+            Owner::Personal,
+            completion.command_id,
+            Response::Personal(completion.result),
+        )
+    })
+}
+pub(crate) fn complete_connected(
+    state: &mut State,
+    command: Uuid,
+    response: crate::companion_receiver_root::normal::Response,
+) -> Task<DomainMessage> {
+    use crate::companion_receiver_root::normal::Response;
+    use crate::domains::companion_receiver::journal::NormalObservationReceipt;
+    let Response::Personal(response) = response else {
+        return Task::none();
+    };
+    let fence=state.domains.ui.state.channels.personal_playback.connected.as_ref().and_then(crate::companion_receiver_root::normal::Boundary::continuation_fence);
+    let native_current =
+        crate::companion_receiver_root::normal::continuation_current(
+            state, fence,
+        );
+    let channels = &mut state.domains.ui.state.channels;
+    let c = &mut channels.personal_playback;
+    if c.connected
+        .as_ref()
+        .is_none_or(|b| b.command() != Some(command))
+    {
+        return Task::none();
+    };
+    c.sending = false;
+    let response = match response {
+        Ok(value) => value,
+        Err(error) => {
+            c.error = Some(error);
+            return Task::none();
+        }
+    };
+    let Some(runtime) = channels.personal_runtime.as_mut() else {
+        return Task::none();
+    };
+    let historical = c
+        .connected
+        .as_ref()
+        .is_some_and(|b| b.historical && b.accepted.is_some());
+    let acknowledged = if historical {
+        let mut quiet = response.clone();
+        quiet.directive = None;
+        runtime
+            .acknowledge(quiet, response.receipt.mode_revision)
+            .map(|value| value.map(|_| response))
+    } else if let Some(pending) = &c.pending {
+        pending.acknowledge_connected(runtime, response)
+    } else {
+        return Task::none();
+    };
+    let response = match acknowledged {
+        Ok(Some(value)) => value,
+        _ => {
+            c.error = Some(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+            return Task::none();
+        }
+    };
+    let b = c.connected.as_mut().unwrap();
+    if native_current
+        && b.delegate.is_some()
+        && response.mode.revision >= c.mode.revision
+    {
+        c.mode = response.mode.clone();
+        if let Some(session) = response.session.clone() {
+            c.sessions.insert(session.channel_id, session);
+        }
+    }
+    if b.delegate.is_some() {
+        c.connected_response = Some(response.clone());
+    }
+    b.receipt = Some(NormalObservationReceipt::PersonalChannel {
+        receipt: response.receipt,
+    });
+    b.request_ack();
+    Task::none()
+}
+pub(crate) fn take_connected_ack(
+    state: &mut State,
+) -> Option<(Uuid, crate::companion_receiver_root::normal::Ack)> {
+    let b = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_mut()?;
+    let command = b.command()?;
+    Some((command, b.ack.take()?))
+}
+pub(crate) fn restore_connected_ack(
+    state: &mut State,
+    ack: crate::companion_receiver_root::normal::Ack,
+) {
+    if let Some(b) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_mut()
+    {
+        b.ack = Some(ack)
+    }
+}
+pub(crate) fn connected_ack_submitted(state: &mut State) {
+    if let Some(b) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_mut()
+    {
+        b.ack_submitted = true
+    }
+}
+pub(crate) fn connected_ack_returned(
+    state: &mut State,
+    command: Uuid,
+    ready: bool,
+) -> Task<DomainMessage> {
+    if !ready {
+        return Task::none();
+    }
+    let Some(b) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .as_ref()
+        .filter(|b| b.command() == Some(command) && b.receipt.is_some())
+    else {
+        return Task::none();
+    };
+    if b.original_scope.as_ref().is_some_and(|scope| {
+        !crate::companion_receiver_root::normal::scope_current(state, scope)
+    }) {
+        state.domains.ui.state.error_message = Some(
+            "Playback ended. Original continuation needs reconciliation."
+                .into(),
+        );
+        return Task::none();
+    }
+    let fence = b.continuation_fence();
+    let Some(ferrex_core::api::types::companion::connected::IdentifiedObservation::PersonalChannel{request})=b.observation.clone()else{return Task::none()};
+    let current = crate::companion_receiver_root::normal::continuation_current(
+        state, fence,
+    ) && !state.endpoint.retiring;
+    let c = &mut state.domains.ui.state.channels.personal_playback;
+    c.connected = None;
+    c.connected_factual_prepared = None;
+    c.error = None;
+    let response = c.connected_response.take();
+    let pending = c.pending.take();
+    c.pending_target = None;
+    if current && let (Some(pending), Some(response)) = (pending, response) {
+        let target = response.mode.active_channel_id;
+        let ticket = response.session.as_ref().and_then(|s| s.ticket.clone());
+        let (result, failure) =
+            pending.apply_connected_eof(state, request, response);
+        let applied =
+            crate::companion_receiver_root::normal::finish(state, result);
+        let failed = if let (Some(capture), Some(target)) = (failure, target) {
+            enqueue(
+                state,
+                Queued {
+                    capture,
+                    target,
+                    checkpoint: false,
+                    ticket,
+                    intent: None,
+                },
+            )
+        } else {
+            Task::none()
+        };
+        return Task::batch([applied, failed]);
+    }
+    Task::none()
+}
+
+impl Controller {
+    pub(crate) fn defer_connected_eof(
+        &mut self,
+        eof: crate::companion_receiver_root::normal::DeferredEof,
+    ) {
+        self.connected_eof = Some(eof)
+    }
+}
+pub(crate) fn replay_connected_eof(state: &mut State) {
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected
+        .is_some()
+    {
+        return;
+    }
+    let context = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected_eof
+        .as_ref()
+        .and_then(|eof| {
+            crate::companion_receiver_root::normal::deferred_context(state, eof)
+        });
+    let Some(context) = context else { return };
+    if let Some(eof) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .connected_eof
+        .take()
+    {
+        if let Err(native) = hold_connected_eof(state, eof.native, context) {
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .connected_eof =
+                Some(crate::companion_receiver_root::normal::DeferredEof {
+                    native,
+                    context: eof.context,
+                });
+        }
+    }
+}
+
+pub(crate) fn adopt_connected_start(
+    state: &mut State,
+    mode: NegotiatedChannelModeResponse,
+    definition: PersonalChannelDefinitionV2,
+    device: Uuid,
+    ticket: &PersonalChannelPlaybackTicket,
+) -> bool {
+    if device.is_nil()
+        || mode.mode.device_id != Some(device)
+        || mode.mode.active_channel_id != Some(ticket.ticket.channel_id)
+        || definition.id != ticket.ticket.channel_id
+        || bridge::retained_ticket(state) != Some(ticket)
+    {
+        return false;
+    }
+    let c = &mut state.domains.ui.state.channels.personal_playback;
+    if c.pending.is_some()
+        || c.preparing.is_some()
+        || !c.queue.is_empty()
+        || c.sending
+        || mode.mode.revision < c.mode.revision
+    {
+        return false;
+    }
+    if !mode.sessions.iter().any(|s|matches!(s,ChannelSessionDocument::Personal(s) if s.id==ticket.ticket.session_id&&s.ticket.as_ref()==Some(ticket))){return false}
+    c.mode = mode.mode;
+    c.device_id = device;
+    c.context_valid = true;
+    c.sessions = mode
+        .sessions
+        .into_iter()
+        .filter_map(|s| match s {
+            ChannelSessionDocument::Personal(s) => Some((s.channel_id, s)),
+            _ => None,
+        })
+        .collect();
+    c.definitions.insert(definition.id, definition);
+    true
+}

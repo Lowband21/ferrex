@@ -218,6 +218,9 @@ pub fn update(
 
     // Process the message and collect any events
     let update_result = match message {
+        DomainMessage::CompanionBoundary(message) => DomainUpdateResult::task(
+            crate::companion_receiver_root::normal::update(state, message),
+        ),
         DomainMessage::CompanionReceiverTick => DomainUpdateResult::task(
             crate::companion_receiver_root::tick(state),
         ),
