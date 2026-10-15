@@ -237,6 +237,8 @@ pub struct ChannelCapabilities {
     pub collection_source: Option<CollectionSourceCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_channels: Option<PersonalChannelsCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_only_version: Option<u16>,
 }
 impl Default for ChannelCapabilities {
     fn default() -> Self {
@@ -250,6 +252,7 @@ impl Default for ChannelCapabilities {
             takeover_supported: false,
             collection_source: None,
             personal_channels: None,
+            receipt_only_version: None,
         }
     }
 }

@@ -51,6 +51,171 @@ impl PostgresChannelRepository {
         Self { pool }
     }
 
+    /// Factual acknowledgement on the existing normal transport. Never invokes
+    /// a command, initializes mode, or falls back when the receipt is absent.
+    pub async fn command_receipt_only_authorized(
+        &self,
+        owner: Uuid,
+        authenticated_device_id: Uuid,
+        original_request: Value,
+        negotiation: ChannelNegotiation,
+    ) -> Result<NegotiatedChannelCommandResponse> {
+        let mut tx = self.source_transaction().await?;
+        let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut tx, owner).await?;
+        let response = self
+            .command_receipt_only_in_transaction(
+                &mut tx,
+                &corpus,
+                authenticated_device_id,
+                &original_request,
+                negotiation,
+            )
+            .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+
+    pub(crate) async fn command_receipt_only_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        authenticated_device_id: Uuid,
+        original_request: &Value,
+        negotiation: ChannelNegotiation,
+    ) -> Result<NegotiatedChannelCommandResponse> {
+        if negotiation.personal_channels_version
+            != Some(PERSONAL_CHANNELS_VERSION)
+        {
+            return Err(conflict("channel_personal_upgrade_required"));
+        }
+        if negotiation.collection_source_version.is_some() {
+            collection_source::negotiated(
+                negotiation.collection_source_version,
+            )?;
+        }
+        if authenticated_device_id.is_nil() {
+            return Err(invalid("channel_registered_device_required"));
+        }
+        let command_id = original_request
+            .get("command_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .filter(|id| !id.is_nil())
+            .ok_or_else(|| invalid("channel_request_invalid"))?;
+        let current =
+            crate::database::repositories::collections::channel_source::corpus_on(&mut **tx, corpus.account_id())
+                .await?;
+        if current.server_id() != corpus.server_id()
+            || current.policy_revision() != corpus.policy_revision()
+            || current.corpus_revision() != corpus.corpus_revision()
+            || current.library_ids() != corpus.library_ids()
+        {
+            return Err(conflict("channel_authority_changed"));
+        }
+        let saved: Option<(Value, Value, i64, i64)> = sqlx::query_as(
+            "SELECT request,response,content_policy_revision,content_corpus_revision FROM channel_receipts WHERE owner_id=$1 AND command_id=$2",
+        ).bind(current.account_id()).bind(command_id).fetch_optional(&mut **tx).await?;
+        let (input, response, policy, catalog) = saved.ok_or_else(|| {
+            MediaError::NotFound("channel_receipt_unavailable".into())
+        })?;
+        // Saved kind wins even when the active mode now belongs to the other
+        // family. Parsing uses the original strict request type, not that mode.
+        let personal =
+            match (input.get("command"), input.get("personal_command")) {
+                (Some(_), None) => false,
+                (None, Some(_)) => true,
+                _ => {
+                    return Err(conflict("channel_receipt_reconcile_required"));
+                }
+            };
+        let (payload, device, eof) = if personal {
+            let request: PersonalChannelCommandRequest =
+                serde_json::from_value(original_request.clone())
+                    .map_err(|_| invalid("channel_request_invalid"))?;
+            let eof = matches!(&request.command, PersonalChannelCommand::CompleteItem { ticket, observation, reason: PersonalCompletionReason::Eof }
+                if ticket == &observation.ticket);
+            (json!({"personal_command":request}), request.device_id, eof)
+        } else {
+            let request: ChannelCommandRequest =
+                serde_json::from_value(original_request.clone())
+                    .map_err(|_| invalid("channel_request_invalid"))?;
+            let eof = matches!(&request.command, ChannelCommand::Advance { ticket, observation: Some(o), reason: ChannelAdvanceReason::Eof }
+                if ticket == &o.ticket);
+            (json!({"command":request}), request.device_id, eof)
+        };
+        if device != authenticated_device_id {
+            return Err(conflict("channel_receipt_device_mismatch"));
+        }
+        // Some nested model structs accept unknown fields. Do not let typed
+        // decoding erase a changed original payload before fingerprint checking.
+        let saved_payload = if personal {
+            input.get("personal_command")
+        } else {
+            input.get("command")
+        };
+        if saved_payload != Some(original_request) {
+            return Err(conflict("channel_command_id_reused"));
+        }
+        let expected_input = match input.get("completion_disposition") {
+            None => payload,
+            Some(value) if value == "retain_continuation" && eof => {
+                let mut payload = payload;
+                payload
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("channel_request_invalid"))?
+                    .insert(
+                        "completion_disposition".into(),
+                        json!("retain_continuation"),
+                    );
+                payload
+            }
+            _ => return Err(conflict("channel_command_id_reused")),
+        };
+        if input != expected_input {
+            return Err(conflict("channel_command_id_reused"));
+        }
+        // Preserve the canonical receipt's policy/corpus fence. This read mode
+        // cannot turn previously inaccessible history into a fresh command.
+        if policy != current.policy_revision()
+            || catalog != current.corpus_revision()
+        {
+            return Err(conflict("channel_receipt_reconcile_required"));
+        }
+        let (mode, mut receipt) = if personal {
+            let saved: PersonalChannelCommandResponse =
+                serde_json::from_value(response)?;
+            if saved.receipt.command_id != command_id
+                || saved.receipt.mode_revision != saved.mode.revision
+                || saved.receipt.session_revision
+                    != saved.session.as_ref().map(|s| s.revision)
+            {
+                return Err(conflict("channel_receipt_reconcile_required"));
+            }
+            (saved.mode, saved.receipt)
+        } else {
+            let saved: ChannelCommandResponse =
+                serde_json::from_value(response)?;
+            Self::disclose_command_on(&mut **tx, current.account_id(), &saved)
+                .await?;
+            let receipt = ChannelCommandReceipt {
+                command_id,
+                mode_revision: saved.mode.revision,
+                session_revision: saved.session.as_ref().map(|s| s.revision),
+                replayed: true,
+                directive_current: false,
+            };
+            (saved.mode, receipt)
+        };
+        receipt.replayed = true;
+        receipt.directive_current = false;
+        Ok(NegotiatedChannelCommandResponse {
+            mode,
+            session: None,
+            directive: None,
+            receipt,
+        })
+    }
+
     pub async fn preview(
         &self,
         owner: Uuid,

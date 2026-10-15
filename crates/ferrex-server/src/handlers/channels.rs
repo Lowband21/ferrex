@@ -26,6 +26,7 @@ fn repo(state: &AppState) -> PostgresChannelRepository {
 }
 pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
     Json(ApiResponse::success(ChannelCapabilities {
+        receipt_only_version: Some(1),
         proposal_authoring: true,
         collection_source: Some(CollectionSourceCapability::default()),
         // Server implementation support; account readiness is checked by writes.
@@ -350,17 +351,50 @@ fn has_viewing_binding(value: &Value) -> bool {
         _ => false,
     }
 }
+/// Transport-only option: never serialize it into ChannelNegotiation or the
+/// original request's canonical identity. Unknown fields remain rejected.
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChannelCommandQuery {
+    personal_channels_version: Option<u16>,
+    collection_source_version: Option<u16>,
+    receipt_only_version: Option<u16>,
+}
 pub async fn command(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(n): Query<ChannelNegotiation>,
+    Query(query): Query<ChannelCommandQuery>,
     Extension(device_session_id): Extension<Option<Uuid>>,
     Json(value): Json<Value>,
 ) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    let n = ChannelNegotiation {
+        personal_channels_version: query.personal_channels_version,
+        collection_source_version: query.collection_source_version,
+    };
     validate_negotiation(n)?;
+    if query.receipt_only_version.is_some_and(|v| v != 1) {
+        return Err(AppError::conflict(
+            "channel_receipt_only_upgrade_required",
+        )
+        .into());
+    }
     let repo = repo(&state);
     let device =
         authenticated_client_device(&state, &user, device_session_id).await?;
+    if query.receipt_only_version == Some(1) {
+        let response = repo
+            .command_receipt_only_authorized(user.id, device, value, n)
+            .await
+            .map_err(|error| match error {
+                MediaError::Conflict(code)
+                    if code == "channel_receipt_device_mismatch" =>
+                {
+                    ChannelTransportError(AppError::forbidden(code))
+                }
+                error => error.into(),
+            })?;
+        return wire(response);
+    }
     let target = value
         .pointer("/command/channel_id")
         .and_then(|v| v.as_str())

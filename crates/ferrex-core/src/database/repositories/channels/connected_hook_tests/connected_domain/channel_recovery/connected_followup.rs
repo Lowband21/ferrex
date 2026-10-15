@@ -844,6 +844,221 @@ async fn personal_skip_keeps_resumable_turn_and_real_skip_sample_never_completes
     Ok(())
 }
 
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn receipt_only_reads_plain_and_retained_eof_after_the_active_kind_changes(
+    pool: PgPool,
+) -> Result<()> {
+    for personal in [false, true] {
+        let mut f = fixture(&pool).await?;
+        another_episode(&mut f, 2).await?;
+        let device = Uuid::now_v7();
+        let repo = PostgresChannelRepository::new(f.pool.clone());
+        let (_, context) = start(&f, personal, device).await?;
+        let checkpoint = progress(&context, device, false, 123_000);
+        let original = match &checkpoint {
+            ProgressIdentity::Finite { request, .. } => {
+                repo.command_qualified(f.owner, request.clone(), Some(1))
+                    .await?;
+                serde_json::to_value(request)?
+            }
+            ProgressIdentity::Personal { request, .. } => {
+                repo.personal_command(f.owner, request.clone(), negotiation())
+                    .await?;
+                serde_json::to_value(request)?
+            }
+            _ => unreachable!(),
+        };
+        let mut tx = domain_tx(&f, &repo).await?;
+        let actual = repo
+            .current_domain_context_in_transaction(
+                &mut tx, &f.corpus, device, &context,
+            )
+            .await?;
+        repo.suspend_open_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &SuspendRequest {
+                command_id: Uuid::now_v7(),
+                source_device_id: device,
+                expected: actual,
+                heartbeat: checkpoint,
+            },
+            negotiation(),
+        )
+        .await?;
+        tx.commit().await?;
+        // A genuinely different current family must never select the decoder
+        // for the old normal request. Its paused viewing/history remain intact.
+        let (_, next_context) = start(&f, !personal, device).await?;
+        let before = domain_snapshot(&f).await?;
+        let saved: Value = sqlx::query_scalar("SELECT response FROM channel_receipts WHERE owner_id=$1 AND command_id=$2")
+            .bind(f.owner).bind(Uuid::parse_str(original["command_id"].as_str().unwrap())?).fetch_one(&f.pool).await?;
+        let mut tx = domain_tx(&f, &repo).await?;
+        let acknowledged = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            repo.command_receipt_only_in_transaction(
+                &mut tx,
+                &f.corpus,
+                device,
+                &original,
+                negotiation(),
+            ),
+        )
+        .await??;
+        assert_eq!(serde_json::to_value(&acknowledged.mode)?, saved["mode"]);
+        assert_eq!(
+            acknowledged.receipt.mode_revision,
+            saved["mode"]["revision"].as_u64().unwrap()
+        );
+        assert_eq!(
+            acknowledged.receipt.session_revision,
+            saved["session"]["revision"].as_u64()
+        );
+        assert!(
+            acknowledged.receipt.replayed
+                && !acknowledged.receipt.directive_current
+        );
+        assert!(
+            acknowledged.session.is_none() && acknowledged.directive.is_none()
+        );
+        assert_ne!(
+            serde_json::to_value(&acknowledged.mode)?,
+            before["state"]["mode"]["document"]
+        );
+        tx.commit().await?;
+        assert_eq!(domain_snapshot(&f).await?, before);
+        let mut changed = original.clone();
+        *changed
+            .pointer_mut("/command/observation/position_ms")
+            .unwrap() = json!(124_000);
+        let mut missing = original.clone();
+        missing["command_id"] = json!(Uuid::now_v7());
+        let mut extra = original.clone();
+        extra
+            .pointer_mut("/command/observation/ticket")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("ignored_nested_field".into(), json!(true));
+        for (body, actual_device) in [
+            (&changed, device),
+            (&missing, device),
+            (&extra, device),
+            (&original, Uuid::now_v7()),
+        ] {
+            let mut tx = domain_tx(&f, &repo).await?;
+            assert!(
+                repo.command_receipt_only_in_transaction(
+                    &mut tx,
+                    &f.corpus,
+                    actual_device,
+                    body,
+                    negotiation()
+                )
+                .await
+                .is_err()
+            );
+            tx.commit().await?;
+            assert_eq!(domain_snapshot(&f).await?, before);
+        }
+        let eof = progress(&next_context, device, true, 600_000);
+        let (eof_body, eof_id) = match &eof {
+            ProgressIdentity::Finite { request, .. } => {
+                (serde_json::to_value(request)?, request.command_id)
+            }
+            ProgressIdentity::Personal { request, .. } => {
+                (serde_json::to_value(request)?, request.command_id)
+            }
+            _ => unreachable!(),
+        };
+        let mut tx = domain_tx(&f, &repo).await?;
+        let (closed, _) = applied(
+            repo.finish_and_retain_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &FinishRequest {
+                    command_id: Uuid::now_v7(),
+                    source_device_id: device,
+                    expected: next_context,
+                    eof: eof.clone(),
+                },
+                negotiation(),
+            )
+            .await?,
+        );
+        tx.commit().await?;
+        resume(&f, closed.continuation.unwrap(), device).await?;
+        let before = domain_snapshot(&f).await?;
+        // Existing public normal submission retains its exact envelope refusal.
+        let normal_error = match &eof {
+            ProgressIdentity::Finite { request, .. } => repo
+                .command_qualified(f.owner, request.clone(), Some(1))
+                .await
+                .unwrap_err(),
+            ProgressIdentity::Personal { request, .. } => repo
+                .personal_command(f.owner, request.clone(), negotiation())
+                .await
+                .unwrap_err(),
+            _ => unreachable!(),
+        };
+        assert!(
+            matches!(normal_error, crate::error::MediaError::Conflict(code) if code == "channel_command_id_reused")
+        );
+        let saved: Value = sqlx::query_scalar("SELECT response FROM channel_receipts WHERE owner_id=$1 AND command_id=$2")
+            .bind(f.owner).bind(eof_id).fetch_one(&f.pool).await?;
+        let acknowledgement = repo
+            .command_receipt_only_authorized(
+                f.owner,
+                device,
+                eof_body.clone(),
+                negotiation(),
+            )
+            .await?;
+        assert_eq!(serde_json::to_value(&acknowledgement.mode)?, saved["mode"]);
+        assert_eq!(acknowledgement.receipt.command_id, eof_id);
+        assert_eq!(
+            acknowledgement.receipt.mode_revision,
+            saved["mode"]["revision"].as_u64().unwrap()
+        );
+        assert_eq!(
+            acknowledgement.receipt.session_revision,
+            saved["session"]["revision"].as_u64()
+        );
+        assert!(
+            acknowledgement.session.is_none()
+                && acknowledgement.directive.is_none()
+        );
+        assert!(
+            acknowledgement.receipt.replayed
+                && !acknowledgement.receipt.directive_current
+        );
+        assert_eq!(domain_snapshot(&f).await?, before);
+        // Current authority is mandatory even for these minimal historical facts.
+        let mut tx = domain_tx(&f, &repo).await?;
+        sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1")
+            .bind(f.owner).execute(&mut *tx).await?;
+        assert!(
+            repo.command_receipt_only_in_transaction(
+                &mut tx,
+                &f.corpus,
+                device,
+                &eof_body,
+                negotiation()
+            )
+            .await
+            .is_err()
+        );
+        let current = corpus_on(&mut tx, f.owner).await?;
+        assert!(
+            matches!(repo.command_receipt_only_in_transaction(&mut tx, &current, device, &eof_body, negotiation()).await,
+            Err(crate::error::MediaError::Conflict(code)) if code == "channel_receipt_reconcile_required")
+        );
+        tx.rollback().await?;
+        assert_eq!(domain_snapshot(&f).await?, before);
+    }
+    Ok(())
+}
+
 fn unused_issuance_request(
     origin: PlaybackIssuanceOrigin,
     expected: DomainContext,

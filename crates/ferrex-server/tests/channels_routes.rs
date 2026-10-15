@@ -321,6 +321,218 @@ async fn channel_routes_require_auth_preserve_preview_and_do_not_start_on_read(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn channel_receipt_only_transport_is_strict_authenticated_and_never_submits_missing_commands(
+    pool: PgPool,
+) -> Result<()> {
+    let movie = Uuid::now_v7();
+    seed_movie(&pool, movie, Uuid::now_v7(), 99131, "Receipt fixture", true)
+        .await?;
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
+    let account = authenticated_account(&pool, &state, "receipt_owner").await?;
+    let other = authenticated_account(&pool, &state, "receipt_other").await?;
+    let repo = ferrex_core::database::repositories::channels::PostgresChannelRepository::new(pool.clone());
+    let preview = repo
+        .preview(
+            account.user_id,
+            ChannelPreviewRequest {
+                title: "Saved acknowledgement".into(),
+                library_id: LibraryId(Uuid::parse_str(
+                    "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                )?),
+                additional_library_ids: vec![],
+                source: ChannelSource::Manual {
+                    media_ids: vec![MediaID::Movie(MovieID(movie))],
+                },
+                policy: ChannelPolicy::default(),
+            },
+        )
+        .await?;
+    let definition = repo
+        .save_qualified(
+            account.user_id,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            Some(1),
+        )
+        .await?;
+    let request = ChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        device_id: account.client_device_id,
+        expected_mode_revision: 0,
+        expected_session_revision: Some(0),
+        expected_definition_revision: Some(definition.revision),
+        command: ChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    };
+    let original = serde_json::to_value(&request)?;
+    let query = "/api/v1/channel-mode/commands?personal_channels_version=1&collection_source_version=1&receipt_only_version=1";
+    let facts_sql = "SELECT jsonb_build_object('channels',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM channels t WHERE owner_id=$1),'mode',(SELECT to_jsonb(t) FROM channel_modes t WHERE owner_id=$1),'receipts',(SELECT jsonb_agg(to_jsonb(t) ORDER BY command_id) FROM channel_receipts t WHERE owner_id=$1),'watch_receipts',(SELECT jsonb_agg(to_jsonb(t) ORDER BY command_id) FROM watch_command_receipts t WHERE owner_id=$1),'viewings',(SELECT jsonb_agg(to_jsonb(t) ORDER BY viewing_id) FROM watch_viewings t WHERE owner_id=$1),'events',(SELECT jsonb_agg(to_jsonb(t) ORDER BY event_order) FROM watch_events t WHERE owner_id=$1),'global',(SELECT jsonb_agg(to_jsonb(t) ORDER BY canonical_media_key) FROM user_global_watch_state t WHERE owner_id=$1),'progress',(SELECT jsonb_agg(to_jsonb(t) ORDER BY media_uuid) FROM user_watch_progress t WHERE user_id=$1))";
+    let before: serde_json::Value = sqlx::query_scalar(facts_sql)
+        .bind(account.user_id)
+        .fetch_one(&pool)
+        .await?;
+    server
+        .post(query)
+        .json(&original)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    for (path, status) in [
+        (query.to_string(), StatusCode::NOT_FOUND),
+        (
+            query.replace("receipt_only_version=1", "receipt_only_version=2"),
+            StatusCode::CONFLICT,
+        ),
+        (format!("{query}&unknown_field=1"), StatusCode::BAD_REQUEST),
+        (
+            "/api/v1/channel-mode/commands?receipt_only_version=1".into(),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        server
+            .post(&path)
+            .add_header("authorization", bearer(&account.token))
+            .json(&original)
+            .await
+            .assert_status(status);
+        let after: serde_json::Value = sqlx::query_scalar(facts_sql)
+            .bind(account.user_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(after, before);
+    }
+    // This same original request is fresh and valid on normal submission:
+    // the receipt-only missing case above therefore proves no reducer fallback.
+    let started = server
+        .post("/api/v1/channel-mode/commands")
+        .add_header("authorization", bearer(&account.token))
+        .json(&original)
+        .await;
+    started.assert_status_ok();
+    let started: ChannelCommandResponse = serde_json::from_value(
+        started.json::<serde_json::Value>()["data"].clone(),
+    )?;
+    server
+        .post("/api/v1/channel-mode/commands")
+        .add_header("authorization", bearer(&account.token))
+        .json(&ChannelCommandRequest {
+            command_id: Uuid::now_v7(),
+            device_id: account.client_device_id,
+            expected_mode_revision: started.mode.revision,
+            expected_session_revision: started
+                .session
+                .as_ref()
+                .map(|s| s.revision),
+            expected_definition_revision: None,
+            command: ChannelCommand::Exit { observation: None },
+        })
+        .await
+        .assert_status_ok();
+    let before: serde_json::Value = sqlx::query_scalar(facts_sql)
+        .bind(account.user_id)
+        .fetch_one(&pool)
+        .await?;
+    let returned = server
+        .post(query)
+        .add_header("authorization", bearer(&account.token))
+        .json(&original)
+        .await;
+    returned.assert_status_ok();
+    let acknowledgement: NegotiatedChannelCommandResponse =
+        serde_json::from_value(
+            returned.json::<serde_json::Value>()["data"].clone(),
+        )?;
+    assert_eq!(acknowledgement.mode, started.mode);
+    assert_eq!(acknowledgement.receipt.command_id, request.command_id);
+    assert_eq!(acknowledgement.receipt.mode_revision, started.mode.revision);
+    assert_eq!(
+        acknowledgement.receipt.session_revision,
+        started.session.as_ref().map(|s| s.revision)
+    );
+    assert!(
+        acknowledgement.receipt.replayed
+            && !acknowledgement.receipt.directive_current
+    );
+    assert!(
+        acknowledgement.session.is_none()
+            && acknowledgement.directive.is_none()
+    );
+    let after: serde_json::Value = sqlx::query_scalar(facts_sql)
+        .bind(account.user_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(after, before);
+    server
+        .post(query)
+        .add_header("authorization", bearer(&other.token))
+        .json(&original)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    server
+        .post(query)
+        .add_header("authorization", bearer(&account.device_less_token))
+        .json(&original)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let mut wrong = original.clone();
+    wrong["device_id"] = json!(Uuid::now_v7());
+    server
+        .post(query)
+        .add_header("authorization", bearer(&account.token))
+        .json(&wrong)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let after: serde_json::Value = sqlx::query_scalar(facts_sql)
+        .bind(account.user_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(after, before);
+    sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(account.user_id).execute(&pool).await?;
+    server
+        .post(query)
+        .add_header("authorization", bearer(&account.token))
+        .json(&original)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let after: serde_json::Value = sqlx::query_scalar(facts_sql)
+        .bind(account.user_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(after, before);
+    // The real implementation advertises the narrow signal; old/default
+    // capability bytes omit it, so consumers cannot assume old-server support.
+    assert!(
+        serde_json::to_value(ChannelCapabilities::default())?
+            .get("receipt_only_version")
+            .is_none()
+    );
+    assert_eq!(
+        serde_json::from_value::<ChannelCapabilities>(serde_json::to_value(
+            ChannelCapabilities::default()
+        )?)?
+        .receipt_only_version,
+        None
+    );
+    let cap = server
+        .get("/api/v1/channels/capabilities")
+        .add_header("authorization", bearer(&account.token))
+        .await;
+    cap.assert_status_ok();
+    assert_eq!(
+        cap.json::<serde_json::Value>()["data"]["receipt_only_version"],
+        1
+    );
+    // An old strict query decoder rejects the new option, never normalizes it.
+    let uri: axum::http::Uri = query.parse()?;
+    assert!(
+        axum::extract::Query::<ChannelNegotiation>::try_from_uri(&uri).is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn collection_channel_http_negotiates_source_and_fences_disclosure(
     pool: PgPool,
 ) -> Result<()> {
