@@ -1,6 +1,7 @@
 use crate::{
     domains::ui::{
         background_ui::BackgroundMessage,
+        channels::{ChannelsMessage, authoring::personal},
         collection_save::CollectionSaveMessage,
         messages::UiMessage,
         playback_ui::PlaybackMessage,
@@ -197,7 +198,21 @@ fn build_movie_detail_model(
 
     model.metadata =
         movie_metadata_pills(state, media_id, movie, movie_details);
-    model.actions = movie_actions(media_id);
+    model.actions = movie_actions(state, media_id);
+    if let Some(item) =
+        verified_watch_item(state, media_id).filter(|item| item.watched)
+    {
+        let label = if item.completion_count > 1 {
+            format!("Watched {} times", item.completion_count)
+        } else {
+            "Watched".into()
+        };
+        model.metadata.push(
+            DetailMetadataPill::playback_state(label, DetailTone::Success)
+                .with_icon(Icon::Check),
+        );
+    }
+
     model.backdrop_controls.push(DetailBackdropControl {
         label: backdrop_aspect_label(state),
         on_press: BackgroundMessage::ToggleBackdropAspectMode.into(),
@@ -284,10 +299,7 @@ fn movie_metadata_pills(
         state.domains.media.state.get_media_progress(&media_id)
     {
         if state.domains.media.state.is_watched(&media_id) {
-            metadata.push(DetailMetadataPill::playback_state(
-                "✓ Watched",
-                DetailTone::Success,
-            ));
+            // Canonical global Watched/count is projected separately above.
         } else {
             metadata.push(DetailMetadataPill::playback_state(
                 format!("{}% watched", (progress * 100.0) as u32),
@@ -309,6 +321,7 @@ fn movie_metadata_pills(
 }
 
 fn movie_actions(
+    state: &State,
     media_id: ferrex_model::media_id::MediaID,
 ) -> Vec<DetailAction> {
     vec![
@@ -322,14 +335,14 @@ fn movie_actions(
             "Save to collection",
             CollectionSaveMessage::Open(media_id).into(),
         ),
-        DetailAction::menu(
-            "more",
-            "More",
-            vec![DetailActionMenuItem::new(
+        DetailAction::menu("more", "More", {
+            let mut items = vec![DetailActionMenuItem::new(
                 "Play in MPV",
                 PlaybackMessage::PlayMediaWithIdInMpv(media_id).into(),
-            )],
-        )
+            )];
+            items.extend(watch_menu_items(state, media_id));
+            items
+        })
         .with_icon(Icon::Ellipsis),
     ]
 }
@@ -641,4 +654,79 @@ fn media_error_view<'a>(
     .center_x(Length::Fill)
     .center_y(Length::Fill)
     .into()
+}
+
+fn verified_watch_item(
+    state: &State,
+    media: ferrex_model::MediaID,
+) -> Option<&personal::model::GlobalItem> {
+    let p = &state.domains.ui.state.channels.personal;
+    let authority = p.authority.as_ref()?;
+    if !state.is_authenticated
+        || !state.domains.auth.state.is_authenticated
+        || p.watch_error.is_some()
+        || p.manual_needs_refresh(media)
+        || p.pending_manual(media).is_some()
+        || authority.epoch != state.domains.ui.state.channels.epoch
+        || authority.server != state.server_url
+        || authority.api_identity
+            != std::sync::Arc::as_ptr(&state.api_service) as *const () as usize
+        || crate::common::messages::ContentTaskAuthority::capture(state)
+            .is_none_or(|current| !current.is_current(state))
+        || p.watch_context != Some(media)
+        || state
+            .content_access
+            .as_ref()
+            .is_none_or(|grant| grant.account_id != authority.account_id)
+    {
+        return None;
+    }
+    p.global.get(&media)
+}
+fn watch_menu_items(
+    state: &State,
+    media: ferrex_model::MediaID,
+) -> Vec<DetailActionMenuItem> {
+    use personal::{Message, model::WritePhase};
+    let p = &state.domains.ui.state.channels.personal;
+    if p.watch_context != Some(media) || p.authority.is_none() {
+        return vec![];
+    }
+    let item = |label, message| {
+        DetailActionMenuItem::new(
+            label,
+            ChannelsMessage::Personal(message).into(),
+        )
+    };
+    if let Some(pending) = p.pending_manual(media) {
+        return if pending.phase == WritePhase::Pending {
+            vec![]
+        } else {
+            vec![item(
+                "Retry watch action",
+                Message::RetryWrite(pending.command_id),
+            )]
+        };
+    }
+    let Some(global) = verified_watch_item(state, media) else {
+        return vec![item("Reload watch record", Message::RefreshWatch(media))];
+    };
+    if p.watch_error.is_some() || p.manual_needs_refresh(media) {
+        return vec![item("Reload watch record", Message::RefreshWatch(media))];
+    }
+    let Some(limits) = p.limits.as_ref().filter(|l| l.manual_watch) else {
+        return vec![];
+    };
+    let mut items = vec![item(
+        if global.watched {
+            "Mark unwatched"
+        } else {
+            "Mark watched"
+        },
+        Message::Mark(media, !global.watched),
+    )];
+    if limits.undo && p.manual_receipt(media).is_some() {
+        items.push(item("Undo last watch action", Message::Undo(media)))
+    }
+    items
 }

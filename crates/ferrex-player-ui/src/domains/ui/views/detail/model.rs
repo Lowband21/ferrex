@@ -240,6 +240,7 @@ impl DetailArtwork {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DetailMetadataPill {
     pub label: String,
+    pub icon: Option<Icon>,
     pub tone: DetailTone,
     pub kind: DetailMetadataKind,
     pub importance: DetailMetadataImportance,
@@ -249,6 +250,7 @@ impl DetailMetadataPill {
     pub fn neutral(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             tone: DetailTone::Neutral,
             kind: DetailMetadataKind::Descriptive,
             importance: DetailMetadataImportance::Secondary,
@@ -258,6 +260,7 @@ impl DetailMetadataPill {
     pub fn playback_state(label: impl Into<String>, tone: DetailTone) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             tone,
             kind: DetailMetadataKind::PlaybackState,
             importance: DetailMetadataImportance::Primary,
@@ -267,10 +270,16 @@ impl DetailMetadataPill {
     pub fn rating(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             tone: DetailTone::Warning,
             kind: DetailMetadataKind::AudienceRating,
             importance: DetailMetadataImportance::Tertiary,
         }
+    }
+
+    pub fn with_icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     pub fn with_importance(
@@ -282,7 +291,8 @@ impl DetailMetadataPill {
     }
 
     pub fn renders_as_chip(&self) -> bool {
-        self.tone != DetailTone::Neutral
+        self.icon.is_some()
+            || self.tone != DetailTone::Neutral
             || !matches!(self.kind, DetailMetadataKind::Descriptive)
     }
 }

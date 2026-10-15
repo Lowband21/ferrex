@@ -434,12 +434,16 @@ pub fn view_metadata_ribbons(
             pill.tone,
         );
         ribbons = ribbons.push(
-            container(styled_text(
-                pill.label.clone(),
-                style,
-                tone_text_color(pill.tone),
-                Length::Shrink,
-                false,
+            container(metadata_icon_label(
+                &pill,
+                styled_text(
+                    pill.label.clone(),
+                    style,
+                    tone_text_color(pill.tone),
+                    Length::Shrink,
+                    false,
+                ),
+                sizes,
             ))
             .padding([
                 sizes.spacing.xs * tokens.padding_scale,
@@ -1527,13 +1531,16 @@ pub fn view_metadata_pills(
 
     for chip in groups.chips {
         row = row.push(
-            container(
+            container(metadata_icon_label(
+                &chip,
                 text(chip.label.clone())
                     .size(sizes.font.small)
                     .line_height(1.18)
                     .wrapping(Wrapping::None)
-                    .color(tone_text_color(chip.tone)),
-            )
+                    .color(tone_text_color(chip.tone))
+                    .into(),
+                sizes,
+            ))
             .padding([sizes.spacing.xs, sizes.spacing.sm])
             .style(pill_style(chip.tone)),
         );
@@ -1566,13 +1573,16 @@ fn view_metadata_group_for_plan(
 
     for chip in groups.chips {
         row = row.push(
-            container(
+            container(metadata_icon_label(
+                &chip,
                 text(chip.label.clone())
                     .size(style.size)
                     .line_height(style.line_height)
                     .wrapping(Wrapping::None)
-                    .color(tone_text_color(chip.tone)),
-            )
+                    .color(tone_text_color(chip.tone))
+                    .into(),
+                sizes,
+            ))
             .padding([
                 (plan.typography.metrics.metadata_spacing * 0.5)
                     .max(sizes.spacing.xs),
@@ -3234,6 +3244,25 @@ fn horizontal_scroller(
 struct MetadataRenderGroups {
     inline_labels: Vec<String>,
     chips: Vec<DetailMetadataPill>,
+}
+
+/// The fixed icon width and row gap participate in Iced's measured item width.
+/// No-icon metadata keeps its original text element and geometry.
+fn metadata_icon_label(
+    pill: &DetailMetadataPill,
+    label: Element<'static, UiMessage>,
+    sizes: &SizeProvider,
+) -> Element<'static, UiMessage> {
+    let Some(icon) = pill.icon else { return label };
+    row![
+        icon_text_with_size(icon, sizes.icon.sm)
+            .width(Length::Fixed(sizes.icon.sm))
+            .color(tone_text_color(pill.tone)),
+        label
+    ]
+    .spacing(sizes.spacing.xs)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn metadata_render_groups(
