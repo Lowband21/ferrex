@@ -345,6 +345,38 @@ class PlaybackSessionLifetimeTest {
         assertEquals(1, player.releases)
     }
 
+    @Test fun decoderRetryKeepsTheCurrentSegmentAndRechecksItsOwnerAtBothMutations() = runTest(dispatcher) {
+        val owner = owner(); assertTrue(owner.launch(route)); runCurrent()
+        val host = hosts.single(); val player = players.single()
+        val generation = host.nativeGeneration; val mutation = host.localMutationSequence
+        host.receiverAudioRecoveryAllowed = { false }
+        assertNull(player.events.audioDecoderRetryAuthorization())
+        host.receiverAudioRecoveryAllowed = { true }
+        val retry = requireNotNull(player.events.audioDecoderRetryAuthorization())
+        assertTrue(retry()); assertTrue(host.audioDecoderRecoveryPending)
+        player.events.paused(); player.events.ended(); runCurrent()
+        assertEquals(0, progress); assertEquals(0, terminals)
+        assertEquals(generation, host.nativeGeneration); assertEquals(mutation, host.localMutationSequence)
+        assertEquals(1, tickets); assertEquals(1, player.preparations)
+        assertTrue(retry()) // Same current owner before prepare, with no new command/counter.
+        host.beforeLocalMutation()
+        assertFalse(retry())
+        player.events.audioDecoderRetryCompleted()
+        assertFalse(host.audioDecoderRecoveryPending)
+        val changedReceiver = requireNotNull(player.events.audioDecoderRetryAuthorization())
+        assertTrue(changedReceiver())
+        host.receiverAudioRecoveryAllowed = { true }
+        assertFalse(changedReceiver())
+        player.events.audioDecoderRetryCompleted()
+        val revoked = requireNotNull(player.events.audioDecoderRetryAuthorization())
+        current = false
+        assertFalse(revoked()); assertNull(player.events.audioDecoderRetryAuthorization())
+        current = true
+        player.events.ended(); runCurrent()
+        assertEquals(1, terminals); assertNull(player.events.audioDecoderRetryAuthorization())
+        owner.finish(owner.launchId)
+    }
+
     private class FakePlayer : SessionPlayer {
         override val media3: androidx.media3.common.Player? = null
         var position = 0L

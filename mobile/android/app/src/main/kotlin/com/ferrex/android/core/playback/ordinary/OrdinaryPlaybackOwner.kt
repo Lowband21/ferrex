@@ -373,22 +373,22 @@ internal class OrdinaryPlaybackOwner(
     }
 
     /** The coupled transaction accepted this original Stop, independently of the target's native outcome. */
-    suspend fun confirmReplacementSourceClosed(receipt: CommandReceipt, closure: ReceiverOrdinarySourceClosure): Boolean {
+    suspend fun confirmReplacementSourceClosed(receipt: CommandReceipt, closure: ReceiverOrdinarySourceClosure, noLoadOutcome: ChannelStartOutcome? = null): Boolean {
         val context = closure.source_snapshot.context as? WirePlaybackContext.Ordinary ?: return false
         if (receipt.expected.fence != closure.source_snapshot.fence || receipt.expected.context != context ||
-            receipt.executionId == null || receipt.executionId == closure.source_execution_id || receipt.reason !in ordinaryReplacementReasons ||
-            receipt.execution !in setOf(Execution.Authorized, Execution.Unknown, Execution.Observed) || !receipt.observedWitnessPresent()) return false
+            runCatching { com.ferrex.android.core.playback.receiver.validateOrdinarySourceSettlement(closure.source_execution_id,
+                receipt.expected, receipt, noLoadOutcome) }.isFailure) return false
         val session = sessions.values.singleOrNull { it.issued.context.issued == context } ?: return false
         return session.serial.withLock {
             session.staged?.let { persist(session, it) }
             session.record.replacementSourceFact?.let { known ->
                 return@withLock known.sourceExecutionId == closure.source_execution_id && known.receipt.operationId == receipt.operationId &&
-                    known.receipt.executionId == receipt.executionId && known.receipt.expected == receipt.expected && known.receipt.action == receipt.action
+                    known.noLoadOutcome == noLoadOutcome && known.receipt.executionId == receipt.executionId && known.receipt.expected == receipt.expected && known.receipt.action == receipt.action
             }
             if (session.record.replacementSourceExecutionId != closure.source_execution_id || session.record.terminalIntent?.terminal != OrdinaryTerminal.Stop ||
                 session.record.pending?.body != connectedJson.encodeToString(closure.stopped)) return@withLock false
             persist(session, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null,
-                replacementSourceFact = OrdinaryReplacementSourceFact(closure.source_execution_id, receipt)))
+                replacementSourceFact = OrdinaryReplacementSourceFact(closure.source_execution_id, receipt, noLoadOutcome)))
             if (transport.current() && nativeOwnerCurrent(endpoint, session.issued.route)) progressCommitted()
             true
         }

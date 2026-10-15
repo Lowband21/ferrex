@@ -15,6 +15,25 @@ import kotlin.math.roundToLong
 /** Exact frozen Channel DTO, including personal viewing binding/policy/cursor and issued revisions. */
 internal data class ChannelExecutionContext(val channel: ChannelPlaybackContext, val servicesPrepared: ChannelPreparedPlayback? = null) : PlaybackContext {
     init { require(servicesPrepared == null || servicesPrepared.context === channel) }
+    private var acknowledgedSource = channel
+    private var receiverStarted = servicesPrepared == null
+    fun receiverSourceContext(): ChannelPlaybackContext = if (receiverStarted) acknowledgedSource else channel
+    fun acknowledgeSource(next: ChannelPlaybackContext): Boolean {
+        val sameTicket = when {
+            channel is ChannelPlaybackContext.Finite && next is ChannelPlaybackContext.Finite -> channel.ticket == next.ticket
+            channel is ChannelPlaybackContext.Personal && next is ChannelPlaybackContext.Personal -> channel.ticket == next.ticket
+            else -> false
+        }
+        if (!sameTicket || next.binding != channel.binding || next.modeRevision < acknowledgedSource.modeRevision ||
+            next.sessionRevision < acknowledgedSource.sessionRevision) return false
+        val previous = receiverSourceContext()
+        acknowledgedSource = next
+        return receiverSourceContext() != previous
+    }
+    fun confirmReceiverStarted(): Boolean {
+        val previous = receiverSourceContext(); receiverStarted = true
+        return receiverSourceContext() != previous
+    }
     override val kind get() = when (channel) {
         is ChannelPlaybackContext.Finite -> PlaybackContextKind.FiniteChannel
         is ChannelPlaybackContext.Personal -> PlaybackContextKind.PersonalChannel
@@ -135,13 +154,30 @@ internal class ChannelPlaybackExecutionAdapter(
 
     /** Continuation may retain a terminal/quiescent engine, but never a finished or replaced one. */
     fun ownsPlayback(context: ChannelPlaybackContext): Boolean = active?.let {
-        it.context.channel == context && it.generation == host.launchId && host.context == it.context
+        (it.context.channel == context || it.context.receiverSourceContext() == context) && it.generation == host.launchId && host.context == it.context
     } == true
+
+    /** Canonical normal ACK updates current source CAS only; issued authority and the bound player stay immutable. */
+    fun acknowledgedSource(binding: ChannelBinding, response: ChannelCommandResponse) {
+        val attempt = active ?: return
+        val original = attempt.context.channel
+        if (binding != original.binding || !ownsPlayback(original) || !port.isCurrent(original)) return
+        val mode = response.mode
+        val next = when (val session = response.session) {
+            is ChannelSessionDocument.Finite -> session.session.ticket?.let { ChannelPlaybackContext.Finite(binding, mode.revision, session.session.revision, it) }
+            is ChannelSessionDocument.Personal -> session.session.ticket?.let { ChannelPlaybackContext.Personal(binding, mode.revision, session.session.revision, it) }
+            null -> null
+        } ?: return
+        val ticket = when (next) { is ChannelPlaybackContext.Finite -> next.ticket; is ChannelPlaybackContext.Personal -> next.ticket.ticket }
+        if (mode.active_channel_id != ticket.channel_id || mode.device_id != binding.deviceId || mode.generation != ticket.server_generation) return
+        if (attempt.context.acknowledgeSource(next)) refreshReceiverSource()
+    }
+    fun refreshReceiverSource() { active?.let { attempt -> attempt.generation?.let { host.refreshReceiverContext(it, attempt.context) } } }
 
     /** Actual paused native sample, using this SAME reporter generation/counter. Controller still owns staging/CAS/HTTP. */
     fun captureServiceCheckpoint(executionId: WireUuid, source: ReceiverSnapshot): ChannelRuntimeCommand? {
         val attempt = active ?: return null
-        val context = attempt.context.channel
+        val context = attempt.context.receiverSourceContext()
         val generation = attempt.generation ?: return null
         val position = source.position ?: return null
         if (!ownsPlayback(context) || !port.isCurrent(context) || source.state != RuntimeState.Paused ||

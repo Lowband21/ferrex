@@ -29,7 +29,7 @@ internal data class ServiceIssuedPlaybackContext(val issued: PlaybackContext, va
 }
 internal fun com.ferrex.android.core.playback.PlaybackContext.toReceiverWireContext(): PlaybackContext? = when (this) {
     is ServiceIssuedPlaybackContext -> issued
-    is ChannelExecutionContext -> when (val context = channel) {
+    is ChannelExecutionContext -> when (val context = receiverSourceContext()) {
         is ChannelPlaybackContext.Finite -> PlaybackContext.FiniteChannel(context.modeRevision, context.sessionRevision,
             connectedJson.decodeFromString<ChannelPlaybackTicket>(connectedJson.encodeToString(context.ticket)))
         is ChannelPlaybackContext.Personal -> PlaybackContext.PersonalChannel(context.modeRevision, context.sessionRevision,
@@ -56,18 +56,29 @@ internal class ReceiverNativeSnapshotOwner(
     private val transferAvailable: (PlaybackContext?) -> Boolean = { false },
     actualQuiescedPredecessor: ReceiverSnapshot? = null,
     private val nextEpisodeAvailable: () -> Boolean = { false },
+    actualChannelPredecessor: ReceiverSnapshot? = null,
+    private val channelSourceNowAvailable: (ContextKind) -> Boolean = { false },
+    private val channelNextSourceAvailable: (ContextKind) -> Boolean = { false },
+    private val channelNextTargetAction: Action? = null,
+    private val channelNextTargetAvailable: () -> Boolean = { false },
+    private val ordinaryChannelNowAvailable: (ContextKind) -> Boolean = { false },
 ) {
     private val localMutationSequence = host.localMutationSequence
     private var sequence = maxOf(facts.snapshotSequence ?: 0L, actualPredecessor?.source_snapshot?.sequence ?: 0L,
-        actualEndedPredecessor?.sequence ?: 0L, actualQuiescedPredecessor?.sequence ?: 0L) // null fact explicitly means no prior published snapshot.
+        actualEndedPredecessor?.sequence ?: 0L, actualQuiescedPredecessor?.sequence ?: 0L, actualChannelPredecessor?.sequence ?: 0L) // null fact explicitly means no prior published snapshot.
     private var last: ReceiverSnapshot? = null
     private var addresses = emptyMap<String, ReceiverTrackAddress>()
     private var closed = false
     private var pendingStartedFence: ReceiverFence? = null
-    private var allocationWithheld = false
+    private var allocationWithheld = actualChannelPredecessor != null
     private var sourceContinuationWithheld = actualQuiescedPredecessor != null
     private val monitor: Job
     init {
+        actualChannelPredecessor?.let { require(actualPredecessor == null && actualEndedPredecessor == null && actualQuiescedPredecessor == null &&
+            scope.predecessorClosureWitness != null && it.state == RuntimeState.Paused && it.context.isChannelSource() && it.position != null &&
+            it.fence.incarnation == scope.incarnation && it.fence.controlEpoch == scope.controlEpoch) }
+        require(channelNextTargetAction == null || actualChannelPredecessor != null &&
+            channelNextTargetAction.channelManualNextContext(actualChannelPredecessor.context) != null)
         actualPredecessor?.let { require(scope.predecessorClosureWitness != null && it.source_snapshot.fence.incarnation == scope.incarnation &&
             it.source_snapshot.fence.controlEpoch == scope.controlEpoch) }
         actualEndedPredecessor?.let { require(actualPredecessor == null && scope.predecessorClosureWitness != null && it.state == RuntimeState.Ended &&
@@ -82,9 +93,15 @@ internal class ReceiverNativeSnapshotOwner(
     }
     fun close() { closed = true; monitor.cancel() }
     fun snapshot(): ReceiverSnapshot? = last?.takeIf {
-        !closed && pendingStartedFence == null && host.localMutationSequence == localMutationSequence && it.fence.localGeneration == host.nativeGeneration && it.context == host.context?.toReceiverWireContext()
+        !closed && !host.audioDecoderRecoveryPending && pendingStartedFence == null && host.localMutationSequence == localMutationSequence && it.fence.localGeneration == host.nativeGeneration && it.context == host.context?.toReceiverWireContext()
     }
     fun withholdAllocation() { allocationWithheld = true }
+    fun confirmCanonicalIdle(expected: ReceiverFence): Boolean {
+        val actual = snapshot() ?: return false
+        if (closed || pendingStartedFence != null || actual.fence != expected || actual.context != null || actual.state != RuntimeState.Idle || actual.position != null) return false
+        allocationWithheld = false
+        return true
+    }
     /** Actual private snapshot remains available for Authorize; periodic publication waits for correlated Started. */
     fun publicSnapshot(): ReceiverSnapshot? = if (allocationWithheld || sourceContinuationWithheld) null else snapshot()
     fun confirmTransferredSourceIdle(source: ReceiverSnapshot): Boolean {
@@ -123,6 +140,11 @@ internal class ReceiverNativeSnapshotOwner(
         pendingStartedFence = null
         allocationWithheld = false
         last = packet.snapshot
+        val channel = host.context as? ChannelExecutionContext
+        if (channel?.confirmReceiverStarted() == true) {
+            host.refreshReceiverContext(host.launchId, channel)
+            capture(null, confirmed = false)
+        }
         return true
     }
     fun address(id: String): ReceiverTrackAddress? = addresses[id]
@@ -134,6 +156,7 @@ internal class ReceiverNativeSnapshotOwner(
         return capture(player, confirmed = true)?.takeIf { it.fence == expected.fence && it.context == expected.context }
     }
     private fun capture(expectedPlayer: Player?, confirmed: Boolean): ReceiverSnapshot? {
+        if (host.audioDecoderRecoveryPending) return null
         if (host.localMutationSequence != localMutationSequence) { last = null; addresses = emptyMap(); return null }
         if (!confirmed && pendingStartedFence != null) return null // A passive event cannot bind empty -> prepared context.
         val nativeGeneration = host.nativeGeneration
@@ -184,11 +207,20 @@ internal class ReceiverNativeSnapshotOwner(
             if (idleOrdinaryStartAvailable()) add(ContextKind.Ordinary)
             for (kind in listOf(ContextKind.FiniteChannel, ContextKind.PersonalChannel)) if (idleChannelStartAvailable(kind)) add(kind)
         } else emptyList()
+        val replacementContexts = when {
+            context.isChannelSource() -> ContextKind.entries.filter(channelSourceNowAvailable)
+            context is PlaybackContext.Ordinary && state in setOf(RuntimeState.Playing, RuntimeState.Paused) ->
+                listOf(ContextKind.FiniteChannel, ContextKind.PersonalChannel).filter(ordinaryChannelNowAvailable)
+            else -> emptyList()
+        }
         val actions = buildList {
-            if (idleContexts.isNotEmpty() || context is PlaybackContext.Ordinary && idleOrdinaryStartAvailable()) add(ActionKind.PlaySelected)
+            if (idleContexts.isNotEmpty() || replacementContexts.isNotEmpty() || context is PlaybackContext.Ordinary && idleOrdinaryStartAvailable()) add(ActionKind.PlaySelected)
             if (context != null && eofBoundaryAvailable()) { add(ActionKind.QueueMove); add(ActionKind.QueueRemove) }
             if (ordinaryNextSource(context) && nextEpisodeAvailable() && idleOrdinaryStartAvailable() &&
                 state in setOf(RuntimeState.Playing, RuntimeState.Paused)) add(ActionKind.NextEpisode)
+            if (context.isChannelSource() && state in setOf(RuntimeState.Playing, RuntimeState.Paused) && channelNextSourceAvailable(context!!.contextKind()))
+                add(if (context is PlaybackContext.FiniteChannel) ActionKind.NextItem else ActionKind.NextTurn)
+            if (context == null && channelNextTargetAction != null && channelNextTargetAvailable()) add(channelNextTargetAction.actionKind())
             if (transferAvailable(context) && (context == null || state in setOf(RuntimeState.Playing, RuntimeState.Paused))) add(ActionKind.Transfer)
             if (context != null && actual != null && state in setOf(RuntimeState.Playing, RuntimeState.Paused)) {
                 if (available(Player.COMMAND_PLAY_PAUSE)) { add(ActionKind.Play); add(ActionKind.Pause) }
@@ -204,7 +236,8 @@ internal class ReceiverNativeSnapshotOwner(
         return ReceiverSnapshot(1, ReceiverFence(scope.incarnation, scope.controlEpoch, nativeGeneration), ++sequence,
             context, state, position,
             actual?.volume?.takeIf { available(Player.COMMAND_GET_VOLUME) }?.let { PlayerVolume((it * 1000).roundToInt().coerceIn(0,1000), host.muted) },
-            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(if (context == null) idleContexts else listOfNotNull(context?.contextKind()), actions))
+            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(if (context == null) idleContexts else
+                (listOfNotNull(context?.contextKind()) + replacementContexts).distinct(), actions))
             .also { it.validate(); last = it }
     }
 }

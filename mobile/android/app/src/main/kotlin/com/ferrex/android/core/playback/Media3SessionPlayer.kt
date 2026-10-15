@@ -27,6 +27,8 @@ internal interface SessionPlayer {
     fun listen(events: Events)
     fun release()
     interface Events {
+        fun audioDecoderRetryAuthorization(): (() -> Boolean)? = null
+        fun audioDecoderRetryCompleted() {}
         fun changed()
         fun ready()
         fun activity()
@@ -39,6 +41,10 @@ internal interface SessionPlayer {
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : SessionPlayer {
+    private val audioRenderers = FerrexAudioRenderersFactory(context)
+    private val audioRecovery = AudioDecoderRecovery(audioRenderers::preferSoftware)
+    private var recoveringAudio = false
+    private var errorDelivered = false
     override val media3: ExoPlayer
     private var listener: Player.Listener? = null
     init {
@@ -57,7 +63,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
             .setBufferDurationsMs(15_000, 45_000, 2_500, 5_000)
             .setTargetBufferBytes(48 * 1024 * 1024)
             .build()
-        media3 = ExoPlayer.Builder(context)
+        media3 = ExoPlayer.Builder(context, audioRenderers)
             .setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
@@ -71,6 +77,10 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
     override val durationMs get() = media3.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0
     override val playing get() = media3.isPlaying
     override fun prepare(playback: PreparedPlayback) {
+        audioRenderers.resetForMediaItem()
+        audioRecovery.resetForMediaItem()
+        recoveringAudio = false
+        errorDelivered = false
         media3.setMediaItem(MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(playback.streamUrl).build())
         media3.prepare()
         if (playback.startPositionMs > 0) media3.seekTo(playback.startPositionMs)
@@ -80,13 +90,17 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         check(listener == null)
         listener = object : Player.Listener {
             override fun onEvents(player: Player, eventsMask: Player.Events) {
-                events.changed()
+                if (!recoveringAudio) events.changed()
             }
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_READY) events.ready()
-                if (state == Player.STATE_ENDED) events.ended()
+                if (state == Player.STATE_READY) {
+                    if (recoveringAudio) { recoveringAudio = false; events.audioDecoderRetryCompleted() }
+                    events.ready()
+                }
+                if (!recoveringAudio && state == Player.STATE_ENDED) events.ended()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (recoveringAudio) return
                 if (isPlaying) {
                     events.activity()
                 } else if (media3.playbackState != Player.STATE_ENDED) {
@@ -98,7 +112,7 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                if (!recoveringAudio && reason == Player.DISCONTINUITY_REASON_SEEK &&
                     durationMs > 0 && newPosition.positionMs < durationMs) {
                     events.activity()
                 }
@@ -107,6 +121,17 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
                 events.audioWarning(tracks.unsupportedAudioWarning())
             }
             override fun onPlayerError(error: PlaybackException) {
+                if (errorDelivered) return
+                // Suppress retry-generated Stop/IDLE/pause callbacks before invoking the helper.
+                // The same owner rechecks its captured fence at both Stop and prepare.
+                val authorization = if (!recoveringAudio) events.audioDecoderRetryAuthorization() else null
+                if (authorization != null) {
+                    recoveringAudio = true
+                    if (runCatching { audioRecovery.retry(media3, error, authorization) }.getOrDefault(false)) return
+                }
+                recoveringAudio = false
+                events.audioDecoderRetryCompleted()
+                errorDelivered = true
                 events.error(error.toPlaybackFailure())
             }
         }.also(media3::addListener)
@@ -117,4 +142,3 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         media3.release()
     }
 }
-

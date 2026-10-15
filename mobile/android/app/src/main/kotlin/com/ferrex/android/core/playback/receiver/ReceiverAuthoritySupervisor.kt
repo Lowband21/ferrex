@@ -55,6 +55,7 @@ internal class ReceiverAuthoritySupervisor(
     private var predecessorClosure: ReceiverExecutorDrain? = null
     private var endedPredecessor: ReceiverEndedSourceClosure? = null
     private var transferPredecessor: ReceiverTransferClosedSource? = null
+    private var channelPredecessor: ReceiverClosedChannelSource? = null
 
     /** Main-looper call; fencing occurs synchronously, before any drain/IO/registration hop. */
     fun publish(next: ReceiverEndpointIdentity?) {
@@ -151,6 +152,28 @@ internal class ReceiverAuthoritySupervisor(
         } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, scope); null }
         finally { completion.complete(Unit); if (retiring === completion) retiring = null }
     }
+    suspend fun closeChannelSource(executionId: WireUuid): ReceiverClosedChannelSource? {
+        val active = executor ?: return null
+        val scope = executionScope ?: return null
+        val record = active.factualRecord(executionId) ?: return null
+        if (record.authorizationKind != ReceiverAuthorizationKind.ChannelSource || record.stage != ReceiverExecutionStage.Unknown || record.sourceClosureJson == null ||
+            executor !== active || executionScope != scope) return null
+        val source = connectedJson.decodeFromString<ReceiverChannelSourceClosure>(record.sourceClosureJson)
+        active.fence(); executor = null; executionScope = null; generation++; pendingEnrollment = null
+        val completion = CompletableDeferred<Unit>(); retiring = completion
+        mutable.value = ReceiverAuthorityState.Draining(endpoint, scope)
+        val closingGeneration = generation
+        return try {
+            val closed = active.drain()
+            val sealed = closed.records.single { it.executionId == executionId }
+            require(sealed.sameImmutableRequest(record) && sealed.stage == record.stage && sealed.sourceClosureJson == record.sourceClosureJson)
+            val result = if (endpoint == scope.endpoint && generation == closingGeneration) ReceiverClosedChannelSource(closed, sealed, source) else null
+            if (result != null) { predecessorClosure = closed; channelPredecessor = result }
+            mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, closed) } ?: ReceiverAuthorityState.Detached
+            result
+        } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, scope); null }
+        finally { completion.complete(Unit); if (retiring === completion) retiring = null }
+    }
 
     /** Called synchronously by host.onLocalMutation before the human's setter. No invented server epoch. */
     fun localMutation(sequence: Long) {
@@ -202,12 +225,16 @@ internal class ReceiverAuthoritySupervisor(
             mutable.value = ReceiverAuthorityState.Recovering(facts.endpoint, scope)
             return false
         }
-        executor = created; executionScope = scope; localFencedScope = null; predecessorClosure = null; endedPredecessor = null; transferPredecessor = null
+        executor = created; executionScope = scope; localFencedScope = null; predecessorClosure = null; endedPredecessor = null; transferPredecessor = null; channelPredecessor = null
         mutable.value = ReceiverAuthorityState.Enrolled(facts)
         return true
     }
 
     fun currentExecutor(): ReceiverNativeExecutor? = executor
+    fun channelSourcePredecessor(scope: ReceiverExecutionScope): ReceiverClosedChannelSource? = channelPredecessor?.takeIf {
+        scope.predecessorClosureWitness == it.closed.witnessId && scope.endpoint == it.closed.scope.endpoint &&
+            scope.incarnation == it.closed.scope.incarnation && scope.controlEpoch == it.closed.scope.controlEpoch
+    }
     /** Factory input is published before EnrollmentRequired, so the existing enrollment actor cannot race its capture. */
     fun endedSourcePredecessor(scope: ReceiverExecutionScope): ReceiverEndedSourceClosure? = endedPredecessor?.takeIf {
         scope.predecessorClosureWitness == it.closed.witnessId && scope.endpoint == it.closed.scope.endpoint &&

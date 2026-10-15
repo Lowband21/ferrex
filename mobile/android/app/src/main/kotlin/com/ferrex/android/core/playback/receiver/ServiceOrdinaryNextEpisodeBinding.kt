@@ -9,7 +9,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 
-/** Called by the existing receiver loop; the server's captured successor is the only target. */
+/** Existing ordinary-source owner for server-selected Next Episode and selected-channel Now. */
 internal class ServiceOrdinaryNextEpisodeBinding(
     private val endpoint: ReceiverEndpointIdentity,
     private val client: ConnectedCompanionClient,
@@ -38,6 +38,7 @@ internal class ServiceOrdinaryNextEpisodeBinding(
         var replacementRequest: ReceiverReplacementAuthorizationRequest? = null
         var pendingPrepared: FreshReceiverAuthorization? = null
         var preparedReceipt: CommandReceipt? = null
+        var noLoadOutcome: ChannelStartOutcome? = null
         var targetPermit: ExecutionPermit? = null
         var targetRecord: ReceiverExecutionRecord? = null
         var targetPublished = false
@@ -58,7 +59,8 @@ internal class ServiceOrdinaryNextEpisodeBinding(
     private fun active() = client.isCurrent()
 
     suspend fun onDelivery(delivery: CommandDelivery): CommandReceipt? = serial.withLock {
-        if (!active() || delivery.receipt.action != Action.NextEpisode || !ordinaryNextSource(delivery.receipt.expected.context)) {
+        if (!active() || !((delivery.receipt.action == Action.NextEpisode && ordinaryNextSource(delivery.receipt.expected.context)) ||
+                delivery.receipt.expected.context is PlaybackContext.Ordinary && delivery.receipt.action.channelStartContext() != null)) {
             fail("ordinary_next_source_unavailable", CompanionDelivery.NotDispatched); return@withLock null
         }
         val value = live[delivery.receipt.operationId] ?: run {
@@ -84,15 +86,17 @@ internal class ServiceOrdinaryNextEpisodeBinding(
         val original = value.original.receipt
         val prior = value.latest
         require(receipt.version == 1 && receipt.sequence > 0 && receipt.operationId == original.operationId && receipt.expected == original.expected &&
-            receipt.action == original.action && receipt.acceptedAt == original.acceptedAt && receipt.expiresAt == original.expiresAt && receipt.observedWitnessPresent())
+            receipt.action == original.action && receipt.acceptedAt == original.acceptedAt && receipt.expiresAt == original.expiresAt && (receipt.observedWitnessPresent() || value.noLoadOutcome in channelNoLoadOutcomes &&
+                ChannelStartReply.Facts(receipt, value.noLoadOutcome).validFor(original.operationId, original.expected, original.action) &&
+                receipt.reason == value.noLoadOutcome.ordinaryReplacementNoLoadReason()))
         if (receipt.sequence == prior.sequence) require(receipt == prior)
         if (receipt.sequence > prior.sequence) {
             if (prior.executionId != null && receipt.executionId != prior.executionId) require(receipt.advancesOrdinaryReplacement(prior))
             require(prior.execution != Execution.Observed || receipt.execution == Execution.Observed && receipt.observed == prior.observed)
             value.latest = receipt
         }
-        if (value.latest.reason in ordinaryReplacementReasons && value.sourceRecord != null && !value.sourceSettled) {
-            val settled = runCatching { requireNotNull(value.sourceSession).confirmReplacementSourceClosed(requireNotNull(value.sourceRecord), value.latest) }.getOrDefault(false)
+        if ((value.latest.reason in ordinaryReplacementReasons || value.noLoadOutcome in channelNoLoadOutcomes) && value.sourceRecord != null && !value.sourceSettled) {
+            val settled = runCatching { requireNotNull(value.sourceSession).confirmReplacementSourceClosed(requireNotNull(value.sourceRecord), value.latest, value.noLoadOutcome) }.getOrDefault(false)
             if (!settled) { fail("ordinary_next_source_watch_closure_unconfirmed"); return false }
             value.sourceSettled = true
         }
@@ -121,7 +125,8 @@ internal class ServiceOrdinaryNextEpisodeBinding(
             fail("ordinary_next_source_request_not_forced", CompanionDelivery.NotDispatched); return
         }
         value.sourceAttempted = true // A lost reply cannot become another first native authorization.
-        val result = client.authorizeOrdinaryNextEpisode(value.original, captured.snapshot)
+        val result = if (value.original.receipt.action == Action.NextEpisode) client.authorizeOrdinaryNextEpisode(value.original, captured.snapshot)
+            else client.authorizeOrdinaryPlayNow(value.original, captured.snapshot)
         if (result is CompanionHttpResult.Failure) { lastFailure = result; return }
         val fresh = (result as CompanionHttpResult.Success).value
         if (fresh.authorizationJson != body) { fail("ordinary_next_source_request_changed"); return }
@@ -168,13 +173,36 @@ internal class ServiceOrdinaryNextEpisodeBinding(
             ?: run { fail("ordinary_next_replacement_request_not_forced", CompanionDelivery.NotDispatched); return }
         value.replacementRequest = request
         value.targetAttempted = true
-        when (val result = client.authorizeOrdinaryReplacement(value.original, sourcePermit, body)) {
+        if (value.original.receipt.action.channelStartContext() != null) {
+            when (val result = client.authorizeOrdinaryChannelReplacement(value.original, sourcePermit, body)) {
+                is CompanionHttpResult.Failure -> lastFailure = result
+                is CompanionHttpResult.Success -> {
+                    when (val reply = result.value) {
+                        is ChannelStartResult.Facts -> {
+                            value.noLoadOutcome = reply.reply.outcome.takeIf { it in channelNoLoadOutcomes }
+                            if (value.noLoadOutcome == null) {
+                                value.replacementRequest = target.executor.captureOrdinaryReplacementFacts(value.original.receipt.operationId, reply.reply)
+                                    ?: run { fail("ordinary_channel_target_facts_not_forced"); return }
+                                if (admit(value, reply.reply.receipt) && value.sourceSettled)
+                                    value.replacementRequest = target.executor.captureOrdinarySourceSettlement(requireNotNull(value.replacementRequest), reply.reply.receipt)
+                                return
+                            }
+                            value.preparedReceipt = reply.reply.receipt
+                        }
+                        is ChannelStartResult.Prepared -> {
+                            value.targetPermit = reply.authorization.permit; value.pendingPrepared = reply.authorization
+                            value.preparedReceipt = reply.receipt
+                        }
+                    }
+                    resumeOriginalPrepared(value)
+                }
+            }
+        } else when (val result = client.authorizeOrdinaryReplacement(value.original, sourcePermit, body)) {
             is CompanionHttpResult.Failure -> lastFailure = result
             is CompanionHttpResult.Success -> when (val reply = result.value) {
                 is OrdinaryReplacementResult.Facts -> admit(value, reply.receipt)
                 is OrdinaryReplacementResult.Prepared -> {
-                    value.targetPermit = reply.authorization.permit
-                    value.pendingPrepared = reply.authorization
+                    value.targetPermit = reply.authorization.permit; value.pendingPrepared = reply.authorization
                     value.preparedReceipt = reply.receipt
                     resumeOriginalPrepared(value)
                 }
@@ -182,24 +210,40 @@ internal class ServiceOrdinaryNextEpisodeBinding(
         }
     }
     private suspend fun resumeOriginalPrepared(value: Live) {
-        val fresh = value.pendingPrepared ?: return
+        if (value.targetPublished || value.targetRecord != null) return
+        val fresh = value.pendingPrepared
         val target = value.targetSession ?: return
         val request = value.replacementRequest ?: return
         val receipt = value.preparedReceipt ?: return
         val captured = value.targetCaptured ?: return
-        val retained = target.executor.captureOrdinaryReplacementResult(request, fresh.permitJson, receipt)
+        val channel = value.original.receipt.action.channelStartContext() != null
+        if (fresh == null && !(channel && value.noLoadOutcome in channelNoLoadOutcomes)) return
+        val retained = target.executor.captureOrdinaryReplacementResult(request, fresh?.permitJson, receipt, value.noLoadOutcome)
             ?: run { fail("ordinary_next_first_prepared_not_forced"); return }
         value.replacementRequest = retained
         if (!admit(value, receipt)) return
+        if (channel) {
+            value.replacementRequest = target.executor.captureOrdinarySourceSettlement(retained, receipt)
+                ?: run { fail("ordinary_channel_source_settlement_not_forced"); return }
+            if (fresh == null) {
+                if (target.confirmOrdinaryChannelNoLoad(requireNotNull(value.replacementRequest))) { value.targetPublished = true; lastFailure = null }
+                return
+            }
+        }
+        if (fresh == null) return
         if (!active() || target !== currentSession() || target.executor !== supervisor.currentExecutor() || !target.executor.acceptsFreshScope(target.scope) ||
             nowMillis() >= clock.deadline(fresh.permit.expiresAt)) { fail("ordinary_next_original_prepared_no_longer_current"); return }
-        value.pendingPrepared = null // Only the original unconsumed process capability reaches the sole native executor once.
-        val record = target.enqueueFresh(fresh, captured, clock.deadline(fresh.permit.expiresAt), retained).await()
+        if (channel && !target.prepareOrdinaryChannelReplacementTarget(fresh, captured, clock.deadline(fresh.permit.expiresAt))) {
+            fail("ordinary_channel_target_metadata_unavailable"); return
+        }
+        value.pendingPrepared = null
+        val record = target.enqueueFresh(fresh, captured, clock.deadline(fresh.permit.expiresAt), requireNotNull(value.replacementRequest)).await()
         value.targetRecord = record
         if (record?.observedPacketJson == null) { fail("ordinary_next_target_native_unknown"); return }
         ordinaryInstalled()
         reportStarted(value)
     }
+
     private suspend fun reportStarted(value: Live) {
         val record = value.targetRecord ?: return
         val permit = value.targetPermit ?: return
@@ -215,6 +259,21 @@ internal class ServiceOrdinaryNextEpisodeBinding(
         }
     }
     private suspend fun readFacts(value: Live) {
+        val capture = value.replacementRequest?.factualCapture()
+        if (capture != null && value.targetAttempted) {
+            when (val result = client.receiverChannelSourceTargetFacts(capture)) {
+                is CompanionHttpResult.Failure -> lastFailure = result
+                is CompanionHttpResult.Success -> {
+                    val target = value.targetSession ?: return
+                    value.replacementRequest = target.executor.captureOrdinaryReplacementFacts(value.original.receipt.operationId, result.value)
+                        ?: run { fail("ordinary_channel_target_facts_not_forced"); return }
+                    value.noLoadOutcome = result.value.outcome.takeIf { it in channelNoLoadOutcomes }
+                    admit(value, result.value.receipt)
+                }
+            }
+            return
+        }
+
         val permit = value.targetPermit ?: value.sourcePermit ?: return
         when (val result = client.receiverReceipt(endpoint.serverOrigin, endpoint.serverAuthSessionId, value.original.receipt.expected, permit)) {
             is CompanionHttpResult.Failure -> lastFailure = result
@@ -231,7 +290,7 @@ internal class ServiceOrdinaryNextEpisodeBinding(
     /** Explicit force recovery retains the original first Prepared object; journal/readback facts cannot reconstruct it. */
     suspend fun retryOriginalPreparedExecution(operationId: WireUuid): CommandReceipt? = serial.withLock {
         val value = live[operationId] ?: return@withLock null
-        if (!active() || value.pendingPrepared == null) return@withLock null
+        if (!active() || value.targetPublished || value.preparedReceipt == null || value.targetRecord != null) return@withLock null
         withContext(NonCancellable) { resumeOriginalPrepared(value) }
         value.latest
     }

@@ -19,6 +19,9 @@ import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
 import com.ferrex.android.core.playback.receiver.ChannelReceiverSourceBinding
 import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 import com.ferrex.android.core.playback.receiver.ReceiverTransferSourceClosure
+import com.ferrex.android.core.playback.receiver.ReceiverExecutionRecord
+import com.ferrex.android.core.playback.receiver.ReceiverChannelCheckpointPurpose
+import com.ferrex.android.core.companion.wire.CommandReceipt
 import com.ferrex.android.core.companion.wire.WireUuid
 import com.ferrex.android.core.companion.wire.ReceiverSnapshot
 import com.ferrex.android.core.companion.wire.SubmitTransfer
@@ -68,7 +71,7 @@ internal class ChannelRuntimeControllerBinding(
     fun sourceEnded(context: ChannelPlaybackContext): Boolean = sourceContextCurrent(context) &&
         host.player?.playbackState == androidx.media3.common.Player.STATE_ENDED
     fun sourceWireContext(context: ChannelPlaybackContext) = host.context?.takeIf { sourceContextCurrent(context) }?.toReceiverWireContext()
-    fun currentReceiverSourceContext(): ChannelPlaybackContext? = (host.context as? ChannelExecutionContext)?.channel?.takeIf(::sourceContextCurrent)
+    fun currentReceiverSourceContext(): ChannelPlaybackContext? = (host.context as? ChannelExecutionContext)?.receiverSourceContext()?.takeIf(::sourceContextCurrent)
     fun captureReceiverCheckpoint(executionId: WireUuid, snapshot: ReceiverSnapshot): ChannelSourceSample? =
         when (val command = adapter.captureServiceCheckpoint(executionId, snapshot)) {
             is ChannelRuntimeCommand.Finite -> (command.command as? FiniteCommand.Checkpoint)?.observation?.let { ChannelSourceSample.Finite(it) }
@@ -80,10 +83,13 @@ internal class ChannelRuntimeControllerBinding(
         checkpointOwners[executionId] = owner
         return true
     }
-    suspend fun captureReceiverCheckpoint(operationId: WireUuid, executionId: WireUuid, snapshot: ReceiverSnapshot): JsonObject? =
-        admissions.withLock { receiverSourceOwner?.captureTransferCheckpoint(operationId, executionId, snapshot) }
+    suspend fun captureReceiverCheckpoint(operationId: WireUuid, executionId: WireUuid, snapshot: ReceiverSnapshot,
+        purpose: ReceiverChannelCheckpointPurpose = ReceiverChannelCheckpointPurpose.Transfer): JsonObject? =
+        admissions.withLock { receiverSourceOwner?.captureServiceCheckpoint(operationId, executionId, snapshot, purpose) }
     suspend fun confirmReceiverCheckpointOwnership(original: SubmitTransfer, receipt: TransferReceipt, source: ReceiverTransferSourceClosure): Boolean =
         checkpointOwners[source.executionId]?.confirmCheckpointOwnership(original, receipt, source) == true
+    suspend fun confirmReceiverCheckpointSuspended(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean =
+        checkpointOwners[record.executionId]?.confirmCheckpointSuspended(record, receipt) == true
     fun receiverCheckpointAvailable(context: com.ferrex.android.core.companion.wire.PlaybackContext?): Boolean = waiting == 0 && receiverEofAvailable(context)
     suspend fun retryReceiverSource(original: ChannelSourceAction): ApiResult<Unit> {
         val owner = sourceOwners[original.key] ?: receiverSourceOwner ?: return stale()
@@ -107,8 +113,10 @@ internal class ChannelRuntimeControllerBinding(
             override fun onPlayback(context: ChannelPlaybackContext) {
                 deliverPlayback(context)
             }
-            override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) =
+            override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {
+                if (value is ChannelMutationValue.Command) adapter.acknowledgedSource(binding, value.value)
                 acknowledged(binding, mutation, value)
+            }
             override fun onAuthFailure(binding: ChannelBinding) { if (authorityCurrent(binding)) authFailed(binding) }
         },
         playbackCurrent = { context ->
@@ -269,7 +277,7 @@ internal class ChannelRuntimeControllerBinding(
                 } finally { admitting = null }
                 if (accepted) ApiResult.Success(Unit) else stale()
             }
-        } finally { waiting-- }
+        } finally { waiting--; if (waiting == 0) adapter.refreshReceiverSource() }
     }
 
     private fun stale() = ApiResult.HttpError(409, "Channel observation was not admitted; use the original controller recovery state")

@@ -20,6 +20,7 @@ internal class ChannelReceiverSourceBinding(
     private val clock: CompanionServiceClock,
     private val nowMillis: () -> Long,
     private val sourceCommitted: (ChannelSourceAction) -> Unit,
+    private val sourceCaptureReady: suspend (ChannelSourceAction) -> Boolean = { false },
 ) {
     private data class SourceKey(val context: ChannelPlaybackContext, val sample: ChannelSourceSample)
     private class Eof(val key: SourceKey, val wireContext: PlaybackContext, val kernel: ServiceReceiverEofBinding) {
@@ -29,10 +30,12 @@ internal class ChannelReceiverSourceBinding(
     private val eof = linkedMapOf<SourceKey, Eof>()
     private val operations = linkedMapOf<ChannelSourceOperationKey, Eof>()
     private val notified = linkedSetOf<ChannelSourceOperationKey>()
-    private class Checkpoint(val operationId: WireUuid, val executionId: WireUuid, val context: ChannelPlaybackContext,
+    private class Checkpoint(val operationId: WireUuid, val executionId: WireUuid, val purpose: ReceiverChannelCheckpointPurpose, val context: ChannelPlaybackContext,
         val snapshot: ReceiverSnapshot, val sample: ChannelSourceSample) {
         var original: ChannelSourceAction? = null
         var canonical: TransferReceipt? = null
+        var suspended: CommandReceipt? = null
+        var pendingSuspension: CommandReceipt? = null
     }
     private val checkpoints = linkedMapOf<WireUuid, Checkpoint>()
     var lastFailure: String? = null
@@ -123,6 +126,11 @@ internal class ChannelReceiverSourceBinding(
     suspend fun onOutcome(outcome: ChannelSourceOutcome) {
         when (outcome) {
             is ChannelSourceOutcome.CanonicalCommitted -> {
+                checkpoints.values.singleOrNull { it.purpose in setOf(ReceiverChannelCheckpointPurpose.SelectedNow, ReceiverChannelCheckpointPurpose.ManualNext) &&
+                    it.original?.key == outcome.original.key && it.original?.mutation?.body == outcome.original.mutation.body }?.let { checkpoint ->
+                    val fact = runCatching { connectedJson.decodeFromString<CommandReceipt>(outcome.factJson) }.getOrNull()
+                    if (fact != null && fact == checkpoint.pendingSuspension) checkpoint.suspended = fact
+                }
                 if (client.isCurrent() && notified.size < 256 && notified.add(outcome.original.key)) sourceCommitted(outcome.original)
                 val live = operations[outcome.original.key] ?: return
                 val receipt = runCatching { connectedJson.decodeFromString<QueueBoundaryReceipt>(outcome.factJson) }.getOrNull() ?: return
@@ -145,6 +153,17 @@ internal class ChannelReceiverSourceBinding(
             pending.source.phase in setOf(ChannelSourcePhase.NormalDelegated, ChannelSourcePhase.Canonical)) {
             return if (channels.controller.retryPending()) ApiResult.Success(Unit) else unconfirmed("Original channel settlement is unavailable")
         }
+        val checkpoint = checkpoints.values.singleOrNull { value ->
+            value.operationId.value == original.source.operationId && ChannelJournalScope.from(value.context.binding) == original.key.scope &&
+                pending?.key == original.key && pending.mutation.body == original.mutation.body &&
+                original.source.purpose == (if (value.purpose == ReceiverChannelCheckpointPurpose.ManualNext && value.context is ChannelPlaybackContext.Personal)
+                    ChannelSourcePurpose.SkipTurn else ChannelSourcePurpose.Checkpoint)
+        }
+        if (checkpoint != null && pending?.source?.phase in setOf(ChannelSourcePhase.Captured, ChannelSourcePhase.External)) {
+            if (checkpoint.original != null && checkpoint.original?.mutation?.body != original.mutation.body)
+                return unconfirmed("Original source capture identity changed")
+            return if (sourceCaptureReady(original)) ApiResult.Success(Unit) else unconfirmed("Original source capture remains unconfirmed")
+        }
         // A failed initial local force can leave the sole controller's original ID/body pending
         // before capture returns its live action. Rejoin only this process's retained EOF/sample.
         val live = operations[original.key] ?: eof.values.singleOrNull {
@@ -158,17 +177,20 @@ internal class ChannelReceiverSourceBinding(
         }
         return continueEof(live)
     }
-    suspend fun captureTransferCheckpoint(operationId: WireUuid, executionId: WireUuid, snapshot: ReceiverSnapshot): JsonObject? {
+    suspend fun captureServiceCheckpoint(operationId: WireUuid, executionId: WireUuid, snapshot: ReceiverSnapshot,
+        purpose: ReceiverChannelCheckpointPurpose): JsonObject? {
         val context = channels.currentReceiverSourceContext() ?: return null
         if (!sourceCurrent(context) || channels.sourceWireContext(context) != snapshot.context || snapshot.state != RuntimeState.Paused) return null
         val live = checkpoints[executionId] ?: run {
             if (checkpoints.size >= 256) return null
             val sample = channels.captureReceiverCheckpoint(executionId, snapshot) ?: return null
-            Checkpoint(operationId, executionId, context, snapshot, sample).also { checkpoints[executionId] = it }
+            Checkpoint(operationId, executionId, purpose, context, snapshot, sample).also { checkpoints[executionId] = it }
         }
-        if (live.operationId != operationId || live.context != context || live.snapshot != snapshot) return null
+        if (live.operationId != operationId || live.context != context || live.snapshot != snapshot || live.purpose != purpose) return null
         if (live.original == null) {
-            val result = channels.sourcePort.captureSource(context, live.sample, ChannelSourcePurpose.Checkpoint, operationId.value)
+            val sourcePurpose = if (purpose == ReceiverChannelCheckpointPurpose.ManualNext && context is ChannelPlaybackContext.Personal)
+                ChannelSourcePurpose.SkipTurn else ChannelSourcePurpose.Checkpoint
+            val result = channels.sourcePort.captureSource(context, live.sample, sourcePurpose, operationId.value)
             if (result is ChannelResult.Failure) return null
             live.original = (result as ChannelResult.Success).value
             if (!channels.retainReceiverCheckpoint(executionId, this) || !channels.retainReceiverSource(requireNotNull(live.original).key, this)) return null
@@ -180,7 +202,7 @@ internal class ChannelReceiverSourceBinding(
     suspend fun confirmCheckpointOwnership(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
         val live = checkpoints[closure.executionId] ?: return false
         val source = live.original ?: return false
-        if (runCatching { receipt.validateFor(original) }.isFailure || !receipt.ownershipCommitted || receipt.operationId != live.operationId ||
+        if (live.purpose != ReceiverChannelCheckpointPurpose.Transfer || runCatching { receipt.validateFor(original) }.isFailure || !receipt.ownershipCommitted || receipt.operationId != live.operationId ||
             receipt.sourceExecutionId != live.executionId || closure.snapshot != live.snapshot ||
             connectedJson.parseToJsonElement(source.identifiedObservationJson) != closure.heartbeat ||
             !transferContextCompatible(original.source.expected.context, closure.snapshot.context)) return false
@@ -192,6 +214,26 @@ internal class ChannelReceiverSourceBinding(
         if (result is ChannelResult.Failure) return false
         live.canonical = receipt
         if (client.isCurrent() && notified.size < 256 && notified.add(source.key)) sourceCommitted(source)
+        return true
+    }
+    suspend fun confirmCheckpointSuspended(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean {
+        if (record.authorizationKind != ReceiverAuthorizationKind.ChannelSource || record.channelSourceFact != receipt || record.sourceClosureJson == null) return false
+        val closure = runCatching { connectedJson.decodeFromString<ReceiverChannelSourceClosure>(record.sourceClosureJson) }.getOrNull() ?: return false
+        val live = checkpoints[record.executionId] ?: return false
+        val original = live.original ?: return false
+        if (live.purpose !in setOf(ReceiverChannelCheckpointPurpose.SelectedNow, ReceiverChannelCheckpointPurpose.ManualNext) || live.operationId != record.operationId || live.snapshot != closure.sourceSnapshot || live.executionId != closure.sourceExecutionId ||
+            connectedJson.parseToJsonElement(original.identifiedObservationJson) != closure.checkpoint ||
+            runCatching { validateChannelSourceSuspension(connectedJson.decodeFromString(record.permitJson), requireNotNull(record.originalExpected), closure, receipt) }.isFailure) return false
+        live.suspended?.let { return it == receipt }
+        if (live.pendingSuspension != null && live.pendingSuspension != receipt) return false
+        live.pendingSuspension = receipt // Already validated against the forced source record, retained for the same local force repair.
+        val settled = channels.sourcePort.acceptCanonicalSource(original, connectedJson.encodeToString(receipt)) { source, body ->
+            source.key == original.key && runCatching { connectedJson.decodeFromString<CommandReceipt>(body) == receipt }.getOrDefault(false)
+        }
+        if (settled is ChannelResult.Failure) return false
+        live.suspended = receipt
+        if (client.isCurrent() && notified.size < 256 && notified.add(original.key)) sourceCommitted(original)
+        lastFailure = null
         return true
     }
 }

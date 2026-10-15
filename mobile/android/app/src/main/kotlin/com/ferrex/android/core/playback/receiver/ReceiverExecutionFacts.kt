@@ -15,7 +15,8 @@ internal data class ReceiverRetirementSubmission(val endpoint: ReceiverEndpointI
     val originalExpected: ExpectedPlayback, val body: String, val nativeBeforeEffect: Boolean)
 
 internal fun validateReceiverFacts(record: ReceiverExecutionRecord, facts: ReceiverServerExecutionFacts) {
-    require(record.authorizationKind in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement))
+    require(record.authorizationKind in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement,
+        ReceiverAuthorizationKind.ChannelSource, ReceiverAuthorizationKind.ChannelReplacement))
     val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
     val originalExpected = requireNotNull(record.originalExpected) { "Original delivery identity is unavailable" }
     val receipt = facts.receipt
@@ -26,10 +27,14 @@ internal fun validateReceiverFacts(record: ReceiverExecutionRecord, facts: Recei
         require(receipt.execution != Execution.FailedBeforeEffect)
         if (receipt.execution == Execution.Observed) require(receipt.observed == connectedJson.decodeFromString<ReceiverObservedPacket>(captured).effect)
     }
-    if (record.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement) require(receipt.execution != Execution.FailedBeforeEffect)
+    if (record.authorizationKind in setOf(ReceiverAuthorizationKind.OrdinaryReplacement, ReceiverAuthorizationKind.ChannelReplacement)) require(receipt.execution != Execution.FailedBeforeEffect)
     facts.targetFailedBeforeEffect?.let { target ->
         target.validateFor(receipt)
-        require(record.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement && target.executionId == record.executionId &&
+        val canonicalTarget = record.authorizationKind == ReceiverAuthorizationKind.Standard && permit.prepared != null &&
+            (permit.action as? Action.PlaySelected)?.let { selected -> selected.placement == Placement.Now &&
+                (selected.channelStartContext() != null || selected.target is StartTarget.OrdinaryMedia && selected.target.intent == StartIntent.Resume) } == true
+        require((record.authorizationKind in setOf(ReceiverAuthorizationKind.OrdinaryReplacement, ReceiverAuthorizationKind.ChannelReplacement) || canonicalTarget) &&
+            receipt.execution != Execution.FailedBeforeEffect && target.executionId == record.executionId &&
             target.expected == permit.expected.fence && record.observedPacketJson == null)
     }
 }
@@ -46,7 +51,8 @@ internal fun mergeReceiverFacts(record: ReceiverExecutionRecord, old: ReceiverSe
     return merged
 }
 internal fun validateReceiverRetirementBody(record: ReceiverExecutionRecord, body: String): RetireReceiverCommand {
-    require(record.authorizationKind in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement)) { "Distinct endpoint retirement protocol is required" }
+    require(record.authorizationKind in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement,
+        ReceiverAuthorizationKind.ChannelSource, ReceiverAuthorizationKind.ChannelReplacement)) { "Distinct endpoint retirement protocol is required" }
     require(body.toByteArray().size in 1..65536 && record.originalExpected != null)
     val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
     val request = connectedJson.decodeFromString<RetireReceiverCommand>(body)

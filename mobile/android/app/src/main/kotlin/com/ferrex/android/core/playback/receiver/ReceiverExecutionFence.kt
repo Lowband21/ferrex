@@ -19,6 +19,26 @@ internal interface ReceiverNativeTask {
     suspend fun join(): ReceiverObservedPacket?
     fun sourceClosure(): ReceiverOrdinarySourceClosure? = null
     fun transferSourceClosure(): ReceiverTransferSourceClosure? = null
+    fun channelSourceClosure(): ReceiverChannelSourceClosure? = null
+    suspend fun repairChannelSourceCapture(current: () -> Boolean): ReceiverChannelSourceClosure? = null
+}
+/** Process-only completion of the original already joined source task; never serialized or made from GET. */
+internal class ReceiverChannelSourceCaptureCompletion(
+    val original: ReceiverExecutionRecord,
+    val completed: ReceiverExecutionRecord,
+    private val task: ReceiverNativeTask,
+    private val owner: ReceiverNativeExecutor,
+) {
+    fun ownsTask(actual: ReceiverNativeTask) = actual === task
+    fun validateCurrent() {
+        require(owner.ownsChannelSourceCaptureCompletion(this) && original.authorizationKind == ReceiverAuthorizationKind.ChannelSource &&
+            original.stage == ReceiverExecutionStage.Unknown && original.sourceClosureJson == null && original.observedPacketJson == null &&
+            original.channelSourceFact == null && original.channelRetiredSource == null && !original.authorityRetired &&
+            original.retirementBodyJson == null && original.failureBodyJson == null &&
+            completed.copy(sourceClosureJson = null) == original)
+        completed.validate()
+        require(connectedJson.decodeFromString<ReceiverChannelSourceClosure>(requireNotNull(completed.sourceClosureJson)) == task.channelSourceClosure())
+    }
 }
 @Serializable
 internal data class ReceiverOrdinarySourceClosure(

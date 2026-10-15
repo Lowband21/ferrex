@@ -46,6 +46,10 @@ internal class PlaybackSessionHost(
     private var observation: NativeObservation? = null
     private data class NativeObservation(val token: Long, val generation: Long)
     private val nativeObservationPending get() = observation?.generation == nativeGeneration
+    internal var audioDecoderRecoveryPending = false
+        private set
+    internal var receiverAudioRecoveryAllowed: () -> Boolean = { true }
+    private var audioRecoveryOwner: Any? = null
     private var transferSuspended = false
     private var transferAfterEvent = 0L
     var muted = false
@@ -85,7 +89,7 @@ internal class PlaybackSessionHost(
         private set(value) { field = value; _controlChanges.value = value }
     val notificationPlayer: Player? get() = if (remoteSelected) remote?.takeIf { it.isCurrent() }?.player else player
     val notificationControlsCurrent get() = if (remoteSelected) remote?.isCurrent() == true
-        else live?.let { !transferSuspended && !nativeObservationPending && accepts(it.id) &&
+        else live?.let { !transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && accepts(it.id) &&
             (!it.terminalReported || it.dependencies.preparationSource == null) && state.value is PlaybackPlayerState.Ready } == true
     val remoteControlSelected get() = remoteSelected
 
@@ -157,6 +161,8 @@ internal class PlaybackSessionHost(
         } else null
         finish()
         transferSuspended = false
+        audioDecoderRecoveryPending = false
+        audioRecoveryOwner = null
         muted = false
         volumeBeforeMute = 1f
         val id = ++launchId
@@ -204,12 +210,39 @@ internal class PlaybackSessionHost(
             session.player = player
             session.screenPlayer = player.media3?.let { actual ->
                 FencedPlaybackPlayer(actual, {
-                    accepts(id) && !transferSuspended && !nativeObservationPending && state.value is PlaybackPlayerState.Ready &&
+                    accepts(id) && !transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
                         (!session.terminalReported || dependencies.preparationSource == null)
                 }, ::beforeLocalMutation)
             }
             onLocalPlayerChanged(player.media3)
             player.listen(object : SessionPlayer.Events {
+                private val audioOwner = Any()
+                override fun audioDecoderRetryAuthorization(): (() -> Boolean)? {
+                    val generation = nativeGeneration
+                    val mutation = localMutationSequence
+                    val controls = controlGeneration
+                    val preparation = session.preparation
+                    val receiverOwner = receiverAudioRecoveryAllowed
+                    fun current() = accepts(id) && live === session && session.player === player && context === session.context &&
+                        !cleared && !remoteSelected && !transferSuspended && !nativeObservationPending && !allocationPending &&
+                        !session.terminalReported && state.value is PlaybackPlayerState.Ready && generation == nativeGeneration &&
+                        mutation == localMutationSequence && controls == controlGeneration && preparation == session.preparation &&
+                        receiverAudioRecoveryAllowed === receiverOwner && receiverOwner() && (!audioDecoderRecoveryPending || audioRecoveryOwner === audioOwner)
+                    if (!current()) return null
+                    return {
+                        if (!current()) false else {
+                            audioRecoveryOwner = audioOwner
+                            audioDecoderRecoveryPending = true
+                            true
+                        }
+                    }
+                }
+                override fun audioDecoderRetryCompleted() {
+                    if (audioRecoveryOwner === audioOwner) {
+                        audioRecoveryOwner = null
+                        audioDecoderRecoveryPending = false
+                    }
+                }
                 override fun changed() {
                     if (accepts(id)) {
                         _updates.value += 1
@@ -228,7 +261,7 @@ internal class PlaybackSessionHost(
                     }
                 }
                 override fun ended() {
-                    if (accepts(id) && !transferSuspended && !session.terminalReported) {
+                    if (accepts(id) && !transferSuspended && !audioDecoderRecoveryPending && !session.terminalReported) {
                         session.terminalReported = true
                         dependencies.ended(player.positionMs, player.durationMs)
                     }
@@ -274,12 +307,12 @@ internal class PlaybackSessionHost(
 
     private fun accepts(id: Long): Boolean = live?.let { it.id == id && it.dependencies.isCurrent() } == true
     private fun report(session: Live) {
-        if (accepts(session.id) && !transferSuspended && !session.terminalReported && (session.player?.durationMs ?: 0) > 0) {
+        if (accepts(session.id) && !transferSuspended && !audioDecoderRecoveryPending && !session.terminalReported && (session.player?.durationMs ?: 0) > 0) {
             session.player?.let { session.controller.reportProgress(it.positionMs, it.durationMs) }
         }
     }
     fun retry(id: Long) {
-        if (!transferSuspended && !nativeObservationPending && readiness.isCompleted && accepts(id)) live?.controller?.retry()
+        if (!transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && readiness.isCompleted && accepts(id)) live?.controller?.retry()
     }
     fun attach(id: Long): Long? {
         if (!accepts(id)) return null
@@ -300,6 +333,8 @@ internal class PlaybackSessionHost(
             return
         }
         live = null // Revoke every callback before cancelling or releasing.
+        audioRecoveryOwner = null
+        audioDecoderRecoveryPending = false
         rotateNativeOwnership()
         currentAttachment = null
         activeRoute = null
@@ -323,7 +358,12 @@ internal class PlaybackSessionHost(
 
     /** Caller must hold the full authorized receiver fence; runtime additionally checks its engine generation. */
     fun acceptsExecution(id: Long, expectedContext: PlaybackContext): Boolean =
-        !transferSuspended && !nativeObservationPending && accepts(id) && live?.terminalReported == false && context == expectedContext && state.value is PlaybackPlayerState.Ready
+        !transferSuspended && !nativeObservationPending && !audioDecoderRecoveryPending && accepts(id) && live?.terminalReported == false && context == expectedContext && state.value is PlaybackPlayerState.Ready
+
+    /** A canonical source context/readiness update is factual, with no human intent or native event synthesized. */
+    internal fun refreshReceiverContext(id: Long, expectedContext: PlaybackContext) {
+        if (!cleared && live?.id == id && context === expectedContext && player != null) _updates.value++
+    }
 
     /** Actual local intent fence before effect. This counter is not a guessed C1 epoch/local_sequence. */
     fun beforeLocalMutation() {
@@ -346,7 +386,7 @@ internal class PlaybackSessionHost(
     }
     /** Read-only final source sample after actual END; terminal reporting never reopens control admission. */
     fun beginEndedObservation(id: Long, expectedContext: PlaybackContext): Long? {
-        if (nativeObservationPending || transferSuspended || !accepts(id) || context != expectedContext ||
+        if (nativeObservationPending || audioDecoderRecoveryPending || transferSuspended || !accepts(id) || context != expectedContext ||
             player?.playbackState != Player.STATE_ENDED) return null
         return (++observationSequence).also { observation = NativeObservation(it, nativeGeneration); _updates.value++; onPlaybackChanged() }
     }

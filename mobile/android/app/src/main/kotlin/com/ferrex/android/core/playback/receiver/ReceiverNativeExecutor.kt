@@ -6,6 +6,8 @@ import com.ferrex.android.core.companion.QueueBoundaryDecisionPurpose
 import com.ferrex.android.core.companion.FreshQueueBoundaryAuthorization
 import com.ferrex.android.core.companion.FreshTransferSourceAuthorization
 import com.ferrex.android.core.companion.FreshTransferDestinationAuthorization
+import com.ferrex.android.core.companion.FreshChannelSourceAuthorization
+import com.ferrex.android.core.companion.ChannelSourceAuthorizationPurpose
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,19 +36,24 @@ internal class ReceiverNativeExecutor(
     private val acceptedOperations = mutableSetOf<WireUuid>()
     private val acceptedExecutions = mutableSetOf<WireUuid>()
     private val capturedReplacements = mutableMapOf<String, ReceiverReplacementAuthorizationRequest>()
+    private val sourceCaptureTasks = mutableMapOf<WireUuid, Pair<ReceiverAuthorizedPermit, ReceiverNativeTask>>()
     private var endedSource: Pair<ReceiverSnapshot, Long>? = null
     private val capturedBoundaries = mutableMapOf<WireUuid, ReceiverQueueBoundaryRequest>()
     private val capturedTransfers = mutableMapOf<WireUuid, ReceiverTransferRequest>()
     private val capturedSources = mutableMapOf<WireUuid, ReceiverSourceAuthorizationRequest>()
+    private val capturedChannelReplacements = mutableMapOf<WireUuid, ReceiverChannelReplacementRequest>()
 
     /** Initialization refuses to adopt an existing executor's permits, even if its scope matches. */
     suspend fun initialize(): Boolean = serial.withLock {
         if (initialized) return@withLock open
         val journal = store.read(scope)
-        if (journal.executorInstanceId != null || journal.replacementRequests.isNotEmpty() || journal.queueBoundaries.isNotEmpty() || journal.transfers.isNotEmpty() || journal.sourceAuthorizations.isNotEmpty()) { open = false; return@withLock false }
+        if (journal.executorInstanceId != null || journal.replacementRequests.isNotEmpty() || journal.queueBoundaries.isNotEmpty() || journal.transfers.isNotEmpty() ||
+            journal.sourceAuthorizations.isNotEmpty() || journal.channelReplacements.isNotEmpty()) { open = false; return@withLock false }
         initialized = true
         true
     }
+
+    fun audioDecoderRecoveryAllowed(): Boolean = acceptsFreshScope(scope) && jobs.none { !it.isCompleted }
 
     /** Fresh authorization POST input for the existing Companion/C1 transport. GET/recovery has no permit path. */
     fun enqueueFreshAuthorization(
@@ -104,21 +111,63 @@ internal class ReceiverNativeExecutor(
     }
 
     /** Force the received original first result before normal source settlement can suspend/refuse. Facts confer no execution authority. */
-    suspend fun captureOrdinaryReplacementResult(original: ReceiverReplacementAuthorizationRequest, permitJson: String,
-        receipt: CommandReceipt): ReceiverReplacementAuthorizationRequest? = serial.withLock {
+    suspend fun captureOrdinaryReplacementResult(original: ReceiverReplacementAuthorizationRequest, permitJson: String?,
+        receipt: CommandReceipt, noLoadOutcome: ChannelStartOutcome? = null): ReceiverReplacementAuthorizationRequest? = serial.withLock {
         try {
             val key = receiverSha256(original.body.toByteArray())
             val retained = capturedReplacements[key] ?: return@withLock null
-            require(retained.copy(firstResult = original.firstResult) == original && retained.scope == scope)
-            val result = ReceiverReplacementFirstResult(permitJson, connectedJson.encodeToString(receipt))
+            require(retained.sameIntent(original) && retained.scope == scope)
+            val result = ReceiverReplacementFirstResult(permitJson, connectedJson.encodeToString(receipt), noLoadOutcome)
             require(retained.firstResult == null || retained.firstResult == result)
-            val next = retained.copy(firstResult = result).also { it.validate() }
+            val visible = store.read(scope).replacementRequests.single { it.operationId == original.operationId }
+            require(visible.sameIntent(retained) && (visible.firstResult == null || visible.firstResult == result))
+            val next = visible.copy(firstResult = result).also { it.validate() }
             withContext(NonCancellable) { store.captureReplacement(next) }
             capturedReplacements[key] = next
             next
         } catch (_: Exception) { null }
     }
 
+    suspend fun captureOrdinarySourceSettlement(original: ReceiverReplacementAuthorizationRequest,
+        receipt: CommandReceipt): ReceiverReplacementAuthorizationRequest? = serial.withLock {
+        try {
+            val key = receiverSha256(original.body.toByteArray())
+            val cached = capturedReplacements[key] ?: return@withLock null
+            val visible = store.read(scope).replacementRequests.single { it.operationId == original.operationId }
+            require(cached.sameIntent(original) && visible.sameIntent(original) && visible.firstResult == cached.firstResult &&
+                (visible.firstResult?.receipt() == receipt || visible.currentFacts?.receipt == receipt))
+            val next = visible.copy(sourceSettledReceipt = receipt).also { it.validate() }
+            withContext(NonCancellable) { store.captureReplacement(next) }
+            capturedReplacements[key] = next
+            next
+        } catch (_: Exception) { null }
+    }
+    fun ordinaryChannelReplacementReady(fresh: com.ferrex.android.core.companion.FreshReceiverAuthorization,
+        captured: ReceiverAuthorizationSnapshot, deadline: Long): Boolean {
+        val request = capturedReplacements[receiverSha256(fresh.authorizationJson.toByteArray())] ?: return false
+        return acceptsFreshScope(scope) && request.retirement == null && request.retiredFacts == null &&
+            (request.currentFacts == null || request.currentFacts.receipt.execution == Execution.Authorized && request.currentFacts.targetFailedBeforeEffect == null) && request.firstResult?.permitJson == fresh.permitJson &&
+            request.sourceSettledReceipt != null && fresh.permit.action.channelStartContext() != null &&
+            request.localMutationSequence == captured.localMutationSequence && captured.localMutationSequence == native.localMutationSequence() &&
+            request.request().runtime == captured.snapshot && request.originalExpected == fresh.originalExpected &&
+            request.payloadDigest == fresh.payloadDigest && nowMillis() < deadline
+    }
+    fun ordinaryChannelNoLoadReady(original: ReceiverReplacementAuthorizationRequest): Boolean = acceptsFreshScope(scope) &&
+        capturedReplacements[receiverSha256(original.body.toByteArray())] == original && original.retirement == null &&
+        original.sourceSettledReceipt != null && original.firstResult?.permitJson == null && original.firstResult?.noLoadOutcome in channelNoLoadOutcomes &&
+        original.localMutationSequence == native.localMutationSequence() && original.operationId !in acceptedOperations
+
+    suspend fun captureOrdinaryReplacementFacts(operationId: WireUuid, facts: ChannelStartReply.Facts): ReceiverReplacementAuthorizationRequest? = serial.withLock {
+        try {
+            val cached = capturedReplacements.values.single { it.operationId == operationId }
+            val visible = store.read(scope).replacementRequests.single { it.operationId == operationId }
+            require(visible.sameIntent(cached))
+            val next = visible.copy(currentFacts = mergeOrdinaryReplacementFacts(visible, visible.currentFacts, facts)).also { it.validate() }
+            withContext(NonCancellable) { store.captureReplacement(next) }
+            capturedReplacements[receiverSha256(next.body.toByteArray())] = next
+            next
+        } catch (_: Exception) { null }
+    }
     /** Only the fresh replacement POST's permit, using its already forced original coupled body. */
     fun enqueueFreshReplacementAuthorization(capturedScope: ReceiverExecutionScope, captured: ReceiverAuthorizationSnapshot,
         permitJson: String, authorizationJson: String, expiresAtMonotonicMillis: Long, originalExpected: ExpectedPlayback): Deferred<ReceiverExecutionRecord?> {
@@ -131,8 +180,9 @@ internal class ReceiverNativeExecutor(
                 expiresAtMonotonicMillis > nowMillis())
             val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
             val source = connectedJson.decodeFromString<ExecutionPermit>(request.sourcePermitJson)
-            if (source.action == Action.NextEpisode) require(request.firstResult?.permitJson == permitJson)
-            require(permit.prepared is PreparedPlayback.Ordinary && permit.operationId == request.operationId && permit.action == source.action &&
+            if (source.action == Action.NextEpisode || source.action.channelStartContext() != null) require(request.firstResult?.permitJson == permitJson)
+            if (source.action.channelStartContext() != null) require(request.sourceSettledReceipt != null)
+            require(permit.prepared != null && permit.prepared.matchesCommand(permit.action, ReceiverAuthorizationKind.OrdinaryReplacement, originalExpected, scope.endpoint) && permit.operationId == request.operationId && permit.action == source.action &&
                 permit.executionId != request.sourceExecutionId && permit.expected == captured.snapshot.expected())
             ReceiverAuthorizedPermit(scope, permit, permitJson, request.payloadDigest, authorizationJson, expiresAtMonotonicMillis,
                 captured.localMutationSequence, originalExpected, ReceiverAuthorizationKind.OrdinaryReplacement)
@@ -332,6 +382,41 @@ internal class ReceiverNativeExecutor(
             ReceiverAuthorizationSnapshot(it, native.localMutationSequence())
         } else null
     suspend fun captureOrdinaryNextAuthorization(delivery: CommandDelivery, captured: ReceiverAuthorizationSnapshot,
+        body: String): ReceiverSourceAuthorizationRequest? = if (delivery.receipt.action == Action.NextEpisode ||
+        delivery.receipt.expected.context is PlaybackContext.Ordinary && delivery.receipt.action.channelStartContext() != null)
+        captureSourceAuthorization(delivery, captured, body) else null
+    fun ownsChannelSourceCaptureCompletion(completion: ReceiverChannelSourceCaptureCompletion): Boolean {
+        val record = completion.original
+        val (envelope, task) = sourceCaptureTasks[record.executionId] ?: return false
+        return open && initialized && authorityCurrent() && completion.ownsTask(task) && record.scope == scope &&
+            record.executorInstanceId == executorInstanceId && record.executorEpoch == epoch &&
+            record.permitJson == envelope.originalJson && record.authorizationJson == envelope.authorizationJson &&
+            record.payloadDigest == envelope.payloadDigest && record.originalExpected == envelope.originalExpected &&
+            envelope.localMutationSequence == native.localMutationSequence() && nowMillis() < envelope.expiresAtMonotonicMillis
+    }
+    suspend fun repairChannelSourceCapture(executionId: WireUuid): ReceiverExecutionRecord? = serial.withLock {
+        try {
+            val (envelope, task) = sourceCaptureTasks[executionId] ?: return@withLock null
+            fun current() = open && initialized && envelope.scope == scope && authorityCurrent() &&
+                envelope.localMutationSequence == native.localMutationSequence() && nowMillis() < envelope.expiresAtMonotonicMillis
+            if (!current()) return@withLock null
+            val record = store.read(scope).records.single { it.executionId == executionId }
+            require(record.authorizationKind == ReceiverAuthorizationKind.ChannelSource && record.stage == ReceiverExecutionStage.Unknown &&
+                record.observedPacketJson == null && record.permitJson == envelope.originalJson &&
+                record.authorizationJson == envelope.authorizationJson && record.channelSourceFact == null && record.channelRetiredSource == null &&
+                !record.authorityRetired && record.retirementBodyJson == null && record.failureBodyJson == null)
+            val closure = if (record.sourceClosureJson == null) task.repairChannelSourceCapture(::current) ?: return@withLock null
+                else task.channelSourceClosure()?.takeIf { connectedJson.encodeToString(it) == record.sourceClosureJson } ?: return@withLock null
+            val next = record.copy(sourceClosureJson = connectedJson.encodeToString(closure)).also { it.validate() }
+            withContext(NonCancellable) { store.completeChannelSourceCapture(ReceiverChannelSourceCaptureCompletion(record.copy(sourceClosureJson = null), next, task, this@ReceiverNativeExecutor)) }
+            next.takeIf { current() }
+        } catch (_: Exception) { null }
+    }
+    suspend fun captureChannelSourceAuthorization(delivery: CommandDelivery, captured: ReceiverAuthorizationSnapshot,
+        body: String): ReceiverSourceAuthorizationRequest? = if (delivery.receipt.expected.context.isChannelSource() &&
+        ((delivery.receipt.action as? Action.PlaySelected)?.placement == Placement.Now ||
+            delivery.receipt.action.channelManualNextContext(delivery.receipt.expected.context) != null)) captureSourceAuthorization(delivery, captured, body) else null
+    private suspend fun captureSourceAuthorization(delivery: CommandDelivery, captured: ReceiverAuthorizationSnapshot,
         body: String): ReceiverSourceAuthorizationRequest? = serial.withLock {
         if (!acceptsFreshScope(scope) || captured.localMutationSequence != native.localMutationSequence()) return@withLock null
         try {
@@ -343,6 +428,182 @@ internal class ReceiverNativeExecutor(
             if (!acceptsFreshScope(scope) || captured.localMutationSequence != native.localMutationSequence()) return@withLock null
             capturedSources[source.operationId] = source
             source
+        } catch (_: Exception) { null }
+    }
+
+    /** Both phases consume their own distinct client capability, never an ordinary Stop/idle permit. */
+    fun enqueueFreshChannelSource(fresh: FreshChannelSourceAuthorization, captured: ReceiverAuthorizationSnapshot,
+        deadlineMonotonicMillis: Long): Deferred<ReceiverExecutionRecord?> {
+        if (!acceptsFreshScope(scope) || nowMillis() >= deadlineMonotonicMillis || captured.localMutationSequence != native.localMutationSequence()) return rejected()
+        val authority = fresh.authority
+        if (authority.serverOrigin.trimEnd('/') != scope.endpoint.serverOrigin.trimEnd('/') || authority.accountId != scope.endpoint.accountId.value ||
+            authority.serverAuthSessionId != scope.endpoint.serverAuthSessionId.value || authority.controllerDeviceSessionId != scope.endpoint.deviceSessionId.value ||
+            authority.controllerClientDeviceId != scope.endpoint.clientDeviceId.value) return rejected()
+        val kind = if (fresh.purpose == ChannelSourceAuthorizationPurpose.Quiesce) ReceiverAuthorizationKind.ChannelSource else ReceiverAuthorizationKind.ChannelReplacement
+        val envelope = runCatching {
+            require(connectedJson.decodeFromString<ExecutionPermit>(fresh.permitJson) == fresh.permit && fresh.permit.expected == captured.snapshot.expected())
+            if (kind == ReceiverAuthorizationKind.ChannelSource) {
+                val source = requireNotNull(capturedSources[fresh.permit.operationId])
+                require(source.body == fresh.authorizationJson && source.request().snapshot == captured.snapshot &&
+                    source.delivery().receipt.expected == fresh.originalExpected && source.delivery().payloadDigest == fresh.payloadDigest && fresh.permit.channelSourceQuiesce())
+            } else {
+                val request = requireNotNull(capturedChannelReplacements[fresh.permit.operationId])
+                require(request.body == fresh.authorizationJson && request.request().runtime == captured.snapshot && request.originalExpected == fresh.originalExpected &&
+                    request.payloadDigest == fresh.payloadDigest && request.firstResult?.permitJson == fresh.permitJson && request.sourceSettledReceipt != null &&
+                    request.retiredFacts == null && request.retirement == null)
+            }
+            ReceiverAuthorizedPermit(scope, fresh.permit, fresh.permitJson, fresh.payloadDigest, fresh.authorizationJson, deadlineMonotonicMillis,
+                captured.localMutationSequence, fresh.originalExpected, kind)
+        }.getOrNull() ?: return rejected()
+        if (!compatible(envelope.permit, envelope.originalExpected, kind) || envelope.permit.operationId in acceptedOperations || envelope.permit.executionId in acceptedExecutions ||
+            fresh.takeForExecutor() == null) return rejected()
+        return enqueue(envelope)
+    }
+
+    suspend fun captureChannelReplacement(closed: ReceiverClosedChannelSource, captured: ReceiverAuthorizationSnapshot,
+        body: String): ReceiverChannelReplacementRequest? = serial.withLock {
+        if (!acceptsFreshScope(scope) || captured.localMutationSequence != native.localMutationSequence() ||
+            scope.predecessorClosureWitness != closed.closed.witnessId || scope.endpoint != closed.closed.scope.endpoint) return@withLock null
+        try {
+            val source = store.read(closed.closed.scope).records.single { it.executionId == closed.record.executionId }
+            require(source.sameImmutableRequest(closed.record) && source.stage == ReceiverExecutionStage.Unknown && source.sourceClosureJson == closed.record.sourceClosureJson &&
+                source.authorizationKind == ReceiverAuthorizationKind.ChannelSource && closed.closed.dispatchBarrier == closed.closed.drainedThrough)
+            val candidate = ReceiverChannelReplacementRequest(scope, closed.closed.scope, source.operationId, source.executionId, source.permitJson,
+                requireNotNull(source.sourceClosureJson), requireNotNull(source.payloadDigest), requireNotNull(source.originalExpected), body, captured.localMutationSequence).also { it.validate() }
+            val prior = capturedChannelReplacements[candidate.operationId]
+            val request = if (prior == null) candidate else if (prior.body == body) prior else
+                mergeChannelReplacement(prior, candidate.copy(rejectedBodies = prior.rejectedBodies + prior.body))
+            require(request.request().runtime == captured.snapshot && request.request().closedExecutor == RetiredExecutorQuiescence(
+                closed.closed.witnessId, closed.closed.executorInstanceId, closed.closed.dispatchBarrier, closed.closed.drainedThrough))
+            val actual = native.snapshot() ?: return@withLock null
+            require(actual.context == null && actual.fence == captured.snapshot.fence && actual.sequence >= captured.snapshot.sequence)
+            withContext(NonCancellable) { store.captureChannelReplacement(request) }
+            if (!acceptsFreshScope(scope) || captured.localMutationSequence != native.localMutationSequence()) return@withLock null
+            capturedChannelReplacements[request.operationId] = request
+            request
+        } catch (_: Exception) { null }
+    }
+    suspend fun captureChannelQueueRejection(original: ReceiverChannelReplacementRequest,
+        failure: com.ferrex.android.core.companion.CompanionHttpResult.Failure): ReceiverChannelReplacementRequest? = serial.withLock {
+        try {
+            require(failure.delivery == com.ferrex.android.core.companion.CompanionDelivery.Rejected && failure.status == 409 && failure.code == "queue_changed")
+            val current = capturedChannelReplacements[original.operationId] ?: return@withLock null
+            require(current == original && current.firstResult == null)
+            val next = current.copy(queueRejected = true).also { it.validate() }
+            withContext(NonCancellable) { store.captureChannelReplacement(next) }
+            capturedChannelReplacements[next.operationId] = next
+            next
+        } catch (_: Exception) { null }
+    }
+    suspend fun captureChannelReplacementResult(original: ReceiverChannelReplacementRequest, result: ReceiverChannelReplacementFirstResult): ReceiverChannelReplacementRequest? = serial.withLock {
+        try {
+            val retained = capturedChannelReplacements[original.operationId] ?: return@withLock null
+            require(retained.sameIntent(original) &&
+                (retained.firstResult == null || retained.firstResult == result))
+            // A rename may be visible even when its directory force failed. Rejoin and re-force
+            // the most advanced matching original row; an older process cache cannot erase it.
+            val visible = store.read(scope).channelReplacements.single { it.operationId == original.operationId }
+            val advanced = mergeChannelReplacement(retained, visible)
+            require(advanced.firstResult == null || advanced.firstResult == result)
+            val next = advanced.copy(firstResult = result).also { it.validate() }
+            withContext(NonCancellable) { store.captureChannelReplacement(next) }
+            capturedChannelReplacements[next.operationId] = next
+            next
+        } catch (_: Exception) { null }
+    }
+    suspend fun confirmChannelSourceSuspended(executionId: WireUuid, receipt: CommandReceipt): ReceiverExecutionRecord? = serial.withLock {
+        try {
+            val record = store.read(scope).records.single { it.executionId == executionId }
+            require(record.authorizationKind == ReceiverAuthorizationKind.ChannelSource && record.sourceClosureJson != null)
+            val next = record.copy(channelSourceFact = receipt).also { it.validate() }
+            withContext(NonCancellable) { store.write(next) }
+            next
+        } catch (_: Exception) { null }
+    }
+    suspend fun captureChannelSourceSettlement(original: ReceiverChannelReplacementRequest, receipt: CommandReceipt): ReceiverChannelReplacementRequest? = serial.withLock {
+        try {
+            val cached = capturedChannelReplacements[original.operationId] ?: return@withLock null
+            val current = mergeChannelReplacement(cached, store.read(scope).channelReplacements.single { it.operationId == original.operationId })
+            require(current.firstResult?.receipt() == receipt && current.body == original.body)
+            val source = store.read(current.sourceScope).records.single { it.executionId == current.sourceExecutionId }
+            require(source.channelSourceFact == receipt && source.sourceClosureJson == current.sourceClosureJson)
+            val next = current.copy(sourceSettledReceipt = receipt).also { it.validate() }
+            withContext(NonCancellable) { store.captureChannelReplacement(next) }
+            capturedChannelReplacements[next.operationId] = next
+            next
+        } catch (_: Exception) { null }
+    }
+    fun channelReplacementReady(fresh: FreshChannelSourceAuthorization, captured: ReceiverAuthorizationSnapshot, deadline: Long): Boolean {
+        val request = capturedChannelReplacements[fresh.permit.operationId] ?: return false
+        return acceptsFreshScope(scope) && nowMillis() < deadline && fresh.purpose == ChannelSourceAuthorizationPurpose.Load &&
+            fresh.originalExpected == request.originalExpected && request.firstResult?.permitJson == fresh.permitJson && request.sourceSettledReceipt != null &&
+            request.retiredFacts == null && request.retirement == null &&
+            request.body == fresh.authorizationJson && request.request().runtime == captured.snapshot && captured.localMutationSequence == native.localMutationSequence()
+    }
+    fun channelNoLoadReady(original: ReceiverChannelReplacementRequest): Boolean = acceptsFreshScope(scope) &&
+        capturedChannelReplacements[original.operationId] == original && original.sourceSettledReceipt != null &&
+        original.firstResult?.permitJson == null && original.firstResult?.noLoadOutcome in
+        setOf(ChannelStartOutcome.Waiting, ChannelStartOutcome.Exhausted, ChannelStartOutcome.NeedsAttention) &&
+        original.retiredFacts == null && original.retirement == null &&
+        original.operationId !in acceptedOperations && original.localMutationSequence == native.localMutationSequence()
+
+    suspend fun channelReplacementMetadata(operationId: WireUuid): ReceiverChannelReplacementRequest? =
+        store.read(scope).channelReplacements.singleOrNull { it.operationId == operationId }
+
+    /** A saved authorizer is a factual correlation key; it cannot produce a Fresh capability. */
+    suspend fun captureChannelReplacementFacts(operationId: WireUuid, facts: ChannelStartReply.Facts): ReceiverChannelReplacementRequest? = serial.withLock {
+        try {
+            val original = store.read(scope).channelReplacements.single { it.operationId == operationId }
+            val next = original.copy(currentFacts = mergeChannelReplacementCurrentFacts(original, original.currentFacts, facts)).also { it.validate() }
+            withContext(NonCancellable) { store.captureChannelReplacement(next) }
+            capturedChannelReplacements[next.operationId] = next
+            next
+        } catch (_: Exception) { null }
+    }
+    suspend fun captureRetiredChannelReplacementFacts(operationId: WireUuid,
+        reply: com.ferrex.android.core.companion.RetiredChannelSourceReplacementFacts): ReceiverChannelReplacementRequest? = serial.withLock {
+        val next = persistRetiredChannelReplacementFacts(store, scope, operationId, reply) ?: return@withLock null
+        capturedChannelReplacements[next.operationId] = next
+        next
+    }
+    suspend fun captureOrdinaryReplacementTargetMetadataRetirement(closed: ReceiverExecutorDrain, operationId: WireUuid, body: String,
+        known: CommandReceipt? = null): ReceiverReplacementAuthorizationRequest? = serial.withLock {
+        try {
+            val journal = sealedNativeInventory(closed)
+            require(journal.records.none { it.operationId == operationId })
+            val original = journal.replacementRequests.single { it.operationId == operationId }
+            require(original.factualCapture() != null)
+            require(original.retirement == null || original.retirement.body == body)
+            val retirement = original.retirement ?: ReceiverReplacementMetadataRetirement(body, knownReceiptJson = known?.let { connectedJson.encodeToString(it) })
+            val next = original.copy(retirement = retirement).also { it.validate() }
+            require(retirement.request().quiescence == RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough))
+            withContext(NonCancellable) { store.captureReplacement(next) }
+            next
+        } catch (_: Exception) { null }
+    }
+    suspend fun captureChannelReplacementMetadataRetirement(closed: ReceiverExecutorDrain, operationId: WireUuid, body: String,
+        known: CommandReceipt? = null): ReceiverChannelReplacementRequest? = serial.withLock {
+        try {
+            val journal = sealedNativeInventory(closed)
+            require(journal.records.none { it.operationId == operationId })
+            val original = journal.channelReplacements.single { it.operationId == operationId }
+            require(original.retirement == null || original.retirement.body == body)
+            val retirement = original.retirement ?: ReceiverChannelReplacementRetirement(body, knownReceiptJson = known?.let { connectedJson.encodeToString(it) })
+            val next = original.copy(retirement = retirement).also { it.validate() }
+            require(retirement.request().quiescence == RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough))
+            withContext(NonCancellable) { store.captureChannelReplacement(next) }
+            next
+        } catch (_: Exception) { null }
+    }
+    suspend fun mergeRetiredChannelReplacementMetadataFacts(operationId: WireUuid, facts: RetiredReceiverFacts): ReceiverChannelReplacementRequest? = serial.withLock {
+        try {
+            val journal = store.read(scope)
+            require(journal.records.none { it.operationId == operationId })
+            val original = journal.channelReplacements.single { it.operationId == operationId }
+            val retired = requireNotNull(original.retirement)
+            val next = original.copy(retirement = retired.copy(facts = mergeChannelReplacementRetiredFacts(original, retired.facts, facts))).also { it.validate() }
+            withContext(NonCancellable) { store.captureChannelReplacement(next) }
+            next
         } catch (_: Exception) { null }
     }
 
@@ -624,7 +885,7 @@ internal class ReceiverNativeExecutor(
             val journal = sealedNativeInventory(closed)
             require(journal.records.none { it.operationId == operationId })
             val original = journal.replacementRequests.single { it.operationId == operationId }
-            val permit = connectedJson.decodeFromString<ExecutionPermit>(requireNotNull(original.firstResult).permitJson)
+            val permit = connectedJson.decodeFromString<ExecutionPermit>(requireNotNull(original.firstResult?.permitJson))
             require(original.retirement == null || original.retirement.body == body)
             val retirement = original.retirement ?: ReceiverReplacementMetadataRetirement(body)
             val next = original.copy(retirement = retirement).also { it.validate() }
@@ -706,12 +967,24 @@ internal class ReceiverNativeExecutor(
 
     fun enqueue(envelope: ReceiverAuthorizedPermit): Deferred<ReceiverExecutionRecord?> {
         if (!open || !initialized || envelope.scope != scope || !authorityCurrent() ||
-            envelope.authorizationKind !in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement)) return rejected()
+            envelope.authorizationKind !in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement,
+                ReceiverAuthorizationKind.ChannelSource, ReceiverAuthorizationKind.ChannelReplacement)) return rejected()
         val permit = envelope.permit
-        if (permit.action == Action.NextEpisode && permit.prepared == null) {
+        if (permit.prepared == null && (permit.action == Action.NextEpisode || permit.ordinarySourceQuiesce() && permit.action.channelStartContext() != null)) {
             val source = capturedSources[permit.operationId] ?: return rejected()
             if (source.body != envelope.authorizationJson || source.delivery().receipt.expected != envelope.originalExpected ||
-                source.localMutationSequence != envelope.localMutationSequence || !permit.ordinarySourceQuiesce()) return rejected()
+                source.localMutationSequence != envelope.localMutationSequence || source.delivery().payloadDigest != envelope.payloadDigest ||
+                !permit.ordinarySourceQuiesce()) return rejected()
+        }
+        if (envelope.authorizationKind == ReceiverAuthorizationKind.ChannelSource) {
+            val source = capturedSources[permit.operationId] ?: return rejected()
+            if (!permit.channelSourceQuiesce() || source.body != envelope.authorizationJson || source.delivery().receipt.expected != envelope.originalExpected ||
+                source.delivery().payloadDigest != envelope.payloadDigest || source.localMutationSequence != envelope.localMutationSequence) return rejected()
+        }
+        if (envelope.authorizationKind == ReceiverAuthorizationKind.ChannelReplacement) {
+            val request = capturedChannelReplacements[permit.operationId] ?: return rejected()
+            if (request.body != envelope.authorizationJson || request.firstResult?.permitJson != envelope.originalJson || request.sourceSettledReceipt == null ||
+                request.originalExpected != envelope.originalExpected || request.payloadDigest != envelope.payloadDigest) return rejected()
         }
         if (permit.prepared != null && envelope.originalExpected == null || envelope.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement &&
             capturedReplacements[receiverSha256(envelope.authorizationJson.toByteArray())]?.body != envelope.authorizationJson) return rejected()
@@ -766,6 +1039,7 @@ internal class ReceiverNativeExecutor(
                 open && epoch == capturedEpoch && authorityCurrent() && native.localMutationSequence() == envelope.localMutationSequence &&
                     nowMillis() < envelope.expiresAtMonotonicMillis
             }
+            if (envelope.authorizationKind == ReceiverAuthorizationKind.ChannelSource) sourceCaptureTasks[permit.executionId] = envelope to task
             // Retiring authority/cancelling a consumer cannot cancel the native join or create a drain witness.
             val observed = withContext(NonCancellable) { task.join() }
             record = if (observed != null) {
@@ -783,7 +1057,15 @@ internal class ReceiverNativeExecutor(
                 require(effectMatches(permit, baseline, observed, envelope.originalExpected))
                 record.copy(stage = ReceiverExecutionStage.Observed, observedPacketJson = connectedJson.encodeToString(observed))
             } else {
+                val channel = task.channelSourceClosure()
                 val closure = task.sourceClosure()
+                require(channel == null || closure == null)
+                if (channel != null) {
+                    require(envelope.authorizationKind == ReceiverAuthorizationKind.ChannelSource && channel.sourceExecutionId == permit.executionId &&
+                        channel.sourceSnapshot.fence == permit.expected.fence && channel.sourceSnapshot.context == permit.expected.context &&
+                        channel.sourceSnapshot.sequence > record.authorizationBaseline().sequence && channel.sourceSnapshot.state == RuntimeState.Paused)
+                    channel.sourceSnapshot.validate()
+                }
                 if (closure != null) {
                     require(closure.source_execution_id == permit.executionId && closure.source_snapshot.fence == permit.expected.fence &&
                         closure.source_snapshot.context == permit.expected.context && closure.source_snapshot.sequence > permit.expected.snapshotSequence &&
@@ -793,7 +1075,8 @@ internal class ReceiverNativeExecutor(
                     require(closure.stopped.binding == context.binding && closure.stopped.terminal == com.ferrex.android.core.playback.ordinary.OrdinaryTerminal.Stop &&
                         closure.source_snapshot.position?.let { it.positionMs == closure.stopped.positionMs && it.durationMs == closure.stopped.durationMs } == true)
                 }
-                record.copy(stage = ReceiverExecutionStage.Unknown, sourceClosureJson = closure?.let { connectedJson.encodeToString(it) })
+                record.copy(stage = ReceiverExecutionStage.Unknown, sourceClosureJson = channel?.let { connectedJson.encodeToString(it) }
+                    ?: closure?.let { connectedJson.encodeToString(it) })
             }
             withContext(NonCancellable) { store.write(record) }
             return record
@@ -849,6 +1132,13 @@ internal class ReceiverNativeExecutor(
             prepared?.validForNextEpisode(original?.context, scope.endpoint.clientDeviceId.value) == true && baseline.context == null && baseline.state == RuntimeState.Idle &&
                 started?.context == prepared.issuedContext() && packet.snapshot.context == prepared.issuedContext() && started.firstPosition == packet.snapshot.position &&
                 packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
+        }
+        Action.NextItem, Action.NextTurn -> {
+            val prepared = permit.prepared
+            val started = packet.effect as? ObservedEffect.Started
+            prepared?.validForChannelNext(original?.context) == true && baseline.context == null && baseline.state == RuntimeState.Idle &&
+                started?.context == prepared.issuedContext() && packet.snapshot.context == prepared.issuedContext() &&
+                started.firstPosition == packet.snapshot.position && packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused)
         }
         else -> false // Busy/channel replacement, queue-boundary load and transfer bind their exact successor bodies.
     }

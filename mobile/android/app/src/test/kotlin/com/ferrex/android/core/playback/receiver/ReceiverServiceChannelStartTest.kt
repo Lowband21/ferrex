@@ -30,7 +30,9 @@ import java.nio.file.Path
 class ReceiverServiceChannelStartTest {
     @Test fun freshChannelPurposeUsesTheActualServiceSessionAndRefusesOtherFullAuthority() = exercise(true)
 
-    private fun exercise(personal: Boolean) = runTest {
+    @Test fun acknowledgedSourceCasWaitsForTheCorrelatedFirstStartedBeforePublication() = exercise(true, true)
+
+    private fun exercise(personal: Boolean, checkpointBeforeStarted: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "channel-start-")
         val realQueue = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
@@ -73,6 +75,14 @@ class ReceiverServiceChannelStartTest {
             var facts = ChannelModeResponse(ChannelMode(3, null, null, 3), emptyList())
             val transport = object : ChannelTransport by delegate {
                 override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(facts)
+            }
+            if (checkpointBeforeStarted) delegate.answer = { mutation ->
+                val request = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
+                assertTrue(request.command is PersonalCommand.Checkpoint)
+                assertEquals(9L, request.expected_mode_revision); assertEquals(7L, request.expected_session_revision)
+                val next = personalSession(binding, revision = 8)
+                ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(ChannelMode(10, CH_CHANNEL, CH_DEVICE, 3),
+                    ChannelSessionDocument.Personal(next), null, ChannelCommandReceipt(mutation.operationId, 10, 8, false, true))))
             }
             val ticket = finiteTicket()
             val route = PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.1, false, "source")
@@ -139,10 +149,28 @@ class ReceiverServiceChannelStartTest {
             assertNull(packet.progress); assertNull(bound.authorizationSnapshot()); assertNull(bound.publicationSnapshot())
             val issued = (host.context as ChannelExecutionContext).servicesPrepared!!
             assertEquals(17L, issued.initialViewingRevision)
+            if (checkpointBeforeStarted) {
+                val player = host.player; val generation = host.nativeGeneration; val launch = host.launchId; val localIntent = host.localMutationSequence
+                events.paused(); runCurrent()
+                assertNull(channel.controller.admittedState().pending)
+                assertEquals(1, delegate.mutations.size)
+                assertEquals(9L, (host.context as ChannelExecutionContext).receiverSourceContext().modeRevision)
+                assertNull(bound.publicationSnapshot()); assertNull(bound.authorizationSnapshot())
+                assertSame(player, host.player); assertEquals(generation, host.nativeGeneration); assertEquals(launch, host.launchId)
+                assertEquals(localIntent, host.localMutationSequence); assertEquals(1, loads)
+            }
             val receipt = pending.copy(sequence = 2, execution = Execution.Observed, executionId = permit.executionId, observed = packet.effect)
             assertTrue(bound.confirmStarted(record, receipt))
             assertEquals(receipt, executor.factualRecord(record.executionId)!!.serverFacts!!.receipt)
-            assertEquals(packet.snapshot, bound.publicationSnapshot())
+            if (checkpointBeforeStarted) {
+                val published = requireNotNull(bound.publicationSnapshot())
+                assertEquals(10L, (published.context as com.ferrex.android.core.companion.wire.PlaybackContext.PersonalChannel).modeRevision)
+                assertEquals(8L, (published.context as com.ferrex.android.core.companion.wire.PlaybackContext.PersonalChannel).sessionRevision)
+                assertEquals(9L, ((host.context as ChannelExecutionContext).channel as ChannelPlaybackContext.Personal).modeRevision)
+                assertEquals(9L, (packet.snapshot.context as com.ferrex.android.core.companion.wire.PlaybackContext.PersonalChannel).modeRevision)
+                assertEquals(record.observedPacketJson, executor.factualRecord(record.executionId)!!.observedPacketJson)
+                assertTrue(published.sequence > packet.snapshot.sequence)
+            } else assertEquals(packet.snapshot, bound.publicationSnapshot())
             assertNull(bound.enqueueFresh(matching, captured, 1000).await())
             executor.fence(); assertEquals(1L, executor.drain().dispatchBarrier)
             bound.closePublication()

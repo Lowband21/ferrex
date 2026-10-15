@@ -247,7 +247,7 @@ class ServiceOrdinaryNextEpisodeBindingTest {
                 val metadata = store.read(current.scope)
                 assertEquals(0L, metadata.lastDispatchSequence); assertNull(metadata.executorInstanceId); assertTrue(metadata.records.isEmpty())
                 val first = metadata.replacementRequests.single().firstResult!!
-                assertEquals(targetPermit.get()!!, connectedJson.decodeFromString<ExecutionPermit>(first.permitJson))
+                assertEquals(targetPermit.get()!!, connectedJson.decodeFromString<ExecutionPermit>(requireNotNull(first.permitJson)))
                 assertEquals(latest.get()!!, connectedJson.decodeFromString<CommandReceipt>(first.receiptJson))
                 val cold = ReceiverNativeExecutor(current.scope, store, object : ReceiverNativePort {
                     override fun snapshot(): ReceiverSnapshot? = null

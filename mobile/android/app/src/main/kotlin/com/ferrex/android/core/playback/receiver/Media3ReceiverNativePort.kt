@@ -136,6 +136,8 @@ internal class Media3ReceiverNativePort(
 
     override fun dispatchAuthorized(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
         if (envelope.permit.prepared == null) {
+            if (envelope.authorizationKind == ReceiverAuthorizationKind.ChannelSource && envelope.permit.channelSourceQuiesce())
+                return quiesceChannelSource(envelope, beforeEffectCurrent)
             if (envelope.permit.ordinarySourceQuiesce())
                 return quiesceOrdinarySource(envelope, beforeEffectCurrent)
             return dispatch(envelope.permit)
@@ -143,26 +145,94 @@ internal class Media3ReceiverNativePort(
         val prepared = envelope.permit.prepared ?: return completedUnknown()
         if (runCatching { prepared.validateIssued() }.isFailure ||
             !prepared.matchesCommand(envelope.permit.action, envelope.authorizationKind, envelope.originalExpected, envelope.scope.endpoint)) return completedUnknown()
-        return dispatchPrepared(envelope.scope, prepared, envelope.permit.expected, envelope.permit.executionId, beforeEffectCurrent) { route ->
+        return dispatchPrepared(envelope.scope, prepared, envelope.permit.expected, envelope.permit.executionId, beforeEffectCurrent,
+            (envelope.authorizationKind == ReceiverAuthorizationKind.ChannelReplacement ||
+                envelope.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement && envelope.permit.action.channelStartContext() != null) &&
+                boundaryMetadata.remove(envelope.permit.executionId) == envelope.originalJson) { route ->
             val issued = (ordinary!!.acceptFreshPrepared(envelope, route) as? OrdinaryStartResult.Issued)?.playback
             issued != null && ordinary.launchAllocated(issued, envelope.permit.expected.fence.localGeneration, beforeEffectCurrent)
         }
+    }
+    private fun quiesceChannelSource(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
+        val permit = envelope.permit
+        val player = host.player as? ExoPlayer ?: return completedUnknown()
+        val context = host.context ?: return completedUnknown()
+        if (channels?.receiverCheckpointAvailable(permit.expected.context) != true || !beforeEffectCurrent() ||
+            snapshot()?.fence != permit.expected.fence || context.toReceiverWireContext() != permit.expected.context ||
+            !host.quiesceForTransfer(host.launchId, context)) return completedUnknown()
+        val queue = try { Media3NativeQueue.after(player) } catch (failure: Exception) { brokenQueue = true; throw failure }
+        pending += Pending(player, queue)
+        return object : ReceiverNativeTask {
+            private var source: ReceiverChannelSourceClosure? = null
+            private var joinedSample: ReceiverSnapshot? = null
+            override suspend fun join(): ReceiverObservedPacket? = withContext(NonCancellable + Dispatchers.Main.immediate) {
+                queue.join()
+                val actual = snapshots.completed(player, permit.expected)?.takeIf { it.state == RuntimeState.Paused } ?: return@withContext null
+                joinedSample = actual
+                capture(actual)
+                null // Source suspension alone cannot be target Started or whole-command Observed.
+            }
+            private suspend fun capture(actual: ReceiverSnapshot): ReceiverChannelSourceClosure? {
+                val checkpoint = channels?.captureReceiverCheckpoint(permit.operationId, permit.executionId, actual,
+                    if (permit.action.channelManualNextContext(permit.expected.context) != null) ReceiverChannelCheckpointPurpose.ManualNext
+                    else ReceiverChannelCheckpointPurpose.SelectedNow) ?: return null
+                return ReceiverChannelSourceClosure(permit.executionId, actual, checkpoint).also { source = it }
+            }
+            override suspend fun repairChannelSourceCapture(current: () -> Boolean): ReceiverChannelSourceClosure? =
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    val actual = joinedSample ?: return@withContext null
+                    if (!current() || host.player !== player || host.context !== context ||
+                        host.nativeGeneration != actual.fence.localGeneration || player.isPlaying || player.playWhenReady ||
+                        player.playbackState != Player.STATE_READY || context.toReceiverWireContext() != actual.context) return@withContext null
+                    // The original positive queue join/sample already happened. Only SDK force/capture is retried.
+                    capture(actual)?.takeIf { current() }
+                }
+            override fun channelSourceClosure() = source
+        }
+    }
+    suspend fun confirmChannelSourceSuspended(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean =
+        record.scope == snapshots.scope && record.channelSourceFact == receipt && channels?.confirmReceiverCheckpointSuspended(record, receipt) == true
+
+    suspend fun allocateChannelReplacement(source: ReceiverClosedChannelSource, authorityCurrent: () -> Boolean): ReceiverSnapshot? {
+        val closed = source.closed; val actual = source.source.sourceSnapshot
+        if (closed.scope.endpoint != snapshots.scope.endpoint || closed.scope.incarnation != snapshots.scope.incarnation ||
+            closed.scope.controlEpoch != snapshots.scope.controlEpoch || snapshots.scope.predecessorClosureWitness != closed.witnessId ||
+            host.nativeGeneration != actual.fence.localGeneration || host.context?.toReceiverWireContext() != actual.context ||
+            host.player?.playbackState != Player.STATE_READY || host.player?.let { it.isPlaying || it.playWhenReady } != false || !authorityCurrent()) return null
+        val before = snapshot() ?: return null
+        if (before.fence != actual.fence || before.context != actual.context || before.state != RuntimeState.Paused) return null
+        snapshots.withholdAllocation()
+        host.finish(authorized = false) // Preserve the held original Checkpoint; no normal Exit/EOF is synthesized.
+        val generation = host.allocateIdleReceiverRuntime(host.nativeGeneration, authorityCurrent) ?: return null
+        return snapshots.captureAllocation()?.takeIf { it.context == null && it.position == null && it.fence.localGeneration == generation &&
+            it.fence.localGeneration > actual.fence.localGeneration && it.sequence > actual.sequence }
     }
     suspend fun prepareBoundaryMetadata(permit: QueueBoundaryPermit, permitJson: String, captured: ReceiverAuthorizationSnapshot,
         beforeEffectCurrent: () -> Boolean): Boolean = withContext(NonCancellable + Dispatchers.Main.immediate) {
         if (!beforeEffectCurrent() || captured.localMutationSequence != host.localMutationSequence || permit.expected != captured.snapshot.expected() ||
             connectedJson.decodeFromString<QueueBoundaryPermit>(permitJson) != permit) return@withContext false
-        val media = when (val prepared = permit.prepared) {
+        prepareTargetMetadata(permit.prepared, permit.expected, permit.executionId, permitJson, captured, beforeEffectCurrent)
+    }
+    suspend fun prepareChannelReplacementMetadata(permit: ExecutionPermit, permitJson: String, captured: ReceiverAuthorizationSnapshot,
+        beforeEffectCurrent: () -> Boolean): Boolean = withContext(NonCancellable + Dispatchers.Main.immediate) {
+        if (connectedJson.decodeFromString<ExecutionPermit>(permitJson) != permit || permit.expected != captured.snapshot.expected() ||
+            permit.prepared == null || !beforeEffectCurrent() || captured.localMutationSequence != host.localMutationSequence) return@withContext false
+        prepareTargetMetadata(permit.prepared, permit.expected, permit.executionId, permitJson, captured, beforeEffectCurrent)
+    }
+    fun channelReplacementMetadataReady(executionId: WireUuid, permitJson: String): Boolean = boundaryMetadata[executionId] == permitJson
+    private suspend fun prepareTargetMetadata(prepared: PreparedPlayback, expected: ExpectedPlayback, executionId: WireUuid,
+        permitJson: String, captured: ReceiverAuthorizationSnapshot, beforeEffectCurrent: () -> Boolean): Boolean {
+        val media = when (prepared) {
             is PreparedPlayback.Ordinary -> prepared.binding.mediaId
             is PreparedPlayback.FiniteChannel -> prepared.ticket.mediaId
             is PreparedPlayback.PersonalChannel -> prepared.ticket.mediaId
         }
-        if (!prepareOrdinaryTarget(media) || !beforeEffectCurrent() || captured.localMutationSequence != host.localMutationSequence) return@withContext false
-        val actual = snapshot() ?: return@withContext false
-        if (actual.fence != permit.expected.fence || actual.context != null || actual.state != RuntimeState.Idle || actual.sequence < captured.snapshot.sequence ||
-            host.nativeGeneration != permit.expected.fence.localGeneration || boundaryMetadata.size >= 256 && permit.executionId !in boundaryMetadata) return@withContext false
-        boundaryMetadata[permit.executionId] = permitJson
-        true
+        if (!prepareOrdinaryTarget(media) || !beforeEffectCurrent() || captured.localMutationSequence != host.localMutationSequence) return false
+        val actual = snapshot() ?: return false
+        if (actual.fence != expected.fence || actual.context != null || actual.state != RuntimeState.Idle || actual.sequence < captured.snapshot.sequence ||
+            host.nativeGeneration != expected.fence.localGeneration || boundaryMetadata.size >= 256 && executionId !in boundaryMetadata) return false
+        boundaryMetadata[executionId] = permitJson
+        return true
     }
     override fun dispatchBoundary(envelope: ReceiverAuthorizedBoundary, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
         dispatchPrepared(envelope.scope, envelope.permit.prepared, envelope.permit.expected, envelope.permit.executionId, beforeEffectCurrent,
@@ -280,17 +350,18 @@ internal class Media3ReceiverNativePort(
         }
     }
 
-    suspend fun confirmReplacementSourceClosed(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean {
+    suspend fun confirmReplacementSourceClosed(record: ReceiverExecutionRecord, receipt: CommandReceipt, noLoadOutcome: ChannelStartOutcome? = null): Boolean {
         if (record.scope != snapshots.scope || record.originalExpected != receipt.expected || record.operationId != receipt.operationId ||
             record.stage != ReceiverExecutionStage.Unknown || record.sourceClosureJson == null) return false
         val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
         if (!permit.ordinarySourceQuiesce() || receipt.action != permit.action) return false
-        return ordinary?.confirmReplacementSourceClosed(receipt, connectedJson.decodeFromString(record.sourceClosureJson)) == true
+        return ordinary?.confirmReplacementSourceClosed(receipt, connectedJson.decodeFromString(record.sourceClosureJson), noLoadOutcome) == true
     }
 
     /** Correlated current-scope fact opens publication only for this journal's already observed native packet. */
     fun confirmStarted(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean {
-        if (record.scope != snapshots.scope || record.authorizationKind !in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement) || record.observedPacketJson == null) return false
+        if (record.scope != snapshots.scope || record.authorizationKind !in setOf(ReceiverAuthorizationKind.Standard, ReceiverAuthorizationKind.OrdinaryReplacement,
+                ReceiverAuthorizationKind.ChannelReplacement) || record.observedPacketJson == null) return false
         val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
         val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson)
         if (receipt.operationId != record.operationId || receipt.executionId != record.executionId ||

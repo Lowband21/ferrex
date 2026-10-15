@@ -3,6 +3,7 @@ package com.ferrex.android.core.playback.ordinary
 import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
 import com.ferrex.android.core.playback.receiver.receiverSha256
+import com.ferrex.android.core.playback.receiver.validateOrdinarySourceSettlement
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,7 +25,7 @@ import java.util.UUID
 @Serializable internal data class OrdinaryTerminalIntent(val commandId: WireUuid, val generation: Long, val eventSequence: Long,
     val positionMs: Long, val durationMs: Long?, val terminal: OrdinaryTerminal, val serviceBoundaryId: WireUuid? = null)
 @Serializable internal data class OrdinaryTransferOwnershipFact(val original: SubmitTransfer, val receipt: TransferReceipt)
-@Serializable internal data class OrdinaryReplacementSourceFact(val sourceExecutionId: WireUuid, val receipt: CommandReceipt)
+@Serializable internal data class OrdinaryReplacementSourceFact(val sourceExecutionId: WireUuid, val receipt: CommandReceipt, val noLoadOutcome: ChannelStartOutcome? = null)
 @Serializable internal data class OrdinaryViewingRecord(
     val version: Int = 1,
     val scope: ReceiverEndpointIdentity,
@@ -77,9 +78,8 @@ import java.util.UUID
         require(replacementSourceExecutionId == null || terminalIntent?.terminal == OrdinaryTerminal.Stop)
         replacementSourceFact?.let {
             require(phase == OrdinaryJournalPhase.Closed && pending == null && replacementSourceExecutionId == it.sourceExecutionId &&
-                it.receipt.version == 1 && it.receipt.sequence > 0 && it.receipt.executionId != null && it.receipt.executionId != it.sourceExecutionId &&
-                it.receipt.reason in ordinaryReplacementReasons && it.receipt.execution in setOf(Execution.Authorized, Execution.Unknown, Execution.Observed) &&
-                (it.receipt.expected.context as? PlaybackContext.Ordinary)?.binding == binding && it.receipt.observedWitnessPresent())
+                (it.receipt.expected.context as? PlaybackContext.Ordinary)?.binding == binding)
+            validateOrdinarySourceSettlement(it.sourceExecutionId, it.receipt.expected, it.receipt, it.noLoadOutcome)
         }
         require(transferSourceExecutionId == null || (replacementSourceExecutionId == null && terminalIntent == null && (transferOwnershipFact != null || pending?.let {
             connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body).terminal == OrdinaryTerminal.Heartbeat

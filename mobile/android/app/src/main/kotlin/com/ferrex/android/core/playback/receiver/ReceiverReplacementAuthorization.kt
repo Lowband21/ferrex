@@ -1,6 +1,7 @@
 package com.ferrex.android.core.playback.receiver
 
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.companion.CompanionChannelSourceTargetCapture
 import com.ferrex.android.core.playback.ordinary.OrdinaryTerminal
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
@@ -23,7 +24,14 @@ internal data class ReceiverReplacementAuthorizationRequest(
     val localMutationSequence: Long,
     val firstResult: ReceiverReplacementFirstResult? = null,
     val retirement: ReceiverReplacementMetadataRetirement? = null,
+    val sourceSettledReceipt: CommandReceipt? = null,
+    val currentFacts: ChannelStartReply.Facts? = null,
+    val retiredFacts: ReceiverRetiredChannelReplacementFacts? = null,
 ) {
+    fun sameIntent(other: ReceiverReplacementAuthorizationRequest) = copy(firstResult = other.firstResult, retirement = other.retirement,
+        sourceSettledReceipt = other.sourceSettledReceipt, currentFacts = other.currentFacts, retiredFacts = other.retiredFacts) == other
+    fun factualCapture(): CompanionChannelSourceTargetCapture? = CompanionChannelSourceTargetCapture.fromOrdinaryCaptured(
+        scope.endpoint.serverOrigin, scope.endpoint.serverAuthSessionId, originalExpected, sourcePermitJson, body)
     fun request() = connectedJson.decodeFromString<AuthorizeOrdinaryReplacement>(body)
     fun validate() {
         require(body.toByteArray().size in 1..131072 && sourcePermitJson.toByteArray().size in 1..131072 &&
@@ -54,57 +62,104 @@ internal data class ReceiverReplacementAuthorizationRequest(
         require(request.runtime.context == null && request.runtime.position == null && request.runtime.state == RuntimeState.Idle &&
             request.runtime.fence.incarnation == scope.incarnation && request.runtime.fence.controlEpoch == scope.controlEpoch &&
             request.runtime.fence.localGeneration > request.sourceSnapshot.fence.localGeneration && request.runtime.sequence > request.sourceSnapshot.sequence &&
-            ContextKind.Ordinary in request.runtime.capabilities.contexts && ActionKind.PlaySelected in request.runtime.capabilities.actions)
+            ((permit.action as? Action.PlaySelected)?.target?.contextKind() ?: ContextKind.Ordinary) in request.runtime.capabilities.contexts && ActionKind.PlaySelected in request.runtime.capabilities.actions)
         require(request.validFor(permit)) // The admitted Companion predicate consumes these same retained native/watch facts.
         firstResult?.validate(this, permit)
+        sourceSettledReceipt?.let { require(firstResult?.receipt() == it || currentFacts?.receipt == it || retiredFacts?.facts?.lastReceipt == it)
+            validateOrdinarySourceSettlement(sourceExecutionId, originalExpected, it,
+                if (firstResult?.receipt() == it) firstResult.noLoadOutcome else if (currentFacts?.receipt == it) currentFacts.outcome.takeIf { outcome -> outcome in channelNoLoadOutcomes }
+                else retiredFacts?.outcome) }
+        currentFacts?.let { validateOrdinaryReplacementFacts(this, it) }
+        retiredFacts?.validate(this)
         retirement?.validate(this)
     }
 }
 
 /** Original first response retained as facts, never a constructor for a fresh/cold execution capability. */
 @Serializable
-internal data class ReceiverReplacementFirstResult(val permitJson: String, val receiptJson: String) {
+internal data class ReceiverReplacementFirstResult(val permitJson: String?, val receiptJson: String,
+    val noLoadOutcome: ChannelStartOutcome? = null) {
+    fun receipt() = connectedJson.decodeFromString<CommandReceipt>(receiptJson)
     fun validate(original: ReceiverReplacementAuthorizationRequest, source: ExecutionPermit) {
-        require(permitJson.toByteArray().size in 1..131072 && receiptJson.toByteArray().size in 1..131072)
+        require(receiptJson.toByteArray().size in 1..131072)
+        val receipt = receipt()
+        require(receipt.operationId == original.operationId && receipt.action == source.action)
+        validateOrdinarySourceSettlement(source.executionId, original.originalExpected, receipt, noLoadOutcome)
+        if (permitJson == null) {
+            require(source.action.channelStartContext() != null && noLoadOutcome.ordinaryReplacementNoLoadReason() != null &&
+                ChannelStartReply.Facts(receipt, noLoadOutcome).validFor(original.operationId, original.originalExpected, source.action))
+            return
+        }
+        require(permitJson.toByteArray().size in 1..131072 && noLoadOutcome == null)
         val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
-        val receipt = connectedJson.decodeFromString<CommandReceipt>(receiptJson)
-        val prepared = permit.prepared as? PreparedPlayback.Ordinary ?: error("Original Prepared is required")
+        val prepared = requireNotNull(permit.prepared)
         prepared.validateIssued()
         require(permit.operationId == original.operationId && permit.executionId != source.executionId && permit.action == source.action &&
             permit.expected == original.request().runtime.expected() && prepared.matchesCommand(permit.action, ReceiverAuthorizationKind.OrdinaryReplacement,
                 original.originalExpected, original.scope.endpoint))
-        require(receipt.version == 1 && receipt.sequence > 0 && receipt.operationId == permit.operationId && receipt.executionId == permit.executionId &&
-            receipt.expected == original.originalExpected && receipt.action == permit.action && receipt.execution == Execution.Authorized &&
+        require(receipt.executionId == permit.executionId && receipt.action == permit.action && receipt.execution == Execution.Authorized &&
             receipt.reason == "replacement_source_closed_before_load" && receipt.observed == null)
         Instant.parse(permit.expiresAt)
     }
 }
 
+/** A typed canonical no-load is the only source Stop fact allowed without a native Started witness. */
+internal fun validateOrdinarySourceSettlement(sourceExecutionId: WireUuid, expected: ExpectedPlayback, receipt: CommandReceipt,
+    noLoadOutcome: ChannelStartOutcome? = null) {
+    require(receipt.version == 1 && receipt.sequence > 0 && receipt.expected == expected && expected.context is PlaybackContext.Ordinary)
+    if (noLoadOutcome != null) {
+        require(receipt.action.channelStartContext() != null && noLoadOutcome.ordinaryReplacementNoLoadReason() != null &&
+            receipt.reason == noLoadOutcome.ordinaryReplacementNoLoadReason() && receipt.executionId in setOf(null, sourceExecutionId) &&
+            ChannelStartReply.Facts(receipt, noLoadOutcome).validFor(receipt.operationId, expected, receipt.action))
+    } else require(receipt.executionId != null && receipt.executionId != sourceExecutionId && receipt.reason in ordinaryReplacementReasons &&
+        receipt.execution in setOf(Execution.Authorized, Execution.Unknown, Execution.Observed) && receipt.observedWitnessPresent())
+}
+
 /** Original target never admitted to this native inventory; its own positive closure remains distinct from the source. */
 @Serializable
-internal data class ReceiverReplacementMetadataRetirement(val body: String, val facts: RetiredReceiverFacts? = null) {
+internal data class ReceiverReplacementMetadataRetirement(val body: String, val facts: RetiredReceiverFacts? = null,
+    val knownReceiptJson: String? = null) {
     fun request() = connectedJson.decodeFromString<RetireReceiverCommand>(body)
+    private fun target(original: ReceiverReplacementAuthorizationRequest): Pair<WireUuid, ReceiverFence> {
+        require(original.firstResult?.noLoadOutcome !in channelNoLoadOutcomes && original.currentFacts?.outcome !in channelNoLoadOutcomes &&
+            original.retiredFacts?.outcome !in channelNoLoadOutcomes)
+        val permit = original.firstResult?.permitJson?.let { connectedJson.decodeFromString<ExecutionPermit>(it) }
+        val anchors = listOfNotNull(original.currentFacts?.receipt, original.retiredFacts?.facts?.lastReceipt, original.firstResult?.receipt())
+        require(anchors.none { it.execution == Execution.Observed || it.observed != null })
+        val known = knownReceiptJson?.let { raw ->
+            require(raw.toByteArray().size in 1..131072)
+            connectedJson.decodeFromString<CommandReceipt>(raw).also { receipt ->
+                require(receipt.version == 1 && receipt.sequence > 0 && receipt.observed == null &&
+                    receipt.execution !in setOf(Execution.Observed, Execution.FailedBeforeEffect) && anchors.any { anchor ->
+                    receipt.operationId == anchor.operationId && receipt.executionId == anchor.executionId && receipt.expected == anchor.expected &&
+                        receipt.action == anchor.action && receipt.acceptedAt == anchor.acceptedAt && receipt.expiresAt == anchor.expiresAt &&
+                        receipt.sequence <= anchor.sequence
+                })
+            }
+        }
+        val execution = permit?.executionId ?: requireNotNull(known?.executionId)
+        require(execution != original.sourceExecutionId && (known == null || known.executionId == execution))
+        return execution to original.request().runtime.fence
+    }
     fun validate(original: ReceiverReplacementAuthorizationRequest) {
         require(body.toByteArray().size in 1..65536)
-        val permit = connectedJson.decodeFromString<ExecutionPermit>(requireNotNull(original.firstResult).permitJson)
-        val request = request()
-        val source = original.request().closedExecutor
-        require(request.version == 1 && boundaryIdentityValid(request.requestId, request.issuedAt) &&
-            request.originalAuthSessionId == original.scope.endpoint.serverAuthSessionId && request.executionId == permit.executionId && request.expected == permit.expected.fence &&
-            UUID.fromString(request.quiescence.witnessId.value).version() == 7 && request.quiescence.dispatchBarrier >= 0 &&
-            request.quiescence.dispatchBarrier == request.quiescence.drainedThrough && request.quiescence.witnessId != source.witnessId &&
-            request.quiescence.executorInstanceId != source.executorInstanceId)
+        val (executionId, expected) = target(original)
+        val packet = request(); val source = original.request().closedExecutor
+        require(packet.version == 1 && boundaryIdentityValid(packet.requestId, packet.issuedAt) &&
+            packet.originalAuthSessionId == original.scope.endpoint.serverAuthSessionId && packet.executionId == executionId &&
+            packet.expected == expected && packet.quiescence.witnessId != source.witnessId &&
+            packet.quiescence.executorInstanceId != source.executorInstanceId && java.util.UUID.fromString(packet.quiescence.witnessId.value).version() == 7 &&
+            packet.quiescence.dispatchBarrier >= 0 && packet.quiescence.dispatchBarrier == packet.quiescence.drainedThrough)
         facts?.let { validateFacts(original, it) }
     }
-    fun validateFacts(original: ReceiverReplacementAuthorizationRequest, value: RetiredReceiverFacts) {
-        value.validate()
-        val permit = connectedJson.decodeFromString<ExecutionPermit>(requireNotNull(original.firstResult).permitJson)
-        val request = request()
-        val receipt = value.receipt
-        require(value.operationId == original.operationId && value.requestId == request.requestId && value.witnessId == request.quiescence.witnessId &&
-            receipt.version == 1 && receipt.sequence > 0 && receipt.executionId == permit.executionId && receipt.expected == original.originalExpected && receipt.action == permit.action &&
-            receipt.execution !in setOf(Execution.Observed, Execution.FailedBeforeEffect))
-        value.targetFailedBeforeEffect?.let { require(it.executionId == permit.executionId && it.expected == permit.expected.fence) }
+    fun validateFacts(original: ReceiverReplacementAuthorizationRequest, facts: RetiredReceiverFacts) {
+        facts.validate(); val packet = request()
+        val (executionId, expected) = target(original)
+        val action = connectedJson.decodeFromString<ExecutionPermit>(original.sourcePermitJson).action
+        require(facts.operationId == original.operationId && facts.requestId == packet.requestId && facts.witnessId == packet.quiescence.witnessId &&
+            facts.receipt.expected == original.originalExpected && facts.receipt.action == action && facts.receipt.executionId == executionId &&
+            facts.receipt.execution !in setOf(Execution.Observed, Execution.FailedBeforeEffect))
+        facts.targetFailedBeforeEffect?.let { require(it.executionId == executionId && it.expected == expected) }
     }
 }
 

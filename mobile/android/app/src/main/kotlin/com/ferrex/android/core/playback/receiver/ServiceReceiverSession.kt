@@ -5,6 +5,7 @@ import com.ferrex.android.core.companion.ReceiverAuthorizationPurpose
 import com.ferrex.android.core.companion.FreshQueueBoundaryAuthorization
 import com.ferrex.android.core.companion.FreshTransferSourceAuthorization
 import com.ferrex.android.core.companion.FreshTransferDestinationAuthorization
+import com.ferrex.android.core.companion.FreshChannelSourceAuthorization
 import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.PlaybackSessionHost
@@ -35,9 +36,19 @@ internal class ServiceReceiverSession(
     private val quiescedPredecessor: ReceiverTransferClosedSource? = null,
     nextEpisodeAvailable: () -> Boolean = { false },
     prepareOrdinaryTarget: suspend (MediaId) -> Boolean = { true },
+    private val channelPredecessor: ReceiverClosedChannelSource? = null,
+    channelSourceNowAvailable: (ContextKind) -> Boolean = { false },
+    channelNextAvailable: (ContextKind) -> Boolean = { false },
+    ordinaryChannelNowAvailable: (ContextKind) -> Boolean = { false },
 ) {
     private val predecessorClosure = if (scope.predecessorClosureWitness == null) {
-        require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null); null
+        require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null && channelPredecessor == null); null
+    } else if (channelPredecessor != null) {
+        val closed = channelPredecessor.closed
+        require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null && closed.witnessId == scope.predecessorClosureWitness &&
+            closed.scope.endpoint == scope.endpoint && closed.scope.incarnation == scope.incarnation && closed.scope.controlEpoch == scope.controlEpoch &&
+            closed.dispatchBarrier == closed.drainedThrough && closed.records.single { it.executionId == channelPredecessor.record.executionId } == channelPredecessor.record)
+        null
     } else if (quiescedPredecessor != null) {
         val closed = quiescedPredecessor.closed
         require(predecessor == null && endedPredecessor == null && closed.witnessId == scope.predecessorClosureWitness &&
@@ -67,11 +78,26 @@ internal class ServiceReceiverSession(
             is PlaybackContext.Ordinary -> ordinary != null
             is PlaybackContext.FiniteChannel, is PlaybackContext.PersonalChannel -> channels?.receiverCheckpointAvailable(context) == true
         } }, actualQuiescedPredecessor = quiescedPredecessor?.source?.snapshot,
-        nextEpisodeAvailable = { authorityCurrent() && ordinary != null && nextEpisodeAvailable() })
+        nextEpisodeAvailable = { authorityCurrent() && ordinary != null && nextEpisodeAvailable() }, actualChannelPredecessor = channelPredecessor?.source?.sourceSnapshot,
+        channelSourceNowAvailable = { kind -> authorityCurrent() && channelSourceNowAvailable(kind) &&
+            channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true && when (kind) {
+                ContextKind.Ordinary -> ordinary != null && idleOrdinaryStartAvailable()
+                ContextKind.FiniteChannel, ContextKind.PersonalChannel -> idleChannelStartAvailable(kind)
+            } },
+        channelNextSourceAvailable = { kind -> authorityCurrent() && channels != null && channelNextAvailable(kind) &&
+            channels.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) && idleChannelStartAvailable(kind) },
+        channelNextTargetAction = channelPredecessor?.record?.permitJson?.let { connectedJson.decodeFromString<ExecutionPermit>(it) }?.let { permit ->
+            permit.action.takeIf { it.channelManualNextContext(permit.expected.context) != null }
+        },
+        channelNextTargetAvailable = { channelPredecessor?.source?.sourceSnapshot?.context?.let { source ->
+            authorityCurrent() && channels != null && channelNextAvailable(source.contextKind()) && idleChannelStartAvailable(source.contextKind())
+        } == true }, ordinaryChannelNowAvailable = { kind -> authorityCurrent() && ordinary != null && channels != null &&
+            host.context?.toReceiverWireContext() is PlaybackContext.Ordinary && ordinaryChannelNowAvailable(kind) && idleChannelStartAvailable(kind) })
     private val native = Media3ReceiverNativePort(host, snapshots, ordinary, channels, prepareOrdinaryTarget, resolvePreparedRoute)
     val executor = ReceiverNativeExecutor(scope, store, native, processScope, authorityCurrent, nowMillis)
 
     fun authorizationSnapshot(): ReceiverAuthorizationSnapshot? = executor.authorizationSnapshot(scope)
+    init { host.receiverAudioRecoveryAllowed = { executor.audioDecoderRecoveryAllowed() } }
     private fun accepting() = executor.acceptsFreshScope(scope)
     fun publicationSnapshot(): ReceiverSnapshot? = if (accepting()) native.publicationSnapshot() else null
     fun closePublication() = snapshots.close()
@@ -85,6 +111,36 @@ internal class ServiceReceiverSession(
         native.allocateQueueBoundary(decision) { accepting() && nowMillis() < decision.deadlineMonotonicMillis } else null
     suspend fun allocateTransferDestination(delivery: TransferDelivery): ReceiverSnapshot? =
         if (accepting()) native.allocateTransferDestination(delivery, ::accepting) else null
+    suspend fun allocateChannelReplacement(source: ReceiverClosedChannelSource): ReceiverSnapshot? =
+        if (accepting() && channelPredecessor === source) native.allocateChannelReplacement(source, ::accepting) else null
+    suspend fun captureChannelSourceAuthorization(delivery: CommandDelivery, captured: ReceiverAuthorizationSnapshot, body: String): ReceiverSourceAuthorizationRequest? =
+        if (accepting()) executor.captureChannelSourceAuthorization(delivery, captured, body) else null
+    suspend fun captureChannelReplacement(source: ReceiverClosedChannelSource, captured: ReceiverAuthorizationSnapshot, body: String): ReceiverChannelReplacementRequest? =
+        if (accepting() && channelPredecessor === source) executor.captureChannelReplacement(source, captured, body) else null
+    fun enqueueFreshChannelSource(fresh: FreshChannelSourceAuthorization, captured: ReceiverAuthorizationSnapshot,
+        deadlineMonotonicMillis: Long): Deferred<ReceiverExecutionRecord?> = if (accepting() &&
+        (fresh.purpose == com.ferrex.android.core.companion.ChannelSourceAuthorizationPurpose.Quiesce ||
+            native.channelReplacementMetadataReady(fresh.permit.executionId, fresh.permitJson)))
+        executor.enqueueFreshChannelSource(fresh, captured, deadlineMonotonicMillis) else refused()
+    suspend fun prepareChannelReplacementTarget(fresh: FreshChannelSourceAuthorization, captured: ReceiverAuthorizationSnapshot,
+        deadlineMonotonicMillis: Long): Boolean = executor.channelReplacementReady(fresh, captured, deadlineMonotonicMillis) &&
+        native.prepareChannelReplacementMetadata(fresh.permit, fresh.permitJson, captured) { executor.channelReplacementReady(fresh, captured, deadlineMonotonicMillis) }
+    suspend fun prepareOrdinaryChannelReplacementTarget(fresh: FreshReceiverAuthorization, captured: ReceiverAuthorizationSnapshot,
+        deadlineMonotonicMillis: Long): Boolean = accepting() && executor.ordinaryChannelReplacementReady(fresh, captured, deadlineMonotonicMillis) &&
+        native.prepareChannelReplacementMetadata(fresh.permit, fresh.permitJson, captured) {
+            accepting() && executor.ordinaryChannelReplacementReady(fresh, captured, deadlineMonotonicMillis)
+        }
+    fun confirmOrdinaryChannelNoLoad(original: ReceiverReplacementAuthorizationRequest): Boolean = accepting() &&
+        executor.ordinaryChannelNoLoadReady(original) && snapshots.confirmCanonicalIdle(original.request().runtime.fence)
+    suspend fun confirmChannelSourceSuspended(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean {
+        if (record.scope != scope || record.authorizationKind != ReceiverAuthorizationKind.ChannelSource) return false
+        val retained = executor.confirmChannelSourceSuspended(record.executionId, receipt) ?: return false
+        return native.confirmChannelSourceSuspended(retained, receipt)
+    }
+    suspend fun captureChannelSourceSettlement(original: ReceiverChannelReplacementRequest, receipt: CommandReceipt): ReceiverChannelReplacementRequest? =
+        if (accepting()) executor.captureChannelSourceSettlement(original, receipt) else null
+    fun confirmChannelNoLoad(original: ReceiverChannelReplacementRequest): Boolean = accepting() && executor.channelNoLoadReady(original) &&
+        snapshots.confirmCanonicalIdle(original.request().runtime.fence)
 
     /** Pass the UNCONSUMED fresh Companion handoff. Readback/facts have no input to this method. */
     fun enqueueFresh(fresh: FreshReceiverAuthorization, captured: ReceiverAuthorizationSnapshot, deadlineMonotonicMillis: Long,
@@ -107,11 +163,13 @@ internal class ServiceReceiverSession(
                 }
             ReceiverAuthorizationPurpose.OrdinarySourceQuiesce -> permit.prepared == null && permit.expected.context is PlaybackContext.Ordinary &&
                 permit.ordinarySourceQuiesce()
-            ReceiverAuthorizationPurpose.OrdinaryReplacementLoad -> permit.prepared is PreparedPlayback.Ordinary && permit.expected.context == null &&
+            ReceiverAuthorizationPurpose.OrdinaryReplacementLoad -> permit.prepared != null && permit.prepared.matchesCommand(permit.action,
+                ReceiverAuthorizationKind.OrdinaryReplacement, fresh.originalExpected, scope.endpoint) && permit.expected.context == null &&
                 fresh.originalExpected.context is PlaybackContext.Ordinary && replacement?.scope == scope && replacement.body == fresh.authorizationJson &&
                 replacement.payloadDigest == fresh.payloadDigest && replacement.originalExpected == fresh.originalExpected
         }
-        if (!roleMatches) return refused()
+        if (!roleMatches || fresh.purpose == ReceiverAuthorizationPurpose.OrdinaryReplacementLoad && permit.action.channelStartContext() != null &&
+            !native.channelReplacementMetadataReady(permit.executionId, fresh.permitJson)) return refused()
         if (fresh.purpose != ReceiverAuthorizationPurpose.OrdinaryReplacementLoad && runCatching {
                 connectedJson.decodeFromString<AuthorizeCommand>(fresh.authorizationJson).payloadDigest == fresh.payloadDigest
             }.getOrDefault(false).not()) return refused()
@@ -152,10 +210,10 @@ internal class ServiceReceiverSession(
     }
     suspend fun captureOrdinaryNextAuthorization(delivery: CommandDelivery, captured: ReceiverAuthorizationSnapshot,
         body: String): ReceiverSourceAuthorizationRequest? = if (accepting()) executor.captureOrdinaryNextAuthorization(delivery, captured, body) else null
-    suspend fun confirmReplacementSourceClosed(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean {
+    suspend fun confirmReplacementSourceClosed(record: ReceiverExecutionRecord, receipt: CommandReceipt, noLoadOutcome: ChannelStartOutcome? = null): Boolean {
         val retained = executor.factualRecord(record.executionId) ?: return false
         if (retained.scope != scope || !retained.sameImmutableRequest(record) || retained.sourceClosureJson != record.sourceClosureJson) return false
-        return native.confirmReplacementSourceClosed(retained, receipt)
+        return native.confirmReplacementSourceClosed(retained, receipt, noLoadOutcome)
     }
     suspend fun confirmBoundaryStarted(record: ReceiverExecutionRecord, receipt: QueueBoundaryReceipt): Boolean {
         if (!accepting() || record.scope != scope) return false
