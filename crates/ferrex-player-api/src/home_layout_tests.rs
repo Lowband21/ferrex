@@ -117,6 +117,7 @@ fn wire(request: &HomeLayoutReadRequest) -> HomeResponse {
             vec![],
         )),
         row_sources: Some(HomeRowSourceSupport {
+            channels: None,
             version: 1,
             max_rows: 33,
             max_attached_collections: 16,
@@ -375,4 +376,312 @@ async fn keep_all_collection_preserves_repeated_media_occurrences() {
         Some("Second ordered occurrence")
     );
     server.join().unwrap();
+}
+
+fn sources_v2_capability() -> HomeChannelsCapabilityV1 {
+    HomeChannelsCapabilityV1 {
+        version: 1,
+        read_version: 2,
+        layout_version: 2,
+        summary_window_limit: 20,
+    }
+}
+fn sources_v2_advertisement(request: &HomeLayoutReadRequest) -> HomeResponse {
+    let mut response = wire(request);
+    response.row_sources.as_mut().unwrap().channels =
+        Some(sources_v2_capability());
+    response
+}
+fn sources_v2_wire(request: &HomeLayoutReadRequest) -> HomeResponse {
+    let mut response = sources_v2_advertisement(request);
+    response.schema_version = 2;
+    response.row_sources.as_mut().unwrap().max_rows =
+        MAX_SOURCE_HOME_ROWS as u32;
+    // KeepAll media occurrences remain ordered, independent of unique selected channel IDs.
+    let repeated = response.rows[0].items[0].clone();
+    response.rows[0].items.push(repeated);
+    for position in 3..MAX_HOME_ROWS {
+        let mut row = response.rows[1].clone();
+        row.row_key = format!("source_fixture_{position}");
+        row.position = position as u32;
+        response.rows.push(row);
+    }
+    response.rows.push(HomeRow {
+        row_key: CHANNELS_ROW.into(),
+        kind: HomeRowKind::Channels,
+        title: "Channels".into(),
+        reason: None,
+        collection_id: None,
+        definition_revision: None,
+        position: MAX_HOME_ROWS as u32,
+        pinned: false,
+        hidden: false,
+        state: HomeRowState::Ready,
+        items: vec![],
+        evaluated_at: None,
+        can_copy: false,
+        unavailable_reason: None,
+        source: Some(HomeRowSource::Channels {
+            version: 1,
+            channel_ids: (100..125).map(Uuid::from_u128).collect(),
+        }),
+    });
+    response
+}
+fn sources_v2_server(
+    replies: Vec<(Vec<u8>, bool)>,
+) -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        for (body, v2) in replies {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    other => panic!("negotiated Home read missing: {other:?}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            while !bytes.windows(4).any(|p| p == b"\r\n\r\n") {
+                let mut buffer = [0; 1024];
+                let n = socket.read(&mut buffer).unwrap();
+                assert!(n > 0 && bytes.len() + n < 8192);
+                bytes.extend_from_slice(&buffer[..n]);
+            }
+            let request = String::from_utf8(bytes).unwrap();
+            let suffix = if v2 { "&sources_version=2" } else { "" };
+            assert!(request.starts_with(&format!("GET /api/v1/home?include_hidden=true&limit=20{suffix} HTTP/1.1\r\n")),"{request}");
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer captured\r\n")
+            );
+            assert!(!request.to_ascii_lowercase().contains("content-length:"));
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+            let _ = socket.write_all(&body);
+        }
+        // Observe the listener after the response has had time to be admitted or rejected.
+        // A third legacy GET would be an unauthorized automatic protocol downgrade.
+        let deadline = std::time::Instant::now() + Duration::from_millis(100);
+        while std::time::Instant::now() < deadline {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock,
+                "unexpected retry/downgrade"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    (url, thread)
+}
+#[tokio::test]
+async fn sources_v2_explicit_get_admits_34_rows_25_channel_ids_and_preserves_occurrences()
+ {
+    let request = request();
+    let expected = sources_v2_wire(&request);
+    let (url, server) = sources_v2_server(vec![
+        (body(sources_v2_advertisement(&request)), false),
+        (body(expected.clone()), true),
+    ]);
+    let client = ApiClient::new(url);
+    client
+        .set_token(Some(token(request.authority.account_id, "captured")))
+        .await;
+    let advertisement = client.read_home_layout(request.clone()).await.unwrap();
+    let negotiated = request.clone().with_sources_v2(&advertisement).unwrap();
+    let response = client.read_home_layout(negotiated).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(&response.wire).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+    assert_eq!(response.wire.rows.len(), 34);
+    assert!(
+        matches!(&response.wire.rows.last().unwrap().source,Some(HomeRowSource::Channels { channel_ids,.. }) if channel_ids.len()==25)
+    );
+    assert!(response.is_current(&request.authority));
+    let mut changed = request.authority.clone();
+    changed.policy_revision += 1;
+    assert!(!response.is_current(&changed));
+    let mut changed = request.authority.clone();
+    changed.permitted_library_ids.clear();
+    assert!(!response.is_current(&changed));
+    client
+        .set_token(Some(token(request.authority.account_id, "replacement")))
+        .await;
+    assert!(!response.is_current(&request.authority));
+    assert!(
+        request.with_sources_v2(&advertisement).is_err(),
+        "capability proof cannot outlive its captured login"
+    );
+    server.join().unwrap();
+}
+#[tokio::test]
+async fn sources_v2_unsupported_or_foreign_capability_never_enables_opt_in() {
+    for case in 0..5 {
+        let request = request();
+        let mut advertised = sources_v2_advertisement(&request);
+        match case {
+            0 => advertised.row_sources.as_mut().unwrap().channels = None,
+            1 => {
+                advertised
+                    .row_sources
+                    .as_mut()
+                    .unwrap()
+                    .channels
+                    .as_mut()
+                    .unwrap()
+                    .version = 9
+            }
+            2 => {
+                advertised
+                    .row_sources
+                    .as_mut()
+                    .unwrap()
+                    .channels
+                    .as_mut()
+                    .unwrap()
+                    .read_version = 3
+            }
+            3 => {
+                advertised
+                    .row_sources
+                    .as_mut()
+                    .unwrap()
+                    .channels
+                    .as_mut()
+                    .unwrap()
+                    .summary_window_limit = 21
+            }
+            _ => {}
+        }
+        let (url, server) = sources_v2_server(vec![(body(advertised), false)]);
+        let client = ApiClient::new(url);
+        client
+            .set_token(Some(token(request.authority.account_id, "captured")))
+            .await;
+        let response = client.read_home_layout(request.clone()).await.unwrap();
+        let mut candidate = request;
+        if case == 4 {
+            candidate.authority.account_id = Uuid::new_v4();
+        }
+        assert!(candidate.with_sources_v2(&response).is_err(), "case {case}");
+        server.join().unwrap();
+    }
+}
+#[tokio::test]
+async fn sources_v2_invalid_wire_or_downgrade_is_refused_without_legacy_retry()
+{
+    for case in 0..11 {
+        let request = request();
+        let mut response = sources_v2_wire(&request);
+        let channel = response.rows.last_mut().unwrap();
+        match case {
+            0 => response.schema_version = 1,
+            1 => channel.collection_id = Some(CollectionId(Uuid::new_v4())),
+            2 => channel.can_copy = true,
+            3 => channel.items.push(DiscoveryItem::new(
+                MediaID::Movie(MovieID(Uuid::new_v4())),
+                "counterfeit channel media",
+            )),
+            4 => {
+                channel.source = Some(HomeRowSource::Channels {
+                    version: 1,
+                    channel_ids: vec![Uuid::from_u128(5); 2],
+                })
+            }
+            5 => {
+                channel.source = Some(HomeRowSource::Channels {
+                    version: 1,
+                    channel_ids: vec![Uuid::nil()],
+                })
+            }
+            6 => {
+                channel.source = Some(HomeRowSource::Channels {
+                    version: 2,
+                    channel_ids: vec![Uuid::new_v4()],
+                })
+            }
+            7 => {
+                channel.source = Some(HomeRowSource::Channels {
+                    version: 1,
+                    channel_ids: vec![],
+                })
+            }
+            8 => response.row_sources.as_mut().unwrap().channels = None,
+            9 => {
+                let mut extra = response.rows[1].clone();
+                extra.row_key = "excess_row".into();
+                extra.position = 34;
+                response.rows.push(extra);
+            }
+            _ => channel.kind = HomeRowKind::Collection,
+        }
+        let (url, server) = sources_v2_server(vec![
+            (body(sources_v2_advertisement(&request)), false),
+            (body(response), true),
+        ]);
+        let client = ApiClient::new(url);
+        client
+            .set_token(Some(token(request.authority.account_id, "captured")))
+            .await;
+        let advertised =
+            client.read_home_layout(request.clone()).await.unwrap();
+        let negotiated = request.with_sources_v2(&advertised).unwrap();
+        assert!(
+            client.read_home_layout(negotiated).await.is_err(),
+            "case {case}"
+        );
+        server.join().unwrap();
+    }
+}
+#[tokio::test]
+async fn sources_v2_hidden_empty_unavailable_are_distinct_from_media_row_counts()
+ {
+    for state in [
+        HomeRowState::Hidden,
+        HomeRowState::Empty,
+        HomeRowState::Unavailable,
+    ] {
+        let request = request();
+        let mut expected = sources_v2_wire(&request);
+        let row = expected.rows.last_mut().unwrap();
+        row.state = state;
+        row.hidden = state == HomeRowState::Hidden;
+        if state != HomeRowState::Hidden {
+            row.source = Some(HomeRowSource::Channels {
+                version: 1,
+                channel_ids: vec![],
+            });
+        }
+        let (url, server) = sources_v2_server(vec![
+            (body(sources_v2_advertisement(&request)), false),
+            (body(expected.clone()), true),
+        ]);
+        let client = ApiClient::new(url);
+        client
+            .set_token(Some(token(request.authority.account_id, "captured")))
+            .await;
+        let advertisement =
+            client.read_home_layout(request.clone()).await.unwrap();
+        let response = client
+            .read_home_layout(request.with_sources_v2(&advertisement).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(response.wire).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        server.join().unwrap();
+    }
 }

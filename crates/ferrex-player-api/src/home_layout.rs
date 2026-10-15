@@ -4,7 +4,10 @@ use crate::{ApiClient, history::Delivery, media_cards::CardSessionFence};
 pub use ferrex_core::api::types::home::HomeResponse;
 use ferrex_core::{
     api::types::{discovery::DiscoveryMediaType, home::*},
-    domain::{content_access::ContentAccessSnapshot, home::MAX_HOME_ROWS},
+    domain::{
+        content_access::ContentAccessSnapshot,
+        home::{CHANNELS_ROW, MAX_HOME_ROWS, MAX_SOURCE_HOME_ROWS},
+    },
 };
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use std::{collections::HashSet, time::Duration};
@@ -20,6 +23,12 @@ pub struct HomeLayoutReadRequest {
     pub authority: ContentAccessSnapshot,
     pub include_hidden: bool,
     pub limit: u16,
+    sources_v2: Option<HomeSourcesProof>,
+}
+#[derive(Debug, Clone)]
+struct HomeSourcesProof {
+    authority: ContentAccessSnapshot,
+    session_fence: CardSessionFence,
 }
 impl HomeLayoutReadRequest {
     /// Include hidden preferences for faithful layout readback, with 20 items per row.
@@ -28,13 +37,37 @@ impl HomeLayoutReadRequest {
             authority,
             include_hidden: true,
             limit: HOME_LAYOUT_DEFAULT_LIMIT,
+            sources_v2: None,
         }
+    }
+    /// Opt in using a still-current captured Home read with the exact known capability.
+    /// The existing ApiService method carries this request; no extra endpoint or client.
+    pub fn with_sources_v2(
+        mut self,
+        advertised: &HomeLayoutReadResponse,
+    ) -> RepositoryResult<Self> {
+        self.validate()?;
+        if !advertised.is_current(&self.authority)
+            || !supports_sources_v2(&advertised.wire)
+        {
+            return Err(RepositoryError::QueryFailed("Personalized Home sources v2 are unsupported or no longer current".into()));
+        }
+        self.sources_v2 = Some(HomeSourcesProof {
+            authority: advertised.authority.clone(),
+            session_fence: advertised.session_fence.clone(),
+        });
+        Ok(self)
     }
     pub fn validate(&self) -> RepositoryResult<()> {
         if !(1..=HOME_LAYOUT_MAX_LIMIT).contains(&self.limit)
             || self.authority.account_id.is_nil()
             || self.authority.server_id.is_nil()
             || !self.authority.is_current_at(chrono::Utc::now())
+            || self.sources_v2.as_ref().is_some_and(|proof| {
+                !proof.session_fence.is_current()
+                    || !proof.authority.is_current_at(chrono::Utc::now())
+                    || !same_scope(&proof.authority, &self.authority)
+            })
         {
             return Err(invalid());
         }
@@ -42,14 +75,26 @@ impl HomeLayoutReadRequest {
     }
     fn validate_wire(&self, wire: &HomeResponse) -> RepositoryResult<()> {
         self.validate()?;
-        if wire.schema_version != 1
+        let source_aware = self.sources_v2.is_some();
+        let row_limit = if source_aware {
+            MAX_SOURCE_HOME_ROWS
+        } else {
+            MAX_HOME_ROWS
+        };
+        if wire.schema_version != if source_aware { 2 } else { 1 }
             || wire.server_id != self.authority.server_id
             || wire.authority.policy_revision != self.authority.policy_revision
             || wire.authority.corpus_revision != self.authority.corpus_revision
             || wire.layout_revision < 0
             || wire.catalog_revision.is_empty()
             || wire.catalog_revision.len() > 128
-            || wire.rows.len() > MAX_HOME_ROWS
+            || wire.rows.len() > row_limit
+            || (source_aware && !supports_sources_v2(wire))
+            || (wire.rows.len() > MAX_HOME_ROWS
+                && !wire
+                    .rows
+                    .iter()
+                    .any(|row| row.kind == HomeRowKind::Channels))
         {
             return Err(invalid());
         }
@@ -59,12 +104,51 @@ impl HomeLayoutReadRequest {
             if row.row_key.is_empty()
                 || row.row_key.len() > 80
                 || !keys.insert(&row.row_key)
-                || row.position as usize >= MAX_HOME_ROWS
+                || row.position as usize >= row_limit
                 || !positions.insert(row.position)
                 || row.title.len() > 512
                 || row.items.len() > usize::from(self.limit)
                 || (!self.include_hidden && row.hidden)
                 || row.collection_id.is_some_and(|id| id.0.is_nil())
+            {
+                return Err(invalid());
+            }
+            if row.kind == HomeRowKind::Channels
+                || matches!(row.source, Some(HomeRowSource::Channels { .. }))
+            {
+                let Some(HomeRowSource::Channels {
+                    version: 1,
+                    channel_ids,
+                }) = &row.source
+                else {
+                    return Err(invalid());
+                };
+                let mut ids = HashSet::new();
+                if !source_aware
+                    || row.kind != HomeRowKind::Channels
+                    || row.row_key != CHANNELS_ROW
+                    || row.collection_id.is_some()
+                    || row.can_copy
+                    || !row.items.is_empty()
+                    || row.definition_revision.is_some()
+                    || channel_ids
+                        .iter()
+                        .any(|id| id.is_nil() || !ids.insert(*id))
+                    || match row.state {
+                        HomeRowState::Ready => {
+                            row.hidden || channel_ids.is_empty()
+                        }
+                        HomeRowState::Empty | HomeRowState::Unavailable => {
+                            row.hidden || !channel_ids.is_empty()
+                        }
+                        HomeRowState::Hidden => !row.hidden,
+                    }
+                {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            if row.row_key == CHANNELS_ROW
                 || match row.state {
                     HomeRowState::Ready => row.hidden || row.items.is_empty(),
                     HomeRowState::Empty => row.hidden || !row.items.is_empty(),
@@ -114,6 +198,24 @@ impl HomeLayoutReadResponse {
                 == current.permitted_library_ids
     }
 }
+fn same_scope(a: &ContentAccessSnapshot, b: &ContentAccessSnapshot) -> bool {
+    a.account_id == b.account_id
+        && a.server_id == b.server_id
+        && a.policy_revision == b.policy_revision
+        && a.corpus_revision == b.corpus_revision
+        && a.permitted_library_ids == b.permitted_library_ids
+}
+fn supports_sources_v2(wire: &HomeResponse) -> bool {
+    wire.row_sources.as_ref().is_some_and(|support| {
+        support.supports_v1()
+            && support.channels.as_ref().is_some_and(|capability| {
+                capability.version == 1
+                    && capability.read_version == 2
+                    && capability.layout_version == 2
+                    && capability.summary_window_limit == 20
+            })
+    })
+}
 fn invalid() -> RepositoryError {
     RepositoryError::QueryFailed(
         "Personalized Home response could not be verified".into(),
@@ -141,10 +243,13 @@ impl ApiClient {
             if token.user_id != Some(request.authority.account_id) {
                 return Err(invalid());
             }
-            let query = [
+            let mut query = vec![
                 ("include_hidden", request.include_hidden.to_string()),
                 ("limit", request.limit.to_string()),
             ];
+            if request.sources_v2.is_some() {
+                query.push(("sources_version", "2".into()));
+            }
             let wire: HomeResponse = tokio::time::timeout(
                 Duration::from_secs(HOME_LAYOUT_DEADLINE_SECONDS),
                 client.personal_request_bounded(
