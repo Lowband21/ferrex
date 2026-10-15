@@ -99,6 +99,7 @@ internal fun HomeDestinationContent(
     onRetryConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     actions: HomePresentationActions? = null,
+    channelRows: Map<String, PhoneHomeChannelsRowBinding> = emptyMap(),
 ) {
     val onDetails = actions?.onDetails ?: onSelectHome
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
@@ -136,6 +137,9 @@ internal fun HomeDestinationContent(
                 }
                 items(homeFeature.rows, key = { it.key }) { row ->
                     when {
+                        row.key in channelRows -> PhoneHomeChannelsRow(row.key, row.title, channelRows.getValue(row.key),
+                            imageResolutions, imageLoader.takeIf { imageLoaderAvailable },
+                            unavailableReason = row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
                         row.kind == HomeRowKind.ContinueWatching -> HomeContinueSection(row, imageResolutions,
                             imageLoader.takeIf { imageLoaderAvailable }, scope, onRetryContinue,
                             onSelect = { onDetails(row.key, it.card.stableKey) },

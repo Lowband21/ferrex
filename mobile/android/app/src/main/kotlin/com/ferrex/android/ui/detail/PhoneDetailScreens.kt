@@ -131,6 +131,15 @@ internal fun PhoneDetailScreen(
     val followActions = remember(seriesFollow) { seriesFollow?.let {
         listOf(PhoneDetailSecondaryAction(it.label, it.canFollow, it.onFollow, "phone-detail-follow"))
     }.orEmpty() }
+    val manualUndoActions = remember(detailResult, manualWatch, onManualWatch, connectionStatus.networkActionsEnabled) {
+        val original = manualWatch?.takeIf { it.target == phoneManualWatchTarget(detailResult) }?.undo
+        val dispatch = onManualWatch
+        if (original == null || dispatch == null) emptyList() else listOf(
+            PhoneDetailSecondaryAction("Undo watch change", connectionStatus.networkActionsEnabled,
+                { dispatch(original) }, "phone-detail-manual-watch-undo")
+        )
+    }
+    val secondaryActions = followActions + manualUndoActions
     val effectiveImageLoader = imageLoader.takeIf { imageLoaderAvailable }
     val episodeUnavailable = detailResult.episodeUnavailableNotice()
     val stageAnalyzer = remember { TheaterPlateAnalyzer() }
@@ -179,7 +188,7 @@ internal fun PhoneDetailScreen(
                         )
                     },
                     onPlaybackContract = onPlaybackContract,
-                    secondaryActions = followActions,
+                    secondaryActions = secondaryActions,
                     onRailItemActivated = { rail, item ->
                         handleRailActivation(
                             rail = rail,
@@ -208,7 +217,7 @@ internal fun PhoneDetailScreen(
                         manualRecovery?.let(::add)
                         seriesFollow?.recovery?.let(::add)
                     },
-                    secondaryActions = followActions,
+                    secondaryActions = secondaryActions,
                     technicalDetails = {
                         PhoneDetailChrome(preparedPlaybackContract, connectionStatus, actionNotice, episodeUnavailable, interactionMode, onRetryConnection, onRetryEpisodes)
                     },
