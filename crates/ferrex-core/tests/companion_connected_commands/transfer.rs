@@ -210,6 +210,20 @@ pub(super) async fn authorize_pair(
     f.repo
         .submit_connected_transfer(f.controller, &f.corpus, request.clone())
         .await?;
+    authorize_submitted_pair(pool, f, pair, request).await
+}
+
+async fn authorize_submitted_pair(
+    pool: &PgPool,
+    f: &Fixture,
+    pair: &Pair,
+    request: SubmitTransfer,
+) -> Result<(
+    SubmitTransfer,
+    QuiescedTransferSource,
+    PrepareTransferDestination,
+    TransferDestinationPermit,
+)> {
     delivered(f, pair, &request).await?;
     let TransferReply::Quiesce { permit, .. } = f
         .repo
@@ -1174,5 +1188,265 @@ async fn connected_transfer_retained_channel_return_rotates_opaque_ref_and_resum
     .await?
     .parse()?;
     assert_eq!(device, pair.client);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_transfer_to_restarted_idle_target_retires_old_delivery_without_fabricating_watch_facts(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let mut destination = pair(&mut f).await?;
+    let Some(PlaybackContext::Ordinary { binding: source }) =
+        &f.snapshot.context
+    else {
+        unreachable!()
+    };
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let old = watch
+        .begin_ordinary_viewing_authorized(
+            &f.corpus,
+            destination.client,
+            &BeginOrdinaryViewingRequest {
+                command_id: Uuid::now_v7(),
+                media_id: source.media_id,
+                intent: OrdinaryViewingStartIntent::Resume,
+                resume_viewing_id: None,
+            },
+        )
+        .await?;
+    let progress = OrdinaryViewingObservationRequest {
+        command_id: Uuid::now_v7(),
+        binding: old.clone(),
+        local_engine_generation: 2,
+        event_sequence: 1,
+        position_ms: 17_000,
+        duration_ms: Some(100_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+        expected_viewing_revision: old.revision,
+    };
+    let observed = watch
+        .observe_ordinary_viewing_authorized(
+            &f.corpus,
+            destination.client,
+            old.viewing_id,
+            &progress,
+        )
+        .await?;
+    destination.snapshot.sequence += 1;
+    destination.snapshot.fence.local_generation += 1;
+    destination.snapshot.state = RuntimeState::Playing;
+    destination.snapshot.context = Some(PlaybackContext::Ordinary {
+        binding: old.clone(),
+    });
+    destination.snapshot.position = Some(ConfirmedPosition {
+        event_sequence: 1,
+        position_ms: 17_000,
+        duration_ms: Some(100_000),
+    });
+    f.repo
+        .publish_connected_state(
+            destination.actor,
+            destination.incarnation,
+            destination.snapshot.clone(),
+        )
+        .await?;
+    let playing = watch_snapshot(&pool, f.owner).await?;
+    assert!(
+        f.repo
+            .submit_connected_transfer(
+                f.controller,
+                &f.corpus,
+                transfer_request(&f, &destination).await?
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, playing);
+    let old_facts: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(v)-ARRAY['delivery_id','server_generation','revision','local_engine_generation','event_sequence','playback_closed'] FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(old.viewing_id).fetch_one(&pool).await?;
+    // The desktop process restarts without a final Stop. Its new native runtime
+    // is idle, while the last real observation and delivery remain in history.
+    let registered = f
+        .repo
+        .register(
+            destination.actor,
+            RegisterReceiver {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                expected_incarnation: Some(destination.incarnation),
+                platform: ReceiverPlatform::Iced,
+                protocol_version: 1,
+                supported_actions: vec![],
+            },
+        )
+        .await?;
+    destination.incarnation = registered.incarnation;
+    destination.snapshot.fence = ReceiverFence {
+        incarnation: registered.incarnation,
+        control_epoch: 0,
+        local_generation: 1,
+    };
+    destination.snapshot.sequence = 1;
+    destination.snapshot.state = RuntimeState::Idle;
+    destination.snapshot.context = None;
+    destination.snapshot.position = None;
+    f.repo
+        .publish_connected_state(
+            destination.actor,
+            destination.incarnation,
+            destination.snapshot.clone(),
+        )
+        .await?;
+    let selection = f
+        .repo
+        .select(
+            f.controller,
+            SelectTarget {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                target_device_session_id: registered.device_session_id,
+                expected_incarnation: registered.incarnation,
+            },
+        )
+        .await?;
+    destination.grant = f
+        .repo
+        .connect_selection(
+            f.controller,
+            ConnectSelection {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                selection_grant_id: selection.grant_id,
+                expected_revision: selection.revision as u64,
+            },
+        )
+        .await?;
+    let before = selected_start::retained_watch_facts(&pool, f.owner).await?;
+    let request = transfer_request(&f, &destination).await?;
+    let accepted = f
+        .repo
+        .submit_connected_transfer(f.controller, &f.corpus, request.clone())
+        .await?;
+    assert_eq!(accepted.state, TransferState::Accepted);
+    assert_eq!(
+        selected_start::retained_watch_facts(&pool, f.owner).await?,
+        before
+    );
+    let retired: (Option<Uuid>, bool, i64) = sqlx::query_as("SELECT delivery_id,playback_closed,position_ms FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(old.viewing_id).fetch_one(&pool).await?;
+    assert_eq!(retired, (None, false, 17_000));
+    let late = OrdinaryViewingObservationRequest {
+        command_id: Uuid::now_v7(),
+        event_sequence: 2,
+        position_ms: 18_000,
+        expected_viewing_revision: observed.viewing_revision,
+        ..progress.clone()
+    };
+    let suspended = watch_snapshot(&pool, f.owner).await?;
+    assert!(
+        watch
+            .observe_ordinary_viewing_authorized(
+                &f.corpus,
+                destination.client,
+                old.viewing_id,
+                &late
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, suspended);
+    // Continue through actual source quiescence and destination preparation;
+    // reconciliation must not mistake this newly admitted transfer for an old
+    // ownership conflict on its second idle-authority check.
+    let (_, _, _, permit) =
+        authorize_submitted_pair(&pool, &f, &destination, request).await?;
+    assert_eq!(permit.prepared.context().kind(), ContextKind::Ordinary);
+    assert!(
+        watch
+            .observe_ordinary_viewing_authorized(
+                &f.corpus,
+                destination.client,
+                old.viewing_id,
+                &late
+            )
+            .await
+            .is_err()
+    );
+    let retired: (Option<Uuid>, bool, i64) = sqlx::query_as("SELECT delivery_id,playback_closed,position_ms FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(old.viewing_id).fetch_one(&pool).await?;
+    assert_eq!(retired, (None, true, 17_000));
+    let retained_facts: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(v)-ARRAY['delivery_id','server_generation','revision','local_engine_generation','event_sequence','playback_closed'] FROM watch_viewings v WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(old.viewing_id).fetch_one(&pool).await?;
+    assert_eq!(retained_facts, old_facts);
+    assert_eq!(
+        watch
+            .observe_ordinary_viewing_authorized(
+                &f.corpus,
+                destination.client,
+                old.viewing_id,
+                &progress
+            )
+            .await?,
+        observed
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_idle_restart_cannot_retire_delivery_reserved_by_nonterminal_transfer(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let destination = pair(&mut f).await?;
+    let Some(PlaybackContext::Ordinary { binding }) =
+        f.snapshot.context.clone()
+    else {
+        unreachable!()
+    };
+    let request = transfer_request(&f, &destination).await?;
+    let accepted = f
+        .repo
+        .submit_connected_transfer(f.controller, &f.corpus, request.clone())
+        .await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let start = command(
+        &f,
+        Action::PlaySelected {
+            target: StartTarget::OrdinaryMedia {
+                media_id: binding.media_id,
+                intent: OrdinaryViewingStartIntent::Resume,
+            },
+            placement: Placement::Now,
+        },
+    );
+    assert!(matches!(
+        f.repo
+            .submit_connected_command(f.controller, &f.corpus, start.clone())
+            .await,
+        Err(CompanionError::Conflict("receiver_busy"))
+    ));
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    // Cancelling the still-undispatched transfer releases its claim. Historical
+    // terminal receipts must not become a permanent device availability gate.
+    let cancelled = f
+        .repo
+        .cancel_connected_transfer(
+            f.controller,
+            &f.corpus,
+            request.operation_id,
+            CancelCommand {
+                expected_sequence: accepted.sequence,
+            },
+        )
+        .await?;
+    assert_eq!(cancelled.state, TransferState::Cancelled);
+    f.repo
+        .submit_connected_command(f.controller, &f.corpus, start)
+        .await?;
+    let delivery: Option<Uuid> = sqlx::query_scalar("SELECT delivery_id FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
+    assert!(delivery.is_none());
     Ok(())
 }

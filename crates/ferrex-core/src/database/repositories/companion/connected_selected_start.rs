@@ -86,16 +86,74 @@ impl PostgresCompanionRepository {
         ledger::require_ready_on(tx, actor.owner_id)
             .await
             .map_err(domain_error)?;
-        // An idle publication cannot discard an unresolved previous viewing.
-        // The ordinary reporter must close that viewing first. A parked channel
-        // with its delivery revoked is resumable state, not an active engine. Retirement only
-        // proves executor closure and does not manufacture a watch observation.
-        let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND (channel_id IS NULL OR delivery_id IS NOT NULL) AND NOT (viewing_id=$3 AND channel_id IS NULL AND delivery_id IS NULL))")
-            .bind(actor.owner_id).bind(receiver.client_device_id).bind(held_ordinary_viewing.unwrap_or(Uuid::nil())).fetch_one(&mut **tx).await?;
+        Self::retire_idle_ordinary_deliveries(
+            tx,
+            actor,
+            receiver,
+            snapshot,
+            held_ordinary_viewing,
+        )
+        .await?;
+        // Undelivered viewings retain Resume/history without authorizing a
+        // decoder. Channel delivery still belongs to its existing domain owner.
+        let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND NOT playback_closed AND delivery_id IS NOT NULL)")
+            .bind(actor.owner_id).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
         if open {
             return Err(CompanionError::Conflict(
                 "previous_viewing_unresolved",
             ));
+        }
+        Ok(())
+    }
+
+    /// A current target's factual idle runtime revokes obsolete ordinary
+    /// delivery authority at consequential admission, never during a passive
+    /// status publication. No Stop, progress, completion, or receipt is invented.
+    async fn retire_idle_ordinary_deliveries(
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        receiver: &ReceiverRow,
+        snapshot: &ReceiverSnapshot,
+        held_ordinary_viewing: Option<Uuid>,
+    ) -> Result<()> {
+        if snapshot.fence.incarnation != receiver.incarnation
+            || !receiver.is_current
+            || receiver.withdrawn
+            || receiver.expires_at <= Self::now(tx).await?
+        {
+            return Err(CompanionError::Conflict("receiver_unavailable"));
+        }
+        let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(receiver.incarnation).fetch_one(&mut **tx).await?;
+        let published =
+            Self::snapshot_on(tx, actor.owner_id, receiver.incarnation).await?;
+        if snapshot.fence.control_epoch != epoch as u64
+            || published.fence.control_epoch != snapshot.fence.control_epoch
+            || published.context.is_some()
+            || published.state != RuntimeState::Idle
+        {
+            return Err(CompanionError::Conflict("context_changed"));
+        }
+        // Authorization may carry a newer, freshly allocated empty runtime;
+        // it must still descend from the persisted idle target's exact epoch.
+        snapshot.admit_after(&published).map_err(admission)?;
+        let deliveries: Vec<Uuid> = sqlx::query_scalar("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND channel_id IS NULL AND NOT playback_closed AND delivery_id IS NOT NULL AND viewing_id<>$3 ORDER BY viewing_id FOR UPDATE")
+            .bind(actor.owner_id).bind(receiver.client_device_id).bind(held_ordinary_viewing.unwrap_or(Uuid::nil())).fetch_all(&mut **tx).await?;
+        if deliveries.is_empty() {
+            return Ok(());
+        }
+        // A restarted receiver must not bypass an outstanding ownership move.
+        // Inspect both immutable endpoint identities, including retired receiver
+        // incarnations; terminal transfer history does not reserve the device.
+        let transferring: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND kind='transfer' AND execution IN ('pending','authorized','unknown') AND (request#>>'{source,client}'=$2 OR request#>>'{destination,client}'=$2))")
+            .bind(actor.owner_id).bind(receiver.client_device_id.to_string()).fetch_one(&mut **tx).await?;
+        if transferring {
+            return Err(CompanionError::Conflict("receiver_busy"));
+        }
+        for viewing in deliveries {
+            ledger::suspend_viewing_on(tx, actor.owner_id, viewing)
+                .await
+                .map_err(domain_error)?;
         }
         Ok(())
     }

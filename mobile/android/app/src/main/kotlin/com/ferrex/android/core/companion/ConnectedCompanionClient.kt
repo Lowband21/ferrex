@@ -744,7 +744,11 @@ class ConnectedCompanionClient(
         try {
             withContext(io) { journal.transferTransition(authority, prepared.original.operationId, CompanionJournalPhase.DispatchIntent) }
             val result = post<TransferReceipt>("$CONNECTED/transfers", prepared.body) { runCatching { it.validateFor(prepared.original) }.isSuccess }
-            val known = withContext(io) { journal.transferTransition(authority, prepared.original.operationId, CompanionJournalPhase.Uncertain,
+            // A definite pre-effect refusal must not become unresolved transfer
+            // ownership on restart. Transport uncertainty still requires readback.
+            val phase = if (result is CompanionHttpResult.Failure && result.delivery in
+                setOf(CompanionDelivery.NotDispatched, CompanionDelivery.Rejected)) CompanionJournalPhase.Settled else CompanionJournalPhase.Uncertain
+            val known = withContext(io) { journal.transferTransition(authority, prepared.original.operationId, phase,
                 (result as? CompanionHttpResult.Success)?.value) }
             if (result is CompanionHttpResult.Failure) return result
             if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)

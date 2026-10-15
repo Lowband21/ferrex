@@ -68,8 +68,12 @@ class LiveDurablePlaybackTest {
                         }
                     }
                 })
-                "/api/v1/companion/capabilities" -> reply(PresenceCapabilities(1, true, true, emptyList(), false, false,
-                    10, 30, 300, 16, 64, 30, 256, time().toString()))
+                "/api/v1/companion/capabilities" -> {
+                    // Real preparation consumes time after the command identity is issued.
+                    now.addAndGet(80)
+                    reply(PresenceCapabilities(1, true, true, emptyList(), false, false,
+                        10, 30, 300, 16, 64, 30, 256, time().toString()))
+                }
                 "/api/v1/companion/connected/capabilities" -> reply(ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary),
                     listOf(ActionKind.PlaySelected), true, true, false, false, 64, 64, 30, 15))
                 "/api/v1/companion/grants" -> {
@@ -131,6 +135,8 @@ class LiveDurablePlaybackTest {
             assertEquals(2, grants.get())
             assertEquals(1, submitted.size)
             assertEquals(actual.expected(), submitted.single().expected)
+            assertEquals(30_000L, java.time.Duration.between(Instant.parse(submitted.single().issuedAt),
+                Instant.parse(submitted.single().expiresAt)).toMillis())
             assertEquals(50L, gateway.controller.state.value.observation!!.sequence)
             withContext(main) { connection.close(); gateway.tick() }
             assertFalse(withContext(main) { actions.stageDisplayedPlay(movie, originalFrame) })

@@ -401,7 +401,9 @@ class CompanionGateway(
         val clock = p.clock ?: return@run null
         val seconds = p.service?.commandSeconds ?: return@run null
         if (seconds !in 1..300 || sample.validatedUntilMillis <= nowMillis()) return@run null
-        val expiry = minOf(Math.addExact(nowMillis(), seconds * 1000), operation.selection.validUntilMillis, sample.validatedUntilMillis)
+        // Preparing a live target may require network reads after issue time.
+        // That elapsed time consumes the request budget; it cannot extend it.
+        val expiry = minOf(Math.addExact(issued.monotonicMillis, seconds * 1000), operation.selection.validUntilMillis, sample.validatedUntilMillis)
         if (expiry <= nowMillis()) return@run null
         // Live and durable projections have separate sequence spaces. Preserve
         // the displayed generation/epoch/context checks, and use the factual
@@ -434,7 +436,7 @@ class CompanionGateway(
             }
             if (frame.source.snapshot.state !in setOf(RuntimeState.Playing, RuntimeState.Paused)) return@synchronized null
             val issued = p.commandIssues.remove(operation.id) ?: return@synchronized null
-            val expiry = minOf(now + (p.service?.commandSeconds ?: return@synchronized null) * 1000,
+            val expiry = minOf(Math.addExact(issued.monotonicMillis, (p.service?.commandSeconds ?: return@synchronized null) * 1000),
                 frame.source.selection.validUntilMillis, frame.destination.selection.validUntilMillis,
                 frame.source.observation.freshUntilMillis, frame.destination.observation.freshUntilMillis)
             if (expiry <= now) return@synchronized null

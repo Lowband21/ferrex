@@ -2275,6 +2275,13 @@ impl PostgresChannelRepository {
             )
             .await?;
             if payload.kind == TokenKind::OpenItem {
+                ledger::supersede_inactive_ordinary_slot_on(
+                    tx,
+                    corpus.account_id(),
+                    payload.original_viewing,
+                    request.destination_device_id,
+                )
+                .await?;
                 sqlx::query("UPDATE watch_viewings SET device_id=$3,server_generation=server_generation+1,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 AND delivery_id IS NULL AND NOT playback_closed")
                     .bind(corpus.account_id()).bind(payload.original_viewing).bind(request.destination_device_id).execute(&mut **tx).await?;
                 for (id, value) in &mut payload.viewings {
@@ -2342,6 +2349,8 @@ impl PostgresChannelRepository {
     ) -> DomainResult<(PreparedDomainPlayback, ViewingRow)> {
         let owner = corpus.account_id();
         if matches!(context, DomainContext::Ordinary { .. }) {
+            ledger::supersede_inactive_ordinary_slot_on(tx, owner, id, device)
+                .await?;
             let row =
                 ledger::rotate_delivery_on(tx, owner, id, device, None).await?;
             let media: MediaID = serde_json::from_value(row.media_id.clone())?;

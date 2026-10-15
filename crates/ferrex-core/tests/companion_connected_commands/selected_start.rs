@@ -403,3 +403,211 @@ async fn connected_selected_idle_start_rolls_back_domain_and_permit_together(
     );
     Ok(())
 }
+
+pub(super) async fn restart_idle_receiver(f: &mut Fixture) -> Result<()> {
+    let target = f
+        .repo
+        .register(
+            f.receiver,
+            RegisterReceiver {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                expected_incarnation: Some(f.incarnation),
+                platform: ReceiverPlatform::Iced,
+                protocol_version: 1,
+                supported_actions: vec![],
+            },
+        )
+        .await?;
+    f.incarnation = target.incarnation;
+    f.snapshot.fence = ReceiverFence {
+        incarnation: target.incarnation,
+        control_epoch: 0,
+        local_generation: 1,
+    };
+    f.snapshot.sequence = 1;
+    f.snapshot.context = None;
+    f.snapshot.position = None;
+    f.snapshot.state = RuntimeState::Idle;
+    if !f
+        .snapshot
+        .capabilities
+        .actions
+        .contains(&ActionKind::PlaySelected)
+    {
+        f.snapshot
+            .capabilities
+            .actions
+            .push(ActionKind::PlaySelected);
+    }
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    f.selection = f
+        .repo
+        .select(
+            f.controller,
+            SelectTarget {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                target_device_session_id: target.device_session_id,
+                expected_incarnation: target.incarnation,
+            },
+        )
+        .await?;
+    f.grant = f
+        .repo
+        .connect_selection(
+            f.controller,
+            ConnectSelection {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                selection_grant_id: f.selection.grant_id,
+                expected_revision: f.selection.revision as u64,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn retained_watch_facts(
+    pool: &PgPool,
+    owner: Uuid,
+) -> Result<serde_json::Value> {
+    Ok(sqlx::query_scalar("SELECT jsonb_build_object('viewings',(SELECT jsonb_agg(to_jsonb(v)-ARRAY['delivery_id','server_generation','revision','local_engine_generation','event_sequence'] ORDER BY viewing_id) FROM watch_viewings v WHERE owner_id=$1),'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM watch_events e WHERE owner_id=$1),'receipts',(SELECT jsonb_agg(to_jsonb(r) ORDER BY command_id) FROM watch_command_receipts r WHERE owner_id=$1),'progress',(SELECT jsonb_agg(to_jsonb(p)) FROM user_watch_progress p WHERE user_id=$1),'global',(SELECT jsonb_agg(to_jsonb(g)) FROM user_global_watch_state g WHERE owner_id=$1))")
+        .bind(owner).fetch_one(pool).await?)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn connected_idle_restart_retires_only_delivery_and_retains_resume_and_old_receipts(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    f.repo = f.repo.with_connected_idle_starts();
+    let Some(PlaybackContext::Ordinary { binding }) =
+        f.snapshot.context.clone()
+    else {
+        unreachable!()
+    };
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let progress = OrdinaryViewingObservationRequest {
+        command_id: Uuid::now_v7(),
+        binding: binding.clone(),
+        local_engine_generation: 1,
+        event_sequence: 1,
+        position_ms: 42_000,
+        duration_ms: Some(200_000),
+        terminal: OrdinaryViewingTerminal::Heartbeat,
+        expected_viewing_revision: binding.revision,
+    };
+    let acknowledged = watch
+        .observe_ordinary_viewing_authorized(
+            &f.corpus,
+            binding.device_id,
+            binding.viewing_id,
+            &progress,
+        )
+        .await?;
+    let late = OrdinaryViewingObservationRequest {
+        command_id: Uuid::now_v7(),
+        event_sequence: 2,
+        position_ms: 43_000,
+        expected_viewing_revision: acknowledged.viewing_revision,
+        ..progress.clone()
+    };
+    let retained = retained_watch_facts(&pool, f.owner).await?;
+    let old_incarnation = f.incarnation;
+    let mut old_idle = f.snapshot.clone();
+    old_idle.sequence += 1;
+    old_idle.fence.local_generation += 1;
+    old_idle.context = None;
+    old_idle.position = None;
+    old_idle.state = RuntimeState::Idle;
+    restart_idle_receiver(&mut f).await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    // Neither an obsolete process nor a future epoch can revoke current delivery.
+    assert!(
+        f.repo
+            .publish_connected_state(f.receiver, old_incarnation, old_idle)
+            .await
+            .is_err()
+    );
+    let mut future = f.snapshot.clone();
+    future.fence.control_epoch += 1;
+    assert!(
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, future)
+            .await
+            .is_err()
+    );
+    let mut stale_request =
+        selected(&f, binding.media_id, OrdinaryViewingStartIntent::Resume);
+    stale_request.expected.fence.control_epoch += 1;
+    assert!(
+        f.repo
+            .submit_connected_command(f.controller, &f.corpus, stale_request)
+            .await
+            .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    let request =
+        selected(&f, binding.media_id, OrdinaryViewingStartIntent::Resume);
+    f.repo
+        .submit_connected_command(f.controller, &f.corpus, request.clone())
+        .await?;
+    assert_eq!(retained_watch_facts(&pool, f.owner).await?, retained);
+    let old: (Option<Uuid>, bool, i64) = sqlx::query_as("SELECT delivery_id,playback_closed,position_ms FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
+    assert_eq!(old, (None, false, 42_000));
+    let suspended = watch_snapshot(&pool, f.owner).await?;
+    assert!(
+        watch
+            .observe_ordinary_viewing_authorized(
+                &f.corpus,
+                binding.device_id,
+                binding.viewing_id,
+                &late
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, suspended);
+    assert_eq!(
+        watch
+            .observe_ordinary_viewing_authorized(
+                &f.corpus,
+                binding.device_id,
+                binding.viewing_id,
+                &progress
+            )
+            .await?,
+        acknowledged
+    );
+    f.snapshot.sequence += 1;
+    f.snapshot.fence.local_generation += 1;
+    let permit = authorize(&f, &request).await?;
+    let Some(PreparedPlayback::Ordinary {
+        binding: resumed,
+        resume_position_ms,
+        ..
+    }) = permit.prepared
+    else {
+        unreachable!()
+    };
+    assert_eq!(resumed.viewing_id, binding.viewing_id);
+    assert_ne!(resumed.delivery_id, binding.delivery_id);
+    assert!(resumed.server_generation > binding.server_generation);
+    assert_eq!(resume_position_ms, 42_000);
+    assert!(
+        watch
+            .observe_ordinary_viewing_authorized(
+                &f.corpus,
+                binding.device_id,
+                binding.viewing_id,
+                &late
+            )
+            .await
+            .is_err()
+    );
+    Ok(())
+}

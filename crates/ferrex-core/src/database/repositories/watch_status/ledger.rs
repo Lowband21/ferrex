@@ -1172,6 +1172,36 @@ pub(crate) async fn suspend_viewing_on(
     Ok(())
 }
 
+/// At transfer commit, supersede a different suspended ordinary viewing of
+/// this title on the destination. Keep its observations and device attribution;
+/// closing this playback slot does not record completion or invent a Stop.
+/// Callers have already established source quiescence and destination authority.
+pub(crate) async fn supersede_inactive_ordinary_slot_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    incoming_viewing: Uuid,
+    destination: Uuid,
+) -> Result<()> {
+    let incoming = viewing_on(tx, owner, incoming_viewing).await?;
+    if incoming.playback_closed {
+        return Err(conflict("playback_domain_superseded"));
+    }
+    if incoming.channel_id.is_some() {
+        return Ok(());
+    }
+    let existing: Option<(Uuid, Option<Uuid>)> = sqlx::query_as("SELECT viewing_id,delivery_id FROM watch_viewings WHERE owner_id=$1 AND device_id=$2 AND canonical_media_key=$3 AND channel_id IS NULL AND NOT playback_closed AND viewing_id<>$4 FOR UPDATE")
+        .bind(owner).bind(destination).bind(&incoming.canonical_media_key).bind(incoming_viewing).fetch_optional(&mut **tx).await?;
+    if let Some((viewing, delivery)) = existing {
+        // A domain ownership move cannot silently replace a live executor.
+        if delivery.is_some() {
+            return Err(conflict("playback_domain_superseded"));
+        }
+        sqlx::query("UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2")
+            .bind(owner).bind(viewing).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 /// One nonterminal ownership/delivery rotation. Immutable viewing identity stays.
 pub(crate) async fn rotate_delivery_on(
     tx: &mut Tx<'_>,

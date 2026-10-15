@@ -43,6 +43,36 @@ class TransferClientTest {
     }
     private fun targetPrepared() = PreparedPlayback.Ordinary(ordinary().binding.copy(deviceId = wireId(92), deliveryId = wireId(94), serverGeneration = 6, revision = 7), 13, 1000)
 
+    @Test fun submissionRefusalSurvivesRestartWithoutBecomingAnUncertainTransferOrReplaying() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val root = temporary.newFolder()
+            val active = client(server, root); negotiated(server, active)
+            for (status in listOf(409, 503)) {
+                val request = original(status)
+                val prepared = (active.prepareTransfer(request) as CompanionHttpResult.Success).value
+                server.enqueue(MockResponse().setResponseCode(status).setBody(
+                    """{"error":{"code":"previous_viewing_unresolved","delivery":"${if (status == 409) "rejected" else "uncertain"}"}}"""))
+                val result = active.submitTransfer(prepared) as CompanionHttpResult.Failure
+                assertEquals(if (status == 409) CompanionDelivery.Rejected else CompanionDelivery.Uncertain, result.delivery)
+                server.takeRequest(1, TimeUnit.SECONDS)
+                val count = server.requestCount
+                val restored = client(server, root)
+                val record = (restored.recoverTransfers() as CompanionHttpResult.Success).value.single { it.operationId == request.operationId }
+                assertEquals(if (status == 409) CompanionJournalPhase.Settled else CompanionJournalPhase.Uncertain, record.phase)
+                assertNull(record.lastReceipt)
+                assertTrue(active.submitTransfer(prepared) is CompanionHttpResult.Failure)
+                assertEquals(count, server.requestCount)
+                if (status == 409) {
+                    server.enqueue(reply(accepted(request)))
+                    assertEquals(CompanionHttpFailure.InvalidResponse, (restored.transferFacts(record) as CompanionHttpResult.Failure).reason)
+                    server.takeRequest(1, TimeUnit.SECONDS)
+                    assertEquals(CompanionJournalPhase.Settled, (restored.recoverTransfers() as CompanionHttpResult.Success).value.single { it.operationId == request.operationId }.phase)
+                }
+            }
+        } finally { server.shutdown() }
+    }
+
     @Test fun lostAuthorizationMetadataRetiresExactRoleAllocationAndJoinWithoutRecreatingSourceOrDestinationPermit() = runBlocking {
         for (destination in listOf(false, true)) {
             val server = MockWebServer(); server.start()
