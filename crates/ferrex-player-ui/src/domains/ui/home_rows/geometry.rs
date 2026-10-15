@@ -1,9 +1,13 @@
 //! Native row measurements shared by rendering, demand and retained focus.
+#[path = "geometry/channels.rs"]
+mod channels;
 use super::{
     demand::{CountState, Failure, RowKey},
     runtime::{self, RowSpec},
 };
 use crate::{domains::ui::messages::UiMessage, state::State};
+pub use channels::observe as observe_channel_slots;
+pub(super) use channels::observe_desktop;
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{

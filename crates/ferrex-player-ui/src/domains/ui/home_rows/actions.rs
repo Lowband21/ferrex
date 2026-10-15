@@ -76,10 +76,7 @@ struct LayoutMenu {
 /// Capture the actual owner-produced commands when the menu opens. A target
 /// changing under the same occurrence cannot turn an old Resume into Next.
 pub fn capture_layout_menu(state: &mut State, poster: &PosterInstanceKey) {
-    let occurrence =
-        crate::domains::ui::views::tenfoot::home::layout_occurrence_for_poster(
-            state, poster,
-        );
+    let occurrence = runtime::layout::occurrence_for_poster(state, poster);
     let menu = occurrence.map(|occurrence| LayoutMenu {
         poster: poster.clone(),
         messages: [Action::Play, Action::Details, Action::Save].map(|action| {

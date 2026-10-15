@@ -237,13 +237,39 @@ impl DetailArtwork {
 ///
 /// Neutral descriptive metadata is rendered inline. Playback state and
 /// audience metadata can still render as accent chips.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct DetailMetadataPill {
     pub label: String,
     pub icon: Option<Icon>,
     pub tone: DetailTone,
     pub kind: DetailMetadataKind,
     pub importance: DetailMetadataImportance,
+}
+
+// Lucide's unit enum is not Eq/Hash. Compare its variant identity rather than
+// changing the rendered icon or relying on its display string.
+impl PartialEq for DetailMetadataPill {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label
+            && self.tone == other.tone
+            && self.kind == other.kind
+            && self.importance == other.importance
+            && self.icon.as_ref().map(std::mem::discriminant)
+                == other.icon.as_ref().map(std::mem::discriminant)
+    }
+}
+impl Eq for DetailMetadataPill {}
+impl std::hash::Hash for DetailMetadataPill {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Preserve the original field order and hashes for no-icon metadata.
+        std::hash::Hash::hash(
+            &(&self.label, self.tone, self.kind, self.importance),
+            state,
+        );
+        if let Some(icon) = &self.icon {
+            std::hash::Hash::hash(&Some(std::mem::discriminant(icon)), state);
+        }
+    }
 }
 
 impl DetailMetadataPill {

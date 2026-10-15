@@ -1,12 +1,153 @@
 //! Presentation/action identity stays available when art or summaries are absent.
 use crate::domains::ui::views::virtual_carousel::types::CarouselKey;
 use crate::infra::shader_widgets::poster::PosterInstanceKey;
+use ferrex_core::api::types::home::{
+    HomeResponse, HomeRowKind, HomeRowSource, HomeRowState,
+};
 use ferrex_core::api::types::{
     catalog_indices::CatalogIndexEntry,
     discovery::{DiscoveryPlaybackHint, DiscoveryWatchSummary},
 };
 use ferrex_model::{LibraryId, MediaID, SeriesID};
+use std::sync::Arc;
 use uuid::Uuid;
+
+/// Immutable current-authority source projection, never the saved configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChannelSelection {
+    pub snapshot: super::runtime::layout::SnapshotKey,
+    pub epoch: Uuid,
+    pub row_key: String,
+    pub ids: Vec<Uuid>,
+    pub state: HomeRowState,
+    pub hidden: bool,
+    pub pinned: bool,
+    pub position: u32,
+}
+impl ChannelSelection {
+    pub fn from_wire(
+        snapshot: super::runtime::layout::SnapshotKey,
+        wire: &HomeResponse,
+    ) -> Option<Arc<Self>> {
+        if wire.schema_version != 2 {
+            return None;
+        }
+        let row = wire.rows.iter().find(|row| {
+            row.kind == HomeRowKind::Channels && row.row_key == "channels"
+        })?;
+        let Some(HomeRowSource::Channels {
+            version: 1,
+            channel_ids,
+        }) = &row.source
+        else {
+            return None;
+        };
+        Some(Arc::new(Self {
+            snapshot,
+            epoch: Uuid::new_v4(),
+            row_key: row.row_key.clone(),
+            ids: channel_ids.clone(),
+            state: row.state,
+            hidden: row.hidden,
+            pinned: row.pinned,
+            position: row.position,
+        }))
+    }
+}
+
+/// Borrowed canonical row. IDs are the complete authorized order, not saved IDs.
+#[derive(Debug, Clone, Copy)]
+pub struct ConfiguredChannels<'a> {
+    pub(super) selection: &'a ChannelSelection,
+}
+impl ConfiguredChannels<'_> {
+    pub fn ids(&self) -> &[Uuid] {
+        &self.selection.ids
+    }
+    pub fn row_key(&self) -> &str {
+        &self.selection.row_key
+    }
+    pub fn state(&self) -> HomeRowState {
+        self.selection.state
+    }
+    pub fn hidden(&self) -> bool {
+        self.selection.hidden
+    }
+    pub fn pinned(&self) -> bool {
+        self.selection.pinned
+    }
+    pub fn position(&self) -> u32 {
+        self.selection.position
+    }
+    pub fn scrollable_id(&self) -> iced::widget::Id {
+        channel_scrollable_id(&self.selection.row_key)
+    }
+}
+pub(super) fn channel_scrollable_id(row: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("home-channel-row:{row}"))
+}
+
+/// Constructed only from a captured source-aware Home projection and current
+/// directory kind resolution. Ordinal is presentation, never domain identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelSlot {
+    pub(super) selection: Arc<ChannelSelection>,
+    pub(super) ordinal: usize,
+    pub(super) key: Option<ChannelKey>,
+    pub(super) kind_epoch: Uuid,
+}
+impl ChannelSlot {
+    pub fn channel_id(&self) -> Uuid {
+        self.selection.ids[self.ordinal]
+    }
+    pub fn row_key(&self) -> &str {
+        &self.selection.row_key
+    }
+    pub fn ordinal(&self) -> usize {
+        self.ordinal
+    }
+    pub fn key(&self) -> Option<ChannelKey> {
+        self.key
+    }
+    pub fn widget_id(&self) -> iced::widget::Id {
+        iced::widget::Id::from(format!(
+            "home-channel-slot:{}:{}",
+            self.row_key(),
+            self.channel_id()
+        ))
+    }
+    pub fn action_id(&self, action: ChannelAction) -> Option<iced::widget::Id> {
+        let key = self.key?;
+        Some(iced::widget::Id::from(format!(
+            "home-channel-action:{}:{:?}:{}:{action:?}",
+            self.row_key(),
+            key.kind,
+            key.channel_id
+        )))
+    }
+}
+
+/// Existing Home focus presentation, qualified by its actual source slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelFocus {
+    pub(super) slot: ChannelSlot,
+    pub action: ChannelAction,
+}
+impl ChannelFocus {
+    pub fn slot(&self) -> &ChannelSlot {
+        &self.slot
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelViewport {
+    pub(super) row_key: String,
+    pub(super) epoch: Uuid,
+    pub scrollable_id: iced::widget::Id,
+    pub x: f32,
+    pub y: f32,
+    pub(super) mode: crate::state::InterfaceMode,
+    pub(super) scale: f32,
+}
 
 /// A channel is not a catalogue/media-window member, even when its artwork
 /// depicts the currently committed media item.

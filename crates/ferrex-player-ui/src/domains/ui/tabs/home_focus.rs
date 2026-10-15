@@ -10,6 +10,12 @@ use crate::state::State;
 /// Focus and vertical snap state for the Home view
 #[derive(Debug, Clone)]
 pub struct HomeFocusState {
+    pub channel_focus:
+        Option<crate::domains::ui::home_rows::presentation::ChannelFocus>,
+    pub channel_viewport:
+        Option<crate::domains::ui::home_rows::presentation::ChannelViewport>,
+    pub(crate) channel_native_focus:
+        Option<crate::domains::ui::home_rows::presentation::ChannelFocus>,
     pub scrollable_id: Id,
     pub active_carousel: Option<CarouselKey>,
     pub ordered_keys: Vec<CarouselKey>,
@@ -23,6 +29,9 @@ pub struct HomeFocusState {
 impl Default for HomeFocusState {
     fn default() -> Self {
         Self {
+            channel_focus: None,
+            channel_viewport: None,
+            channel_native_focus: None,
             scrollable_id: Id::unique(),
             active_carousel: None,
             ordered_keys: Vec::new(),

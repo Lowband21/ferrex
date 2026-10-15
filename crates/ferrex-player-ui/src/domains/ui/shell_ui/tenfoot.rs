@@ -1439,8 +1439,13 @@ pub fn content_input(
     }
     match tenfoot::route(state) {
         Some(Route::Home) => {
+            if matches!(action, SpatialAction::Move(_)) {
+                super::super::home_rows::runtime::channels::cancel_return_focus(
+                    state,
+                );
+            }
             let boundary = matches!(action,SpatialAction::Move(direction) if tenfoot::home::at_header_boundary(state,direction));
-            let result = update_tenfoot_home(
+            let mut result = update_tenfoot_home(
                 state,
                 match action {
                     SpatialAction::Move(direction) => H::Move(direction),
@@ -1453,6 +1458,8 @@ pub fn content_input(
             if boundary && state.domains.ui.state.poster_menu_open.is_none() {
                 let _ = update(state, Message::FocusHeader);
             }
+            result.task = Task::batch([result.task,
+                super::super::home_rows::runtime::channels::release_moved_native_focus(state)]);
             result
         }
         Some(Route::Detail) => {

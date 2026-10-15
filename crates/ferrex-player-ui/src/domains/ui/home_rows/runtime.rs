@@ -91,6 +91,7 @@ pub enum Message {
         Result<ferrex_player_api::home_layout::HomeLayoutReadResponse, String>,
     ),
     RetryLayout,
+    LayoutVisible(layout::DesktopVisibility),
     Loaded(Read, Result<HomeRowsResponse, ReadFailure>),
     Retry(Option<RowKey>),
     Wake(Uuid, u64),
@@ -317,7 +318,7 @@ pub fn demand(state: &State, specs: &[RowSpec]) -> Vec<Demand> {
     )
 }
 pub fn initialize(state: &mut State) {
-    if state.interface_mode.is_tenfoot() {
+    if state.interface_mode.is_tenfoot() || layout::sources_supported(state) {
         // The leaf owns its logical row windows and viewport. Do not project
         // ordinary desktop carousel geometry into the ten-foot service visit.
         return;
@@ -607,6 +608,18 @@ fn reset_media(state: &mut State) {
     controller_mut(state).channel_rows = channels;
 }
 fn reconcile_catalog_rows(state: &mut State) -> Task<DomainMessage> {
+    if active(state)
+        && !state.interface_mode.is_tenfoot()
+        && layout::sources_supported(state)
+    {
+        card_summaries::release_home(state);
+        if controller(state).active {
+            controller_mut(state).rows.suspend();
+        }
+        controller_mut(state).active = false;
+        controller_mut(state).pending_scroll = None;
+        return Task::none();
+    }
     let Some(authority) = ContentTaskAuthority::capture(state)
         .filter(|a| a.is_current(state) && a.snapshot.is_some())
     else {
@@ -728,6 +741,10 @@ pub fn message(value: Message) -> DomainMessage {
 pub fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
         Message::Channels(message) => return channels::update(state, message),
+        Message::LayoutVisible(report) => {
+            layout::install_desktop_visibility(state, report);
+            return Task::none();
+        }
         Message::LayoutLoaded(read, result) => {
             layout::install(state, read, result);
             return Task::none();
@@ -989,11 +1006,14 @@ pub fn prefetch(state: &mut State) {
     }) {
         return;
     }
-    if state.interface_mode.is_tenfoot() {
+    if state.interface_mode.is_tenfoot() || layout::sources_supported(state) {
         for request in layout::image_demands(state) {
             state.image_service.request_image(request);
         }
         controller_mut(state).image_at = Some(now);
+        if !state.interface_mode.is_tenfoot() {
+            return;
+        }
     }
     if card_summaries::home_support(state) != Some(true) {
         return;

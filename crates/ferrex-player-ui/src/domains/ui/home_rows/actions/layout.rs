@@ -88,8 +88,7 @@ fn target(
     }
 }
 fn available(state: &State) -> bool {
-    state.interface_mode.is_tenfoot()
-        && runtime::active(state)
+    runtime::active(state)
         && !state.domains.ui.state.collection_save.visible
         && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
         && !state.domains.search.state.presentation.is_open()

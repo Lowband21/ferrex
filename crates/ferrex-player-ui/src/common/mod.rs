@@ -17,5 +17,6 @@ pub use prelude::*;
 pub mod editable_input;
 pub mod input_focus;
 
-#[cfg(test)]
+// This fixture uses Iced's debug-only no-op renderer.
+#[cfg(all(test, debug_assertions))]
 mod input_tests;

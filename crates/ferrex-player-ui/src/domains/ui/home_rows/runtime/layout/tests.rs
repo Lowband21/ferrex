@@ -69,7 +69,7 @@ pub(crate) async fn fixture() -> State {
     *state
 }
 
-type ResponseRoute = Box<dyn FnOnce(Vec<u8>) -> Vec<u8> + Send>;
+pub(crate) type ResponseRoute = Box<dyn FnOnce(Vec<u8>) -> Vec<u8> + Send>;
 
 fn bounded_request(
     listener: &std::net::TcpListener,
@@ -121,7 +121,7 @@ fn respond(stream: &mut std::net::TcpStream, body: &[u8]) {
 
 /// The same production adapter and initial Home admission, with optional
 /// selected read endpoints. No replacement service or fabricated opaque fence.
-async fn fixture_transport(
+pub(crate) async fn fixture_transport(
     configure: impl FnOnce(&mut HomeResponse),
     routes: Vec<ResponseRoute>,
 ) -> (Box<State>, std::thread::JoinHandle<()>) {
@@ -187,7 +187,6 @@ async fn fixture_transport(
     unavailable.state = HomeRowState::Unavailable;
     unavailable.items.clear();
     let mut wire = HomeResponse {
-        channels_config_v1: None,
         schema_version: 1,
         server_id: grant.server_id,
         authority: HomeAuthority {
@@ -204,6 +203,7 @@ async fn fixture_transport(
         rows: vec![row, hidden, unavailable],
         suggestions: None,
         row_sources: None,
+        channels_config_v1: None,
     };
     configure(&mut wire);
     let body = serde_json::to_vec(&ApiResponse::success(wire)).unwrap();

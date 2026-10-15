@@ -53,6 +53,17 @@ pub fn request(
 pub fn main(target: impl Into<Id>) -> Task<DomainMessage> {
     request(WindowKind::Main, target)
 }
+pub fn release(
+    window: WindowKind,
+    target: impl Into<Id>,
+) -> Task<DomainMessage> {
+    Task::done(DomainMessage::Focus(FocusMessage::Request {
+        window,
+        action: Action::Release {
+            target: target.into(),
+        },
+    }))
+}
 
 pub fn search_window(state: &State) -> WindowKind {
     if matches!(
@@ -315,6 +326,8 @@ pub struct RevealMeasurement {
     generation: u64,
     pub y: f32,
     pub viewport_height: f32,
+    pub x: f32,
+    pub viewport_width: f32,
 }
 impl RevealMeasurement {
     pub fn is_current(&self, state: &State) -> bool {
@@ -322,6 +335,21 @@ impl RevealMeasurement {
             && state.focus.input_generation() == self.generation
     }
     pub fn apply(&self, state: &State, scrollable: Id) -> Task<DomainMessage> {
+        self.apply_axis(state, scrollable, false)
+    }
+    pub fn apply_horizontal(
+        &self,
+        state: &State,
+        scrollable: Id,
+    ) -> Task<DomainMessage> {
+        self.apply_axis(state, scrollable, true)
+    }
+    fn apply_axis(
+        &self,
+        state: &State,
+        scrollable: Id,
+        horizontal: bool,
+    ) -> Task<DomainMessage> {
         if !self.is_current(state) {
             return Task::none();
         }
@@ -330,8 +358,8 @@ impl RevealMeasurement {
             operation::scrollable::scroll_to::<()>(
                 scrollable,
                 operation::scrollable::AbsoluteOffset {
-                    x: None,
-                    y: Some(self.y),
+                    x: horizontal.then_some(self.x),
+                    y: (!horizontal).then_some(self.y),
                 },
             ),
         ))
@@ -422,9 +450,30 @@ impl Operation<RevealMeasurement> for MeasureReveal {
         } else {
             old
         };
-        if ![maximum, top, y, viewport.height, target.height]
-            .iter()
-            .all(|v| v.is_finite())
+        let maximum_x = (content.width - viewport.width).max(0.0);
+        let left = (target.x - content.x).max(0.0);
+        let old_x = translation.x.clamp(0.0, maximum_x);
+        let x = if target.width > viewport.width || left < old_x {
+            left.floor()
+        } else if left + target.width > old_x + viewport.width {
+            (left + target.width - viewport.width).ceil()
+        } else {
+            old_x
+        };
+        if ![
+            maximum,
+            top,
+            y,
+            viewport.height,
+            target.height,
+            maximum_x,
+            left,
+            x,
+            viewport.width,
+            target.width,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
         {
             return operation::Outcome::None;
         }
@@ -433,6 +482,8 @@ impl Operation<RevealMeasurement> for MeasureReveal {
             generation: self.generation,
             y: y.clamp(0.0, maximum),
             viewport_height: viewport.height,
+            x: x.clamp(0.0, maximum_x),
+            viewport_width: viewport.width,
         })
     }
 }

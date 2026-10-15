@@ -19,12 +19,70 @@ use ferrex_core::api::types::channels::{
     ChannelSessionStatus, ChannelSource, NegotiatedChannelModeResponse,
     PersonalSessionStatus,
 };
+use ferrex_core::api::types::{
+    ApiResponse,
+    home::{
+        HomeChannelsCapabilityV1, HomeResponse, HomeRow, HomeRowKind,
+        HomeRowSource, HomeRowSourceSupport, HomeRowState,
+    },
+};
 use ferrex_model::{LibraryId, MediaID, MovieID, SeriesID};
 use ferrex_player_api::channels::{
     ChannelSummaryItemV1, ChannelSummaryKindV1, ChannelSummaryServerStateV1,
     HomeChannelSummariesV1, HomeChannelSummaryV1,
 };
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+// Extend the existing real Home fixture, without manufacturing its opaque
+// admission fence. Each reentry below performs the negotiated production GET2.
+async fn read_source_home(state: &mut crate::state::State) {
+    super::super::layout::invalidate(state);
+    let (read, request) =
+        super::super::layout::begin(state).expect("fresh Home request");
+    let result = state
+        .api_service
+        .read_home_layout(request)
+        .await
+        .map_err(|e| e.to_string());
+    assert!(result.is_ok(), "actual Home sources response: {result:?}");
+    super::super::layout::install(state, read, result);
+    drop(reconcile(state));
+}
+fn visible_receipt(
+    state: &crate::state::State,
+    keys: &[ChannelKey],
+    full: bool,
+) -> Message {
+    let context =
+        super::visibility_context(state).expect("real selected source/scene");
+    let present = super::slots(state);
+    let visible = present
+        .iter()
+        .filter(|s| s.key().is_some_and(|k| keys.contains(&k)))
+        .cloned()
+        .collect::<Vec<_>>();
+    Message::Visible(super::Visibility {
+        geometry: super::VisibilityGeometry {
+            fully_visible: if full { visible.clone() } else { vec![] },
+            visible,
+            present,
+            viewport: Some(context.viewport(37.0, 0.0)),
+            outer: Some((
+                if state.interface_mode.is_tenfoot() {
+                    state.domains.ui.state.tenfoot_home.scroll_y
+                } else {
+                    match state.tab_manager.get_tab(TabId::Home) {
+                        Some(TabState::Home(home)) => home.focus.scroll_y,
+                        _ => 0.0,
+                    }
+                },
+                state.window_size.height,
+            )),
+        },
+        context,
+    })
+}
 
 fn bound(message: UiMessage) -> Message {
     let UiMessage::Library(LibraryUiMessage::HomeRows(
@@ -43,17 +101,6 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         crate::state::InterfaceMode::Desktop,
         crate::state::InterfaceMode::TenFoot,
     ] {
-        // Existing fixture performs the real Home GET and admits the opaque
-        // session/content fence. Channel API protocol cases are reused; this
-        // case drives the new owner's captured read completions and actions.
-        let mut state = super::super::layout::tests::fixture().await;
-        state.interface_mode = mode;
-        let window = iced::window::Id::unique();
-        state.windows.set(WindowKind::Main, window);
-        state.windows.focused = Some(window);
-        crate::common::input_focus::synchronize(&mut state);
-        drop(reconcile(&mut state));
-        let directory = data(&state).directory.clone().unwrap();
         let keys = (0..25)
             .map(|index| ChannelKey {
                 channel_id: Uuid::from_u128(1000 + index),
@@ -64,6 +111,75 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
                 },
             })
             .collect::<Vec<_>>();
+        let wire = Arc::new(Mutex::new(None::<HomeResponse>));
+        let configured = wire.clone();
+        let selected_ids =
+            keys.iter().map(|k| k.channel_id).collect::<Vec<_>>();
+        let routes = (0..5).map(|_| {
+            let wire = wire.clone();
+            Box::new(move |request: Vec<u8>| {
+                assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2 HTTP/1.1\r\n"));
+                serde_json::to_vec(&ApiResponse::success(wire.lock().unwrap().as_ref().unwrap().clone())).unwrap()
+            }) as super::super::layout::tests::ResponseRoute
+        }).collect();
+        let (mut state, server) =
+            super::super::layout::tests::fixture_transport(
+                move |initial| {
+                    initial.row_sources = Some(HomeRowSourceSupport {
+                        version: 1,
+                        max_rows: 25,
+                        max_attached_collections: 24,
+                        channels: Some(HomeChannelsCapabilityV1 {
+                            version: 1,
+                            read_version: 2,
+                            layout_version: 2,
+                            summary_window_limit: 20,
+                        }),
+                    });
+                    let mut source = initial.clone();
+                    source.schema_version = 2;
+                    for row in &mut source.rows {
+                        if row.position >= 1 {
+                            row.position += 1;
+                        }
+                    }
+                    source.rows.insert(
+                        1,
+                        HomeRow {
+                            row_key: "channels".into(),
+                            kind: HomeRowKind::Channels,
+                            title: "My selected channels".into(),
+                            reason: None,
+                            collection_id: None,
+                            definition_revision: None,
+                            position: 1,
+                            pinned: false,
+                            hidden: false,
+                            state: HomeRowState::Ready,
+                            items: vec![],
+                            evaluated_at: None,
+                            can_copy: false,
+                            unavailable_reason: None,
+                            source: Some(HomeRowSource::Channels {
+                                version: 1,
+                                channel_ids: selected_ids,
+                            }),
+                        },
+                    );
+                    *configured.lock().unwrap() = Some(source);
+                },
+                routes,
+            )
+            .await;
+        state.interface_mode = mode;
+        let window = iced::window::Id::unique();
+        state.windows.set(WindowKind::Main, window);
+        state.windows.focused = Some(window);
+        crate::common::input_focus::synchronize(&mut state);
+        read_source_home(&mut state).await;
+        assert_eq!(super::configured(&state).unwrap().position(), 1);
+        assert_eq!(super::slots(&state).len(), 25);
+        let directory = data(&state).directory.clone().unwrap();
         drop(update(
             &mut state,
             Message::Directory(directory, Ok(Some(keys.clone()))),
@@ -77,17 +193,17 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             data(&state).summaries.is_none(),
             "directory order does not enroll a Home row or demand summaries"
         );
-        let Message::Demand(maximum) =
+        let Message::Demand(unmeasured) =
             bound(demand(&state, keys.clone()).unwrap())
         else {
             panic!()
         };
-        assert_eq!(
-            maximum.keys.len(),
-            25,
-            "visible demand is not truncated to one request"
+        assert!(
+            unmeasured.keys.is_empty(),
+            "directory/construction alone never counts as measured demand"
         );
-        drop(update(&mut state, Message::Demand(maximum)));
+        let measured = visible_receipt(&state, &keys, true);
+        drop(update(&mut state, measured));
         for count in [20, 5] {
             let part = data(&state).summaries.clone().unwrap();
             assert_eq!(part.keys.len(), count);
@@ -108,14 +224,17 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         }
         assert!(data(&state).summaries.is_none());
         assert_eq!(data(&state).completed.len(), 25);
-        let visible = vec![keys[17], keys[0], keys[24]];
-        let request =
-            demand(&state, [keys[17], keys[0], keys[17], keys[24]]).unwrap();
-        drop(update(&mut state, bound(request)));
+        let visible = vec![keys[0], keys[17], keys[24]];
+        let request = visible_receipt(
+            &state,
+            &[keys[17], keys[0], keys[17], keys[24]],
+            true,
+        );
+        drop(update(&mut state, request));
         let first = data(&state).summaries.clone().unwrap();
         assert_eq!(
             first.keys, visible,
-            "only explicit visible typed slots, deduplicated in visible order"
+            "native slots deduplicate and retain canonical selected order"
         );
         let current = ChannelSummaryItemV1 {
             media_id: MediaID::Movie(MovieID(Uuid::from_u128(7))),
@@ -215,6 +334,8 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
                 backdrop_handle: None,
             },
         ];
+        let actual_press_viewport = visible_receipt(&state, &visible, true);
+        drop(update(&mut state, actual_press_viewport));
         drop(update(&mut state, body));
         assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
         assert_eq!(
@@ -233,6 +354,23 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
                 .is_none(),
             "body Open never plays"
         );
+        // A legitimate new schema2 ordering moves the same typed identity
+        // outside the retained ten-foot construction window.
+        {
+            let mut stored = wire.lock().unwrap();
+            let wire = stored.as_mut().unwrap();
+            wire.layout_revision += 1;
+            let Some(HomeRowSource::Channels { channel_ids, .. }) = &mut wire
+                .rows
+                .iter_mut()
+                .find(|r| r.row_key == "channels")
+                .unwrap()
+                .source
+            else {
+                panic!()
+            };
+            channel_ids.rotate_left(1);
+        }
         drop(super::super::reconcile(&mut state));
         drop(channel_owner::update(
             &mut state,
@@ -276,11 +414,190 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             "A-B-A does not revive the old callback"
         );
         assert_eq!(status(&state), Some(Status::Loading));
+        read_source_home(&mut state).await;
         let reentry = data(&state)
             .directory
             .clone()
             .expect("re-entry starts a fresh directory read");
         assert_ne!(reentry.request_id, first.request_id);
+        crate::common::input_focus::synchronize(&mut state);
+        let semantic_before_preparation =
+            state.domains.ui.state.tenfoot_home.focus_id.clone();
+        let scroll_before_preparation =
+            state.domains.ui.state.tenfoot_home.scroll_y;
+        drop(update(
+            &mut state,
+            Message::Directory(reentry.clone(), Ok(Some(keys.clone()))),
+        ));
+        assert_eq!(
+            super::slots(&state)
+                .iter()
+                .find(|s| s.key() == Some(keys[0]))
+                .unwrap()
+                .ordinal(),
+            24,
+            "original identity actually moved beyond the old window"
+        );
+        if mode.is_tenfoot() {
+            assert!(
+                data(&state)
+                    .pending_focus
+                    .as_ref()
+                    .unwrap()
+                    .prepared_slot
+                    .is_some(),
+                "same-identity leaf construction is primed before waiting for native presence"
+            );
+            assert_eq!(
+                state.domains.ui.state.tenfoot_home.focus_id,
+                semantic_before_preparation,
+                "construction preparation must not commit semantic focus"
+            );
+            assert_eq!(
+                state.domains.ui.state.tenfoot_home.scroll_y,
+                scroll_before_preparation,
+                "construction preparation does not predict a viewport"
+            );
+            assert!(data(&state).present.is_empty());
+            assert!(
+                !data(&state).pending_focus.as_ref().unwrap().scheduled,
+                "preparation precedes actual native presence and measurement"
+            );
+        }
+        let Message::Visible(report) = visible_receipt(&state, &visible, false)
+        else {
+            panic!()
+        };
+        let reveal_context = report.context.clone();
+        drop(update(&mut state, Message::Visible(report)));
+        let pending = data(&state)
+            .pending_focus
+            .as_ref()
+            .expect("deferred exact caller");
+        assert!(pending.scheduled && pending.applied == 0);
+        let return_request = pending.request;
+        let return_round = pending.round;
+        let return_read = data(&state).summaries.clone().unwrap();
+        drop(update(
+            &mut state,
+            Message::Summaries(return_read, Ok(Some(response.clone()))),
+        ));
+        assert!(
+            data(&state).pending_focus.is_some(),
+            "summary readiness cannot complete scheduled reveals"
+        );
+        assert_eq!(
+            state.domains.ui.state.tenfoot_home.focus_id,
+            semantic_before_preparation,
+            "summary/measurement readiness still cannot commit semantic focus"
+        );
+        drop(update(
+            &mut state,
+            Message::RevealApplied(super::RevealApplication {
+                request: return_request,
+                round: return_round,
+                context: reveal_context.clone(),
+                horizontal: false,
+            }),
+        ));
+        let full_before_second_axis = visible_receipt(&state, &visible, true);
+        drop(update(&mut state, full_before_second_axis));
+        assert!(
+            data(&state).pending_focus.is_some(),
+            "first axis and any Visible receipt cannot discard the second axis"
+        );
+        drop(update(
+            &mut state,
+            Message::RevealApplied(super::RevealApplication {
+                request: return_request,
+                round: return_round,
+                context: reveal_context,
+                horizontal: true,
+            }),
+        ));
+        let clipped_after_both_axes = visible_receipt(&state, &visible, false);
+        drop(update(&mut state, clipped_after_both_axes));
+        assert!(
+            data(&state).pending_focus.is_some(),
+            "intersection alone is not fully revealed geometry"
+        );
+        let pending = data(&state).pending_focus.as_ref().unwrap();
+        assert!(
+            !pending.offsets_allowed
+                && pending.scheduled
+                && pending.round != return_round,
+            "a clipped first pass is refined under the same return request"
+        );
+        let refined_round = pending.round;
+        let refined_context = super::visibility_context(&state).unwrap();
+        // A delayed application from the first pass cannot complete or alter
+        // the second pass, even under the same input/return lifetime.
+        drop(update(
+            &mut state,
+            Message::RevealApplied(super::RevealApplication {
+                request: return_request,
+                round: return_round,
+                context: refined_context.clone(),
+                horizontal: true,
+            }),
+        ));
+        assert_eq!(data(&state).pending_focus.as_ref().unwrap().applied, 0);
+        for horizontal in [false, true] {
+            drop(update(
+                &mut state,
+                Message::RevealApplied(super::RevealApplication {
+                    request: return_request,
+                    round: refined_round,
+                    context: refined_context.clone(),
+                    horizontal,
+                }),
+            ));
+        }
+        let revealed = visible_receipt(&state, &visible, true);
+        drop(update(&mut state, revealed));
+        assert!(data(&state).pending_focus.is_none());
+        let returned =
+            super::focused(&state).expect("same semantic caller requalified");
+        assert_eq!(
+            (returned.slot.key(), returned.action),
+            (Some(keys[0]), ChannelAction::Open)
+        );
+        assert!(
+            !Arc::ptr_eq(
+                &returned.slot.selection,
+                &body_capture.slot.selection
+            ),
+            "return never revives old slot authority"
+        );
+        if mode.is_tenfoot() {
+            let (semantic_slot, semantic_action) = crate::domains::ui::views::tenfoot::home::focused_channel_action(&state)
+                .expect("semantic focus commits only after measured completion");
+            assert_eq!(
+                (semantic_slot.key(), semantic_action),
+                (Some(keys[0]), ChannelAction::Open)
+            );
+            let Some(TabState::Home(home)) =
+                state.tab_manager.get_tab(TabId::Home)
+            else {
+                panic!()
+            };
+            assert!(home.focus.channel_native_focus.is_some());
+            drop(crate::domains::ui::shell_ui::tenfoot::content_input(
+                &mut state,
+                crate::common::focus::SpatialAction::Move(
+                    crate::common::focus::SpatialDirection::Right,
+                ),
+            ));
+            let Some(TabState::Home(home)) =
+                state.tab_manager.get_tab(TabId::Home)
+            else {
+                panic!()
+            };
+            assert!(
+                home.focus.channel_native_focus.is_none(),
+                "moving to another semantic point releases returned native Enter focus"
+            );
+        }
         state.interface_mode = if mode.is_tenfoot() {
             crate::state::InterfaceMode::Desktop
         } else {
@@ -288,6 +605,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         };
         drop(super::super::reconcile(&mut state));
         assert!(!reentry.token.current(&state));
+        read_source_home(&mut state).await;
         let other_mode = data(&state).directory.clone().unwrap();
         state.interface_mode = mode;
         drop(super::super::reconcile(&mut state));
@@ -295,6 +613,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             !reentry.token.current(&state) && !other_mode.token.current(&state),
             "Home mode A-B-A revokes both old read scenes"
         );
+        read_source_home(&mut state).await;
         let old_window = data(&state).directory.clone().unwrap();
         let replacement = iced::window::Id::unique();
         state.windows.set(WindowKind::Main, replacement);
@@ -302,6 +621,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         drop(super::super::reconcile(&mut state));
         assert!(!old_window.token.current(&state));
         crate::common::input_focus::synchronize(&mut state);
+        read_source_home(&mut state).await;
         let reentry = data(&state).directory.clone().unwrap();
         drop(update(
             &mut state,
@@ -315,7 +635,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             &mut state,
             Message::Directory(reentry, Ok(Some(keys.clone()))),
         ));
-        let visible_message = bound(demand(&state, visible.clone()).unwrap());
+        let visible_message = visible_receipt(&state, &visible, true);
         drop(update(&mut state, visible_message));
         let wrong_kind_read = data(&state).summaries.clone().unwrap();
         let mut wrong_kind = response.clone();
@@ -342,7 +662,7 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             &mut state,
             Message::Directory(directory, Ok(Some(keys.clone()))),
         ));
-        let demand = bound(demand(&state, visible).unwrap());
+        let demand = visible_receipt(&state, &visible, true);
         drop(update(&mut state, demand));
         let refreshed = data(&state).summaries.clone().unwrap();
         drop(update(
@@ -352,9 +672,16 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         let play = bound(
             action(&state, keys[17], ChannelAction::PlayOrResume).unwrap(),
         );
-        let Message::Action(play_capture) = play.clone() else {
+        let Message::Action(mut play_capture) = play.clone() else {
             panic!()
         };
+        let original_outer_y = data(&state).native_outer.as_ref().unwrap().1;
+        play_capture.caller = crate::domains::ui::playback_ui::origin::capture_home_channel_caller(
+            &mut state, &play_capture.slot, ChannelAction::PlayOrResume);
+        assert!(
+            state.domains.ui.state.playback_origin.is_none(),
+            "initial candidate installs no origin"
+        );
         drop(update(&mut state, play.clone()));
         let request_id = data(&state).operation.unwrap();
         let media = MediaID::Movie(MovieID(Uuid::from_u128(7)));
@@ -479,6 +806,34 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         assert!(
             action(&state, keys[17], ChannelAction::PlayOrResume).is_none()
         );
+        // The typed preparation completion above carries the initial candidate;
+        // later presentation changes cannot replace the admitted return frame.
+        assert!(state.domains.ui.state.playback_origin.is_some());
+        state.domains.ui.state.tenfoot_home.scroll_y = 999.0;
+        if let Some(TabState::Home(home)) =
+            state.tab_manager.get_tab_mut(TabId::Home)
+        {
+            home.focus.scroll_y = 999.0;
+        }
+        drop(crate::domains::ui::playback_ui::origin::restore(&mut state));
+        if mode.is_tenfoot() {
+            assert_eq!(
+                state.domains.ui.state.tenfoot_home.scroll_y,
+                original_outer_y
+            );
+        } else {
+            let Some(TabState::Home(home)) =
+                state.tab_manager.get_tab(TabId::Home)
+            else {
+                panic!()
+            };
+            assert_eq!(home.focus.scroll_y, original_outer_y);
+        }
+        assert_eq!(
+            state.domains.ui.state.channels.commands.pending.as_ref(),
+            Some(&original),
+            "presentation return leaves the original pending command/CAS intact"
+        );
         let original_id = original.command_id;
         state.content_access.as_mut().unwrap().policy_revision += 1;
         assert!(!play_capture.current(&state));
@@ -498,5 +853,6 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             original_id,
             "the read adapter does not reset an existing operation when its own projection is revoked"
         );
+        server.join().unwrap();
     }
 }

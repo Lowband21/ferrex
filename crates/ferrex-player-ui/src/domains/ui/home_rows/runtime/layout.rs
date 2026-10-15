@@ -1,6 +1,7 @@
 //! Bounded server Home projection. Row occurrences never invent a library owner.
 #[cfg(test)]
 pub(crate) mod tests;
+use super::super::presentation::ChannelSelection;
 use crate::infra::shader_widgets::poster::PosterInstanceKey;
 use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
@@ -9,7 +10,7 @@ use crate::{
 use ferrex_core::{
     api::types::{
         discovery::DiscoveryItem,
-        home::{HomeResponse, HomeRow},
+        home::{HomeResponse, HomeRow, HomeRowKind},
     },
     player_prelude::MediaID,
 };
@@ -17,6 +18,7 @@ use ferrex_player_api::home_layout::{
     HomeLayoutReadRequest, HomeLayoutReadResponse,
 };
 use iced::Task;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -53,6 +55,7 @@ pub struct Snapshot {
     pub key: SnapshotKey,
     response: HomeLayoutReadResponse,
     authority: ContentTaskAuthority,
+    channels: Option<Arc<ChannelSelection>>,
 }
 impl Snapshot {
     pub fn wire(&self) -> &HomeResponse {
@@ -91,6 +94,101 @@ pub struct StateData {
     visit: Uuid,
     generation: u64,
     refresh_required: bool,
+    scene: Option<(Option<iced::window::Id>, crate::state::InterfaceMode)>,
+    desktop_visibility: Option<DesktopVisibility>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DesktopVisibilityKey {
+    snapshot: SnapshotKey,
+    visit: Uuid,
+    generation: u64,
+    window: iced::window::Id,
+    input: u64,
+    width: u32,
+    height: u32,
+    scale: u32,
+}
+#[derive(Debug, Clone)]
+pub(crate) struct DesktopVisibilityContext {
+    pub key: DesktopVisibilityKey,
+}
+impl DesktopVisibilityContext {
+    fn current(&self, state: &State) -> bool {
+        desktop_visibility_context(state).is_some_and(|c| c.key == self.key)
+    }
+}
+#[derive(Debug, Clone)]
+pub struct DesktopVisibility {
+    context: DesktopVisibilityContext,
+    visible: Vec<OccurrenceKey>,
+}
+pub(crate) fn desktop_visibility_context(
+    state: &State,
+) -> Option<DesktopVisibilityContext> {
+    use crate::domains::ui::windows::WindowKind;
+    let layout = &state.domains.ui.state.home_rows.layout;
+    if state.interface_mode.is_tenfoot()
+        || layout.pending.is_some()
+        || layout.refresh_required
+        || !current_scene(state)
+        || !sources_supported(state)
+    {
+        return None;
+    }
+    Some(DesktopVisibilityContext {
+        key: DesktopVisibilityKey {
+            snapshot: snapshot(state)?.key.clone(),
+            visit: layout.visit,
+            generation: layout.generation,
+            window: state.windows.get(WindowKind::Main)?,
+            input: state.focus.input_generation(),
+            width: state.window_size.width.to_bits(),
+            height: state.window_size.height.to_bits(),
+            scale: state.domains.ui.state.scaled_layout.scale.to_bits(),
+        },
+    })
+}
+pub(crate) fn desktop_visibility_message(
+    context: DesktopVisibilityContext,
+    visible: Vec<OccurrenceKey>,
+) -> crate::domains::ui::messages::UiMessage {
+    crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(
+        super::Message::LayoutVisible(DesktopVisibility { context, visible }),
+    )
+    .into()
+}
+pub(crate) fn install_desktop_visibility(
+    state: &mut State,
+    report: DesktopVisibility,
+) {
+    if report.context.current(state)
+        && report
+            .visible
+            .iter()
+            .all(|key| occurrence(state, key).is_some())
+    {
+        state.domains.ui.state.home_rows.layout.desktop_visibility =
+            Some(report);
+        state.domains.ui.state.home_rows.image_at = None;
+    }
+}
+pub(crate) fn desktop_visible(state: &State) -> &[OccurrenceKey] {
+    state
+        .domains
+        .ui
+        .state
+        .home_rows
+        .layout
+        .desktop_visibility
+        .as_ref()
+        .filter(|v| v.context.current(state))
+        .map_or(&[], |v| v.visible.as_slice())
+}
+pub(crate) fn desktop_slot_id(key: &OccurrenceKey) -> iced::widget::Id {
+    iced::widget::Id::from(format!(
+        "desktop-home-slot:{}",
+        key.presentation_id()
+    ))
 }
 #[derive(Debug, Clone)]
 pub struct Read {
@@ -98,6 +196,8 @@ pub struct Read {
     visit: Uuid,
     generation: u64,
     authority: ContentTaskAuthority,
+    scene: (Option<iced::window::Id>, crate::state::InterfaceMode),
+    projection: u32,
 }
 pub fn snapshot(state: &State) -> Option<&Snapshot> {
     let snapshot = state.domains.ui.state.home_rows.layout.snapshot.as_ref()?;
@@ -109,7 +209,54 @@ pub fn visible_rows(state: &State) -> impl Iterator<Item = &HomeRow> {
     snapshot(state)
         .into_iter()
         .flat_map(|snapshot| snapshot.wire().rows.iter())
-        .filter(|row| !row.hidden)
+        .filter(|row| !row.hidden && row.kind != HomeRowKind::Channels)
+}
+/// Only the accepted, settled source-aware snapshot can enroll Home slots.
+pub(super) fn selected_source(state: &State) -> Option<&Arc<ChannelSelection>> {
+    let layout = &state.domains.ui.state.home_rows.layout;
+    if layout.pending.is_some()
+        || layout.refresh_required
+        || home_scene(state) != layout.scene
+    {
+        return None;
+    }
+    snapshot(state)?.channels.as_ref()
+}
+pub(super) fn sources_supported(state: &State) -> bool {
+    snapshot(state).is_some_and(|s| s.wire().schema_version == 2)
+}
+pub(super) fn current_scene(state: &State) -> bool {
+    let layout = &state.domains.ui.state.home_rows.layout;
+    home_scene(state).is_some() && home_scene(state) == layout.scene
+}
+fn home_scene(
+    state: &State,
+) -> Option<(Option<iced::window::Id>, crate::state::InterfaceMode)> {
+    use crate::domains::ui::{
+        shell_ui,
+        windows::{PlayerOverlayWindowState, WindowKind},
+    };
+    (super::active(state)
+        && state.is_authenticated
+        && state.domains.auth.state.is_authenticated
+        && !state.endpoint.retiring
+        && !state.domains.search.state.presentation.is_open()
+        && !state.domains.ui.state.collection_save.visible
+        && !crate::domains::ui::collections::authoring::browse_save_visible(
+            state,
+        )
+        && !shell_ui::tenfoot::editor_active(state)
+        && !crate::domains::ui::views::tenfoot::access::server_editing(state)
+        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
+        && state
+            .domains
+            .ui
+            .state
+            .library_maintenance_confirmation
+            .is_none()
+        && state.windows.player_overlay_state()
+            == PlayerOverlayWindowState::Closed)
+        .then_some((state.windows.get(WindowKind::Main), state.interface_mode))
 }
 pub fn occurrence<'a>(
     state: &'a State,
@@ -147,6 +294,24 @@ pub fn poster_key(visit: Uuid, key: &OccurrenceKey) -> PosterInstanceKey {
         Some(format!("home-layout:{visit}:{}", key.presentation_id())),
     )
 }
+pub(crate) fn occurrence_for_poster(
+    state: &State,
+    poster: &PosterInstanceKey,
+) -> Option<OccurrenceKey> {
+    if !super::active(state) {
+        return None;
+    }
+    let snapshot = snapshot(state)?;
+    snapshot
+        .wire()
+        .rows
+        .iter()
+        .filter(|row| !row.hidden)
+        .flat_map(|row| snapshot.occurrences(row))
+        .find_map(|(key, _)| {
+            (poster_key(visit(state), &key) == *poster).then_some(key)
+        })
+}
 pub fn loading(state: &State) -> bool {
     state.domains.ui.state.home_rows.layout.pending.is_some()
 }
@@ -165,13 +330,21 @@ pub fn invalidate(state: &mut State) {
     layout.generation = layout.generation.wrapping_add(1);
     layout.error = None;
     layout.refresh_required = true;
+    layout.desktop_visibility = None;
 }
 /// The transport captures the current service before awaiting. An error remains
 /// explicit until Retry; no timer or implicit retry can keep issuing requests.
 pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
-    if !state.interface_mode.is_tenfoot() || !super::active(state) {
+    let Some(scene) = home_scene(state) else {
+        let layout = &mut state.domains.ui.state.home_rows.layout;
+        if layout.scene.take().is_some() {
+            layout.pending = None;
+            layout.generation = layout.generation.wrapping_add(1);
+            layout.refresh_required = true;
+            layout.error = None;
+        }
         return None;
-    }
+    };
     let authority = ContentTaskAuthority::capture(state)
         .filter(|authority| authority.is_current(state))?;
     let grant = authority.snapshot.clone()?;
@@ -196,10 +369,39 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
     if stale {
         revoke(state);
     }
+    let changed_scene =
+        state.domains.ui.state.home_rows.layout.scene != Some(scene);
+    if changed_scene {
+        let layout = &mut state.domains.ui.state.home_rows.layout;
+        layout.pending = None;
+        layout.generation = layout.generation.wrapping_add(1);
+        layout.refresh_required = true;
+        layout.error = None;
+        layout.scene = Some(scene);
+    }
+    let (request, projection) = if let Some(snapshot) = snapshot(state) {
+        match HomeLayoutReadRequest::new(grant.clone())
+            .with_sources_v2(&snapshot.response)
+        {
+            Ok(request) => (request, 2),
+            Err(_) if snapshot.wire().schema_version == 2 => {
+                state.domains.ui.state.home_rows.layout.error =
+                    Some("Home sources unavailable".into());
+                return None;
+            }
+            Err(_) => (HomeLayoutReadRequest::new(grant), 1),
+        }
+    } else {
+        (HomeLayoutReadRequest::new(grant), 1)
+    };
     let layout = &mut state.domains.ui.state.home_rows.layout;
     if layout.pending.is_some()
         || layout.error.is_some()
-        || (layout.snapshot.is_some() && !layout.refresh_required)
+        || (layout
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.wire().schema_version == projection)
+            && !layout.refresh_required)
     {
         return None;
     }
@@ -211,10 +413,12 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         visit: layout.visit,
         generation: layout.generation,
         authority,
+        scene,
+        projection,
     };
     layout.pending = Some(read.clone());
     layout.refresh_required = false;
-    Some((read, HomeLayoutReadRequest::new(grant)))
+    Some((read, request))
 }
 pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
     let Some((read, request)) = begin(state) else {
@@ -237,6 +441,8 @@ pub fn install(
 ) {
     let layout = &state.domains.ui.state.home_rows.layout;
     if !read.authority.is_current(state)
+        || home_scene(state) != Some(read.scene)
+        || layout.scene != Some(read.scene)
         || read.visit != layout.visit
         || read.generation != layout.generation
         || layout.pending.as_ref().map(|pending| pending.request_id)
@@ -250,7 +456,9 @@ pub fn install(
             .snapshot
             .as_ref()
             .ok_or("Home access is unavailable")?;
-        if !response.is_current(grant) {
+        if !response.is_current(grant)
+            || response.wire.schema_version != read.projection
+        {
             return Err("Home access changed. Reload to continue.".into());
         }
         let key = SnapshotKey {
@@ -261,10 +469,12 @@ pub fn install(
             layout_revision: response.wire.layout_revision,
             catalog_revision: response.wire.catalog_revision.clone(),
         };
+        let channels = ChannelSelection::from_wire(key.clone(), &response.wire);
         Ok(Snapshot {
             key,
             response,
             authority: read.authority,
+            channels,
         })
     });
     let layout = &mut state.domains.ui.state.home_rows.layout;
@@ -290,6 +500,68 @@ pub(crate) fn image_demands(
         library_surface::wide_images, tenfoot::home,
     };
     use ferrex_core::player_prelude::{ImageRequest, ImageSize, Priority};
+    if !state.interface_mode.is_tenfoot() {
+        let mut requests = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for key in desktop_visible(state) {
+            let Some(item) = occurrence(state, key) else {
+                continue;
+            };
+            let wide = snapshot(state).is_some_and(|s| {
+                s.wire().rows.iter().any(|r| {
+                    r.row_key == key.row_key
+                        && r.kind == HomeRowKind::ContinueWatching
+                })
+            });
+            if let Some(iid) = item.poster_iid {
+                let size = if wide {
+                    wide_images::poster_size(
+                        state,
+                        Some(iid),
+                        state.domains.ui.state.size_provider.scale,
+                    )
+                } else {
+                    state.domains.settings.display.library_poster_quality
+                };
+                let request = ImageRequest::new(iid, ImageSize::Poster(size))
+                    .with_priority(Priority::Visible);
+                if seen.insert(request.clone())
+                    && state
+                        .image_service
+                        .get_with_load_time(&request)
+                        .is_none()
+                {
+                    requests.push(request);
+                }
+            }
+            if wide && let Some(iid) = item.backdrop_iid {
+                let geometry =
+                    super::super::view::layout_card_geometry(state, true);
+                let request = ImageRequest::new(
+                    iid,
+                    ImageSize::Backdrop(wide_images::backdrop_size(
+                        state,
+                        iid,
+                        geometry.card_width,
+                    )),
+                )
+                .with_priority(Priority::Visible);
+                if seen.insert(request.clone())
+                    && state
+                        .image_service
+                        .get_with_load_time(&request)
+                        .is_none()
+                {
+                    requests.push(request);
+                }
+            }
+            if requests.len() >= 48 {
+                requests.truncate(48);
+                break;
+            }
+        }
+        return requests;
+    }
     let mut demands = home::layout_demands(state);
     demands.sort_by_key(|d| d.priority != Priority::Visible);
     let mut requests = vec![];
