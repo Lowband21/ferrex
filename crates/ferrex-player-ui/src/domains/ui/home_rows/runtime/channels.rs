@@ -418,11 +418,9 @@ async fn directory(
         return Ok(None);
     };
     let standard = api.standard_desktop_capabilities().await.map_err(|_| ())?;
-    let available = personal::PersonalState {
-        limits: Some(primary),
-        standard,
-        ..Default::default()
-    };
+    let mut available = personal::PersonalState::default();
+    available.limits = Some(primary);
+    available.standard = standard;
     if !personal::standard::home_summaries_available(&available) {
         return Ok(None);
     }
