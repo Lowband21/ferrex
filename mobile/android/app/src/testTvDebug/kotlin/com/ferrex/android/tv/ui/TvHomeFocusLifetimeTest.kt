@@ -8,6 +8,7 @@ import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.home.*
 import com.ferrex.android.core.watch.*
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.android.tv.ui.channels.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
@@ -89,6 +90,57 @@ class TvHomeFocusLifetimeTest {
             assertEquals("focus:a:item-8", events.last())
             home = home.copy(rows = listOf(b)); visible = listOf("item-0", "item-1", "item-2"); drain()
             assertEquals(b.surfaceKey, preferred); assertEquals("focus:b:item-0", events.last())
+        } finally { composition.dispose(); recomposer.close(); runCurrent() }
+    }
+
+    /** Actual restoration effect: visible read-only cards cannot strand an offscreen admitted target. */
+    @Test fun channelRailRevealsAdmittedOffscreenTargetPastNonActionableVisibleCards() = runTest {
+        val ids = listOf("loading", "unavailable", "retained")
+        val rail = LazyListState()
+        var visibleRows by mutableStateOf(emptyList<String>())
+        var attempt by mutableIntStateOf(0)
+        var opens = 0
+        var actions by mutableStateOf(mapOf("retained" to TvHomeChannelActions({ opens++ })))
+        val events = mutableListOf<String>()
+        val defaultEvents = mutableListOf<String>()
+        val clock = BroadcastFrameClock()
+        val recomposer = Recomposer(backgroundScope.coroutineContext)
+        val composition = Composition(NoNodes(), recomposer)
+        backgroundScope.launch(clock) { recomposer.runRecomposeAndApplyChanges() }
+        composition.setContent {
+            val binding = TvHomeChannelsRowBinding(attempt, ids, null, rail, actions, { true }, {})
+            val keys = tvHomeChannelFocusKeys(binding)
+            val visible = { visibleRows.flatMap { listOf("$it:open", "$it:play") } }
+            RestoreTvHomeRailFocus(binding.ownerKey, keys, "retained:open", true,
+                visibleKeys = visible, reveal = { index ->
+                    val member = ids.indexOf(keys[index].substringBeforeLast(':'))
+                    events += "reveal:$member"; rail.requestScrollToItem(member)
+                }, request = { key ->
+                    events += "focus:$key"; tvHomeActivateChannel(binding, key.substringBeforeLast(':'), false); true
+                }, layoutReady = { visibleRows.isNotEmpty() })
+            // An unchanged caller without an override still waits for an admitted visible key.
+            RestoreTvHomeRailFocus("ordinary-default", listOf("retained:open"), "retained:open", true,
+                visibleKeys = visible, reveal = { defaultEvents += "reveal:$it" },
+                request = { defaultEvents += "focus:$it"; true })
+        }
+        var frame = 0L
+        fun drain() = repeat(4) {
+            runCurrent(); Snapshot.sendApplyNotifications(); runCurrent()
+            clock.sendFrame(++frame * 16_666_667L); runCurrent()
+        }
+        try {
+            drain(); assertTrue(events.isEmpty()) // No actual rail layout yet.
+            visibleRows = ids.take(2); drain()
+            assertEquals(listOf("reveal:2"), events)
+            assertTrue(defaultEvents.isEmpty()); assertEquals(0, opens)
+            visibleRows = listOf("retained"); drain()
+            assertEquals(listOf("reveal:2", "focus:retained:open"), events)
+            assertEquals(listOf("focus:retained:open"), defaultEvents); assertEquals(1, opens)
+            visibleRows = ids.take(2); attempt++; drain()
+            assertEquals("reveal:2", events.last())
+            actions = emptyMap(); drain() // Revoking the retained action cancels the pending reveal/focus.
+            visibleRows = listOf("retained"); drain()
+            assertEquals(1, events.count { it.startsWith("focus:") }); assertEquals(1, opens)
         } finally { composition.dispose(); recomposer.close(); runCurrent() }
     }
 

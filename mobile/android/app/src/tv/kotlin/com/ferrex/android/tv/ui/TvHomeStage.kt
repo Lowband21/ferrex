@@ -111,11 +111,14 @@ internal fun TvHomeContent(
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     railStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState> = rememberTvHomeRailStates(scope),
     onFocusHeader: (() -> Boolean)? = null,
+    channelRows: Map<String, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding> = emptyMap(),
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
     val last = focusRestorer.state.lastTarget(focusRestorer.screen)?.surface
     val statusVisible = renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()
-    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible, homeActions?.onOpenRow != null)
+    val channelSurfaces = renderedHome.rows.filter { row -> channelRows[row.key]?.let {
+        com.ferrex.android.tv.ui.channels.tvHomeChannelFocusKeys(it).isNotEmpty() } == true }.map { it.surfaceKey }.toSet()
+    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible, homeActions?.onOpenRow != null, channelSurfaces)
     val focusAllowed = com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed.current
     androidx.compose.runtime.LaunchedEffect(preferred, focusAllowed) {
         if (focusAllowed && preferred == null) onFocusHeader?.invoke()
@@ -143,7 +146,12 @@ internal fun TvHomeContent(
                         else -> entry.route?.let(onOpenDetail)
                     }
                 }
-                if (row.kind == HomeRowKind.ContinueWatching) {
+                val channelBinding = channelRows[row.key]
+                if (channelBinding != null) {
+                    com.ferrex.android.tv.ui.channels.TvHomeChannelsRow(row.key, row.title, channelBinding,
+                        imageResolutions, imageLoader, scope, focusRestorer, preferred == row.surfaceKey,
+                        row.subtitle.takeIf { row.state == HomeRowState.Unavailable })
+                } else if (row.kind == HomeRowKind.ContinueWatching) {
                     val entries = row.items.map { it.toHomePosterEntry(it.homePlaybackLabel(homeActions)) }
                     ContinueWatchingSection(row.continueState, entries, imageResolutions, imageLoader, scope,
                         focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
