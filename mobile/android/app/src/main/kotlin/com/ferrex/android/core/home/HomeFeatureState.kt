@@ -33,14 +33,16 @@ internal data class HomeFeatureRow(val key: String, val title: String, val subti
 internal data class HomeFeatureState(val status: HomeStatus, val title: String, val message: String, val rows: List<HomeFeatureRow>) {
     val cards get() = rows.flatMap { it.items }.map { it.card }
     companion object {
-        fun project(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, backdropSize: BackdropImageSize? = null, allowColdDetails: Boolean = false): HomeFeatureState {
+        fun project(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, backdropSize: BackdropImageSize? = null,
+            allowColdDetails: Boolean = false, includeChannels: Boolean = false): HomeFeatureState {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey)
                 ?: HomeState(status = HomeStatus.Unsupported)
             val home = state.home
             // Refreshing a retained Home must not insert a loading band and shift its rows.
             // Controller status remains Loading so action admission still waits for settlement.
             val status = if (state.status == HomeStatus.Loading && home != null) HomeStatus.Ready else state.status
-            val rows = home?.rows.orEmpty().filterNot { it.hidden || it.state == HomeRowState.Hidden }
+            val rows = home?.rows.orEmpty().filterNot { it.hidden || it.state == HomeRowState.Hidden ||
+                it.kind == HomeRowKind.Channels && !includeChannels }
                 .sortedWith(compareByDescending<HomeRow> { it.pinned }.thenBy { it.position }.thenBy { it.row_key })
                 .map { row ->
                     val source = if (row.kind == HomeRowKind.ContinueWatching) BrowseSourceSurface.HomeContinueWatching else BrowseSourceSurface.HomeShelf

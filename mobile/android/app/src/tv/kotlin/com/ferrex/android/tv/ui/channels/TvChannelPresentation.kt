@@ -15,6 +15,8 @@ internal data class TvChannelFeatureBindings(
     val playLocal: ((ChannelFeatureFence) -> Boolean)? = null,
     val nextTurn: ((ChannelFeatureFence) -> Boolean)? = null,
     val details: ((TvChannelItemIntent) -> Unit)? = null,
+    val captureHomePlay: com.ferrex.android.ui.home.HomeChannelLocalPlayFactory? = null,
+    val retryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
 )
 
 /** Fenced UI intents retain the owner's explicit finite/personal reads, never executable permits. */
@@ -80,9 +82,8 @@ internal class TvChannelActions internal constructor(
 
     fun retryPending(): Boolean {
         val model = current() ?: return false
-        val operation = capturedModel.recovery?.mutation ?: return false
-        val pending = model.recovery?.mutation ?: return false
-        if (pending.operationId != operation.operationId || pending.kind != operation.kind || pending.body != operation.body) return false
+        val operation = capturedModel.recovery ?: return false
+        if (model.recovery != operation) return false
         return model.fence?.let(retryOperation) ?: false
     }
 
@@ -128,9 +129,17 @@ internal fun tvChannelPresentation(bindings: TvChannelFeatureBindings, viewCurre
     val feature = bindings.feature
     val play: ((TvChannelPlaybackIntent) -> Boolean)? = bindings.playLocal?.let { dispatch -> { intent -> dispatch(intent.fence) } }
     val next: ((TvChannelPlaybackIntent) -> Boolean)? = bindings.nextTurn?.let { dispatch -> { intent -> dispatch(intent.fence) } }
+    val model = feature.snapshot()
+    val pending = model.recovery
+    val original = feature.controller.sourceRecovery()?.takeIf { it.record == pending }
+    fun recoveryCurrent() = viewCurrent() && feature.snapshot().let { it.fence == model.fence && it.recovery == pending } &&
+        feature.controller.sourceRecovery()?.record == original?.record
     return tvChannelPresentation(feature.controller::admittedState, feature::snapshot,
         TvChannelPlaybackActions(play, next, bindings.details), viewCurrent, feature::open, feature::reload,
-        feature::retryRecovery, feature.controller::refreshForecast)
+        retryPending = { fence ->
+            pending != null && recoveryCurrent() && (bindings.retryRecovery?.invoke(fence, pending, original, ::recoveryCurrent)
+                ?: (pending.source == null && feature.retryRecovery(fence)))
+        }, refreshForecast = feature.controller::refreshForecast, rendered = model)
 }
 
 /** Focused view-admission seam, with owner read models supplied unchanged. */
@@ -143,9 +152,10 @@ internal fun tvChannelPresentation(
     reload: (ChannelFeatureFence) -> Boolean,
     retryPending: (ChannelFeatureFence) -> Boolean,
     refreshForecast: () -> Unit,
+    rendered: ChannelFeatureReadModel = snapshot(),
 ): TvChannelPresentation {
     val state = admitted()
-    val model = snapshot()
+    val model = rendered
     return TvChannelPresentation(state, model, TvChannelActions(state, model, admitted, snapshot,
         viewCurrent, open, reload, retryPending, refreshForecast, playback),
         playback.play != null && model.board?.localPlay?.action != null,

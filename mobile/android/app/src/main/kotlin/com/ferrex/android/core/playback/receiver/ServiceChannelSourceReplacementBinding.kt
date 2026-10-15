@@ -8,6 +8,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 
+internal enum class ChannelReplacementRecoveryStage { SourceCapture, ContinueTarget, FirstResult, RejectedQueue, Observation, TargetFacts }
+
 /** The existing receiver loop delegates busy Channel Now here. Both phases use its sole native executor. */
 internal class ServiceChannelSourceReplacementBinding(
     private val endpoint: ReceiverEndpointIdentity,
@@ -286,6 +288,24 @@ internal class ServiceChannelSourceReplacementBinding(
         withContext(NonCancellable) { continueClosedSource(value) }
         true
     }
+    /** Read-only selector over the retained original, including a first response not yet forced to disk. */
+    suspend fun recoveryStage(original: com.ferrex.android.core.channels.ChannelSourceAction): ChannelReplacementRecoveryStage? = serial.withLock {
+        val value = live.values.singleOrNull { it.original.receipt.operationId.value == original.source.operationId }
+            ?: return@withLock null
+        if (!active()) return@withLock null
+        val source = value.sourceRecord ?: return@withLock null
+        val raw = source.sourceClosureJson ?: return@withLock ChannelReplacementRecoveryStage.SourceCapture
+        val closure = connectedJson.decodeFromString<ReceiverChannelSourceClosure>(raw)
+        if (closure.checkpoint.toString() != original.identifiedObservationJson || closure.sourceExecutionId != source.executionId) return@withLock null
+        when {
+            !value.targetPublished && value.targetRecord?.observedPacketJson != null -> ChannelReplacementRecoveryStage.Observation
+            value.firstResult != null && value.targetRecord == null && !value.targetPublished -> ChannelReplacementRecoveryStage.FirstResult
+            value.queueRejection != null && value.original.receipt.action is Action.PlaySelected -> ChannelReplacementRecoveryStage.RejectedQueue
+            !value.targetAttempted -> ChannelReplacementRecoveryStage.ContinueTarget
+            else -> ChannelReplacementRecoveryStage.TargetFacts
+        }
+    }
+
     /** Rejoins the same positive native closure; a dispatched second request is never repeated here. */
     suspend fun continueOriginalReplacement(operationId: WireUuid): CommandReceipt? = serial.withLock {
         val value = live[operationId] ?: return@withLock null

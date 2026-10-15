@@ -16,6 +16,7 @@ internal data class PhoneHomeManagementBinding(
     val onMove: (String, Int) -> Unit,
     val onSave: () -> Unit,
     val onCancel: () -> Unit,
+    val isCurrent: () -> Boolean = { false },
 )
 
 /** Caller supplies admitted state and actor-time expected-ID ports; projecting performs no operation. */
@@ -29,12 +30,22 @@ internal fun phoneHomeManagementBinding(
 ): PhoneHomeManagementBinding {
     val home = rendered.home
     val draft = rendered.draft
+    val catalog = home?.rows.orEmpty().associateBy { it.row_key }.toMutableMap().apply {
+        when (draft?.channels) {
+            is HomeChannelsChange.Set -> if (home?.channelsSupported == true && "channels" !in this) {
+                // A staged presentation choice is not an authorized channel summary or a saved row.
+                put("channels", HomeRow("channels", HomeRowKind.Channels, "Channels", size, false, false,
+                    HomeRowState.Empty, emptyList(), false))
+            }
+            is HomeChannelsChange.Remove -> remove("channels")
+            else -> Unit
+        }
+    }
     val valid = home != null && draft != null && runCatching {
-        homePreferences(draft.rows)
-        require(draft.rows.map { it.row_key }.toSet() == home.rows.map { it.row_key }.toSet())
+        homePreferences(draft.rows, sourceAware = home.schema_version == 2)
+        require(draft.rows.map { it.row_key }.toSet() == catalog.keys)
     }.isSuccess
     val preferences = draft?.rows.orEmpty().sortedBy { it.position }
-    val catalog = home?.rows.orEmpty().associateBy { it.row_key }
     val rows = if (valid) preferences.map { PhoneHomeManagementRow(catalog.getValue(it.row_key), it) } else emptyList()
     fun current(): Boolean {
         if (!valid || !visitCurrent()) return false
@@ -69,6 +80,6 @@ internal fun phoneHomeManagementBinding(
             val live = currentState()
             if (visitCurrent() && draft != null && live?.draft?.id == draft.id && home != null &&
                 live.home?.let { it.server_id == home.server_id && it.authority == home.authority } == true) cancel(draft.id)
-        },
+        }, isCurrent = ::current,
     )
 }

@@ -32,7 +32,9 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     onPlay: (ChannelFeatureFence) -> Unit, onNextTurn: (ChannelFeatureFence) -> Unit,
     onImageDemand: (ChannelBinding, Set<ImageRequestKey>) -> Unit, onLibraryRequested: (String) -> Unit,
     modifier: Modifier = Modifier,
-    displayedRemotePlay: (ChannelFeatureFence, ChannelBoardReadModel) -> ChannelDisplayedRemotePlay? = { _, _ -> null }) {
+    displayedRemotePlay: (ChannelFeatureFence, ChannelBoardReadModel) -> ChannelDisplayedRemotePlay? = { _, _ -> null },
+    onRetryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
+    onBackFromBoard: ((ChannelFeatureFence) -> Boolean)? = null) {
     var model by remember(feature) { mutableStateOf(feature.snapshot()) }
     LaunchedEffect(feature) { feature.changes.collect { model = feature.snapshot() } }
     val binding = model.fence?.binding
@@ -62,6 +64,21 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     val pickerList = key(binding, form?.key?.generation) { rememberLazyListState() }
     val fence = model.fence
     val state = feature.controller.admittedState()
+    val visit = remember(feature, binding) { Any() }
+    var activeVisit by remember(feature, binding) { mutableStateOf<Any?>(visit) }
+    DisposableEffect(visit) { onDispose { activeVisit = null } }
+    val displayedRecovery = model.recovery
+    val displayedSource = feature.controller.sourceRecovery()?.takeIf { it.record == displayedRecovery }
+    fun recoveryCurrent(): Boolean = activeVisit === visit && feature.snapshot().let {
+        it.fence == fence && it.recovery == displayedRecovery
+    } && feature.controller.sourceRecovery()?.record == displayedSource?.record
+    fun retryRecovery() {
+        val originalFence = fence ?: return
+        val original = displayedRecovery ?: return
+        if (!recoveryCurrent()) return
+        if (onRetryRecovery != null) onRetryRecovery(originalFence, original, displayedSource, ::recoveryCurrent)
+        else if (original.source == null) feature.retryRecovery(originalFence)
+    }
     val editable = state.recoveryRestored && state.pending == null && !state.sending && form?.saveOperationId == null
     val scopedLibrary = libraryState?.takeIf { cache ->
         val s = cache.scope
@@ -124,7 +141,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             sourceEditor != null -> { sourceEditor = null; originalSettings = null }
             picker != null -> picker = null
             form != null -> feature.hideEditor(form.key)
-            model.board != null -> feature.controller.showDirectory()
+            model.board != null -> if (fence == null || onBackFromBoard?.invoke(fence) != true) feature.controller.showDirectory()
         }
     }
     BackHandler(enabled = picked != null || sourceEditor != null || picker != null || form != null || model.board != null) { back() }
@@ -142,7 +159,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
         }
         val recovery: @Composable () -> Unit = {
             Column {
-                ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, { fence?.let(feature::retryRecovery) })
+                ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, ::retryRecovery)
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (model.forecastFailure != null && model.authoring == null) Text("Upcoming turns unavailable.", color = ChannelPhoneColors.Muted)
             }

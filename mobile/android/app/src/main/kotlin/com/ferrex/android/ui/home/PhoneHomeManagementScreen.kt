@@ -31,6 +31,7 @@ internal fun PhoneHomeManagementScreen(
     needsReload: Boolean,
     onReload: () -> Unit,
     recovery: PhoneHomeRecoveryBinding? = null,
+    channels: PhoneHomeChannelManagementActions? = null,
 ) {
     var suggestions by remember { mutableStateOf(choosing && feature.enrollment == HomeEnrollment.Pending) }
     // Catalog describes source ownership, not whether a row belongs to the curated choices.
@@ -68,7 +69,12 @@ internal fun PhoneHomeManagementScreen(
                         }
                         if (!choosing && row.source.source is HomeSource.Collection)
                             TextButton(enabled = canChangeCollectionRows, onClick = { onRemoveCollection(row.source) }) { Text("Remove row") }
-                        if (!choosing && row.source.can_copy && row.source.source !is HomeSource.Collection && row.source.source !is HomeSource.Unsupported)
+                        if (!choosing && row.preference.row_key == channels?.rowKey)
+                            channels?.onRemove?.let { remove ->
+                                TextButton(enabled = feature.canEdit && channels.canEdit, onClick = remove) { Text("Remove row") }
+                            }
+                        if (!choosing && row.source.can_copy && row.preference.row_key != channels?.rowKey &&
+                            row.source.source !is HomeSource.Collection && row.source.source !is HomeSource.Unsupported)
                             TextButton(enabled = feature.canEdit, onClick = { onCopyName(row.source) }) { Text("Copy as collection") }
                     }
                 }
@@ -86,6 +92,11 @@ internal fun PhoneHomeManagementScreen(
             item {
                 if (!choosing) TextButton(enabled = feature.canEdit, onClick = onChooseRows) { Text("Choose rows") }
                 TextButton(enabled = canChangeCollectionRows, onClick = onAddCollection) { Text("Add collection row") }
+                channels?.let { actions ->
+                    TextButton(enabled = feature.canEdit && actions.canEdit, onClick = actions.onChoose) {
+                        Text(if (actions.rowKey == null) "Add Channels row" else "Choose channels")
+                    }
+                }
                 if (!canChangeCollectionRows && feature.canEdit) Text("Save choices to add or remove collection rows", fontSize = 12.sp, color = ModernBrowseTheme.Muted)
                 TextButton(onClick = onOpenCollections) { Text("Browse collections") }
                 PhoneHomeRecoveryContext(recovery)

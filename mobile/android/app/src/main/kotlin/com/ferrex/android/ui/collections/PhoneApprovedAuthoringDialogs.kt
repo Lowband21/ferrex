@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.home.*
@@ -18,16 +20,32 @@ internal fun PhoneApprovedAuthoringDialogs(
     search: PhoneSearchPresentation,
     onOpenCollections: () -> Unit,
     recoveryContent: (@Composable () -> Unit)? = null,
+    channels: PhoneHomeChannelManagementActions? = null,
+    channelSelection: PhoneHomeChannelSelectionBinding? = null,
+    homeMessage: String? = null,
 ) {
-    if (feature.home != null) PhoneBrowseEditorDialog(onDismissRequest = feature.closeHome) {
+    val mainVisible by rememberUpdatedState(channelSelection == null && feature.home != null && feature.name == null && !feature.adding)
+    val latestSelection by rememberUpdatedState(channelSelection)
+    val latestClose by rememberUpdatedState(feature.closeHome)
+    if (feature.home != null) PhoneBrowseEditorDialog(onDismissRequest = { latestSelection?.onBack?.invoke() ?: latestClose() }) {
         ModernBrowseTypography {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                PhoneHomeManagementScreen(feature.home, feature.choosingHome,
-                    onChooseRows = feature.chooseHomeRows, onSkip = feature.skipHome,
-                    onOpenCollections = onOpenCollections, onCopyName = feature.copyHomeRow,
+                if (channelSelection != null) PhoneHomeChannelSelectionScreen(channelSelection)
+                else PhoneHomeManagementScreen(feature.home.let { original -> original.copy(
+                    canEdit = original.canEdit && mainVisible, message = original.message ?: homeMessage,
+                    onHidden = { key, hidden -> if (mainVisible) original.onHidden(key, hidden) },
+                    onPinned = { key, pinned -> if (mainVisible) original.onPinned(key, pinned) },
+                    onMove = { key, delta -> if (mainVisible) original.onMove(key, delta) },
+                    onSave = { if (mainVisible) original.onSave() }, onCancel = { if (mainVisible) original.onCancel() }) }, feature.choosingHome,
+                    onChooseRows = { if (mainVisible) feature.chooseHomeRows() }, onSkip = { if (mainVisible) feature.skipHome() },
+                    onOpenCollections = { if (mainVisible) onOpenCollections() }, onCopyName = { if (mainVisible) feature.copyHomeRow(it) },
                     canChangeCollectionRows = feature.canChangeHomeCollectionRows,
-                    onAddCollection = { feature.addHomeCollection(onOpenCollections) }, onRemoveCollection = feature.removeHomeCollection,
-                    needsReload = feature.homeNeedsReload, onReload = feature.reloadHome, recovery = feature.homeRecovery)
+                    onAddCollection = { if (mainVisible) feature.addHomeCollection(onOpenCollections) },
+                    onRemoveCollection = { if (mainVisible) feature.removeHomeCollection(it) },
+                    needsReload = feature.homeNeedsReload, onReload = { if (mainVisible) feature.reloadHome() }, recovery = feature.homeRecovery,
+                    channels = channels?.let { original -> original.copy(canEdit = original.canEdit && mainVisible,
+                        onChoose = { if (mainVisible) original.onChoose() },
+                        onRemove = original.onRemove?.let { remove -> ({ if (mainVisible) remove() }) }) })
             }
         }
     }

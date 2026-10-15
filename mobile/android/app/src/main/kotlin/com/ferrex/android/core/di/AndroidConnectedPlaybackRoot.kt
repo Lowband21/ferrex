@@ -79,6 +79,12 @@ internal class AndroidConnectedPlaybackRoot(
         receiverRuntime.retryOriginalObservation(operationId, callerCurrent)
     suspend fun retryOriginalEofPrepared(operationId: WireUuid, callerCurrent: () -> Boolean) =
         receiverRuntime.retryOriginalEofPrepared(operationId, callerCurrent)
+    suspend fun continueOriginalChannelReplacement(operationId: WireUuid, callerCurrent: () -> Boolean) =
+        receiverRuntime.continueOriginalChannelReplacement(operationId, callerCurrent)
+    suspend fun retryOriginalChannelFirstResult(operationId: WireUuid, callerCurrent: () -> Boolean) =
+        receiverRuntime.retryOriginalChannelFirstResult(operationId, callerCurrent)
+    suspend fun refreshRejectedChannelQueue(operationId: WireUuid, callerCurrent: () -> Boolean) =
+        receiverRuntime.refreshRejectedChannelQueue(operationId, callerCurrent)
     private val channelLaunchRefusalMutable = MutableStateFlow<ChannelPlaybackContext?>(null)
     val channelLaunchRefusal: StateFlow<ChannelPlaybackContext?> = channelLaunchRefusalMutable.asStateFlow()
     internal data class ChannelDispatchFailure(val fence: ChannelFeatureFence, val nextTurn: Boolean)
@@ -88,6 +94,55 @@ internal class AndroidConnectedPlaybackRoot(
 
     /** True means admission on the retained service scope; controller/service facts settle playback. */
     fun playChannelLocal(fence: ChannelFeatureFence): Boolean = dispatchChannel(fence, nextTurn = false)
+    /** Home summaries identify a target; the normal board read and runtime owner still admit Play. */
+    fun playHomeChannel(expected: com.ferrex.android.core.channels.ChannelHomeReadKey,
+        card: com.ferrex.android.core.channels.ChannelHomeCardPresentation, callerCurrent: () -> Boolean,
+        onAdmitted: (ChannelFeatureFence) -> Unit, onRefused: () -> Unit): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        val originating = OrdinaryLaunchOrigin(host)
+        val controls = host.controlGeneration
+        fun currentOrigin() = originating.current() && host.controlGeneration == controls
+        fun currentHome(): Boolean {
+            val shown = channelFeature.homeSummarySnapshot()
+            return !closed.get() && current(expected.binding) && callerCurrent() && localChannelDestinationSelected() && currentOrigin() &&
+                shown.key == expected && shown.supported == true && card.channelId in expected.channelIds &&
+                shown.cards.singleOrNull { it.channelId == card.channelId } == card
+        }
+        if (!currentHome() || channelDispatchJob?.isActive == true || channels.admittedState().let {
+                !it.recoveryRestored || it.pending != null || it.sending
+            }) return false
+        channelDispatchJob = scope.launch {
+            val before = channelFeature.snapshot().fence
+            if (before == null || !currentHome() || !channelFeature.open(before, card.channelId)) return@launch
+            val opened = channelFeature.snapshot().fence ?: return@launch
+            channels.state.first { it.binding != opened.binding || it.scene != opened.scene ||
+                it.status != com.ferrex.android.core.channels.ChannelFeatureStatus.Loading }
+            val board = channelFeature.snapshot().takeIf { it.fence == opened }?.board
+            val target = when (board) {
+                is com.ferrex.android.core.channels.ChannelBoardReadModel.Finite -> board.definition.id to board.definition.revision
+                is com.ferrex.android.core.channels.ChannelBoardReadModel.Personal -> board.definition.id to board.definition.revision
+                null -> null
+            }
+            val kindMatches = when (board) {
+                is com.ferrex.android.core.channels.ChannelBoardReadModel.Finite -> card.kind == com.ferrex.android.core.channels.HomeChannelKindV1.Finite
+                is com.ferrex.android.core.channels.ChannelBoardReadModel.Personal -> card.kind == com.ferrex.android.core.channels.HomeChannelKindV1.Personal
+                null -> false
+            }
+            if (!currentHome() || !kindMatches || target != (card.channelId to card.definitionRevision) || board?.localPlay?.action == null) {
+                if (callerCurrent()) onRefused()
+                return@launch
+            }
+            onAdmitted(opened)
+            // The caller may now hand this same operation to its player surface. Keep the original
+            // native/control guard until playLocal admits it, without rechecking the retired Home view.
+            if (!currentOrigin() || closed.get() || !current(expected.binding) || !localChannelDestinationSelected()) return@launch
+            val result = try { channelFeature.playLocal(opened) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
+            if (result !is ApiResult.Success && callerCurrent()) onRefused()
+        }
+        return true
+    }
     fun nextChannelTurn(fence: ChannelFeatureFence): Boolean = dispatchChannel(fence, nextTurn = true)
     private fun dispatchChannel(fence: ChannelFeatureFence, nextTurn: Boolean): Boolean {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -101,6 +156,28 @@ internal class AndroidConnectedPlaybackRoot(
             catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
             if (result !is ApiResult.Success && !closed.get() && current(fence.binding) && channelFeature.snapshot().fence == fence)
                 channelDispatchFailureMutable.value = ChannelDispatchFailure(fence, nextTurn)
+        }
+        return true
+    }
+
+    /** The visible source descriptor correlates recovery; only its retained Runtime owner can continue it. */
+    fun retryChannelRecovery(fence: ChannelFeatureFence, pending: ChannelPendingRecord, original: ChannelSourceAction?,
+        callerCurrent: () -> Boolean): Boolean {
+        check(Looper.myLooper() == Looper.getMainLooper())
+        fun currentRecovery() = !closed.get() && current(fence.binding) && callerCurrent() &&
+            channelFeature.snapshot().let { it.fence == fence && it.recovery == pending } &&
+            !channels.admittedState().sending && channels.sourceRecovery()?.record == original?.record
+        if (pending.source != null && (original == null || original.record != pending)) return false
+        if (!currentRecovery() || channelDispatchJob?.isActive == true) return false
+        channelDispatchJob = scope.launch {
+            if (!currentRecovery()) return@launch
+            if (original != null) {
+                if (receiverRuntime.retryOriginalChannelSource(original, ::currentRecovery)) return@launch
+                if (!currentRecovery()) return@launch
+                val result = channelRuntime.retryReceiverSource(original)
+                if (result !is ApiResult.Success && currentRecovery()) receiverRuntime.retryRetiredChannelSource(original, ::currentRecovery)
+            }
+            else channelFeature.retryRecovery(fence)
         }
         return true
     }

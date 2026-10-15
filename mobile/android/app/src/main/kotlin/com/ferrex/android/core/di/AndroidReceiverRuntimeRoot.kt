@@ -61,6 +61,7 @@ internal class AndroidReceiverRuntimeRoot(
     private val confirmedTransferRetirements = mutableSetOf<Pair<ReceiverExecutionScope, WireUuid>>()
     private val confirmedProtocolRetirements = mutableSetOf<Pair<ReceiverExecutionScope, WireUuid>>()
     private val confirmedReplacementRetirements = mutableSetOf<Pair<ReceiverExecutionScope, WireUuid>>()
+    private val confirmedChannelReplacementRetirements = mutableSetOf<Pair<ReceiverExecutionScope, WireUuid>>()
     private data class EofOwner(val endpoint: ReceiverEndpointIdentity, val context: ServiceIssuedPlaybackContext,
         val owner: OrdinaryPlaybackOwner, val broker: OrdinaryReceiverEofBroker)
     private val eofOwners = linkedMapOf<Pair<ReceiverEndpointIdentity, WireUuid>, EofOwner>()
@@ -68,7 +69,7 @@ internal class AndroidReceiverRuntimeRoot(
         val original: com.ferrex.android.core.channels.ChannelSourceAction)
     private val originalChannelEofs = linkedMapOf<WireUuid, OriginalChannelEof>()
     private class DeliveryOwners(val next: ServiceOrdinaryNextEpisodeBinding, val transfer: ServiceTransferDeliveryBinding,
-        val channelSource: ChannelReceiverSourceBinding?)
+        val channelSource: ChannelReceiverSourceBinding?, val replacement: ServiceChannelSourceReplacementBinding)
     private val deliveryOwners = linkedMapOf<Pair<ConnectedCompanionClient, ReceiverEndpointIdentity>, DeliveryOwners>()
     private data class OriginalNext(val client: ConnectedCompanionClient, val endpoint: ReceiverEndpointIdentity,
         val owner: ServiceOrdinaryNextEpisodeBinding, val delivery: CommandDelivery)
@@ -76,6 +77,9 @@ internal class AndroidReceiverRuntimeRoot(
         val owner: ServiceTransferDeliveryBinding)
     private val originalNext = linkedMapOf<WireUuid, OriginalNext>()
     private val originalTransfers = linkedMapOf<WireUuid, OriginalTransfer>()
+    private data class OriginalChannelDelivery(val client: ConnectedCompanionClient, val endpoint: ReceiverEndpointIdentity,
+        val owner: ServiceChannelSourceReplacementBinding, val delivery: CommandDelivery)
+    private val originalChannelDeliveries = linkedMapOf<WireUuid, OriginalChannelDelivery>()
     private val supervisor: ReceiverAuthoritySupervisor = ReceiverAuthoritySupervisor(scope,
         preserveOrReleaseLocal = { same -> native?.execution?.endpoint?.let { original ->
             if (!same && !nativeOwned(original)) host.finish(authorized = false)
@@ -86,6 +90,7 @@ internal class AndroidReceiverRuntimeRoot(
             val capturedContent = content
             val owner = ordinaryOwner(execution.endpoint, execution.predecessorClosureWitness != null)
             val delivery = deliveryOwners(captured, execution.endpoint)
+            val channelPredecessor = supervisor.channelSourcePredecessor(execution)
             val authorityCurrent = { current(captured, execution.endpoint) && content == capturedContent && receiverLeaseCurrent(execution) &&
                 confirmedFacts?.let { it.receiver.incarnation == execution.incarnation && it.controlEpoch == execution.controlEpoch } == true }
             val session = ServiceReceiverSession(host, execution, facts, store, scope,
@@ -95,16 +100,21 @@ internal class AndroidReceiverRuntimeRoot(
                     ordinarySupported() && (host.context == null || owner?.state?.value?.let { record ->
                         record.phase == com.ferrex.android.core.playback.ordinary.OrdinaryJournalPhase.Installed &&
                             (host.context as? ServiceIssuedPlaybackContext)?.issued == record.binding?.let(PlaybackContext::Ordinary)
-                    } == true)
+                    } == true || channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true)
                 },
                 predecessor = supervisor.ordinarySourcePredecessor(execution)
                     ?: execution.predecessorClosureWitness?.let(predecessors::get),
-                channels = channels, idleChannelStartAvailable = ::channelSupported,
+                channels = channels, idleChannelStartAvailable = { kind -> channelSupported(kind, channelPredecessor) },
                 endedPredecessor = supervisor.endedSourcePredecessor(execution),
                 eofBoundaryAvailable = { eofSupported() && eofOwners.values.any { it.endpoint == execution.endpoint && it.context == host.context && it.broker.current() } },
                 quiescedPredecessor = supervisor.transferSourcePredecessor(execution),
                 transferAvailable = { context -> delivery != null && transferSupported(context, owner) },
                 nextEpisodeAvailable = { delivery != null && nextSupported(owner) },
+                channelPredecessor = channelPredecessor,
+                channelSourceNowAvailable = { kind -> delivery != null && channelSourceNowSupported(kind, owner) },
+                channelNextAvailable = { kind -> delivery != null && channelNextSupported(kind) },
+                ordinaryChannelNowAvailable = { kind -> originalNext.size < 256 && delivery != null && owner != null && channelSupported(kind) &&
+                    installedOrdinary(host.context?.toReceiverWireContext(), owner) },
                 prepareOrdinaryTarget = { media ->
                     val generation = host.nativeGeneration
                     val intent = host.localMutationSequence
@@ -146,6 +156,22 @@ internal class AndroidReceiverRuntimeRoot(
     private fun nextSupported(owner: OrdinaryPlaybackOwner?): Boolean = originalNext.size < 256 && ordinarySupported() &&
         service?.actions?.contains(ActionKind.NextEpisode) == true &&
         installedOrdinary((host.context as? ServiceIssuedPlaybackContext)?.issued, owner)
+    private fun channelSourceNowSupported(kind: ContextKind, owner: OrdinaryPlaybackOwner?): Boolean =
+        originalChannelDeliveries.size < 256 && service?.let { it.commandLifecycle && kind in it.contexts && ActionKind.PlaySelected in it.actions } == true &&
+            channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true && when (kind) {
+                ContextKind.Ordinary -> owner != null && ordinarySupported()
+                ContextKind.FiniteChannel, ContextKind.PersonalChannel -> channelSupported(kind)
+            }
+    private fun channelNextSupported(kind: ContextKind): Boolean {
+        val action = when (kind) {
+            ContextKind.FiniteChannel -> ActionKind.NextItem
+            ContextKind.PersonalChannel -> ActionKind.NextTurn
+            ContextKind.Ordinary -> return false
+        }
+        return originalChannelDeliveries.size < 256 && service?.let {
+            it.commandLifecycle && it.queue && kind in it.contexts && action in it.actions
+        } == true && channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true
+    }
 
     private fun deliveryOwners(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity): DeliveryOwners? {
         val key = captured to endpoint
@@ -156,28 +182,46 @@ internal class AndroidReceiverRuntimeRoot(
         val capturedClock = clock ?: return null
         if (deliveryOwners.size >= 64) return null
         val currentSession = { native?.takeIf { it.client === captured && it.execution.endpoint == endpoint }?.session }
+        val installedTarget = { native?.takeIf { it.client === captured && it.execution.endpoint == endpoint }?.ordinary
+            ?.takeIf { installedOrdinary(host.context?.toReceiverWireContext(), it) }?.let(installed); Unit }
+        val replacement = ServiceChannelSourceReplacementBinding(endpoint, captured, supervisor, currentSession, capturedClock, now, installedTarget)
         val channelSource = channels?.let { ChannelReceiverSourceBinding(endpoint, captured, supervisor, currentSession, it,
-            capturedClock, now) { original -> if (current(captured, endpoint)) {
+            capturedClock, now, sourceCommitted = { original -> if (current(captured, endpoint)) {
                 if (original.source.purpose == com.ferrex.android.core.channels.ChannelSourcePurpose.Eof) {
                     val operationId = WireUuid(original.source.operationId)
                     if (originalChannelEofs.size < 256 || operationId in originalChannelEofs)
                         originalChannelEofs.putIfAbsent(operationId, OriginalChannelEof(captured, endpoint, original))
                 }
                 channelSourceCommitted(original)
-            } } }
+                scope.launch {
+                    yield() // The source outcome may be emitted while the SDK source mutex is held.
+                    if (current(captured, endpoint)) replacement.onSourceCommitted(original)
+                }
+            } }, sourceCaptureReady = { original -> current(captured, endpoint) && replacement.onSourceCaptureReady(original) }) }
         return DeliveryOwners(ServiceOrdinaryNextEpisodeBinding(endpoint, captured, supervisor, currentSession, capturedClock, now,
-            { native?.takeIf { it.client === captured && it.execution.endpoint == endpoint }?.ordinary?.let(installed) }),
-            ServiceTransferDeliveryBinding(endpoint, captured, supervisor, currentSession, capturedClock, now), channelSource).also {
+            installedTarget),
+            ServiceTransferDeliveryBinding(endpoint, captured, supervisor, currentSession, capturedClock, now), channelSource, replacement).also {
                 deliveryOwners[key] = it
                 channels?.installReceiverSourceOwner(channelSource.takeIf { channelSourceSupported() })
             }
     }
 
-    private fun channelSupported(kind: ContextKind): Boolean {
+    private fun channelSupported(kind: ContextKind, predecessor: ReceiverClosedChannelSource? = null): Boolean {
         if (kind !in setOf(ContextKind.FiniteChannel, ContextKind.PersonalChannel) ||
             service?.let { it.commandLifecycle && kind in it.contexts && ActionKind.PlaySelected in it.actions } != true) return false
         val state = channels?.controller?.admittedState() ?: return false
-        if (state.binding != content || !state.recoveryRestored || state.pending != null || state.sending || state.failure != null) return false
+        if (state.binding != content || !state.recoveryRestored || state.sending || state.failure != null) return false
+        if (state.pending != null) {
+            val original = channels.controller.sourceRecovery() ?: return false
+            if (predecessor == null) return false
+            val sourceAction = connectedJson.decodeFromString<ExecutionPermit>(predecessor.record.permitJson).action
+            val purpose = if (sourceAction == Action.NextTurn) com.ferrex.android.core.channels.ChannelSourcePurpose.SkipTurn
+                else com.ferrex.android.core.channels.ChannelSourcePurpose.Checkpoint
+            if (original.record != state.pending || original.source.purpose != purpose ||
+                original.source.operationId != predecessor.record.operationId.value ||
+                original.source.phase !in setOf(com.ferrex.android.core.channels.ChannelSourcePhase.External, com.ferrex.android.core.channels.ChannelSourcePhase.Canonical) ||
+                connectedJson.parseToJsonElement(original.identifiedObservationJson) != predecessor.source.checkpoint) return false
+        }
         return state.capabilities?.let { if (kind == ContextKind.PersonalChannel) it.personalSupported else it.finiteSupported } == true
     }
 
@@ -340,8 +384,8 @@ internal class AndroidReceiverRuntimeRoot(
                 val page = (captured.receiverEvents(active.execution.incarnation, after) as? CompanionHttpResult.Success)?.value
                 if (page != null && current(captured, endpoint)) {
                     for (delivery in page.events) {
-                        if (delivery.receipt.action == Action.NextEpisode) {
-                            processDelivery(active, delivery)
+                        if (delivery.receipt.action == Action.NextEpisode || delivery.channelSourceDelivery() || delivery.ordinaryChannelDelivery()) {
+                            native?.takeIf { it.client === captured && it.execution.endpoint == endpoint }?.let { processDelivery(it, delivery) }
                             continue
                         }
                         if (delivery.receipt.execution != Execution.Pending || delivery.receipt.operationId in attempted) continue
@@ -376,6 +420,7 @@ internal class AndroidReceiverRuntimeRoot(
                 val successorScope = closedSource.scope.copy(predecessorClosureWitness = closedSource.witnessId)
                 val actualPredecessor = supervisor.endedSourcePredecessor(successorScope) != null ||
                     supervisor.ordinarySourcePredecessor(successorScope) != null || supervisor.transferSourcePredecessor(successorScope) != null ||
+                    supervisor.channelSourcePredecessor(successorScope) != null ||
                     predecessors.containsKey(closedSource.witnessId)
                 if (actualPredecessor) {
                     val own = readEnrollment(captured, endpoint, closedSource.scope.incarnation)
@@ -401,7 +446,14 @@ internal class AndroidReceiverRuntimeRoot(
     private suspend fun processDelivery(active: Native, delivery: CommandDelivery) {
         val captured = active.client
         if (!current(captured, active.execution.endpoint) || !receiverLeaseCurrent(active.execution) || supervisor.currentExecutor() !== active.executor) return
-        if (delivery.receipt.action == Action.NextEpisode) {
+        if (delivery.channelSourceDelivery()) {
+            val owner = deliveryOwners(captured, active.execution.endpoint)?.replacement ?: return
+            if (originalChannelDeliveries.size >= 256 && delivery.receipt.operationId !in originalChannelDeliveries) return
+            originalChannelDeliveries.putIfAbsent(delivery.receipt.operationId, OriginalChannelDelivery(captured, active.execution.endpoint, owner, delivery))
+            owner.onDelivery(delivery)
+            return
+        }
+        if (delivery.receipt.action == Action.NextEpisode || delivery.ordinaryChannelDelivery()) {
             val owner = deliveryOwners(captured, active.execution.endpoint)?.next ?: return
             if (originalNext.size >= 256 && delivery.receipt.operationId !in originalNext) return
             originalNext.putIfAbsent(delivery.receipt.operationId, OriginalNext(captured, active.execution.endpoint, owner, delivery))
@@ -456,6 +508,11 @@ internal class AndroidReceiverRuntimeRoot(
             replaceOrdinary(active, delivery, fresh.permit, record)
         } else reportNative(active, delivery, fresh.permit, record)
     }
+    private fun CommandDelivery.channelSourceDelivery() = receipt.expected.context.isChannelSource() &&
+        ((receipt.action as? Action.PlaySelected)?.placement == WirePlacement.Now ||
+            receipt.action.channelNextContext(receipt.expected.context) != null)
+    private fun CommandDelivery.ordinaryChannelDelivery() = receipt.expected.context is PlaybackContext.Ordinary &&
+        receipt.action.channelStartContext() != null
     private fun releaseAllocation(active: Native, allocated: ReceiverAuthorizationSnapshot) {
         if (current(active.client, active.execution.endpoint) && host.context == null &&
             host.nativeGeneration == allocated.snapshot.fence.localGeneration && host.localMutationSequence == allocated.localMutationSequence)
@@ -522,6 +579,13 @@ internal class AndroidReceiverRuntimeRoot(
     private suspend fun reconcileFacts(captured: ConnectedCompanionClient, actor: Native) {
         val records = store.read(actor.execution).records
         for (record in records) {
+            if (record.authorizationKind == ReceiverAuthorizationKind.ChannelSource) {
+                // A native row proves this retained owner already attempted its source phase; repeated delivery is factual only.
+                originalChannelDeliveries[record.operationId]?.takeIf { current(it.client, it.endpoint) }?.let {
+                    it.owner.onDelivery(it.delivery)
+                }
+                continue
+            }
             if (captured.authority.serverAuthSessionId != actor.execution.endpoint.serverAuthSessionId.value &&
                 record.retirementBodyJson != null && (actor.execution to record.executionId) !in confirmedProtocolRetirements &&
                 record.authorizationKind in setOf(ReceiverAuthorizationKind.QueueBoundary,
@@ -591,10 +655,40 @@ internal class AndroidReceiverRuntimeRoot(
                 repairTransferRetirement(captured, actor, metadata, readback)
             }
             for (metadata in store.read(actor.execution).replacementRequests) {
-                if (metadata.retirement == null || (actor.execution to metadata.operationId) in confirmedReplacementRetirements) continue
-                repairReplacementRetirement(captured, actor, metadata)
+                if ((actor.execution to metadata.operationId) in confirmedReplacementRetirements && metadata.sourceSettledReceipt != null) continue
+                val refreshed = refreshRetiredOrdinaryChannelFacts(captured, actor, metadata)
+                if (refreshed.retirement == null || (actor.execution to refreshed.operationId) in confirmedReplacementRetirements) continue
+                repairReplacementRetirement(captured, actor, refreshed)
+            }
+            for (metadata in store.read(actor.execution).channelReplacements) {
+                if (metadata.retiredSourceSettled && ((actor.execution to metadata.operationId) in confirmedChannelReplacementRetirements ||
+                        metadata.retiredFacts?.outcome in channelNoLoadOutcomes)) continue
+                val refreshed = refreshRetiredChannelFacts(captured, actor, metadata)
+                if (refreshed.retirement == null || (actor.execution to refreshed.operationId) in confirmedChannelReplacementRetirements) continue
+                repairChannelReplacementRetirement(captured, actor, refreshed)
             }
         }
+    }
+    private suspend fun refreshRetiredChannelFacts(captured: ConnectedCompanionClient, actor: Native,
+        metadata: ReceiverChannelReplacementRequest): ReceiverChannelReplacementRequest {
+        val original = metadata.factualCapture() ?: return metadata
+        val reply = (captured.retiredChannelSourceReplacementFacts(original, metadata.currentFacts)
+            as? CompanionHttpResult.Success)?.value ?: return metadata
+        return persistRetiredChannelReplacementFacts(store, actor.execution, metadata.operationId, reply) ?: metadata
+    }
+    private suspend fun refreshRetiredOrdinaryChannelFacts(captured: ConnectedCompanionClient, actor: Native,
+        metadata: ReceiverReplacementAuthorizationRequest): ReceiverReplacementAuthorizationRequest {
+        val original = metadata.factualCapture() ?: return metadata
+        val reply = (captured.retiredChannelSourceReplacementFacts(original, metadata.currentFacts)
+            as? CompanionHttpResult.Success)?.value ?: return metadata
+        val retained = persistRetiredOrdinaryChannelReplacementFacts(store, actor.execution, metadata.operationId, reply) ?: return metadata
+        if (retained.sourceSettledReceipt != null) return retained
+        val sourceActor = actors[retained.sourceScope] ?: return retained
+        val source = store.read(retained.sourceScope).records.singleOrNull { it.executionId == retained.sourceExecutionId } ?: return retained
+        if (!sourceActor.session.confirmReplacementSourceClosed(source, reply.facts.lastReceipt,
+                reply.outcome?.takeIf { it in channelNoLoadOutcomes })) return retained
+        val settled = retained.copy(sourceSettledReceipt = reply.facts.lastReceipt)
+        return runCatching { settled.validate(); store.captureReplacement(settled); settled }.getOrDefault(retained)
     }
     private suspend fun repairBoundaryRetirement(captured: ConnectedCompanionClient, actor: Native,
         metadata: ReceiverQueueBoundaryRequest, original: RecoveredCompanionBoundary, readback: RetiredQueueBoundaryFacts?): Boolean {
@@ -684,18 +778,43 @@ internal class AndroidReceiverRuntimeRoot(
     }
     private suspend fun repairReplacementRetirement(captured: ConnectedCompanionClient, actor: Native,
         metadata: ReceiverReplacementAuthorizationRequest): Boolean {
-        val first = metadata.firstResult ?: return false
         val retirement = metadata.retirement ?: return false
-        val permit = connectedJson.decodeFromString<ExecutionPermit>(first.permitJson)
+        val permit = metadata.firstResult?.permitJson?.let { connectedJson.decodeFromString<ExecutionPermit>(it) }
         fun matches(facts: RetiredReceiverFacts) = runCatching { mergeReplacementMetadataFacts(metadata, retirement.facts, facts) }.isSuccess
         // Ordinary GET omits retirement request/witness identity; only the retained exact POST reply can repair this metadata.
         val facts = retirement.facts?.takeIf(::matches) ?: run {
             if (runCatching { store.captureReplacement(metadata) }.isFailure) return false
-            (captured.retireReceiver(actor.execution.endpoint.serverOrigin, permit.operationId, metadata.originalExpected, permit,
-                retirement.body) as? CompanionHttpResult.Success)?.value?.takeIf(::matches)
+            val result = if (permit != null) captured.retireReceiver(actor.execution.endpoint.serverOrigin, permit.operationId,
+                metadata.originalExpected, permit, retirement.body)
+            else metadata.factualCapture()?.let { original ->
+                metadata.retiredFacts?.facts?.let { captured.retireChannelSourceTargetMetadata(original, it, retirement.body) }
+                    ?: metadata.currentFacts?.let { captured.retireChannelSourceTargetMetadata(original, it, retirement.body) }
+            }
+            (result as? CompanionHttpResult.Success)?.value?.takeIf(::matches)
         } ?: return false
         if (actor.executor.mergeRetiredReplacementMetadataFacts(metadata.operationId, facts) == null) return false
         confirmedReplacementRetirements += actor.execution to metadata.operationId
+        return true
+    }
+    private suspend fun repairChannelReplacementRetirement(captured: ConnectedCompanionClient, actor: Native,
+        metadata: ReceiverChannelReplacementRequest): Boolean {
+        val retirement = metadata.retirement ?: return false
+        val permit = metadata.firstResult?.permitJson?.let { connectedJson.decodeFromString<ExecutionPermit>(it) }
+        fun matches(facts: RetiredReceiverFacts) = runCatching {
+            mergeChannelReplacementRetiredFacts(metadata, retirement.facts, facts)
+        }.isSuccess
+        val facts = retirement.facts?.takeIf(::matches) ?: run {
+            if (runCatching { store.captureChannelReplacement(metadata) }.isFailure) return false
+            val result = if (permit != null) captured.retireReceiver(actor.execution.endpoint.serverOrigin, permit.operationId,
+                metadata.originalExpected, permit, retirement.body)
+            else metadata.factualCapture()?.let { original ->
+                metadata.retiredFacts?.facts?.let { captured.retireChannelSourceTargetMetadata(original, it, retirement.body) }
+                    ?: metadata.currentFacts?.let { captured.retireChannelSourceTargetMetadata(original, it, retirement.body) }
+            }
+            (result as? CompanionHttpResult.Success)?.value?.takeIf(::matches)
+        } ?: return false
+        if (actor.executor.mergeRetiredChannelReplacementMetadataFacts(metadata.operationId, facts) == null) return false
+        confirmedChannelReplacementRetirements += actor.execution to metadata.operationId
         return true
     }
     private suspend fun reconcileDrained(captured: ConnectedCompanionClient, closed: ReceiverExecutorDrain?) {
@@ -703,16 +822,43 @@ internal class AndroidReceiverRuntimeRoot(
         val actor = actors[closed.scope] ?: return
         reconcileFacts(captured, actor)
         if (captured.authority.serverAuthSessionId == closed.scope.endpoint.serverAuthSessionId.value) return
-        for (metadata in store.read(closed.scope).replacementRequests) {
-            if (closed.records.any { it.operationId == metadata.operationId } || metadata.firstResult == null ||
-                (closed.scope to metadata.operationId) in confirmedReplacementRetirements) continue
+        for (metadata in store.read(closed.scope).channelReplacements) {
+            if (closed.records.any { it.operationId == metadata.operationId } ||
+                (closed.scope to metadata.operationId) in confirmedChannelReplacementRetirements) continue
             if (metadata.retirement == null) {
-                val permit = connectedJson.decodeFromString<ExecutionPermit>(metadata.firstResult.permitJson)
+                if (metadata.firstResult?.noLoadOutcome in channelNoLoadOutcomes || metadata.currentFacts?.outcome in channelNoLoadOutcomes ||
+                    metadata.retiredFacts?.outcome in channelNoLoadOutcomes) continue
+                val permit = metadata.firstResult?.permitJson?.let { connectedJson.decodeFromString<ExecutionPermit>(it) }
+                val known = metadata.retiredFacts?.facts?.lastReceipt ?: metadata.currentFacts?.receipt ?: metadata.firstResult?.receipt()
+                val execution = permit?.executionId ?: known?.executionId ?: continue
+                if (execution == metadata.sourceExecutionId || known?.observed != null || known?.execution == Execution.Observed) continue
                 val identity = CompanionRequestIdentity.issue(clock ?: continue, now())
                 val body = connectedJson.encodeToString(RetireReceiverCommand(1, WireUuid(identity.id), identity.issuedAt,
-                    closed.scope.endpoint.serverAuthSessionId, permit.executionId, permit.expected.fence,
+                    closed.scope.endpoint.serverAuthSessionId, execution, permit?.expected?.fence ?: metadata.request().runtime.fence,
                     RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough)))
-                if (actor.executor.captureReplacementMetadataRetirement(closed, metadata.operationId, body) == null) continue
+                if (actor.executor.captureChannelReplacementMetadataRetirement(closed, metadata.operationId, body,
+                        known.takeIf { permit == null }) == null) continue
+            }
+            val retained = store.read(closed.scope).channelReplacements.single { it.operationId == metadata.operationId }
+            repairChannelReplacementRetirement(captured, actor, retained)
+        }
+        for (metadata in store.read(closed.scope).replacementRequests) {
+            if (closed.records.any { it.operationId == metadata.operationId } ||
+                (closed.scope to metadata.operationId) in confirmedReplacementRetirements) continue
+            if (metadata.retirement == null) {
+                if (metadata.firstResult?.noLoadOutcome in channelNoLoadOutcomes || metadata.currentFacts?.outcome in channelNoLoadOutcomes ||
+                    metadata.retiredFacts?.outcome in channelNoLoadOutcomes) continue
+                val permit = metadata.firstResult?.permitJson?.let { connectedJson.decodeFromString<ExecutionPermit>(it) }
+                val known = metadata.retiredFacts?.facts?.lastReceipt ?: metadata.currentFacts?.receipt ?: metadata.firstResult?.receipt()
+                val execution = permit?.executionId ?: known?.executionId ?: continue
+                if (execution == metadata.sourceExecutionId || known?.observed != null || known?.execution == Execution.Observed) continue
+                val identity = CompanionRequestIdentity.issue(clock ?: continue, now())
+                val body = connectedJson.encodeToString(RetireReceiverCommand(1, WireUuid(identity.id), identity.issuedAt,
+                    closed.scope.endpoint.serverAuthSessionId, execution, permit?.expected?.fence ?: metadata.request().runtime.fence,
+                    RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough)))
+                val retained = if (permit == null) actor.executor.captureOrdinaryReplacementTargetMetadataRetirement(closed, metadata.operationId, body, known)
+                    else actor.executor.captureReplacementMetadataRetirement(closed, metadata.operationId, body)
+                if (retained == null) continue
             }
             val retained = store.read(closed.scope).replacementRequests.single { it.operationId == metadata.operationId }
             repairReplacementRetirement(captured, actor, retained)
@@ -761,6 +907,7 @@ internal class AndroidReceiverRuntimeRoot(
             repairTransferRetirement(captured, actor, retained, facts)
         }
         for (record in closed.records) {
+            if (record.authorizationKind == ReceiverAuthorizationKind.ChannelSource) continue
             if (record.authorizationKind in setOf(ReceiverAuthorizationKind.QueueBoundary, ReceiverAuthorizationKind.TransferSource,
                     ReceiverAuthorizationKind.TransferDestination)) {
                 if ((closed.scope to record.executionId) in confirmedProtocolRetirements) continue
@@ -797,11 +944,18 @@ internal class AndroidReceiverRuntimeRoot(
     }
     /** Explicit original recovery only. A refreshed publication cannot acquire these old effect inputs. */
     suspend fun retryOriginalNext(operationId: WireUuid, callerCurrent: () -> Boolean): CommandReceipt? {
+        originalChannelDelivery(operationId, callerCurrent)?.takeIf {
+            it.delivery.receipt.action.channelNextContext(it.delivery.receipt.expected.context) != null
+        }?.let { return it.owner.onDelivery(it.delivery) }
         val original = originalNext[operationId] ?: return null
         if (!callerCurrent() || !current(original.client, original.endpoint)) return null
         return original.owner.onDelivery(original.delivery)
     }
     suspend fun retryOriginalObservation(operationId: WireUuid, callerCurrent: () -> Boolean): Boolean {
+        originalChannelDeliveries[operationId]?.let { original ->
+            if (!callerCurrent() || !current(original.client, original.endpoint)) return false
+            return original.owner.retryOriginalObservation(operationId) != null
+        }
         originalNext[operationId]?.let { original ->
             if (!callerCurrent() || !current(original.client, original.endpoint)) return false
             return original.owner.retryOriginalObservation(operationId) != null
@@ -809,6 +963,57 @@ internal class AndroidReceiverRuntimeRoot(
         val original = originalTransfers[operationId] ?: return false
         if (!callerCurrent() || !current(original.client, original.endpoint)) return false
         return original.owner.retryOriginalObservation(operationId) != null
+    }
+    private fun originalChannelDelivery(operationId: WireUuid, callerCurrent: () -> Boolean) = originalChannelDeliveries[operationId]?.takeIf {
+        callerCurrent() && current(it.client, it.endpoint)
+    }
+    /** True owns this recovery attempt, including a refused/stale post-source phase; never fall back to another pause. */
+    suspend fun retryOriginalChannelSource(original: com.ferrex.android.core.channels.ChannelSourceAction,
+        callerCurrent: () -> Boolean): Boolean {
+        if (original.source.phase in setOf(com.ferrex.android.core.channels.ChannelSourcePhase.NormalDelegated,
+                com.ferrex.android.core.channels.ChannelSourcePhase.Canonical)) return false
+        val operation = runCatching { WireUuid(original.source.operationId) }.getOrNull() ?: return false
+        val delivery = originalChannelDelivery(operation, callerCurrent) ?: return false
+        val stage = delivery.owner.recoveryStage(original) ?: return false
+        if (stage == ChannelReplacementRecoveryStage.SourceCapture) return false
+        if (!callerCurrent() || !current(delivery.client, delivery.endpoint)) return true
+        when (stage) {
+            ChannelReplacementRecoveryStage.ContinueTarget -> continueOriginalChannelReplacement(operation, callerCurrent)
+            ChannelReplacementRecoveryStage.FirstResult -> retryOriginalChannelFirstResult(operation, callerCurrent)
+            ChannelReplacementRecoveryStage.RejectedQueue -> refreshRejectedChannelQueue(operation, callerCurrent)
+            ChannelReplacementRecoveryStage.Observation -> retryOriginalObservation(operation, callerCurrent)
+            ChannelReplacementRecoveryStage.TargetFacts -> delivery.owner.onDelivery(delivery.delivery)
+            ChannelReplacementRecoveryStage.SourceCapture -> Unit
+        }
+        return true
+    }
+    suspend fun continueOriginalChannelReplacement(operationId: WireUuid, callerCurrent: () -> Boolean): CommandReceipt? =
+        originalChannelDelivery(operationId, callerCurrent)?.owner?.continueOriginalReplacement(operationId)
+            ?: originalNext[operationId]?.takeIf { it.delivery.ordinaryChannelDelivery() && callerCurrent() && current(it.client, it.endpoint) }
+                ?.owner?.continueOriginalReplacement(operationId)
+    suspend fun retryOriginalChannelFirstResult(operationId: WireUuid, callerCurrent: () -> Boolean): CommandReceipt? =
+        originalChannelDelivery(operationId, callerCurrent)?.owner?.retryOriginalFirstResult(operationId)
+            ?: originalNext[operationId]?.takeIf { it.delivery.ordinaryChannelDelivery() && callerCurrent() && current(it.client, it.endpoint) }
+                ?.owner?.retryOriginalPreparedExecution(operationId)
+    suspend fun refreshRejectedChannelQueue(operationId: WireUuid, callerCurrent: () -> Boolean): CommandReceipt? =
+        originalChannelDelivery(operationId, callerCurrent)?.owner?.refreshRejectedQueueCas(operationId)
+    suspend fun retryRetiredChannelSource(original: com.ferrex.android.core.channels.ChannelSourceAction,
+        callerCurrent: () -> Boolean): Boolean {
+        val captured = client?.takeIf { it.isCurrent() } ?: return false
+        val sources = channels?.controller ?: return false
+        fun currentOriginal() = client === captured && captured.isCurrent() && callerCurrent() && sources.sourceRecovery()?.record == original.record
+        if (!currentOriginal()) return false
+        val operation = WireUuid(original.source.operationId)
+        for (actor in actors.values.toList()) {
+            if (actor.execution.endpoint.serverAuthSessionId.value == captured.authority.serverAuthSessionId) continue
+            val metadata = store.read(actor.execution).channelReplacements.singleOrNull { it.operationId == operation } ?: continue
+            if (!currentOriginal() || metadata.factualCapture() == null) return false
+            val retained = refreshRetiredChannelFacts(captured, actor, metadata)
+            if (retained.retiredFacts == null || !currentOriginal()) return false
+            val recovery = ReceiverRetiredChannelSourceRecovery.capture(store, sources, actor.execution, operation, original) ?: return false
+            return currentOriginal() && recovery.settleOriginal() is com.ferrex.android.core.api.ApiResult.Success
+        }
+        return false
     }
     suspend fun retryOriginalEofPrepared(operationId: WireUuid, callerCurrent: () -> Boolean): Boolean {
         val original = eofOwners.values.singleOrNull { it.broker.lastReceipt?.operationId == operationId }

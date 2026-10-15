@@ -16,6 +16,8 @@ internal data class HomeSourceExpectation(val layoutRevision: Long, val catalogR
 internal data class HomeLayoutDraft(
     val id: String, val rows: List<HomePreference>, val baseRevision: Long, val baseCatalogRevision: String,
     val suggestionAction: HomeSuggestionAction? = null, val staleBase: Boolean = false,
+    val channels: HomeChannelsChange = HomeChannelsChange.Keep(),
+    val savedChannels: HomeChannelsConfigState? = null,
 )
 /** Definite noncommit of a non-layout action is not a layout draft or an executable replay. */
 internal sealed interface HomeActionConflict {
@@ -158,12 +160,20 @@ internal class HomeController(
             publish(b) { it.copy(status = HomeStatus.Unsupported, home = null, message = "Home service unsupported or server identity changed") }
             return HomeActionResult.Rejected("Unsupported Home service")
         }
-        val response = transport.read(b)
+        val legacy = transport.read(b)
+        if (legacy !is ApiResult.Success) return readFailure(b, legacy, "home")
+        if (!valid(b)) return HomeActionResult.Rejected("Authority changed")
+        if (legacy.data.schema_version != 1 || legacy.data.server_id != b.scope.server ||
+            legacy.data.authority != HomeAuthority(b.policyRevision, b.corpusRevision))
+            return readFailure(b, ApiResult.ParseError("Invalid Home negotiation authority"), "source_negotiation", legacy.data)
+        val sourceAware = legacy.data.row_sources?.let { it.version == 1L && it.channels?.supported == true } == true
+        val response = if (sourceAware) transport.read(b, 2) else legacy
         if (response !is ApiResult.Success) return readFailure(b, response, "home")
         val home = response.data
         var validationStage = "schema"
         try {
-            require(home.schema_version == 1)
+            require(home.schema_version == if (sourceAware) 2 else 1)
+            require(!sourceAware || home.channelsSupported)
             validationStage = "server"
             require(home.server_id == b.scope.server)
             validationStage = "authority"
@@ -173,10 +183,19 @@ internal class HomeController(
             validationStage = "catalog_revision"
             homeBytes(home.catalog_revision, 256)
             validationStage = "preferences"
-            homePreferences(home.rows.map { it.preference() })
+            homePreferences(home.rows.map { it.preference() }, sourceAware)
             validationStage = "suggestions"
             require(home.suggestions?.version != 1L || home.suggestions.enrollment != null)
             home.rows.forEach { row ->
+                validationStage = "channel_source"
+                if (row.kind == HomeRowKind.Channels || row.row_key == "channels" || row.source is HomeSource.Channels) {
+                    val source = row.source as? HomeSource.Channels ?: error("Missing Channels source")
+                    require(sourceAware && source.version == 1 && source.kind == "channels" &&
+                        row.kind == HomeRowKind.Channels && row.row_key == "channels" && row.items.isEmpty() &&
+                        row.collection_id == null && !row.can_copy)
+                    homeChannelIds(source.channel_ids)
+                    require(row.state != HomeRowState.Ready || source.channel_ids.isNotEmpty())
+                }
                 validationStage = "items"
                 require(row.items.size <= 20)
                 row.items.forEach { item ->
@@ -232,11 +251,12 @@ internal class HomeController(
         require(suggestions.version == 1L)
         val recommended = suggestions.recommended_row_keys.toSet()
         val rows = home.rows.map { row -> row.preference().let { pref ->
-            if (suggestions.enrollment != HomeEnrollment.Pending || row.row_key == "continue_watching") pref
+            if (suggestions.enrollment != HomeEnrollment.Pending || row.row_key in setOf("continue_watching", "channels")) pref
             else pref.copy(hidden = row.row_key !in recommended)
         } }
         publish(b) { it.copy(draft = HomeLayoutDraft(UUID.randomUUID().toString(), rows,
-            home.layout_revision, home.catalog_revision, HomeSuggestionAction.SaveChoices)) }; HomeActionResult.Done
+            home.layout_revision, home.catalog_revision, HomeSuggestionAction.SaveChoices,
+            savedChannels = home.channelsManagement?.copyForDraft())) }; HomeActionResult.Done
     }
     /** Editing preserves its original base; only a later explicit save captures fresh revisions. */
     fun editChoices(rows: List<HomePreference>, expectedDraftId: String? = null): Deferred<HomeActionResult> {
@@ -244,7 +264,7 @@ internal class HomeController(
         return submit { b ->
             if (expectedDraftId != null && mutable.value.draft?.id != expectedDraftId)
                 return@submit HomeActionResult.Rejected("Draft changed")
-            homePreferences(captured)
+            homePreferences(captured, sourceAware = ready().schema_version == 2)
             val draft = requireNotNull(mutable.value.draft)
             require(captured.map { it.row_key }.toSet() == draft.rows.map { it.row_key }.toSet())
             publish(b) { it.copy(draft = draft.copy(id = UUID.randomUUID().toString(), rows = captured)) }
@@ -252,9 +272,48 @@ internal class HomeController(
         }
     }
     private fun ready(): HomeResponse = mutable.value.let { check(it.status == HomeStatus.Ready); requireNotNull(it.home) }
-    private fun fullRows(home: HomeResponse, rows: List<HomePreference>, extra: String? = null) {
-        homePreferences(rows)
-        require(rows.map { it.row_key }.toSet() == home.rows.map { it.row_key }.toSet() + listOfNotNull(extra))
+    /** Changes are staged in the existing layout draft; Keep never derives a replacement from filtered read IDs. */
+    fun editChannels(change: HomeChannelsChange, expectedDraftId: String): Deferred<HomeActionResult> {
+        val captured = if (change is HomeChannelsChange.Set) change.copy(channel_ids = change.channel_ids.toList()) else change
+        return submit { b ->
+            val home = ready(); val draft = mutable.value.draft
+            if (draft?.id != expectedDraftId) return@submit HomeActionResult.Rejected("Draft changed")
+            if (mutable.value.recovery != null || mutable.value.storageBlocked)
+                return@submit HomeActionResult.Rejected("Resolve the original Home change first")
+            if (!home.channelsSupported) return@submit HomeActionResult.Rejected("Home Channels unsupported")
+            if (captured is HomeChannelsChange.Set && (home.channelsManagement == null ||
+                    draft.savedChannels != home.channelsManagement || draft.staleBase ||
+                    draft.baseRevision != home.layout_revision || draft.baseCatalogRevision != home.catalog_revision))
+                return@submit HomeActionResult.Rejected("Complete saved channel choices unavailable or changed; reload Home")
+            if (runCatching { captured.validate() }.isFailure) return@submit HomeActionResult.Rejected("Invalid channel selection")
+            if (captured is HomeChannelsChange.Set && captured.channel_ids.isEmpty() && home.rows.none { it.row_key == "channels" })
+                return@submit HomeActionResult.Rejected("Choose at least one channel")
+            val preferences = when (captured) {
+                is HomeChannelsChange.Keep -> {
+                    val saved = home.rows.firstOrNull { it.row_key == "channels" }?.preference()
+                    if (saved == null) draft.rows.filterNot { it.row_key == "channels" }
+                    else if (draft.rows.any { it.row_key == "channels" }) draft.rows
+                    else draft.rows.toMutableList().apply { add(saved.position.coerceIn(0, size), saved) }
+                }
+                is HomeChannelsChange.Remove -> draft.rows.filterNot { it.row_key == "channels" }
+                is HomeChannelsChange.Set -> if (draft.rows.any { it.row_key == "channels" }) draft.rows
+                    else draft.rows + HomePreference("channels", hidden = false, pinned = false, position = draft.rows.size)
+            }
+            val ordered = preferences.mapIndexed { index, preference -> preference.copy(position = index) }
+            publish(b) { it.copy(draft = draft.copy(id = UUID.randomUUID().toString(), rows = ordered, channels = captured)) }
+            HomeActionResult.Done
+        }
+    }
+    private fun fullRows(home: HomeResponse, rows: List<HomePreference>, extra: String? = null,
+        channels: HomeChannelsChange = HomeChannelsChange.Keep()) {
+        homePreferences(rows, sourceAware = home.schema_version == 2)
+        val expected = home.rows.map { it.row_key }.toSet() + listOfNotNull(extra)
+        val keys = when (channels) {
+            is HomeChannelsChange.Keep -> expected
+            is HomeChannelsChange.Set -> expected + "channels"
+            is HomeChannelsChange.Remove -> expected - "channels"
+        }
+        require(rows.map { it.row_key }.toSet() == keys)
     }
     fun saveLayout(rows: List<HomePreference>, action: HomeSuggestionAction? = null, expectedDraftId: String? = null): Deferred<HomeActionResult> {
         val captured = rows.toList()
@@ -266,7 +325,14 @@ internal class HomeController(
             it.staleBase || it.baseRevision != home.layout_revision || it.baseCatalogRevision != home.catalog_revision
         } != false) return@submit HomeActionResult.Rejected("Home choices changed; reload the original draft")
         val rows = captured
-        fullRows(home, rows)
+        val channels = mutable.value.draft?.takeIf { expectedDraftId != null && it.id == expectedDraftId }?.channels
+            ?: HomeChannelsChange.Keep()
+        val savedChannels = mutable.value.draft?.takeIf { expectedDraftId != null && it.id == expectedDraftId }?.savedChannels
+            ?: home.channelsManagement
+        if (channels is HomeChannelsChange.Set && (home.channelsManagement == null || savedChannels != home.channelsManagement))
+            return@submit HomeActionResult.Rejected("Complete saved channel choices unavailable or changed; reload Home")
+        require(home.channelsSupported || channels is HomeChannelsChange.Keep)
+        fullRows(home, rows, channels = channels)
         if (action != null) require(home.suggestions?.version == 1L)
         if (action == HomeSuggestionAction.Skip) {
             require(home.suggestions?.enrollment != HomeEnrollment.Configured)
@@ -276,9 +342,14 @@ internal class HomeController(
         if (action == null && home.suggestions?.enrollment != HomeEnrollment.Configured)
             require(rows.filter { it.row_key != "continue_watching" }.all { it.hidden })
         val id = UUID.randomUUID().toString()
-        publish(b) { it.copy(draft = HomeLayoutDraft(id, rows, home.layout_revision, home.catalog_revision, action)) }
-        executeNew(b, HomeCommand.layout(HomeLayoutRequest(mutation_id = id, expected_revision = home.layout_revision,
-            expected_catalog_revision = home.catalog_revision, rows = rows, suggestion_action = action)))
+        publish(b) { it.copy(draft = HomeLayoutDraft(id, rows, home.layout_revision, home.catalog_revision, action,
+            channels = channels, savedChannels = savedChannels?.copyForDraft())) }
+        val command = if (home.channelsSupported) HomeCommand.layout(HomeLayoutRequestV2(mutation_id = id,
+            expected_revision = home.layout_revision, expected_catalog_revision = home.catalog_revision, rows = rows,
+            suggestion_action = action, channels = channels))
+        else HomeCommand.layout(HomeLayoutRequest(mutation_id = id, expected_revision = home.layout_revision,
+            expected_catalog_revision = home.catalog_revision, rows = rows, suggestion_action = action))
+        executeNew(b, command)
         }
     }
     fun copy(rowKey: String, title: String, expectedCatalogRevision: String? = null) = submit { b ->
@@ -294,9 +365,9 @@ internal class HomeController(
             return@submit HomeActionResult.Rejected("Home attachment state changed")
         val support = requireNotNull(home.row_sources); require(support.version == 1L)
         val key = HomeCommand.collectionKey(collectionId); fullRows(home, rows, key)
-        require(rows.size <= minOf(33, support.max_rows))
+        require(rows.size <= minOf(if (home.channelsSupported) 34 else 33, support.max_rows))
         require(rows.count { it.row_key.startsWith("collection_") } <= minOf(16, support.max_attached_collections))
-        executeNew(b, HomeCommand.attach(HomeAttachRequest(mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
+        executeNew(b, HomeCommand.attach(HomeAttachRequest(schema_version = home.schema_version, mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
             expected_catalog_revision = home.catalog_revision, collection_id = collectionId, rows = rows)))
     }
     fun detach(collectionId: String, expected: HomeSourceExpectation? = null) = submit { b ->
@@ -305,7 +376,7 @@ internal class HomeController(
             return@submit HomeActionResult.Rejected("Home attachment state changed")
         require(home.row_sources?.version == 1L)
         require(home.rows.any { it.row_key == HomeCommand.collectionKey(collectionId) && it.source is HomeSource.Collection })
-        executeNew(b, HomeCommand.detach(HomeDetachRequest(mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
+        executeNew(b, HomeCommand.detach(HomeDetachRequest(schema_version = home.schema_version, mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
             expected_catalog_revision = home.catalog_revision, collection_id = collectionId)))
     }
     private suspend fun executeNew(b: HomeBinding, command: HomeCommand): HomeActionResult {
@@ -353,14 +424,12 @@ internal class HomeController(
         // A restored unknown request remains unresolved even if this attempt is rejected.
         // A fresh, recognized CAS conflict is a definite noncommit, unlike a hash conflict.
         val freshCas = !recovering && result is ApiResult.HttpError && result.code == 409 &&
-            result.message in setOf("home_layout_conflict", "home_catalog_conflict")
+            result.message in setOf("home_layout_conflict", "home_catalog_conflict", "home_source_version_required")
         if (freshCas) {
             // Record user intent before refreshing or local cleanup: neither can erase these edits.
             publish(b) { state -> when (record.command.kind) {
                 HomeCommandKind.Layout -> {
-                    val request = homeStrictJson.decodeFromString<HomeLayoutRequest>(record.command.body)
-                    state.copy(draft = HomeLayoutDraft(record.command.operation, request.rows,
-                        request.expected_revision, request.expected_catalog_revision, request.suggestion_action, staleBase = true))
+                    state.copy(draft = record.command.layoutDraft(staleBase = true))
                 }
                 HomeCommandKind.Copy -> state.copy(conflict = HomeActionConflict.Copy(
                     record.command.endpoint.removePrefix("/api/v1/home/rows/").removeSuffix(":copy"),
@@ -383,9 +452,10 @@ internal class HomeController(
     }
     private fun receipt(command: HomeCommand, result: HomeMutationResult): HomeResolution {
         fun layout(value: HomeLayoutResponse, outcome: String): HomeResolution {
-            require(value.schema_version == 1 && value.receipt.mutation_id == command.operation)
+            require(value.schema_version == command.schemaVersion && value.receipt.mutation_id == command.operation)
             require(value.layout_revision >= value.receipt.revision && value.receipt.revision >= 0)
-            homePreferences(value.rows); homeBytes(value.catalog_revision, 256); homeBytes(value.receipt.catalog_revision, 256)
+            homePreferences(value.rows, sourceAware = command.schemaVersion == 2)
+            homeBytes(value.catalog_revision, 256); homeBytes(value.receipt.catalog_revision, 256)
             return HomeResolution(outcome, command.operation, value.receipt.revision, value.receipt.catalog_revision)
         }
         return when (result) {
@@ -402,7 +472,7 @@ internal class HomeController(
                     HomeCommandKind.Detach -> homeStrictJson.decodeFromString<HomeDetachRequest>(command.body).collection_id
                     else -> error("Unexpected source receipt")
                 }
-                require(value.schema_version == 1 && value.collection_id == id)
+                require(value.schema_version == command.schemaVersion && value.collection_id == id)
                 require(value.source_present == value.layout.rows.any { it.row_key == HomeCommand.collectionKey(id) })
                 layout(value.layout, "source").copy(collection = id)
             }

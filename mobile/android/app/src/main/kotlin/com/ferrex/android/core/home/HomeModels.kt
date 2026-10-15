@@ -28,7 +28,7 @@ internal class HomeCredentials(val bearer: String, val stillCurrent: () -> Boole
 @Serializable internal data class HomeAuthority(val policy_revision: Long, val corpus_revision: Long)
 @Serializable internal data class HomeTaste(val supported: Boolean, val enabled: Boolean)
 @Serializable internal enum class HomeCatalogStatus { @SerialName("ready") Ready, @SerialName("unconfigured") Unconfigured }
-@Serializable internal enum class HomeRowKind { @SerialName("continue_watching") ContinueWatching, @SerialName("collection") Collection }
+@Serializable internal enum class HomeRowKind { @SerialName("continue_watching") ContinueWatching, @SerialName("collection") Collection, @SerialName("channels") Channels }
 @Serializable internal enum class HomeRowState { @SerialName("ready") Ready, @SerialName("empty") Empty, @SerialName("hidden") Hidden, @SerialName("unavailable") Unavailable }
 @Serializable internal enum class HomeEnrollment { @SerialName("pending") Pending, @SerialName("skipped") Skipped, @SerialName("configured") Configured }
 @Serializable internal enum class HomeSuggestionAction { @SerialName("save_choices") SaveChoices, @SerialName("skip") Skip }
@@ -49,6 +49,7 @@ internal class HomeCredentials(val bearer: String, val stillCurrent: () -> Boole
 @Serializable(with = HomeSourceSerializer::class)
 internal sealed interface HomeSource {
     @Serializable data class Operational(val kind: String = "operational") : HomeSource
+    @Serializable data class Channels(val version: Int, val channel_ids: List<String>, val kind: String = "channels") : HomeSource
     @Serializable data class Catalog(val definition_revision: String, val kind: String = "catalog") : HomeSource
     @Serializable data class Collection(
         val collection_id: String, val definition_revision: Long, val evaluated_at: String,
@@ -60,6 +61,7 @@ internal sealed interface HomeSource {
 internal object HomeSourceSerializer : JsonContentPolymorphicSerializer<HomeSource>(HomeSource::class) {
     override fun selectDeserializer(element: JsonElement): DeserializationStrategy<HomeSource> = when (element.jsonObject["kind"]?.jsonPrimitive?.content) {
         "operational" -> HomeSource.Operational.serializer()
+        "channels" -> HomeSource.Channels.serializer()
         "catalog" -> HomeSource.Catalog.serializer()
         "collection" -> HomeSource.Collection.serializer()
         else -> HomeSource.Unsupported.serializer()
@@ -70,10 +72,19 @@ internal object HomeSuggestionsSerializer : JsonTransformingSerializer<HomeSugge
     override fun transformDeserialize(element: JsonElement): JsonElement = if (element.jsonObject.getValue("version").jsonPrimitive.long == 1L) element
         else buildJsonObject { put("version", element.jsonObject.getValue("version")) }
 }
-@Serializable internal data class HomeRowSources(val version: Long, val max_rows: Int = 0, val max_attached_collections: Int = 0)
+@Serializable internal data class HomeRowSources(val version: Long, val max_rows: Int = 0, val max_attached_collections: Int = 0,
+    val channels: HomeChannelsCapability? = null)
 internal object HomeRowSourcesSerializer : JsonTransformingSerializer<HomeRowSources>(HomeRowSources.serializer()) {
-    override fun transformDeserialize(element: JsonElement): JsonElement = if (element.jsonObject.getValue("version").jsonPrimitive.long == 1L) element
-        else buildJsonObject { put("version", element.jsonObject.getValue("version")) }
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        val body = element.jsonObject
+        if (body.getValue("version").jsonPrimitive.long != 1L)
+            return buildJsonObject { put("version", body.getValue("version")) }
+        val raw = body["channels"]
+        val capability = runCatching { homeStrictJson.decodeFromJsonElement<HomeChannelsCapability>(raw ?: JsonNull) }.getOrNull()
+        // An additive, unknown descriptor must not make the legacy Home projection unreadable.
+        return if (capability?.supported == true && homeStrictJson.encodeToJsonElement(capability) == raw) element
+            else JsonObject(body - "channels")
+    }
 }
 @Serializable internal data class HomeRow(
     val row_key: String, val kind: HomeRowKind, val title: String, val position: Int,
@@ -88,10 +99,13 @@ internal object HomeRowSourcesSerializer : JsonTransformingSerializer<HomeRowSou
     val taste: HomeTaste, val rows: List<HomeRow>,
     @Serializable(with = HomeSuggestionsSerializer::class) val suggestions: HomeSuggestions? = null,
     @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null,
+    val channels_config_v1: HomeChannelsConfigState? = null,
 )
 @Serializable internal data class HomePreference(val row_key: String, val hidden: Boolean, val pinned: Boolean, val position: Int)
-internal fun homePreferences(rows: List<HomePreference>) {
-    require(rows.size <= 33 && rows.map { it.row_key }.distinct().size == rows.size)
+internal fun homePreferences(rows: List<HomePreference>, sourceAware: Boolean = rows.any { it.row_key == "channels" }) {
+    require(rows.size <= if (sourceAware && rows.any { it.row_key == "channels" }) 34 else 33)
+    require(sourceAware || rows.none { it.row_key == "channels" })
+    require(rows.map { it.row_key }.distinct().size == rows.size)
     require(rows.map { it.position }.sorted() == rows.indices.toList()); rows.forEach { homeKey(it.row_key) }
 }
 @Serializable internal data class HomeLayoutRequest(val schema_version: Int = 1, val mutation_id: String, val expected_revision: Long, val expected_catalog_revision: String, val rows: List<HomePreference>, val suggestion_action: HomeSuggestionAction? = null)
@@ -99,7 +113,8 @@ internal fun homePreferences(rows: List<HomePreference>) {
 @Serializable internal data class HomeAttachRequest(val schema_version: Int = 1, val mutation_id: String, val expected_revision: Long, val expected_catalog_revision: String, val collection_id: String, val rows: List<HomePreference>)
 @Serializable internal data class HomeDetachRequest(val schema_version: Int = 1, val mutation_id: String, val expected_revision: Long, val expected_catalog_revision: String, val collection_id: String)
 @Serializable internal data class HomeReceipt(val mutation_id: String, val revision: Long, val catalog_revision: String)
-@Serializable internal data class HomeLayoutResponse(val schema_version: Int, val layout_revision: Long, val catalog_revision: String, val rows: List<HomePreference>, val receipt: HomeReceipt, val replayed: Boolean, val suggestion_enrollment: HomeEnrollment? = null)
+@Serializable internal data class HomeLayoutResponse(val schema_version: Int, val layout_revision: Long, val catalog_revision: String, val rows: List<HomePreference>, val receipt: HomeReceipt, val replayed: Boolean, val suggestion_enrollment: HomeEnrollment? = null,
+    val channels_config_v1: HomeChannelsConfigState? = null)
 @Serializable internal enum class HomeCopyOutcome { @SerialName("created") Created, @SerialName("replayed") Replayed, @SerialName("unavailable") Unavailable }
 @Serializable internal data class HomeCopyResponse(val schema_version: Int, val request_id: String, val outcome: HomeCopyOutcome, val collection_id: String? = null, val collection_revision: Long? = null)
 @Serializable internal data class HomeSourceResponse(val schema_version: Int, val collection_id: String, val source_present: Boolean, val layout: HomeLayoutResponse)
@@ -114,13 +129,21 @@ internal sealed interface HomeMutationResult {
     val method get() = if (kind == HomeCommandKind.Layout) "PUT" else "POST"
     fun validate() {
         homeUuid(operation); homeBytes(body, 32768); HomeJsonBounds.check(body)
-        fun common(version: Int, id: String, catalog: String) {
-            require(version == 1 && id == operation); homeBytes(catalog, 256); require(catalog.isNotBlank())
+        fun common(version: Int, id: String, catalog: String, sourceAware: Boolean = false) {
+            require(version in (if (sourceAware) 1..2 else 1..1) && id == operation); homeBytes(catalog, 256); require(catalog.isNotBlank())
         }
         when (kind) {
-            HomeCommandKind.Layout -> homeStrictJson.decodeFromString<HomeLayoutRequest>(body).let {
-                common(it.schema_version, it.mutation_id, it.expected_catalog_revision); require(endpoint == "/api/v1/home/layout")
-                homePreferences(it.rows); require(it.expected_revision >= 0)
+            HomeCommandKind.Layout -> {
+                require(endpoint == "/api/v1/home/layout")
+                if (schemaVersion == 2) homeStrictJson.decodeFromString<HomeLayoutRequestV2>(body).let {
+                    common(it.schema_version, it.mutation_id, it.expected_catalog_revision, sourceAware = true)
+                    homePreferences(it.rows, sourceAware = true); require(it.expected_revision >= 0); it.channels.validate()
+                    if (it.channels is HomeChannelsChange.Set) require(it.rows.any { row -> row.row_key == "channels" })
+                    if (it.channels is HomeChannelsChange.Remove) require(it.rows.none { row -> row.row_key == "channels" })
+                } else homeStrictJson.decodeFromString<HomeLayoutRequest>(body).let {
+                    common(it.schema_version, it.mutation_id, it.expected_catalog_revision)
+                    homePreferences(it.rows, sourceAware = false); require(it.expected_revision >= 0)
+                }
             }
             HomeCommandKind.Copy -> homeStrictJson.decodeFromString<HomeCopyRequest>(body).let {
                 common(it.schema_version, it.request_id, it.expected_catalog_revision); homeBytes(it.title, 1024); require(it.title.isNotBlank())
@@ -128,12 +151,12 @@ internal sealed interface HomeMutationResult {
                 homeKey(endpoint.removePrefix("/api/v1/home/rows/").removeSuffix(":copy"))
             }
             HomeCommandKind.Attach -> homeStrictJson.decodeFromString<HomeAttachRequest>(body).let {
-                common(it.schema_version, it.mutation_id, it.expected_catalog_revision); require(endpoint == "/api/v1/home/rows:attach")
-                homeUuid(it.collection_id); homePreferences(it.rows); require(it.expected_revision >= 0)
+                common(it.schema_version, it.mutation_id, it.expected_catalog_revision, sourceAware = true); require(endpoint == "/api/v1/home/rows:attach")
+                homeUuid(it.collection_id); homePreferences(it.rows, sourceAware = it.schema_version == 2); require(it.expected_revision >= 0)
                 require(it.rows.any { row -> row.row_key == collectionKey(it.collection_id) })
             }
             HomeCommandKind.Detach -> homeStrictJson.decodeFromString<HomeDetachRequest>(body).let {
-                common(it.schema_version, it.mutation_id, it.expected_catalog_revision); require(endpoint == "/api/v1/home/rows:detach")
+                common(it.schema_version, it.mutation_id, it.expected_catalog_revision, sourceAware = true); require(endpoint == "/api/v1/home/rows:detach")
                 homeUuid(it.collection_id); require(it.expected_revision >= 0)
             }
         }
@@ -141,6 +164,7 @@ internal sealed interface HomeMutationResult {
     companion object {
         fun collectionKey(id: String): String { homeUuid(id); return "collection_" + id.replace("-", "") }
         fun layout(request: HomeLayoutRequest) = HomeCommand(HomeCommandKind.Layout, request.mutation_id, "/api/v1/home/layout", homeStrictJson.encodeToString(request))
+        fun layout(request: HomeLayoutRequestV2) = HomeCommand(HomeCommandKind.Layout, request.mutation_id, "/api/v1/home/layout", homeStrictJson.encodeToString(request))
         fun copy(key: String, request: HomeCopyRequest): HomeCommand { homeKey(key); return HomeCommand(HomeCommandKind.Copy, request.request_id, "/api/v1/home/rows/$key:copy", homeStrictJson.encodeToString(request)) }
         fun attach(request: HomeAttachRequest) = HomeCommand(HomeCommandKind.Attach, request.mutation_id, "/api/v1/home/rows:attach", homeStrictJson.encodeToString(request))
         fun detach(request: HomeDetachRequest) = HomeCommand(HomeCommandKind.Detach, request.mutation_id, "/api/v1/home/rows:detach", homeStrictJson.encodeToString(request))

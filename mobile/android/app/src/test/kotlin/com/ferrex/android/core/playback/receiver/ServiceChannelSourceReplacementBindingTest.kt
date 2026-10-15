@@ -43,7 +43,10 @@ class ServiceChannelSourceReplacementBindingTest {
 
     @Test fun originalCapturedForceFailureRejoinsOnlyItsPausedSampleWithoutAnotherSourceDispatch() = exercise(true, failCaptureForce = true)
 
-    private fun exercise(noLoad: Boolean, failSettlementForce: Boolean = false, lostNoLoad: Boolean = false, lostTarget: Boolean = false, failCaptureForce: Boolean = false) = runTest {
+    @Test fun failedTargetQueueReadContinuesTheOriginalClosedSourceWithoutAnotherPauseOrSourcePost() = exercise(true, failQueueRead = true)
+
+    private fun exercise(noLoad: Boolean, failSettlementForce: Boolean = false, lostNoLoad: Boolean = false, lostTarget: Boolean = false, failCaptureForce: Boolean = false,
+        failQueueRead: Boolean = false) = runTest {
         val personal = !noLoad
         val priorCheckpoint = personal && !failSettlementForce && !lostTarget
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
@@ -220,6 +223,7 @@ class ServiceChannelSourceReplacementBindingTest {
         var targetPermit: ExecutionPermit? = null
         var firstPacket: AuthorizeChannelSourceReplacement? = null
         var replacementPosts = 0
+        var queueReads = 0
         var legacyRetiredOutcome = true
         var returnedTargetProof: ReplacementTargetBeforeEffect? = null
         var ownTargetProof: RetiredExecutorQuiescence? = null
@@ -234,8 +238,12 @@ class ServiceChannelSourceReplacementBindingTest {
                     request.path!!.endsWith("/capabilities") -> response(connectedJson.encodeToJsonElement(ConnectedServiceCapabilities(1,
                         listOf(ContextKind.Ordinary, ContextKind.FiniteChannel, ContextKind.PersonalChannel),
                         listOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove), true, true, true, false, 64, 64, 30, 15)))
-                    request.path!!.endsWith("/queue") -> response(connectedJson.encodeToJsonElement(QueueSnapshot(1,
-                        if (replacementPosts == 0) 7 else 8, emptyList(), emptyList(), ContextKind.PersonalChannel, false)))
+                    request.path!!.endsWith("/queue") -> {
+                        queueReads++
+                        if (failQueueRead && queueReads == 1) MockResponse().setResponseCode(503)
+                        else response(connectedJson.encodeToJsonElement(QueueSnapshot(1,
+                            if (replacementPosts == 0) 7 else 8, emptyList(), emptyList(), ContextKind.PersonalChannel, false)))
+                    }
                     request.path!!.endsWith("/enrollment") -> response(connectedJson.encodeToJsonElement(enrollment))
                     request.path!!.endsWith("/delivered") -> response(connectedJson.encodeToJsonElement(requireNotNull(latest.get())))
                     request.path!!.endsWith("/authorize") -> {
@@ -360,6 +368,19 @@ class ServiceChannelSourceReplacementBindingTest {
             consumerCallback = consumer
             actual { consumer.onDelivery(delivery) }
             assertNull("Controlled HTTP assertion", httpFailure.get())
+            if (failQueueRead) {
+                val original = requireNotNull(channels.sourcePort.sourceRecovery())
+                assertEquals(ChannelSourcePhase.External, original.source.phase)
+                assertEquals(ChannelReplacementRecoveryStage.ContinueTarget, actual { consumer.recoveryStage(original) })
+                assertNotNull(nativeStore.read(executionScope).records.single().sourceClosureJson)
+                assertEquals(1, pauses); assertEquals(0, replacementPosts); assertEquals(1, loads)
+                assertTrue(actual { channels.retryReceiverSource(original) } is ApiResult.NetworkError)
+                assertEquals(1, pauses); assertEquals(0, replacementPosts)
+                actual { consumer.continueOriginalReplacement(pending.operationId) }
+                assertEquals(2, queueReads)
+                assertEquals(1, synchronized(paths) { paths.count { it.endsWith("/authorize") } })
+                assertEquals(1, replacementPosts); assertEquals(1, pauses)
+            }
             if (failCaptureForce) {
                 assertEquals("channel_now_source_native_unknown", consumer.lastFailure?.code)
                 val original = requireNotNull(channels.sourcePort.sourceRecovery())

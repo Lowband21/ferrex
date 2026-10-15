@@ -30,6 +30,27 @@ class TvChannelPresentationTest {
         null -> error("fixture needs session")
     }
 
+    @Test fun sourceRecoveryRequiresTheExactDisplayedPhaseAndMountedVisit() {
+        val original = personal()
+        val pending = ChannelPendingRecord(ChannelJournalScope.from(original.binding!!), 1, 2, personalSkip(), true,
+            ChannelSourceAdmission(ChannelSourcePurpose.SkipTurn, CH_OPERATION, ChannelSourcePhase.Captured))
+        var state = original.copy(pending = pending, status = ChannelFeatureStatus.RecoveryRequired)
+        var visible = true; var retries = 0
+        fun view() = tvChannelPresentation({ state }, { model(state) }, TvChannelPlaybackActions(),
+            { visible }, { _, _ -> true }, { true }, { retries++; true }, {})
+        val captured = view()
+        state = state.copy(pending = pending.copy(source = pending.source!!.copy(phase = ChannelSourcePhase.External)))
+        assertFalse(captured.actions.retryPending())
+        val external = view()
+        assertTrue(external.actions.retryPending())
+        visible = false
+        assertFalse(external.actions.retryPending())
+        visible = true
+        state = state.copy(pending = state.pending!!.copy(source = state.pending!!.source!!.copy(operationId = CH_SOURCE)))
+        assertFalse(external.actions.retryPending())
+        assertEquals(1, retries)
+    }
+
     @Test fun finiteAndPersonalBoardsAndIntentsRemainDistinct() {
         var state = finite()
         val played = mutableListOf<TvChannelPlaybackIntent>()

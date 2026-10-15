@@ -18,6 +18,8 @@ import kotlin.coroutines.resume
 internal interface HomeTransport {
     suspend fun capabilities(binding: HomeBinding): ApiResult<HomeCapabilities>
     suspend fun read(binding: HomeBinding): ApiResult<HomeResponse>
+    suspend fun read(binding: HomeBinding, sourcesVersion: Int): ApiResult<HomeResponse> =
+        if (sourcesVersion == 1) read(binding) else ApiResult.ParseError("Source-aware Home read unavailable")
     suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult>
 }
 /** Each call captures bearer/epoch before IO. Never install the application's refreshing client. */
@@ -29,6 +31,9 @@ internal class OkHttpHomeTransport(
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
     override suspend fun capabilities(binding: HomeBinding) = execute<HomeCapabilities>(binding, "/api/v1/native-capabilities")
     override suspend fun read(binding: HomeBinding) = execute<HomeResponse>(binding, "/api/v1/home?include_hidden=true&limit=20")
+    override suspend fun read(binding: HomeBinding, sourcesVersion: Int): ApiResult<HomeResponse> =
+        if (sourcesVersion == 2) execute(binding, "/api/v1/home?include_hidden=true&limit=20&sources_version=2")
+        else if (sourcesVersion == 1) read(binding) else ApiResult.ParseError("Unsupported Home source version")
     override suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult> {
         try { command.validate() } catch (_: Exception) { return ApiResult.ParseError("Invalid Home command; not submitted") }
         return when (command.kind) {
@@ -91,7 +96,7 @@ internal class OkHttpHomeTransport(
                 val known = runCatching {
                     HomeJsonBounds.check(text)
                     homeJson.parseToJsonElement(text).jsonObject["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                }.getOrNull()?.takeIf { it in setOf("home_layout_conflict", "home_catalog_conflict", "home_mutation_conflict") }
+                }.getOrNull()?.takeIf { it in setOf("home_layout_conflict", "home_catalog_conflict", "home_mutation_conflict", "home_source_version_required") }
                 ApiResult.HttpError(response.code, known ?: "HTTP ${response.code}")
             } else if (text.isBlank()) ApiResult.EmptyBody else {
                 HomeJsonBounds.check(text)

@@ -26,6 +26,7 @@ internal class PhoneCompanionRootBinding(
     val strip: (@Composable () -> Unit)?,
     val content: @Composable (PaddingValues) -> Unit,
     val sheets: @Composable () -> Unit,
+    val canStagePlay: (CompanionStartTarget) -> Boolean = { false },
 )
 private enum class CompanionSheetKind { Destination, Queue, Audio, Subtitle, Transfer, Play }
 private data class CompanionSheetVisit(val kind: CompanionSheetKind, val id: String, val fence: CompanionReadFence)
@@ -153,8 +154,14 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
             null -> Unit
         }
     }
+    val canStagePlay: (CompanionStartTarget) -> Boolean = { target ->
+        displayedDestination != null && current() && playbackDestinationCurrent() &&
+            if (displayedWaitingReturn) gateway?.captureDisplayedQueueReturn(target, displayedDestination)?.let { original ->
+                gateway.displayedPlayAvailability(target, displayedDestination, null, original).now
+            } == true else actions?.canStageDisplayedPlay(target, displayedDestination) == true
+    }
     return PhoneCompanionRootBinding(nowPlayingVisit != null, sheet != null, openNow, stagePlay,
         playbackDestination, playbackDestinationCurrent, displayedChannelPlay, {
         if (current() && nowPlayingVisit == renderedNowPlaying) nowPlayingVisit = null
-    }, ::close, strip, content, sheets)
+    }, ::close, strip, content, sheets, canStagePlay)
 }
