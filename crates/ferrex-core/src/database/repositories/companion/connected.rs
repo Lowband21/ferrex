@@ -57,10 +57,14 @@ impl PostgresCompanionRepository {
         Self::finish(tx, actor).await?;
         let mut capabilities = rules::service_capabilities();
         capabilities.target_state = true;
-        // This is implemented status storage, not enabled remote execution.
-        capabilities.contexts = vec![ContextKind::Ordinary];
-        capabilities.actions = self.connected_controls.clone();
-        capabilities.command_lifecycle = !self.connected_controls.is_empty();
+        // Service capability union; each selected endpoint still intersects its
+        // native claims, current context and existing queue policy facts.
+        let implemented = self.control_support();
+        capabilities.command_lifecycle = !implemented.actions.is_empty();
+        capabilities.queue = self.connected_queue_enabled;
+        capabilities.transfer = self.connected_transfers_enabled;
+        capabilities.contexts = implemented.contexts;
+        capabilities.actions = implemented.actions;
         Ok(capabilities)
     }
     async fn connected_own_receiver(
@@ -319,9 +323,13 @@ impl PostgresCompanionRepository {
             .bind(actor.owner_id).bind(selection.target.incarnation).fetch_optional(&mut **tx).await?;
         let snapshot: Option<ReceiverSnapshot> =
             snapshot.map(serde_json::from_value).transpose()?;
-        let actions = snapshot
-            .map(|s| self.connected_actions_for_snapshot(&s))
-            .unwrap_or_default();
+        let actions = match snapshot {
+            Some(s) => {
+                self.connected_actions_for_snapshot(tx, actor.owner_id, &s)
+                    .await?
+            }
+            None => vec![],
+        };
         Ok(ConnectedGrant {
             grant_id: id,
             revision: row.try_get::<i64, _>("revision")? as u64,
@@ -362,7 +370,9 @@ impl PostgresCompanionRepository {
         if let Some(s) = &mut snapshot {
             // A native claim alone cannot enable a service action. Default
             // repository policy remains empty until actual paths are composed.
-            s.capabilities.actions = self.connected_actions_for_snapshot(s);
+            s.capabilities.actions = self
+                .connected_actions_for_snapshot(&mut tx, actor.owner_id, s)
+                .await?;
         }
         Self::finish(tx, actor).await?;
         Ok(snapshot)

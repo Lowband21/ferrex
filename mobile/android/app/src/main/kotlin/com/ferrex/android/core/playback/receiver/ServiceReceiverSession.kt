@@ -40,6 +40,7 @@ internal class ServiceReceiverSession(
     channelSourceNowAvailable: (ContextKind) -> Boolean = { false },
     channelNextAvailable: (ContextKind) -> Boolean = { false },
     ordinaryChannelNowAvailable: (ContextKind) -> Boolean = { false },
+    freshNextTargetAvailable: (Action) -> Boolean = { false },
 ) {
     private val predecessorClosure = if (scope.predecessorClosureWitness == null) {
         require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null && channelPredecessor == null); null
@@ -68,6 +69,20 @@ internal class ServiceReceiverSession(
         require(record.scope == closed.scope && record.stage == ReceiverExecutionStage.Unknown)
         connectedJson.decodeFromString<ReceiverOrdinarySourceClosure>(requireNotNull(record.sourceClosureJson))
     }
+    private val freshNextTargetAction: Action? = if (channelPredecessor != null) {
+        connectedJson.decodeFromString<ExecutionPermit>(channelPredecessor.record.permitJson).let { permit ->
+            permit.action.takeIf { permit.executionId == channelPredecessor.source.sourceExecutionId && permit.prepared == null &&
+                permit.expected.context == channelPredecessor.source.sourceSnapshot.context &&
+                it.channelManualNextContext(permit.expected.context) != null }
+        }
+    } else predecessorClosure?.let { closure ->
+        val (closed, executionId) = requireNotNull(predecessor)
+        val record = closed.records.single { it.executionId == executionId }
+        connectedJson.decodeFromString<ExecutionPermit>(record.permitJson).let { permit ->
+            permit.action.takeIf { it == Action.NextEpisode && permit.ordinarySourceQuiesce() &&
+                permit.executionId == closure.source_execution_id && permit.expected.context == closure.source_snapshot.context }
+        }
+    }
     private val snapshots = ReceiverNativeSnapshotOwner(host, scope, facts, processScope,
         idleOrdinaryStartAvailable = { authorityCurrent() && ordinary != null && idleOrdinaryStartAvailable() }, actualPredecessor = predecessorClosure,
         idleChannelStartAvailable = { kind -> authorityCurrent() && channels != null && idleChannelStartAvailable(kind) },
@@ -86,11 +101,14 @@ internal class ServiceReceiverSession(
             } },
         channelNextSourceAvailable = { kind -> authorityCurrent() && channels != null && channelNextAvailable(kind) &&
             channels.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) && idleChannelStartAvailable(kind) },
-        channelNextTargetAction = channelPredecessor?.record?.permitJson?.let { connectedJson.decodeFromString<ExecutionPermit>(it) }?.let { permit ->
-            permit.action.takeIf { it.channelManualNextContext(permit.expected.context) != null }
-        },
-        channelNextTargetAvailable = { channelPredecessor?.source?.sourceSnapshot?.context?.let { source ->
-            authorityCurrent() && channels != null && channelNextAvailable(source.contextKind()) && idleChannelStartAvailable(source.contextKind())
+        freshNextTargetAction = freshNextTargetAction,
+        freshNextTargetAvailable = { freshNextTargetAction?.let { action ->
+            authorityCurrent() && freshNextTargetAvailable(action) && when (action) {
+                Action.NextEpisode -> ordinary != null && idleOrdinaryStartAvailable()
+                Action.NextItem -> channels != null && idleChannelStartAvailable(ContextKind.FiniteChannel)
+                Action.NextTurn -> channels != null && idleChannelStartAvailable(ContextKind.PersonalChannel)
+                else -> false
+            }
         } == true }, ordinaryChannelNowAvailable = { kind -> authorityCurrent() && ordinary != null && channels != null &&
             host.context?.toReceiverWireContext() is PlaybackContext.Ordinary && ordinaryChannelNowAvailable(kind) && idleChannelStartAvailable(kind) })
     private val native = Media3ReceiverNativePort(host, snapshots, ordinary, channels, prepareOrdinaryTarget, resolvePreparedRoute)

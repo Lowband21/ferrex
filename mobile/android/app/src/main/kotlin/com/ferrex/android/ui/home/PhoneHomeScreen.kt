@@ -1276,7 +1276,7 @@ internal fun PhoneHomeScreen(
                             viewCurrent() && companionRoot.playbackDestinationCurrent()
                         } },
                         onRefused = { homeChannelPlayerRequest = null; playbackNoticeVisit = null
-                            playbackNotice = "Channel action unavailable. Open the channel to review." })
+                            playbackNotice = "Channel action unavailable" })
                 } }
             } else {
                 val target = when (card.kind) {

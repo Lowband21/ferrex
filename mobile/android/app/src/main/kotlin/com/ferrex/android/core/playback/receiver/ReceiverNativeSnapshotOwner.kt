@@ -59,8 +59,8 @@ internal class ReceiverNativeSnapshotOwner(
     actualChannelPredecessor: ReceiverSnapshot? = null,
     private val channelSourceNowAvailable: (ContextKind) -> Boolean = { false },
     private val channelNextSourceAvailable: (ContextKind) -> Boolean = { false },
-    private val channelNextTargetAction: Action? = null,
-    private val channelNextTargetAvailable: () -> Boolean = { false },
+    private val freshNextTargetAction: Action? = null,
+    private val freshNextTargetAvailable: () -> Boolean = { false },
     private val ordinaryChannelNowAvailable: (ContextKind) -> Boolean = { false },
 ) {
     private val localMutationSequence = host.localMutationSequence
@@ -72,13 +72,19 @@ internal class ReceiverNativeSnapshotOwner(
     private var pendingStartedFence: ReceiverFence? = null
     private var allocationWithheld = actualChannelPredecessor != null
     private var sourceContinuationWithheld = actualQuiescedPredecessor != null
+    private val freshNextSource = actualPredecessor?.source_snapshot ?: actualChannelPredecessor
+    private var freshNextTargetGeneration: Long? = null
     private val monitor: Job
     init {
         actualChannelPredecessor?.let { require(actualPredecessor == null && actualEndedPredecessor == null && actualQuiescedPredecessor == null &&
             scope.predecessorClosureWitness != null && it.state == RuntimeState.Paused && it.context.isChannelSource() && it.position != null &&
             it.fence.incarnation == scope.incarnation && it.fence.controlEpoch == scope.controlEpoch) }
-        require(channelNextTargetAction == null || actualChannelPredecessor != null &&
-            channelNextTargetAction.channelManualNextContext(actualChannelPredecessor.context) != null)
+        require(freshNextTargetAction == null || when (freshNextTargetAction) {
+            Action.NextEpisode -> actualPredecessor != null && ordinaryNextSource(actualPredecessor.source_snapshot.context)
+            Action.NextItem, Action.NextTurn -> actualChannelPredecessor != null &&
+                freshNextTargetAction.channelManualNextContext(actualChannelPredecessor.context) != null
+            else -> false
+        })
         actualPredecessor?.let { require(scope.predecessorClosureWitness != null && it.source_snapshot.fence.incarnation == scope.incarnation &&
             it.source_snapshot.fence.controlEpoch == scope.controlEpoch) }
         actualEndedPredecessor?.let { require(actualPredecessor == null && scope.predecessorClosureWitness != null && it.state == RuntimeState.Ended &&
@@ -112,7 +118,17 @@ internal class ReceiverNativeSnapshotOwner(
         sourceContinuationWithheld = false
         return true
     }
-    fun captureAllocation(): ReceiverSnapshot? = capture(null, confirmed = false)
+    fun captureAllocation(): ReceiverSnapshot? {
+        val actual = capture(null, confirmed = false) ?: return null
+        val source = freshNextSource
+        if (freshNextTargetAction != null && source != null && freshNextTargetGeneration == null && allocationWithheld &&
+            scope.predecessorClosureWitness != null && host.player != null && actual.context == null && actual.position == null &&
+            actual.state == RuntimeState.Idle && actual.fence.localGeneration > source.fence.localGeneration && actual.sequence > source.sequence) {
+            freshNextTargetGeneration = actual.fence.localGeneration
+            return capture(null, confirmed = false)
+        }
+        return actual
+    }
     fun beginPreparedStart(expected: ExpectedPlayback): Boolean {
         val current = snapshot() ?: return false
         if (current.context != null || current.state != RuntimeState.Idle || current.fence != expected.fence ||
@@ -220,7 +236,9 @@ internal class ReceiverNativeSnapshotOwner(
                 state in setOf(RuntimeState.Playing, RuntimeState.Paused)) add(ActionKind.NextEpisode)
             if (context.isChannelSource() && state in setOf(RuntimeState.Playing, RuntimeState.Paused) && channelNextSourceAvailable(context!!.contextKind()))
                 add(if (context is PlaybackContext.FiniteChannel) ActionKind.NextItem else ActionKind.NextTurn)
-            if (context == null && channelNextTargetAction != null && channelNextTargetAvailable()) add(channelNextTargetAction.actionKind())
+            if (context == null && position == null && state == RuntimeState.Idle && actual != null && allocationWithheld &&
+                nativeGeneration == freshNextTargetGeneration && freshNextTargetAction != null && freshNextTargetAvailable())
+                add(freshNextTargetAction.actionKind())
             if (transferAvailable(context) && (context == null || state in setOf(RuntimeState.Playing, RuntimeState.Paused))) add(ActionKind.Transfer)
             if (context != null && actual != null && state in setOf(RuntimeState.Playing, RuntimeState.Paused)) {
                 if (available(Player.COMMAND_PLAY_PAUSE)) { add(ActionKind.Play); add(ActionKind.Pause) }

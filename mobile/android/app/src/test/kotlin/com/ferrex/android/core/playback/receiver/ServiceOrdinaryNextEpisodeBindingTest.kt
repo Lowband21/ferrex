@@ -131,7 +131,11 @@ class ServiceOrdinaryNextEpisodeBindingTest {
             current = ServiceReceiverSession(host, scope, facts, store, backgroundScope, { true }, { 100 }, owner, { media ->
                 resolved += media
                 if (media == targetBinding.mediaId) targetRoute else null
-            }, idleOrdinaryStartAvailable = { true }, predecessor = supervisor.ordinarySourcePredecessor(scope), nextEpisodeAvailable = { true },
+            }, idleOrdinaryStartAvailable = { true }, predecessor = supervisor.ordinarySourcePredecessor(scope), nextEpisodeAvailable = {
+                    host.context is ServiceIssuedPlaybackContext && owner.state.value?.let {
+                        it.phase == OrdinaryJournalPhase.Installed && it.pending == null && it.terminalIntent == null
+                    } == true
+                }, freshNextTargetAvailable = { it == Action.NextEpisode },
                 prepareOrdinaryTarget = { media ->
                     preparedTargets += media; assertEquals(targetBinding.mediaId, media); assertEquals(0, targetLoads)
                     assertEquals(ReceiverExecutionStage.DispatchIntent, store.read(scope).records.single().stage)
@@ -184,7 +188,10 @@ class ServiceOrdinaryNextEpisodeBindingTest {
                         assertNotEquals(stop.eventSequence, packet.sourceSnapshot.position!!.eventSequence)
                         assertTrue(packet.runtime.fence.localGeneration > packet.sourceSnapshot.fence.localGeneration)
                         assertEquals(RuntimeState.Idle, packet.runtime.state); assertNull(packet.runtime.context); assertNull(current.publicationSnapshot())
-                        assertFalse(ActionKind.NextEpisode in packet.runtime.capabilities.actions)
+                        assertEquals(setOf(ActionKind.NextEpisode), packet.runtime.capabilities.actions.toSet().intersect(
+                            setOf(ActionKind.NextEpisode, ActionKind.NextItem, ActionKind.NextTurn)))
+                        assertFalse(host.context is ServiceIssuedPlaybackContext) // Strict source readiness is false on this empty target.
+                        assertNull(packet.runtime.position); assertEquals(listOf(ContextKind.Ordinary), packet.runtime.capabilities.contexts)
                         assertEquals(2, queues.size); assertEquals(0, targetLoads)
                         val prepared = com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary(targetBinding, 17, 711)
                         val permit = ExecutionPermit(rxId(42), latest.get()!!.operationId, "2026-10-14T12:00:15Z", packet.runtime.expected(), Action.NextEpisode, prepared)

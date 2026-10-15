@@ -1,4 +1,4 @@
-//! Authenticated presence and Pause lifecycle. Channel state follows receiver observation.
+//! Authenticated receiver presence and connected playback.
 use crate::{
     handlers::users::auth::middleware::ValidatedAuthSessionContext,
     infra::{app_state::AppState, errors::AppError},
@@ -84,7 +84,27 @@ pub fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(16 * 1024))
 }
 fn repo(state: &AppState) -> PostgresCompanionRepository {
+    use ferrex_core::api::types::companion::connected::ActionKind;
     PostgresCompanionRepository::new(state.postgres().pool().clone())
+        .with_connected_controls(&[
+            ActionKind::Play,
+            ActionKind::Pause,
+            ActionKind::Seek,
+            ActionKind::SetVolume,
+            ActionKind::SetMuted,
+            ActionKind::SelectAudio,
+            ActionKind::SelectSubtitle,
+        ])
+        .expect("the fixed native pure-control list is supported")
+        .with_connected_channel_controls()
+        .with_connected_idle_starts()
+        .with_connected_ordinary_replacements()
+        .with_connected_channel_starts()
+        .with_connected_channel_replacements()
+        .with_connected_queue()
+        .with_connected_transfers()
+        .with_connected_next_episode()
+        .with_connected_channel_next()
 }
 fn actor(user: User, context: ValidatedAuthSessionContext) -> CompanionActor {
     CompanionActor {

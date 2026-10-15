@@ -138,7 +138,8 @@ class ServiceChannelNextBindingTest {
             current = ServiceReceiverSession(host, scope, admitted, nativeStore, backgroundScope, { true }, { 100 }, null,
                 { media -> nextRoute.takeIf { routeReady && media == nextMedia } }, idleOrdinaryStartAvailable = { false }, channels = channels,
                 idleChannelStartAvailable = { it == sourceKind }, channelPredecessor = supervisor.channelSourcePredecessor(scope),
-                channelNextAvailable = { it == sourceKind }, prepareOrdinaryTarget = { media ->
+                channelNextAvailable = { it == sourceKind },
+                freshNextTargetAvailable = { it == if (personal) Action.NextTurn else Action.NextItem }, prepareOrdinaryTarget = { media ->
                     contentLookups++; assertEquals(nextMedia, media); assertEquals(1, sourceCommits)
                     assertTrue(memory.records.isEmpty()); assertEquals(ChannelSourcePhase.Canonical, forced.last().source!!.phase)
                     val inventory = nativeStore.read(scope)
@@ -205,7 +206,9 @@ class ServiceChannelNextBindingTest {
                         assertEquals(48000L, sample.getValue("position_ms").jsonPrimitive.long)
                         assertEquals(2L, sample.getValue("event_sequence").jsonPrimitive.long)
                         assertNotEquals(body.sourceSnapshot.position!!.eventSequence, sample.getValue("event_sequence").jsonPrimitive.long)
-                        assertNull(body.runtime.context); assertEquals(RuntimeState.Idle, body.runtime.state)
+                        assertNull(body.runtime.context); assertNull(body.runtime.position); assertEquals(RuntimeState.Idle, body.runtime.state)
+                        assertEquals(setOf(if (personal) ActionKind.NextTurn else ActionKind.NextItem), body.runtime.capabilities.actions.toSet().intersect(
+                            setOf(ActionKind.NextEpisode, ActionKind.NextItem, ActionKind.NextTurn)))
                         assertTrue(body.runtime.fence.localGeneration > body.sourceSnapshot.fence.localGeneration)
                         val first = requireNotNull(latest.get()).copy(sequence = 3, execution = if (noLoad) Execution.Observed else Execution.Authorized,
                             executionId = if (noLoad) requireNotNull(sourcePermit).executionId else rxId(32), reason = "canonical_channel_next_after_native_closure")

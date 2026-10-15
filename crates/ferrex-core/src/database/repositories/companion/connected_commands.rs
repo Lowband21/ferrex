@@ -158,21 +158,53 @@ impl PostgresCompanionRepository {
             actions,
         }
     }
-    pub(super) fn connected_actions_for_snapshot(
+    pub(super) async fn connected_actions_for_snapshot(
         &self,
+        tx: &mut Tx<'_>,
+        owner: Uuid,
         snapshot: &ReceiverSnapshot,
-    ) -> Vec<ActionKind> {
-        let mut actions = if matches!(
-            snapshot.context,
-            Some(PlaybackContext::Ordinary { .. })
-        ) || self.connected_channel_controls
-            && matches!(
+    ) -> Result<Vec<ActionKind>> {
+        // This is the existing read-only queue preflight, without queue/token or
+        // watch mutation. Missing evidence never means an empty destination.
+        let queue = if self.connected_queue_enabled
+            || self.connected_transfers_enabled
+            || self.connected_next_episode
+            || self.connected_channel_next
+        {
+            match Self::queue_preflight(tx, owner, snapshot.fence.incarnation)
+                .await
+            {
+                Ok(queue) => Some(queue.snapshot()),
+                Err(CompanionError::Conflict("queue_evidence_unavailable")) => {
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
+        let queue_ready = queue.as_ref().is_some_and(|q| !q.boundary_pending);
+        let empty_queue = queue.as_ref().is_some_and(|q| {
+            !q.boundary_pending
+                && q.entries.is_empty()
+                && q.continuation.is_none()
+        });
+        let active = matches!(
+            snapshot.state,
+            RuntimeState::Playing | RuntimeState::Paused
+        );
+        let mut actions = if active
+            && (matches!(
                 snapshot.context,
-                Some(
-                    PlaybackContext::FiniteChannel { .. }
-                        | PlaybackContext::PersonalChannel { .. }
-                )
-            ) {
+                Some(PlaybackContext::Ordinary { .. })
+            ) || self.connected_channel_controls
+                && matches!(
+                    snapshot.context,
+                    Some(
+                        PlaybackContext::FiniteChannel { .. }
+                            | PlaybackContext::PersonalChannel { .. }
+                    )
+                )) {
             self.connected_controls.clone()
         } else {
             vec![]
@@ -194,13 +226,11 @@ impl PostgresCompanionRepository {
             );
         }
         if self.connected_transfers_enabled
-            && (snapshot.context.is_some()
-                && matches!(
-                    snapshot.state,
-                    RuntimeState::Playing | RuntimeState::Paused
-                )
+            && queue_ready
+            && (snapshot.context.is_some() && active
                 || snapshot.context.is_none()
-                    && snapshot.state == RuntimeState::Idle)
+                    && snapshot.state == RuntimeState::Idle
+                    && empty_queue)
         {
             actions.push(ActionKind::Transfer);
         }
@@ -223,25 +253,28 @@ impl PostgresCompanionRepository {
             actions.push(ActionKind::PlaySelected);
         }
         if self.connected_queue_enabled
+            && queue_ready
             && (snapshot.context.is_some()
                 || snapshot.state == RuntimeState::Idle)
-            && snapshot
+        {
+            // Queue edits do not require an ordinary target load. The final
+            // intersection still requires each actual endpoint/native claim.
+            actions.extend([ActionKind::QueueMove, ActionKind::QueueRemove]);
+            if snapshot
                 .capabilities
                 .contexts
                 .contains(&ContextKind::Ordinary)
-            && [
-                ActionKind::PlaySelected,
-                ActionKind::QueueMove,
-                ActionKind::QueueRemove,
-            ]
-            .iter()
-            .all(|a| snapshot.capabilities.actions.contains(a))
-        {
-            actions.extend([
-                ActionKind::PlaySelected,
-                ActionKind::QueueMove,
-                ActionKind::QueueRemove,
-            ]);
+                && [
+                    ActionKind::PlaySelected,
+                    ActionKind::QueueMove,
+                    ActionKind::QueueRemove,
+                ]
+                .iter()
+                .all(|action| snapshot.capabilities.actions.contains(action))
+                && !actions.contains(&ActionKind::PlaySelected)
+            {
+                actions.push(ActionKind::PlaySelected);
+            }
         }
         if self.connected_ordinary_replacements
             && matches!(
@@ -273,6 +306,7 @@ impl PostgresCompanionRepository {
             actions.push(ActionKind::PlaySelected);
         }
         if self.connected_next_episode
+            && empty_queue
             && matches!(snapshot.context, Some(PlaybackContext::Ordinary { ref binding }) if matches!(binding.media_id, ferrex_model::MediaID::Episode(_)))
             && matches!(
                 snapshot.state,
@@ -282,6 +316,7 @@ impl PostgresCompanionRepository {
             actions.push(ActionKind::NextEpisode);
         }
         if self.connected_channel_next
+            && empty_queue
             && matches!(
                 snapshot.state,
                 RuntimeState::Playing | RuntimeState::Paused
@@ -298,7 +333,7 @@ impl PostgresCompanionRepository {
             }
         }
         actions.retain(|action| snapshot.capabilities.actions.contains(action));
-        actions
+        Ok(actions)
     }
     pub(super) async fn connected_command_tx(
         &self,

@@ -113,6 +113,9 @@ internal class AndroidReceiverRuntimeRoot(
                 channelPredecessor = channelPredecessor,
                 channelSourceNowAvailable = { kind -> delivery != null && channelSourceNowSupported(kind, owner) },
                 channelNextAvailable = { kind -> delivery != null && channelNextSupported(kind) },
+                freshNextTargetAvailable = { action ->
+                    delivery != null && freshNextTargetSupported(action, owner, channelPredecessor)
+                },
                 ordinaryChannelNowAvailable = { kind -> originalNext.size < 256 && delivery != null && owner != null && channelSupported(kind) &&
                     installedOrdinary(host.context?.toReceiverWireContext(), owner) },
                 prepareOrdinaryTarget = { media ->
@@ -171,6 +174,17 @@ internal class AndroidReceiverRuntimeRoot(
         return originalChannelDeliveries.size < 256 && service?.let {
             it.commandLifecycle && it.queue && kind in it.contexts && action in it.actions
         } == true && channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true
+    }
+
+    private fun freshNextTargetSupported(action: Action, owner: OrdinaryPlaybackOwner?,
+        predecessor: ReceiverClosedChannelSource?): Boolean = when (action) {
+        Action.NextEpisode -> owner != null && ordinarySupported() &&
+            service?.actions?.contains(ActionKind.NextEpisode) == true
+        Action.NextItem -> service?.queue == true && service?.actions?.contains(ActionKind.NextItem) == true &&
+            channelSupported(ContextKind.FiniteChannel, predecessor)
+        Action.NextTurn -> service?.queue == true && service?.actions?.contains(ActionKind.NextTurn) == true &&
+            channelSupported(ContextKind.PersonalChannel, predecessor)
+        else -> false
     }
 
     private fun deliveryOwners(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity): DeliveryOwners? {
