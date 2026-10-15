@@ -104,7 +104,10 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
         val operation = state.operation?.takeIf { it.operation.command is CompanionCommand.Transfer }
         val transfer = operation?.operation?.command as? CompanionCommand.Transfer
         val pending = operation?.status in pendingStatuses
-        val eligible = state.targets.filter { it.eligibleUntilMillis > now && CompanionCapability.Transfer in it.capabilities }
+        // Live directory entries are candidates; preparing the pair reads each
+        // endpoint's actual transfer capabilities, playback and queue.
+        val eligible = state.targets.filter { it.eligibleUntilMillis > now &&
+            (state.selection?.liveConnectionId != null || CompanionCapability.Transfer in it.capabilities) }
         if (pending && transfer != null) {
             Text("From ${transfer.source?.target?.label ?: operation.operation.selection.target.label}", color = T.Teal)
             Text("To ${transfer.destination.target.label}", color = T.Teal)
@@ -120,8 +123,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
             choice.from.observation.continuation?.let { Text(it.phoneLabel(), color = T.Muted) }
             if (choice.from.observation.oneOffs.isNotEmpty()) Text("${choice.from.observation.oneOffs.size} one-offs", color = T.Muted)
             if (choice.replacesPlayback) Text("Replace playback on ${choice.to.selection.target.label}?", fontSize = 16.sp)
-            val command = CompanionCommand.Transfer(choice.to.selection, choice.from.selection, choice.from.observation,
-                choice.replacesPlayback, choice.replacesPlayback)
+            val command = capturedTransferCommand(choice.from, choice.to, choice.replacesPlayback)
             val fresh = choice.fence.authority == state.authority && choice.fence.generation == state.generation &&
                 CompanionController.canRequest(state, command, now)
             Button({ onConfirm(choice, choice.replacesPlayback) }, enabled = fresh,

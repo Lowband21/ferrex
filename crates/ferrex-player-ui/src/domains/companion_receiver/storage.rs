@@ -39,28 +39,14 @@ fn migrate(root: &Path, legacy: &Path) -> io::Result<()> {
     match fs::symlink_metadata(legacy.join("index.json")) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
-        Ok(metadata)
-            if metadata.file_type().is_file()
-                && metadata.len() <= 64 * 1024 => {}
+        Ok(metadata) if metadata.file_type().is_file() => {}
         Ok(_) => return Err(io::Error::other("legacy index invalid")),
     }
     let lock = fs::OpenOptions::new()
         .read(true)
         .open(legacy.join("writer.lock"))?;
     lock.try_lock().map_err(io::Error::other)?;
-    let index = fs::read(legacy.join("index.json"))?;
-    if index.len() > 64 * 1024 {
-        return Err(io::Error::other("legacy index too large"));
-    }
-    let keys: Vec<String> =
-        serde_json::from_slice(&index).map_err(io::Error::other)?;
-    if keys.len() > 8
-        || keys.iter().any(|key| {
-            key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit())
-        })
-    {
-        return Err(io::Error::other("legacy journal index invalid"));
-    }
+    let keys = super::journal::read_scope_index(&legacy.join("index.json"))?;
     let staging = parent.join(format!(".migration-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&staging)?;
     let copied = (|| {
@@ -86,7 +72,7 @@ fn migrate(root: &Path, legacy: &Path) -> io::Result<()> {
             fs::File::open(&target)?.sync_all()?;
             fs::File::open(target.parent().unwrap())?.sync_all()?;
         }
-        fs::write(staging.join("index.json"), index)?;
+        fs::copy(legacy.join("index.json"), staging.join("index.json"))?;
         fs::File::open(staging.join("index.json"))?.sync_all()?;
         fs::File::open(&staging)?.sync_all()?;
         // A different writer winning migration must be inspected, never overwritten.
@@ -134,6 +120,35 @@ mod tests {
             fs::read(root.join(&key).join("state.json")).unwrap(),
             b"new history"
         );
+    }
+    #[test]
+    fn migration_preserves_more_than_eight_incarnations_without_rewriting_history()
+     {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy = temp.path().join("legacy");
+        let root = temp.path().join("new/v1");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join("writer.lock"), []).unwrap();
+        let keys: Vec<_> = (0..32).map(|n| format!("{n:064x}")).collect();
+        let index = serde_json::to_vec_pretty(&keys).unwrap();
+        fs::write(legacy.join("index.json"), &index).unwrap();
+        for key in &keys {
+            fs::create_dir(legacy.join(key)).unwrap();
+            fs::write(legacy.join(key).join("state.json"), key.as_bytes())
+                .unwrap();
+        }
+        migrate(&root, &legacy).unwrap();
+        assert_eq!(fs::read(root.join("index.json")).unwrap(), index);
+        for key in keys {
+            assert_eq!(
+                fs::read(root.join(&key).join("state.json")).unwrap(),
+                key.as_bytes()
+            );
+            assert_eq!(
+                fs::read(legacy.join(&key).join("state.json")).unwrap(),
+                key.as_bytes()
+            );
+        }
     }
     #[test]
     fn migration_refuses_an_active_legacy_writer() {

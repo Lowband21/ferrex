@@ -38,6 +38,7 @@ internal class CollectionAuthoringController(
     private val journal: CollectionAuthoringJournal,
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val onStorageFailure: (Exception) -> Unit = {},
 ) {
     private val lock = Any()
     private val io = Mutex()
@@ -68,7 +69,10 @@ internal class CollectionAuthoringController(
             val saved = journal.read(binding.scope)
             publish(binding, generation) { it.copy(pending = saved?.takeIf { r -> r.resolution == null },
                 lastReceipt = saved?.resolution?.receipt, storageBlocked = false) }
-        } catch (_: Exception) { publish(binding, generation) { it.copy(storageBlocked = true, message = "Collection recovery storage needs inspection; Save is unavailable") } }
+        } catch (failure: Exception) {
+            onStorageFailure(failure)
+            publish(binding, generation) { it.copy(storageBlocked = true, message = "Collection recovery storage needs inspection; Save is unavailable") }
+        }
     }
     private fun action(expectedDraft: String? = null, work: suspend (CollectionAuthoringBinding, Long) -> Unit): Job? {
         val captured = synchronized(lock) {

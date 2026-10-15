@@ -4,9 +4,9 @@ use ferrex_core::api::types::companion::connected::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -538,8 +538,13 @@ impl Store {
         ));
         let index_path = root.join("index.json");
         let mut index: Vec<String> = if index_path.exists() {
-            serde_json::from_slice(&bounded_read(&index_path, 64 * 1024)?)
-                .map_err(|_| JournalError::Corrupt)?
+            read_scope_index(&index_path).map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    JournalError::Corrupt
+                } else {
+                    JournalError::Unavailable
+                }
+            })?
         } else {
             if fs::read_dir(root)
                 .map_err(|_| JournalError::Unavailable)?
@@ -553,23 +558,15 @@ impl Store {
             }
             Vec::new()
         };
-        if index.len() > 8
-            || index.iter().any(|key| {
-                key.len() != 64
-                    || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-        {
-            return Err(JournalError::Corrupt);
-        }
-        for entry in fs::read_dir(root)
-            .map_err(|_| JournalError::Unavailable)?
-            .take(12)
+        let indexed: HashSet<_> = index.iter().map(String::as_str).collect();
+        for entry in
+            fs::read_dir(root).map_err(|_| JournalError::Unavailable)?
         {
             let entry = entry.map_err(|_| JournalError::Unavailable)?;
             let name = entry.file_name();
             if name != "writer.lock"
                 && name != "index.json"
-                && !index.iter().any(|key| name == key.as_str())
+                && !name.to_str().is_some_and(|key| indexed.contains(key))
             {
                 return Err(JournalError::Corrupt);
             }
@@ -598,9 +595,6 @@ impl Store {
             }
             envelope.payload
         } else {
-            if index.len() == 8 {
-                return Err(JournalError::Capacity);
-            }
             if directory.exists() {
                 return Err(JournalError::Corrupt);
             }
@@ -624,11 +618,7 @@ impl Store {
             };
             write_snapshot(&path, &snapshot)?;
             index.push(key);
-            atomic_write(
-                &index_path,
-                &serde_json::to_vec(&index)
-                    .map_err(|_| JournalError::Invalid)?,
-            )?;
+            write_scope_index(&index_path, &index)?;
             snapshot
         };
         // A partial replace is never promoted, cleaned into empty truth or replayed.
@@ -738,9 +728,6 @@ impl Store {
             }
             snapshot
         } else {
-            if self.index.len() == 8 {
-                return Err(JournalError::Capacity);
-            }
             let directory = self.root.join(&key);
             if directory.exists() {
                 return Err(JournalError::Corrupt);
@@ -769,11 +756,7 @@ impl Store {
             write_snapshot(&path, &snapshot)?;
             let mut index = self.index.clone();
             index.push(key);
-            atomic_write(
-                &self.root.join("index.json"),
-                &serde_json::to_vec(&index)
-                    .map_err(|_| JournalError::Invalid)?,
-            )?;
+            write_scope_index(&self.root.join("index.json"), &index)?;
             self.index = index;
             snapshot
         };
@@ -855,9 +838,6 @@ impl Store {
             }
             known
         } else {
-            if self.index.len() == 8 {
-                return Err(JournalError::Capacity);
-            }
             let directory = self.root.join(&key);
             if directory.exists() {
                 return Err(JournalError::Corrupt);
@@ -883,11 +863,7 @@ impl Store {
             write_snapshot(&path, &snapshot)?;
             let mut index = self.index.clone();
             index.push(key);
-            atomic_write(
-                &self.root.join("index.json"),
-                &serde_json::to_vec(&index)
-                    .map_err(|_| JournalError::Invalid)?,
-            )?;
+            write_scope_index(&self.root.join("index.json"), &index)?;
             self.index = index;
             snapshot
         };
@@ -1741,6 +1717,77 @@ fn checksum(snapshot: &Snapshot) -> Result<String, JournalError> {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+/// The index is metadata for retained incarnations, not a lifetime restart
+/// quota. Read its canonical JSON hash strings incrementally: malformed input
+/// cannot allocate an arbitrarily large string or whole-file byte buffer.
+/// Each admitted entry is exactly one fixed-size scope key.
+pub(super) fn read_scope_index(path: &Path) -> io::Result<Vec<String>> {
+    fn invalid() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid receiver scope index",
+        )
+    }
+    fn next_token(
+        bytes: &mut impl Iterator<Item = io::Result<u8>>,
+    ) -> io::Result<Option<u8>> {
+        loop {
+            match bytes.next().transpose()? {
+                Some(b' ' | b'\t' | b'\r' | b'\n') => {}
+                next => return Ok(next),
+            }
+        }
+    }
+    if !fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(invalid());
+    }
+    let mut bytes = BufReader::new(File::open(path)?).bytes();
+    if next_token(&mut bytes)? != Some(b'[') {
+        return Err(invalid());
+    }
+    let mut index = Vec::new();
+    let mut known = HashSet::new();
+    let mut token = next_token(&mut bytes)?;
+    if token != Some(b']') {
+        loop {
+            if token != Some(b'"') {
+                return Err(invalid());
+            }
+            let mut key = [0u8; 64];
+            for byte in &mut key {
+                *byte = bytes.next().transpose()?.ok_or_else(invalid)?;
+                if !byte.is_ascii_hexdigit() {
+                    return Err(invalid());
+                }
+            }
+            if bytes.next().transpose()? != Some(b'"') {
+                return Err(invalid());
+            }
+            let key = String::from_utf8(key.to_vec()).map_err(|_| invalid())?;
+            if !known.insert(key.clone()) {
+                return Err(invalid());
+            }
+            index.push(key);
+            match next_token(&mut bytes)? {
+                Some(b',') => token = next_token(&mut bytes)?,
+                Some(b']') => break,
+                _ => return Err(invalid()),
+            }
+        }
+    }
+    if next_token(&mut bytes)?.is_some() {
+        return Err(invalid());
+    }
+    Ok(index)
+}
+fn write_scope_index(
+    path: &Path,
+    index: &[String],
+) -> Result<(), JournalError> {
+    atomic_write_with(path, |file| {
+        serde_json::to_writer(file, index).map_err(io::Error::other)
+    })
+}
 fn bounded_read(path: &Path, limit: usize) -> Result<Vec<u8>, JournalError> {
     let metadata =
         fs::symlink_metadata(path).map_err(|_| JournalError::Corrupt)?;
@@ -1774,6 +1821,12 @@ fn write_snapshot(
     atomic_write(path, &bytes)
 }
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), JournalError> {
+    atomic_write_with(path, |file| file.write_all(bytes))
+}
+fn atomic_write_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> Result<(), JournalError> {
     let parent = path.parent().ok_or(JournalError::Invalid)?;
     let temporary = parent.join(format!("replace-{}.tmp", Uuid::new_v4()));
     let mut options = OpenOptions::new();
@@ -1786,7 +1839,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), JournalError> {
     let mut file = options
         .open(&temporary)
         .map_err(|_| JournalError::Uncertain)?;
-    file.write_all(bytes)
+    write(&mut file)
         .and_then(|_| file.sync_all())
         .map_err(|_| JournalError::Uncertain)?;
     drop(file);

@@ -177,24 +177,79 @@ fn companion_receiver_journal_uncertain_sync_boundary_is_not_a_durable_ack() {
     }
 }
 #[test]
-fn companion_receiver_journal_namespace_capacity_never_evicts_another_scope() {
+fn companion_receiver_journal_incarnation_history_has_no_lifetime_capacity() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("receiver");
-    for auth in 1..=8 {
+    let mut retained = Vec::new();
+    for incarnation in 100..132 {
         let mut scope = scope();
-        scope.auth_session_id = Uuid::from_u128(auth);
-        drop(Store::open(&root, scope).unwrap());
-    }
-    let mut ninth = scope();
-    ninth.auth_session_id = Uuid::from_u128(99);
-    assert!(matches!(
-        Store::open(&root, ninth),
-        Err(JournalError::Capacity)
-    ));
-    let index: Vec<String> =
-        serde_json::from_slice(&fs::read(root.join("index.json")).unwrap())
+        scope.incarnation = Some(Uuid::from_u128(incarnation));
+        let mut store = Store::open(&root, scope.clone()).unwrap();
+        let mut delivery = page();
+        delivery.events[0].receipt.expected.fence.incarnation =
+            scope.incarnation.unwrap();
+        store.write(0, Transition::Received(delivery)).unwrap();
+        store
+            .write(1, Transition::Unknown(Uuid::from_u128(6)))
             .unwrap();
-    assert_eq!(index.len(), 8);
+        retained.push((
+            scope,
+            store.path.clone(),
+            fs::read(&store.path).unwrap(),
+        ));
+    }
+    // Registration binding has the same lifetime requirement as cold opening.
+    let mut unbound = scope();
+    unbound.incarnation = None;
+    let mut store = Store::open(&root, unbound).unwrap();
+    let presence =
+        serde_json::from_value(super::super::enrollment::tests::presence())
+            .unwrap();
+    assert_eq!(store.bind_receiver(0, presence).unwrap().scope, scope());
+    drop(store);
+    assert_eq!(
+        read_scope_index(&root.join("index.json")).unwrap().len(),
+        34
+    );
+    for (scope, path, bytes) in retained {
+        let store = Store::open(&root, scope).unwrap();
+        assert!(store.snapshot.records[&Uuid::from_u128(6)].unknown);
+        assert!(store.snapshot.records[&Uuid::from_u128(6)].permit.is_none());
+        assert_eq!(
+            fs::read(path).unwrap(),
+            bytes,
+            "new incarnations must not rewrite or replay uncertain history"
+        );
+    }
+    // Validation must inspect the entire directory, including entries beyond
+    // the former twelve-entry scan window.
+    fs::write(root.join("unindexed-history"), b"retained").unwrap();
+    assert!(matches!(
+        Store::open(&root, scope()),
+        Err(JournalError::Corrupt)
+    ));
+}
+
+#[test]
+fn companion_receiver_journal_index_streams_more_than_sixty_four_kibibytes() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("index.json");
+    let keys: Vec<_> = (0..1100).map(|n| format!("{n:064x}")).collect();
+    write_scope_index(&path, &keys).unwrap();
+    assert!(fs::metadata(&path).unwrap().len() > 64 * 1024);
+    assert_eq!(read_scope_index(&path).unwrap(), keys);
+    for malformed in [
+        format!("[\"{}\"]", "a".repeat(65)),
+        format!("[\"{}\",\"{}\"]", keys[0], keys[0]),
+        format!("[\"{}\",]", keys[0]),
+        format!("[\"{}\"] trailing", keys[0]),
+    ] {
+        fs::write(&path, malformed).unwrap();
+        assert_eq!(
+            read_scope_index(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 }
 
 #[tokio::test]
@@ -508,6 +563,11 @@ fn c1_reenrollment_scope_requires_original_close_and_preserves_original_bytes()
 {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("receiver");
+    for incarnation in 100..112 {
+        let mut historical = scope();
+        historical.incarnation = Some(Uuid::from_u128(incarnation));
+        drop(Store::open(&root, historical).unwrap());
+    }
     let mut store = Store::open(&root, scope()).unwrap();
     let executor = ExecutorRecord {
         instance_id: Uuid::from_u128(10),

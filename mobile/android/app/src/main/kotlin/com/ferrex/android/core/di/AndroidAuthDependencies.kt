@@ -259,8 +259,11 @@ internal class AndroidAuthDependencies(
     }
     internal val collectionAuthoringController = com.ferrex.android.core.collections.CollectionAuthoringController(
         collectionAuthoringTransport,
-        com.ferrex.android.core.collections.FileCollectionAuthoringJournal({ context.noBackupFilesDir.toPath().resolve("ferrex/collection-authoring-pending/v1") }),
+        com.ferrex.android.core.collections.FileCollectionAuthoringJournal({
+            com.ferrex.android.core.collections.collectionAuthoringRoot(context.noBackupFilesDir.toPath())
+        }),
         collectionScope,
+        onStorageFailure = { android.util.Log.e("FerrexCollections", "Could not read collection recovery storage", it) },
     )
 
     private fun homeBinding(): HomeBinding? {

@@ -124,6 +124,7 @@ class CompanionGatewayTest {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sourceGeneration = AtomicLong(4); val destinationStarted = AtomicBoolean()
+        val now = AtomicLong(1000)
         val firstFollowFailed = AtomicBoolean(); val followGets = AtomicInteger()
         val mutations = CopyOnWriteArrayList<SubmitTransfer>()
         val receipt = java.util.concurrent.atomic.AtomicReference<TransferReceipt?>()
@@ -175,25 +176,31 @@ class CompanionGatewayTest {
             val client = ConnectedCompanionClient(CompanionHttpBinding(authority(server, 90), server.url("/").toString(), "fixture", { true }),
                 OkHttpClient(), CompanionCommandJournal(temporary.newFolder()))
             lateinit var gateway: CompanionGateway
-            gateway = CompanionGateway(scope, { 1000 }, queueFactory = { ConnectedQueuePort(it) }, transferFactory = {
+            gateway = CompanionGateway(scope, now::get, queueFactory = { ConnectedQueuePort(it) }, transferFactory = {
                 ConnectedTransferTransport(scope, it, { operation -> gateway.captureTransfer(operation) },
                     { operation, fact -> gateway.publishTransferCompletion(operation, fact) }, gateway::isTransferFollowCurrent)
             })
             gateway.bind(client); assertTrue(gateway.refresh()); assertTrue(gateway.chooseDestination(sourceKey))
             eventually { gateway.controller.state.value.observation?.queueRevision == 2L }
-            val actions = com.ferrex.android.ui.companion.PhoneCompanionActions(gateway, { 1000 })
+            val actions = com.ferrex.android.ui.companion.PhoneCompanionActions(gateway, now::get)
             assertTrue(actions.stageTransfer(sourceKey, destinationKey)); val old = actions.transferChoice.value!!
             assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
             sourceGeneration.set(5); assertTrue(gateway.refresh())
             val rejected = actions.confirmTransfer(old, false)!!
             assertEquals(CompanionOperationStatus.Rejected, withContext(Dispatchers.IO) { rejected.get(5, TimeUnit.SECONDS) }.status)
             assertTrue(mutations.isEmpty())
-            assertTrue(actions.stageTransfer(sourceKey, destinationKey)); val choice = actions.transferChoice.value!!
+            now.addAndGet(45_000)
+            sourceGeneration.set(6); assertTrue(gateway.refresh())
+            assertTrue("Fresh reads must admit an unchanged idle destination", actions.stageTransfer(sourceKey, destinationKey))
+            val choice = actions.transferChoice.value!!
+            assertEquals(old.to.observation.sequence, choice.to.observation.sequence)
+            assertEquals(old.to.observation.observedAtMillis, choice.to.observation.observedAtMillis)
+            assertTrue(choice.to.observation.freshUntilMillis > now.get())
             val submitted = actions.confirmTransfer(choice, false)!!
             assertEquals(CompanionOperationStatus.Accepted, withContext(Dispatchers.IO) { submitted.get(5, TimeUnit.SECONDS) }.status)
             assertEquals(1, mutations.size); val wire = mutations.single()
             assertEquals(2L, wire.source.expectedQueueRevision); assertEquals(1L, wire.destination.expectedQueueRevision)
-            assertEquals(5L, wire.source.expected.fence.localGeneration); assertEquals(4L, wire.destination.expected.fence.localGeneration)
+            assertEquals(6L, wire.source.expected.fence.localGeneration); assertEquals(4L, wire.destination.expected.fence.localGeneration)
             assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
             val operation = gateway.controller.state.value.operationJournal.single { it.operation.id == wire.operationId.value }.operation
             val committed = receipt.get()!!.copy(sequence = 4, state = TransferState.DestinationStartAuthorized, ownershipCommitted = true,
@@ -381,7 +388,7 @@ class CompanionGatewayTest {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val now = AtomicLong(1000)
-        val snapshot = snapshot().copy(position = null, capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.Pause, ActionKind.Seek)))
+        val snapshot = snapshot().copy(position = null, capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected, ActionKind.Seek)))
         val calls = CopyOnWriteArrayList<RecordedRequest>()
         val admitted = CopyOnWriteArrayList<String>()
         val deviceWall = base.plusSeconds(7 * 86400)
@@ -410,13 +417,13 @@ class CompanionGatewayTest {
                             if (delayed.compareAndSet(false, true)) now.addAndGet(5000)
                             reply(presence(base.plusMillis(now.get() - 1000).toString()))
                         }
-                        "/api/v1/companion/connected/capabilities" -> reply(service())
+                        "/api/v1/companion/connected/capabilities" -> reply(service().copy(actions = listOf(ActionKind.PlaySelected, ActionKind.Seek)))
                         "/api/v1/companion/targets" -> reply(listOf(target()))
                         "/api/v1/companion/grants" -> reply(selected())
                         "/api/v1/companion/grants/${wireId(70).value}" -> reply(selected().copy(revision = 2))
                         "/api/v1/companion/connected/grants" -> {
                             val input = connectedJson.decodeFromString<ConnectSelection>(request.body.clone().readUtf8())
-                            reply(connected().copy(revision = input.expectedRevision))
+                            reply(connected().copy(revision = input.expectedRevision, actions = listOf(ActionKind.PlaySelected, ActionKind.Seek)))
                         }
                         "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot)
                         "/api/v1/companion/connected/commands" -> {
@@ -443,11 +450,11 @@ class CompanionGatewayTest {
             assertFalse(CompanionController.canRequest(state, CompanionCommand.Seek(1), now.get()))
             val firstDeadline = state.observation!!.freshUntilMillis
             assertTrue(gateway.renewSelected())
-            assertEquals(CompanionOperationStatus.Accepted, gateway.request(CompanionCommand.Pause).get(5, java.util.concurrent.TimeUnit.SECONDS).status)
+            assertEquals(CompanionOperationStatus.Accepted, gateway.request(CompanionCommand.PlayItem(CompanionStartTarget.Movie(wireId(101).value, CompanionStartIntent.Resume), com.ferrex.android.core.companion.Placement.Now)).get(5, java.util.concurrent.TimeUnit.SECONDS).status)
             assertEquals(CompanionPlaybackStatus.Playing, gateway.controller.state.value.observation!!.status)
             val sent = connectedJson.decodeFromString<SubmitCommand>(calls.single { it.path == "/api/v1/companion/connected/commands" }.body.clone().readUtf8())
             assertEquals(snapshot.expected(), sent.expected)
-            assertEquals(Action.Pause, sent.action)
+            assertEquals(Action.PlaySelected(StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, wireId(101)), StartIntent.Resume), Placement.Now), sent.action)
             assertEquals(5, admitted.size) // selection, connection, renewal, upgraded connection, command.
             assertEquals(5, admitted.distinct().size)
             assertEquals(Instant.parse(sent.issuedAt).toEpochMilli(), CompanionRequestIdentity.timestamp(sent.operationId.value).toEpochMilli())

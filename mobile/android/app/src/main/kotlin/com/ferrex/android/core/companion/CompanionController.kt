@@ -363,6 +363,10 @@ class CompanionController(
             if (offeredTransfer != null && (transferRepair == null || offeredTransfer.operationId != transferRepair.origin.operationId ||
                 offeredTransfer.sequence != transferRepair.origin.sequence || offeredTransfer.targetFailure != transferRepair.origin.targetFailure)) return false
             val candidate = (command as? CompanionCommand.Transfer)?.sourceObservation ?: s.observation
+            val pair = (command as? CompanionCommand.Transfer)?.frame
+            if (pair != null && (pair.source.selection != selection || pair.destination.selection != command.destination ||
+                    pair.source.observation != candidate || pair.destination.observation.receiver != command.destination.target.key ||
+                    pair.destination.observation.freshUntilMillis <= now)) return false
             val observation = candidate?.takeIf { it.receiver == selection.target.key && it.freshUntilMillis > now &&
                 ((command is CompanionCommand.Transfer && command.sourceObservation != null) || s.observationFresh) }
             val capability = when (command) {
@@ -379,7 +383,10 @@ class CompanionController(
                 is CompanionCommand.MoveOneOff -> CompanionCapability.MoveOneOff
                 is CompanionCommand.Transfer -> CompanionCapability.Transfer
             }
-            if (capability !in selection.allowed || capability !in currentTarget.capabilities && !(capability == CompanionCapability.PlayNow && playbackRepair != null)) return false
+            // A transfer validates both endpoints through authenticated reads.
+            // The live directory only projects capabilities for the followed player.
+            val sourceCapabilities = pair?.source?.observation?.capabilities ?: currentTarget.capabilities
+            if (capability !in selection.allowed || capability !in sourceCapabilities && !(capability == CompanionCapability.PlayNow && playbackRepair != null)) return false
             if (observation == null || capability !in observation.capabilities) return false
             if (observation.queueBoundaryPending && (command is CompanionCommand.RemoveOneOff || command is CompanionCommand.MoveOneOff ||
                 command is CompanionCommand.PlayItem && command.placement == Placement.Next)) return false
@@ -441,8 +448,10 @@ class CompanionController(
                     (command.beforeId == null || observation.oneOffs.any { it.id == command.beforeId })
                 is CompanionCommand.Transfer -> command.destination.authority == s.authority && command.destination.target.key != selection.target.key &&
                     command.destination.validUntilMillis > now && (!command.destinationBusy || command.replaceBusyDestination) &&
-                    CompanionCapability.Transfer in command.destination.allowed && CompanionCapability.Transfer in command.destination.target.capabilities &&
-                    s.targets.any { it.key == command.destination.target.key && it.eligibleUntilMillis > now && CompanionCapability.Transfer in it.capabilities }
+                    CompanionCapability.Transfer in command.destination.allowed &&
+                    CompanionCapability.Transfer in (pair?.destination?.observation?.capabilities ?: command.destination.target.capabilities) &&
+                    s.targets.any { it.key == command.destination.target.key && it.eligibleUntilMillis > now &&
+                        (pair != null || CompanionCapability.Transfer in it.capabilities) }
                 else -> true
             }
         }

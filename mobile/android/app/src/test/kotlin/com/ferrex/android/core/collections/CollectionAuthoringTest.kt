@@ -17,6 +17,47 @@ import java.util.UUID
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CollectionAuthoringTest {
+    @Test fun androidDirectoryAliasAllowsSaveAndRestoresExactUnresolvedOperation() = runTest {
+        val parent = Files.createTempDirectory("collection-app-directory")
+        try {
+            val base = Files.createDirectories(parent.resolve("data/app/no_backup"))
+            val users = Files.createDirectory(parent.resolve("user"))
+            Files.createSymbolicLink(users.resolve("0"), parent.resolve("data"))
+            val platformBase = users.resolve("0/app/no_backup")
+            val transport = FixtureTransport().apply { loseAcknowledgement = true }
+            fun controller() = CollectionAuthoringController(transport,
+                FileCollectionAuthoringJournal({ collectionAuthoringRoot(platformBase) }),
+                this, StandardTestDispatcher(testScheduler))
+            val first = controller()
+            first.bind(binding()); advanceUntilIdle()
+            assertFalse(first.state.value.storageBlocked)
+            first.beginBrowse(capture(), "Night"); advanceUntilIdle()
+            assertTrue(first.state.value.canSave)
+            first.save(first.state.value.draft!!.id); advanceUntilIdle()
+            val pending = first.state.value.pending!!
+            val recordPath = Files.walk(base).use { entries ->
+                entries.filter { it.fileName.toString() == "record.json" }.findFirst().get()
+            }
+            val bytes = Files.readAllBytes(recordPath)
+            first.close()
+            val restored = controller()
+            restored.bind(binding()); advanceUntilIdle()
+            assertEquals(pending, restored.state.value.pending)
+            assertArrayEquals(bytes, Files.readAllBytes(recordPath))
+            assertEquals(1, transport.submissions)
+            restored.checkPending(); advanceUntilIdle()
+            assertEquals(pending.command.operation, restored.state.value.lastReceipt?.operation_id)
+            assertEquals(1, transport.submissions)
+            restored.close()
+
+            val otherBase = Files.createDirectory(parent.resolve("other_no_backup"))
+            Files.createSymbolicLink(otherBase.resolve("ferrex"), base.resolve("ferrex"))
+            assertThrows(IllegalArgumentException::class.java) {
+                FileCollectionAuthoringJournal(collectionAuthoringRoot(otherBase)).read(binding().scope)
+            }
+        } finally { parent.toFile().deleteRecursively() }
+    }
+
     @Test fun undoRestoresOpaqueOrderAndStagedAddWithoutChangingTheCompleteBase() = runTest {
         val controller = CollectionAuthoringController(FixtureTransport(), FixtureJournal(), this, StandardTestDispatcher(testScheduler))
         controller.bind(binding()); advanceUntilIdle(); controller.open(uuid(20)); advanceUntilIdle()

@@ -47,6 +47,10 @@ internal interface CollectionAuthoringJournal {
 internal open class CollectionAuthoringFileOps {
     open fun sync(path: Path) { FileChannel.open(path, StandardOpenOption.READ).use { it.force(true) } }
 }
+/** Android owns the base directory alias; links inside our journal remain invalid. */
+internal fun collectionAuthoringRoot(noBackupDirectory: Path): Path =
+    noBackupDirectory.toRealPath().resolve("ferrex/collection-authoring-pending/v1")
+
 /** One account record; settled receipt may be replaced, unresolved bytes never are. No auto repair. */
 internal class FileCollectionAuthoringJournal(
     rootProvider: () -> Path,
@@ -62,7 +66,11 @@ internal class FileCollectionAuthoringJournal(
         } }
         return MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()).joinToString("") { "%02x".format(it) }
     }
-    private fun directory(path: Path) { require(!Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) }
+    private fun directory(path: Path) {
+        require(!Files.isSymbolicLink(path) && Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            "Collection recovery requires a directory without a symbolic link: $path"
+        }
+    }
     private fun ancestors(path: Path) { path.parent?.let(::ancestors); if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) directory(path) }
     private fun inspect() {
         check(!poisoned) { "Collection storage durability is uncertain" }

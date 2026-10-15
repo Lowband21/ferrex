@@ -45,7 +45,8 @@ class CompanionGateway(
     private val reads = Mutex()
     private val mutable = MutableStateFlow(CompanionGatewayState())
     val state: StateFlow<CompanionGatewayState> = mutable.asStateFlow()
-    private data class Sample(val snapshot: ReceiverSnapshot, val observation: CompanionObservation)
+    private data class Sample(val snapshot: ReceiverSnapshot, val observation: CompanionObservation,
+        val validatedUntilMillis: Long)
     private class Publication(val client: ConnectedCompanionClient, val scope: CoroutineScope,
         val queue: CompanionQueuePort?, val transfer: CompanionOperationTransport?) {
         @Volatile var clock: CompanionServiceClock? = null
@@ -91,7 +92,7 @@ class CompanionGateway(
         if (!current(p, fence)) return@withLock false
         p.presence = caps; p.clock = CompanionServiceClock.capture(caps.serverTime, started, nowMillis())
         p.service = (p.client.capabilities() as? CompanionHttpResult.Success)?.value
-        if (!current(p, fence) || !loadRecovery(p)) { android.util.Log.i("FerrexStartTrace", "durable recovery unavailable"); return@withLock false }
+        if (!current(p, fence) || !loadRecovery(p)) return@withLock false
         var grant = p.connected
         if (grant == null || grant.targetIncarnation.value != selected.target.key.incarnation || requireNotNull(p.clock).deadline(grant.expiresAt) <= nowMillis() + 10_000) {
             val acquired = acquire(p, fence, selected.target.key) ?: return@withLock false
@@ -100,7 +101,6 @@ class CompanionGateway(
         val selection = selection(p, requireNotNull(p.selection), grant) ?: return@withLock false
         controller.publishLiveGrant(selection)
         readSnapshot(p, fence, grant)
-        true
     }
     private var updates: Job? = null
     private val router = object : CompanionOperationTransport {
@@ -276,7 +276,11 @@ class CompanionGateway(
         val selection = selection(p, grants.first, grants.second) ?: return null
         val snapshot = (p.client.state(grants.second) as? CompanionHttpResult.Success)?.value ?: return null
         if (!current(p, fence)) return null
-        val observation = admitSample(p, selection.target.key, snapshot) ?: return null
+        val native = admitSample(p, selection.target.key, snapshot) ?: return null
+        // A fresh authenticated read validates this exact pair without inventing
+        // a new native sample or extending an already displayed confirmation.
+        val sample = p.samples[selection.target.key] ?: return null
+        val observation = native.copy(freshUntilMillis = sample.validatedUntilMillis)
         val queue = p.queue?.read(grants.second, snapshot)
         if (!current(p, fence)) return null
         val paired = if (queue != null && queue.expected == snapshot.expected() && queue.revision > 0)
@@ -314,17 +318,16 @@ class CompanionGateway(
         require(deadline > nowMillis())
         CompanionSelection(p.client.authority, target, grant.grantId.value, grant.revision, deadline, grant.actions.neutral() intersect available(p))
     }.getOrNull()
-    private suspend fun readSnapshot(p: Publication, fence: CompanionReadFence, grant: ConnectedGrant) {
+    private suspend fun readSnapshot(p: Publication, fence: CompanionReadFence, grant: ConnectedGrant): Boolean {
         val result = p.client.state(grant)
-        android.util.Log.i("FerrexStartTrace", "state result=${(result as? CompanionHttpResult.Failure)} current=${current(p, fence)}")
-        if (!current(p, fence)) return
+        if (!current(p, fence)) return false
         if (result is CompanionHttpResult.Failure) {
             if (live == null && result.status in setOf(401, 403, 404, 410)) controller.selectionUnavailable(fence)
-            return
+            return false
         }
-        val snapshot = (result as CompanionHttpResult.Success).value ?: return
-        val selected = controller.state.value.selection ?: return
-        val observation = admitSample(p, selected.target.key, snapshot) ?: run { android.util.Log.i("FerrexStartTrace", "sample rejected"); return }
+        val snapshot = (result as CompanionHttpResult.Success).value ?: return false
+        val selected = controller.state.value.selection ?: return false
+        val observation = admitSample(p, selected.target.key, snapshot) ?: return false
         // Same-sequence metadata changes use their own factual cache publication; never manufacture an engine sequence.
         if (live != null) {
             val selection = p.selection?.let { selection(p, it, grant) }
@@ -336,27 +339,32 @@ class CompanionGateway(
             queueFacts.entries.size <= (p.service?.maxQueueEntries ?: 0) && queueFacts.entries.all { runCatching { WireUuid(it.id) }.isSuccess })
             if (controller.publishQueue(fence, observation.receiver, observation.sessionId, queueFacts.revision, queueFacts.entries, queueFacts.continuation, queueFacts.boundaryPending))
                 { p.queueFrames[observation.receiver] = queueFacts; controller.state.value.observation?.let { live?.queue(it) } }
+        return current(p, fence)
     }
     private fun admitSample(p: Publication, key: ReceiverKey, snapshot: ReceiverSnapshot): CompanionObservation? = synchronized(p) {
         if (!current(p) || snapshot.fence.incarnation.value != key.incarnation || runCatching { snapshot.validate() }.isFailure) return@synchronized null
+        val now = nowMillis()
+        val seconds = p.presence?.presenceSeconds ?: return@synchronized null
+        val validatedUntil = Math.addExact(now, Math.multiplyExact(seconds, 1000))
         val previous = p.samples[key]
         if (previous != null && snapshot.sequence < previous.snapshot.sequence) return@synchronized null
         if (previous?.snapshot?.sequence == snapshot.sequence) {
             if (previous.snapshot != snapshot) return@synchronized null
-            return@synchronized previous.observation.withDisplay(snapshot.context)
+            val observation = previous.observation.withDisplay(snapshot.context)
+            p.samples[key] = previous.copy(observation = observation, validatedUntilMillis = validatedUntil)
+            return@synchronized observation
         }
         if (previous != null && (snapshot.fence.localGeneration < previous.snapshot.fence.localGeneration ||
             (snapshot.fence.localGeneration == previous.snapshot.fence.localGeneration && snapshot.fence.controlEpoch < previous.snapshot.fence.controlEpoch))) return@synchronized null
-        val now = nowMillis()
-        // The released status DTO has no observation timestamp. Only a new receiver sequence gets a new freshness window.
-        val seconds = p.presence?.presenceSeconds ?: return@synchronized null
-        val observation = snapshot.neutral(key, now, Math.addExact(now, Math.multiplyExact(seconds, 1000)), available(p)).withDisplay(snapshot.context).let { fresh ->
+        // Native observation age changes only with its sequence. Successful reads
+        // separately validate unchanged idle/paused state for durable operations.
+        val observation = snapshot.neutral(key, now, validatedUntil, available(p)).withDisplay(snapshot.context).let { fresh ->
             val prior = controller.state.value.observation?.takeIf { it.receiver == key && it.sessionId == fresh.sessionId &&
                 it.controlEpoch == fresh.controlEpoch && it.localGeneration == fresh.localGeneration }
             if (prior == null) fresh else fresh.copy(queueRevision = prior.queueRevision, oneOffs = prior.oneOffs,
                 continuation = prior.continuation, queueBoundaryPending = prior.queueBoundaryPending)
         }
-        p.samples[key] = Sample(snapshot, observation)
+        p.samples[key] = Sample(snapshot, observation, validatedUntil)
         observation
     }
     private fun CompanionObservation.withDisplay(context: PlaybackContext?): CompanionObservation {
@@ -392,8 +400,8 @@ class CompanionGateway(
                 it.targetFailure == recovery.targetFailure && it.target == recovery.target }) return@run null
         val clock = p.clock ?: return@run null
         val seconds = p.service?.commandSeconds ?: return@run null
-        if (seconds !in 1..300 || sample.observation.freshUntilMillis <= nowMillis()) return@run null
-        val expiry = minOf(Math.addExact(nowMillis(), seconds * 1000), operation.selection.validUntilMillis, sample.observation.freshUntilMillis)
+        if (seconds !in 1..300 || sample.validatedUntilMillis <= nowMillis()) return@run null
+        val expiry = minOf(Math.addExact(nowMillis(), seconds * 1000), operation.selection.validUntilMillis, sample.validatedUntilMillis)
         if (expiry <= nowMillis()) return@run null
         // Live and durable projections have separate sequence spaces. Preserve
         // the displayed generation/epoch/context checks, and use the factual
@@ -402,13 +410,6 @@ class CompanionGateway(
         captureConnectedCommand(captured, sample.snapshot.expected(), issued.issuedAt,
             java.time.Instant.parse(issued.issuedAt).plusMillis(expiry - issued.monotonicMillis).toString())
     }
-    internal fun tracePlay(displayed: CompanionActionFence) {
-        val p = publication
-        val sample = p?.samples?.get(displayed.receiver)
-        val state = controller.state.value
-        android.util.Log.i("FerrexStartTrace", "play sample=${sample != null} ageLeft=${sample?.observation?.freshUntilMillis?.minus(nowMillis())} live=${live != null} current=${p?.let { current(it, displayed.readFence) }} service=${p?.service?.commandLifecycle} durableGeneration=${sample?.snapshot?.fence?.localGeneration} displayedGeneration=${displayed.localGeneration} durableEpoch=${sample?.snapshot?.fence?.controlEpoch} displayedEpoch=${displayed.controlEpoch} durableActions=${sample?.snapshot?.capabilities?.actions} allowed=${state.observation?.capabilities} selection=${state.destinationStatus} operation=${state.operation?.status}")
-    }
-
     /** Synchronous immutable pair capture for the released adapter; called inside existing command admission. */
     fun captureTransfer(operation: CompanionOperation): SubmitTransfer? {
         val p = publication ?: return null
@@ -429,7 +430,7 @@ class CompanionGateway(
                     endpoint.grant.revision != endpoint.selection.grantRevision || endpoint.selection.authority != operation.authority || endpoint.observation.freshUntilMillis <= now || endpoint.selection.validUntilMillis <= now ||
                     endpoint.selection.target.key.incarnation in p.unresolvedIncarnations || endpoint.observation.queueRevision <= 0 ||
                     sample.snapshot.fence != endpoint.snapshot.fence || sample.snapshot.context != endpoint.snapshot.context ||
-                    sample.snapshot.sequence < endpoint.snapshot.sequence || sample.observation.freshUntilMillis <= now) return@synchronized null
+                    sample.snapshot.sequence < endpoint.snapshot.sequence || sample.validatedUntilMillis <= now) return@synchronized null
             }
             if (frame.source.snapshot.state !in setOf(RuntimeState.Playing, RuntimeState.Paused)) return@synchronized null
             val issued = p.commandIssues.remove(operation.id) ?: return@synchronized null
@@ -502,7 +503,7 @@ class CompanionGateway(
             is CompanionStartTarget.Movie, is CompanionStartTarget.Episode -> ContextKind.Ordinary
         }
         val snapshot = sample.snapshot
-        if (sample.observation.freshUntilMillis <= nowMillis() || (live == null && snapshot.sequence != observation.sequence) ||
+        if ((live == null && (sample.observation.freshUntilMillis <= nowMillis() || snapshot.sequence != observation.sequence)) ||
             snapshot.fence.incarnation.value != displayed.receiver.incarnation || snapshot.fence.controlEpoch != displayed.controlEpoch ||
             snapshot.fence.localGeneration != displayed.localGeneration || kind !in service.contexts || kind !in snapshot.capabilities.contexts ||
             ActionKind.PlaySelected !in service.actions || ActionKind.PlaySelected !in snapshot.capabilities.actions) return CompanionPlayAvailability()

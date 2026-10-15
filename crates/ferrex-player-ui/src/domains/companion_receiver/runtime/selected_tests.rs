@@ -198,3 +198,69 @@ async fn queued_eof_facts_after_full_publication_change_stay_historical_without_
     assert!(player.ordinary_observations.is_empty());
     runtime.driver.take().unwrap().close().await.unwrap();
 }
+
+#[tokio::test]
+async fn live_idle_receiver_attaches_and_loads_start_capabilities_after_many_restarts()
+ {
+    use super::super::enrollment::tests::read;
+    use super::super::journal::{Journal, Scope};
+    let (url, server) = serve(5, |request| {
+        assert_eq!(request.method, "GET");
+        Reply {
+            status: 200,
+            truncate: false,
+            data: if request.path == "/api/v1/companion/connected/capabilities"
+            {
+                json!({"version":1,"contexts":["ordinary"],"actions":["play_selected","transfer"],"target_state":true,"command_lifecycle":true,"queue":true,"transfer":true,"max_queue_entries":16,"max_event_page":32,"command_seconds":30,"execution_seconds":15})
+            } else {
+                read(&request.path, true)
+            },
+        }
+    });
+    let api = Arc::new(api(url.clone()).await);
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("receiver");
+    let mut retained = Vec::new();
+    for incarnation in 100..132 {
+        let scope = Scope {
+            origin: url.clone(),
+            server_id: Uuid::from_u128(1),
+            account_id: Uuid::from_u128(2),
+            auth_session_id: Uuid::from_u128(3),
+            device_session_id: Uuid::from_u128(4),
+            incarnation: Some(Uuid::from_u128(incarnation)),
+        };
+        let (journal, _) = Journal::open(root.clone(), scope).await.unwrap();
+        journal.close().await.unwrap();
+    }
+    for key in super::super::journal::read_scope_index(&root.join("index.json"))
+        .unwrap()
+    {
+        let path = root.join(key).join("state.json");
+        retained.push((path.clone(), std::fs::read(path).unwrap()));
+    }
+    let mut runtime = Runtime::attach_live(
+        api.companion_session().await.unwrap(),
+        root,
+        Uuid::from_u128(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime.status(), RuntimeStatus::Ready);
+    assert!(runtime.projector.is_some());
+    assert!(!runtime.driver.as_ref().unwrap().has_unresolved_recovery());
+    runtime.set_source_api(Arc::new(ApiClientAdapter::new(api)));
+    let mut player = PlayerDomainState::default();
+    let message = output(runtime.tick(&mut player, None, None)).await;
+    drop(runtime.update(message, &mut player, None));
+    assert_eq!(runtime.idle_capabilities, Some(vec![ContextKind::Ordinary]));
+    assert!(
+        player.video_opt.is_none(),
+        "attachment cannot start playback"
+    );
+    for (path, bytes) in retained {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    server.join().unwrap();
+    runtime.driver.take().unwrap().close().await.unwrap();
+}
