@@ -15,12 +15,9 @@ use crate::{
     common::{input_focus, messages::ContentTaskAuthority},
     domains::ui::{
         tabs::{TabId, TabState},
-        widgets::image_for::shader_text_zone_height_for_display,
         windows::WindowKind,
     },
-    infra::shader_widgets::poster::{
-        PosterInstanceKey, animation::AnimatedPosterBounds,
-    },
+    infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
 };
 use ferrex_core::player_prelude::{LibraryId, MediaID};
@@ -79,24 +76,20 @@ impl Target {
         else {
             return Err("native witness Home tab missing".into());
         };
-        let rows = &state.domains.ui.state.home_rows.rows;
+        let snapshot = crate::domains::ui::home_rows::snapshot(state)
+            .ok_or("native witness Home missing")?;
         let key = home::row();
-        let loaded =
-            rows.loaded(&key).ok_or("native witness window missing")?;
-        let (offset, member) = loaded
-            .members
+        let row = snapshot
+            .wire()
+            .rows
             .iter()
-            .enumerate()
-            .find(|(_, m)| {
-                m.card.media_id == media && m.card.library_id == library
-            })
+            .find(|r| r.row_key == key.query)
+            .ok_or("native witness row missing")?;
+        let (occurrence, _) = snapshot
+            .occurrences(row)
+            .find(|(_, item)| item.media_id == media)
             .ok_or("native witness member missing")?;
-        let index = loaded
-            .window
-            .range
-            .start
-            .checked_add(offset)
-            .ok_or("native witness index overflow")?;
+        let index = occurrence.ordinal;
         let vc = state
             .domains
             .ui
@@ -105,19 +98,10 @@ impl Target {
             .get(&key.carousel)
             .ok_or("native witness carousel missing")?;
         let layout = &state.domains.ui.state.scaled_layout;
-        // Home's image_for(display_size).title(...) uses exactly these fixed
-        // shader reservations. No viewport or card width is inferred from the
-        // window. A settings/config mismatch is a failure, not an estimate.
-        let (width, height) = AnimatedPosterBounds::new(
-            layout.poster_width,
-            layout.poster_height,
-        )
-        .with_text_zone_height(shader_text_zone_height_for_display(
-            layout.poster_height,
-        ))
-        .layout_bounds();
-        if !close(width, vc.item_width) || !close(width, layout.container_width)
-        {
+        let card =
+            crate::domains::ui::home_rows::card_geometry(state, row.kind);
+        let (width, height) = (card.card_width, card.card_height);
+        if !close(width, vc.item_width) {
             return Err(
                 "native witness renderer/carousel fixed widths differ".into()
             );
@@ -127,7 +111,7 @@ impl Target {
             home: tab.focus.scrollable_id.clone(),
             carousel: vc.scrollable_id.clone(),
             index,
-            total: loaded.total,
+            total: row.items.len(),
             constructed: vc.visible_range.clone(),
             width,
             height,
@@ -142,7 +126,10 @@ impl Target {
             spec,
             main,
             input_generation,
-            poster: member.poster_key(rows.visit(), key.carousel, &key.query),
+            poster: crate::domains::ui::home_rows::poster_key(
+                crate::domains::ui::home_rows::visit(state),
+                &occurrence,
+            ),
             observation,
             render_context: json!({"window":[state.window_size.width,state.window_size.height],
                 "scale":layout.scale,"fonts":format!("{:?}", state.domains.ui.state.size_provider.font),

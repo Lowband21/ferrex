@@ -115,12 +115,22 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         let configured = wire.clone();
         let selected_ids =
             keys.iter().map(|k| k.channel_id).collect::<Vec<_>>();
-        let routes = (0..5).map(|_| {
+        let routes = (0..5).flat_map(|_| {
+            let caps = wire.clone();
+            let capability = Box::new(move |request: Vec<u8>| {
+                assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
+                let current = caps.lock().unwrap();
+                let current = current.as_ref().unwrap();
+                serde_json::to_vec(&serde_json::json!({"status":"success","data":{
+                    "schema_version":1,"server_id":current.server_id,"home":{"version":1,"row_sources":current.row_sources}
+                }})).unwrap()
+            }) as super::super::layout::tests::ResponseRoute;
             let wire = wire.clone();
-            Box::new(move |request: Vec<u8>| {
+            let home = Box::new(move |request: Vec<u8>| {
                 assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20&sources_version=2 HTTP/1.1\r\n"));
                 serde_json::to_vec(&ApiResponse::success(wire.lock().unwrap().as_ref().unwrap().clone())).unwrap()
-            }) as super::super::layout::tests::ResponseRoute
+            }) as super::super::layout::tests::ResponseRoute;
+            [capability, home]
         }).collect();
         let (mut state, server) =
             super::super::layout::tests::fixture_transport(
@@ -179,6 +189,21 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
         read_source_home(&mut state).await;
         assert_eq!(super::configured(&state).unwrap().position(), 1);
         assert_eq!(super::slots(&state).len(), 25);
+        if !mode.is_tenfoot() {
+            super::super::initialize(&mut state);
+            assert_eq!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .carousel_registry
+                    .get(&super::super::row_key("channels"))
+                    .unwrap()
+                    .scrollable_id,
+                super::visibility_context(&state).unwrap().row_id(),
+                "the rendered carousel must be observable and restorable by the channel owner"
+            );
+        }
         let directory = data(&state).directory.clone().unwrap();
         drop(update(
             &mut state,
@@ -413,7 +438,11 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
             !body_capture.current(&state),
             "A-B-A does not revive the old callback"
         );
-        assert_eq!(status(&state), Some(Status::Loading));
+        assert!(
+            entries(&state).is_empty(),
+            "reentry cannot publish old channel actions before source admission"
+        );
+        assert_ne!(status(&state), Some(Status::Ready));
         read_source_home(&mut state).await;
         let reentry = data(&state)
             .directory
@@ -582,10 +611,11 @@ async fn home_channel_adapter_fences_visible_projection_reentry_kind_and_exact_r
                 panic!()
             };
             assert!(home.focus.channel_native_focus.is_some());
+            // Rotation placed the returned channel last; Left actually changes the semantic target.
             drop(crate::domains::ui::shell_ui::tenfoot::content_input(
                 &mut state,
                 crate::common::focus::SpatialAction::Move(
-                    crate::common::focus::SpatialDirection::Right,
+                    crate::common::focus::SpatialDirection::Left,
                 ),
             ));
             let Some(TabState::Home(home)) =

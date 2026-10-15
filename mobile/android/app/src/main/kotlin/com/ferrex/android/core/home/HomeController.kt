@@ -160,14 +160,8 @@ internal class HomeController(
             publish(b) { it.copy(status = HomeStatus.Unsupported, home = null, message = "Home service unsupported or server identity changed") }
             return HomeActionResult.Rejected("Unsupported Home service")
         }
-        val legacy = transport.read(b)
-        if (legacy !is ApiResult.Success) return readFailure(b, legacy, "home")
-        if (!valid(b)) return HomeActionResult.Rejected("Authority changed")
-        if (legacy.data.schema_version != 1 || legacy.data.server_id != b.scope.server ||
-            legacy.data.authority != HomeAuthority(b.policyRevision, b.corpusRevision))
-            return readFailure(b, ApiResult.ParseError("Invalid Home negotiation authority"), "source_negotiation", legacy.data)
-        val sourceAware = legacy.data.row_sources?.let { it.version == 1L && it.channels?.supported == true } == true
-        val response = if (sourceAware) transport.read(b, 2) else legacy
+        val sourceAware = cap.data.home?.row_sources?.let { it.version == 1L && it.channels?.supported == true } == true
+        val response = transport.read(b, if (sourceAware) 2 else 1)
         if (response !is ApiResult.Success) return readFailure(b, response, "home")
         val home = response.data
         var validationStage = "schema"

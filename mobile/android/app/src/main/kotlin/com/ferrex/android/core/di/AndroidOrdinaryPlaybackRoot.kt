@@ -5,6 +5,8 @@ import com.ferrex.android.core.auth.AuthenticatedDeviceIdentity
 import com.ferrex.android.core.channels.ChannelBinding
 import com.ferrex.android.core.channels.ChannelController
 import com.ferrex.android.core.companion.wire.WireUuid
+import com.ferrex.android.core.companion.CompanionDelivery
+import com.ferrex.android.core.diagnostics.DiagnosticLog
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.ordinary.*
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
@@ -16,6 +18,22 @@ import okhttp3.OkHttpClient
 
 internal data class OrdinaryRootAuthority(val device: AuthenticatedDeviceIdentity, val content: ChannelBinding,
     val publication: CompanionRootPublication, val endpoint: ReceiverEndpointIdentity)
+
+internal sealed interface OrdinaryLaunchResult {
+    data object Started : OrdinaryLaunchResult
+    data class Unavailable(val failure: OrdinaryHttpResult.Failure? = null) : OrdinaryLaunchResult {
+        val message: String get() = when {
+            failure?.delivery == CompanionDelivery.Uncertain ->
+                "Playback could not be confirmed. Press Play to check the original request."
+            failure?.code == "watch_state_initialization_required" ->
+                "The server needs to finish watch history setup before playback. Try Play again after setup."
+            failure?.status == 401 -> "Your session needs attention. Sign in again to play."
+            failure?.status == 403 || failure?.status == 404 -> "This title is no longer available to play. Reopen it and try again."
+            failure?.code == "ordinary_journal_unavailable" -> "Playback recovery could not be saved. Check device storage and try again."
+            else -> "Playback could not start. Try Play again."
+        }
+    }
+}
 
 /** A retained UI visit alone cannot authorize replacing a newer received native installation. */
 internal class OrdinaryLaunchOrigin(private val host: PlaybackSessionHost) {
@@ -126,7 +144,7 @@ internal class AndroidOrdinaryPlaybackRoot(
 
     /** Return means local admission. A stale caller cannot install the later Begin acknowledgement. */
     fun request(route: PlaybackRouteContract, caller: PlaybackReturnSurface? = null,
-                callerCurrent: () -> Boolean, complete: (Boolean) -> Unit): Boolean {
+                callerCurrent: () -> Boolean, complete: (OrdinaryLaunchResult) -> Unit): Boolean {
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         if (request?.isActive == true || !localSelected() || !callerCurrent() ||
             route.mediaType !in setOf(com.ferrex.android.core.browse.BrowseMediaType.Movie, com.ferrex.android.core.browse.BrowseMediaType.Episode) ||
@@ -144,7 +162,7 @@ internal class AndroidOrdinaryPlaybackRoot(
             if (!localSelected() || !callerCurrent() || !authority.publication.http.current() ||
                 (!authorized(route) && !prepareAuthorized(route)) || !authorized(route) ||
                 !originating.current()) {
-                if (callerCurrent()) complete(false)
+                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
                 return@launch
             }
             val outgoing = host.context as? ChannelExecutionContext
@@ -154,17 +172,17 @@ internal class AndroidOrdinaryPlaybackRoot(
                 originating = OrdinaryLaunchOrigin(host)
                 channels.state.first { it.mode?.active_channel_id == null || it.failure != null || it.binding != outgoing.channel.binding }
                 if (channels.state.value.mode?.active_channel_id != null || !originating.current()) {
-                    if (callerCurrent()) complete(false)
+                    if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
                     return@launch
                 }
             }
             if (!localSelected() || !callerCurrent() || !authority.publication.http.current()) {
-                if (callerCurrent()) complete(false)
+                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
                 return@launch
             }
             if (!authorized(route) || !localSelected() ||
                 !callerCurrent() || !authority.publication.http.current()) {
-                if (callerCurrent()) complete(false)
+                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
                 return@launch
             }
             val owner = original?.entry ?: entry(authority)
@@ -183,7 +201,11 @@ internal class AndroidOrdinaryPlaybackRoot(
                     } else record?.takeIf { it.scope == owner.authority.endpoint && it.operationId != previous?.operationId &&
                         it.phase in setOf(OrdinaryJournalPhase.Prepared, OrdinaryJournalPhase.DispatchIntent, OrdinaryJournalPhase.Uncertain) }
                         ?.let { Pending(owner, route, it.operationId, null) }
-                    if (callerCurrent()) complete(false)
+                    val failure = result.failure
+                    val code = failure.code?.takeIf { it.length <= 96 && it.matches(Regex("[a-z0-9_]+")) }
+                    DiagnosticLog.warn("OrdinaryPlayback", "Begin refused: delivery=${failure.delivery} status=${failure.status} code=${code ?: "unknown"}",
+                        source = DiagnosticLog.Source.Playback)
+                    if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(failure))
                 }
                 is OrdinaryStartResult.Issued -> {
                     val issued = result.playback
@@ -191,7 +213,7 @@ internal class AndroidOrdinaryPlaybackRoot(
                     if (!localSelected() || !callerCurrent() || !authorized(route)) return@launch
                     if (!originating.current()) {
                         // Keep this original issuance for a deliberate current Play; never close an unknown/observed viewing here.
-                        if (callerCurrent()) complete(false)
+                        if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
                         return@launch
                     }
                     val launched = owner.owner.launch(issued)
@@ -199,7 +221,7 @@ internal class AndroidOrdinaryPlaybackRoot(
                         pending = null; entries[issued.operationId] = Installed(owner, route, issued.context)
                         callerRoute = route; callerContext = issued.context; callerSurface = caller
                     }
-                    if (callerCurrent()) complete(launched)
+                    if (callerCurrent()) complete(if (launched) OrdinaryLaunchResult.Started else OrdinaryLaunchResult.Unavailable())
                 }
             }
         }

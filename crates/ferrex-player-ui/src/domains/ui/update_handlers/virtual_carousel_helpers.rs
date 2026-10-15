@@ -5,14 +5,9 @@ use crate::{
         metadata::demand_planner::DemandSnapshot,
         ui::{
             messages::UiMessage,
-            tabs::{TabId, TabState},
-            views::virtual_carousel::{
-                planner,
-                types::{CarouselConfig, CarouselKey},
-            },
+            views::virtual_carousel::{planner, types::CarouselKey},
         },
     },
-    infra::api_types::LibraryType,
     state::State,
 };
 
@@ -23,56 +18,6 @@ use iced::{
 };
 use std::time::Instant;
 use uuid::Uuid;
-
-pub fn init_all_tab_virtual_carousels(state: &mut State) {
-    let width = state.window_size.width.max(1.0);
-    for (lib_id, lib_type) in &state.tab_manager.library_info().clone() {
-        // Ensure a library tab exists for this library so we can use its cached sorted IDs
-        let tab = state.tab_manager.get_or_create_tab(TabId::Library(*lib_id));
-
-        // Home reads each library's retained ordering; it does not own its sort.
-        if let TabState::Library(lib_state) = tab {
-            if lib_state.needs_refresh {
-                lib_state.refresh_from_repo();
-            }
-
-            let total = lib_state.cached_index_ids.len();
-            let key = match lib_type {
-                LibraryType::Movies => {
-                    CarouselKey::LibraryMovies(lib_id.to_uuid())
-                }
-                LibraryType::Series => {
-                    CarouselKey::LibrarySeries(lib_id.to_uuid())
-                }
-            };
-            let scale = state.domains.ui.state.scaled_layout.scale;
-            state.domains.ui.state.carousel_registry.ensure_default(
-                key.clone(),
-                total,
-                width,
-                CarouselConfig::poster_defaults(),
-                scale,
-            );
-
-            // Restore saved scroll position state (actual scroll_to happens in separate function)
-            if let Some(saved_scroll) = state
-                .domains
-                .ui
-                .state
-                .scroll_manager
-                .get_carousel_scroll(&key)
-                && let Some(vc) =
-                    state.domains.ui.state.carousel_registry.get_mut(&key)
-            {
-                // Restore the carousel state
-                vc.set_index_position(saved_scroll.index_position);
-                vc.set_reference_index(saved_scroll.reference_index);
-            }
-        }
-    }
-}
-
-// Note: single implementation of restore_all_tab_carousel_scroll_positions exists below.
 
 /// Emit a snapshot for a carousel's current visible window.
 ///
@@ -120,48 +65,6 @@ pub fn emit_snapshot_for_carousel_simple<F>(
     };
 
     handle.send(snap);
-}
-
-/// Emit initial DemandPlanner snapshots for each All-tab carousel so images load
-/// even before any scroll events fire.
-pub fn emit_initial_all_tab_snapshots(state: &mut State) {
-    {
-        let state_ref: &State = state;
-        let poster_size = state.domains.settings.display.library_poster_quality;
-        for (lib_id, lib_type) in &state.tab_manager.library_info().clone() {
-            // Ensure the corresponding library tab exists and has cached IDs
-            if let Some(tab) =
-                state.tab_manager.get_tab(TabId::Library(*lib_id))
-                && let TabState::Library(lib_state) = tab
-            {
-                let ids = &lib_state.cached_index_ids;
-                let total = ids.len();
-                let key = match lib_type {
-                    LibraryType::Movies => {
-                        CarouselKey::LibraryMovies(lib_id.to_uuid())
-                    }
-                    LibraryType::Series => {
-                        CarouselKey::LibrarySeries(lib_id.to_uuid())
-                    }
-                };
-                emit_snapshot_for_carousel_simple(
-                    state_ref,
-                    &key,
-                    total,
-                    |i| {
-                        ids.get(i).copied().and_then(|id| {
-                            crate::domains::ui::utils::primary_poster_iid_for_library_media(
-                                state_ref,
-                                *lib_type,
-                                id,
-                            )
-                        })
-                    },
-                    poster_size,
-                );
-            }
-        }
-    }
 }
 
 /// Restore saved horizontal scroll positions for all All-tab carousels.

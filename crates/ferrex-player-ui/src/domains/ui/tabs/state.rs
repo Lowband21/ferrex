@@ -1,6 +1,5 @@
 //! Tab state definitions for independent tab management
 
-use crate::domains::ui::view_models::HomeViewModel;
 use crate::domains::ui::views::grid::VirtualGridState;
 use crate::infra::api_types::{LibraryType, Media};
 // no poster-checking helpers needed; core compare_media handles poster-first
@@ -48,8 +47,8 @@ pub enum TabState {
 )]
 impl TabState {
     /// Create a new Home tab state
-    pub fn new_all(accessor: Accessor<ReadOnly>) -> Self {
-        TabState::Home(Box::new(HomeTabState::new(accessor)))
+    pub fn new_all() -> Self {
+        TabState::Home(Box::new(HomeTabState::new()))
     }
 
     /// Create a new Collections tab state
@@ -583,22 +582,8 @@ mod tests {
 /// State for the "Home" tab showing curated content
 #[derive(Debug)]
 pub struct HomeTabState {
-    /// The Home view model (existing implementation)
-    pub view_model: HomeViewModel,
-
     /// Navigation history specific to this tab
     pub navigation_history: Vec<String>,
-
-    /// Curated: combined continue watching across movies and series
-    pub continue_watching: Vec<uuid::Uuid>,
-    /// Curated: recently added movies (by date added desc)
-    pub recent_movies: Vec<uuid::Uuid>,
-    /// Curated: recently added series (by date added desc)
-    pub recent_series: Vec<uuid::Uuid>,
-    /// Curated: recently released movies (by release date desc)
-    pub released_movies: Vec<uuid::Uuid>,
-    /// Curated: recently released series (by release/first_air date desc)
-    pub released_series: Vec<uuid::Uuid>,
 
     /// Focus and vertical scroll animation state for the Home view
     pub focus: HomeFocusState,
@@ -606,23 +591,12 @@ pub struct HomeTabState {
 
 impl HomeTabState {
     /// Create a new Home tab state
-    pub fn new(accessor: Accessor<ReadOnly>) -> Self {
+    pub fn new() -> Self {
         Self {
-            view_model: HomeViewModel::new(accessor),
             navigation_history: Vec::new(),
-            continue_watching: Vec::new(),
-            recent_movies: Vec::new(),
-            recent_series: Vec::new(),
-            released_movies: Vec::new(),
-            released_series: Vec::new(),
             focus: HomeFocusState::new(),
         }
     }
-
-    // Set the repo accessor
-    //pub fn set_repo_accessor(&mut self, accessor: Option<&UIMediaAccessor>) {
-    //    self.view_model.set_repo_accessor(accessor);
-    //}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

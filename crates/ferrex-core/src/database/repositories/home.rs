@@ -21,7 +21,7 @@ use crate::{
     error::MediaError,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 #[derive(Debug, thiserror::Error)]
 pub enum HomeError {
@@ -654,6 +654,76 @@ impl HomeRepository {
                 .map(|r| r.member)
                 .collect(),
         ))
+    }
+    pub async fn evaluate_many(
+        &self,
+        c: &AuthorizedCorpus,
+        keys: &[&str],
+        limit: u32,
+    ) -> Result<HashMap<String, (CollectionId, String, Vec<CollectionMember>)>>
+    {
+        if !(1..=40).contains(&limit) || keys.len() > MAX_HOME_ROWS {
+            return Err(HomeError::Invalid("home_invalid_limit"));
+        }
+        // Release the authority check before reused collection services acquire
+        // their connections; recheck the same authority before publishing results.
+        self.begin(c).await?.commit().await?;
+        let definitions = keys
+            .iter()
+            .map(|key| self.catalog.definition(key).ok_or(HomeError::NotFound))
+            .collect::<Result<Vec<_>>>()?;
+        let systems = definitions
+            .iter()
+            .map(|def| def.system_definition(c.account_id(), c.server_id()))
+            .collect::<Vec<_>>();
+        PostgresCollectionRepository::new(self.pool.clone())
+            .ensure_system_collections(&systems)
+            .await?;
+        let stable_keys = systems
+            .iter()
+            .map(|system| system.stable_key.clone())
+            .collect::<Vec<_>>();
+        let ids = sqlx::query_as::<_, (String, Uuid)>("SELECT stable_key,id FROM collection_definitions WHERE stable_key=ANY($1) AND deleted_at IS NULL")
+            .bind(&stable_keys).fetch_all(&self.pool).await?.into_iter().collect::<HashMap<_, _>>();
+        let members = if c.library_ids().is_empty() {
+            vec![vec![]; definitions.len()]
+        } else {
+            let rules = definitions
+                .iter()
+                .map(|def| def.scoped_rule(c, limit))
+                .collect::<Vec<_>>();
+            DynamicCollectionEvaluator::for_home(&self.pool, c)
+                .evaluate_home_batch(&rules)
+                .await?
+                .into_iter()
+                .map(|result| {
+                    result
+                        .items
+                        .into_iter()
+                        .filter(|row| row.visible)
+                        .map(|row| row.member)
+                        .collect()
+                })
+                .collect()
+        };
+        self.begin(c).await?.commit().await?;
+        definitions
+            .into_iter()
+            .zip(systems)
+            .zip(members)
+            .map(|((def, system), members)| {
+                let id =
+                    *ids.get(&system.stable_key).ok_or(HomeError::NotFound)?;
+                Ok((
+                    def.row_key.clone(),
+                    (
+                        CollectionId(id),
+                        def.rule(c.account_id()).rule_hash()?,
+                        members,
+                    ),
+                ))
+            })
+            .collect()
     }
     pub async fn copy(
         &self,

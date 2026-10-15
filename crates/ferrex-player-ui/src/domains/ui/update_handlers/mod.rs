@@ -2,7 +2,6 @@
 //!
 //! Contains specific update logic for UI-related messages
 
-pub mod curated;
 #[cfg(feature = "demo")]
 pub mod demo_controls;
 pub mod home_focus;
@@ -16,13 +15,12 @@ pub mod virtual_carousel_updates;
 pub mod window_update;
 
 // Re-export update functions
-pub use curated::*;
 #[cfg(feature = "demo")]
 pub use demo_controls::*;
 pub use home_focus::*;
 pub use home_tab::{
     emit_initial_all_tab_snapshots_combined, init_all_tab_view,
-    restore_all_tab_carousel_scroll_positions,
+    invalidate_home_rows, restore_all_tab_carousel_scroll_positions,
 };
 pub use navigation_updates::*;
 pub use scroll_updates::*;

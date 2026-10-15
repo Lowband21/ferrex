@@ -222,6 +222,72 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         Self::finish_evaluation(normalized, report, candidates)
     }
 
+    /// One request-scoped authorized candidate read for all selected Home rules.
+    /// Keep the canonical predicate/order/window implementation shared with collections.
+    pub(super) async fn evaluate_home_batch(
+        &self,
+        rules: &[DynamicCollectionRule],
+    ) -> Result<Vec<DynamicCollectionEvaluation>> {
+        let corpus = self.corpus.ok_or_else(|| {
+            MediaError::InvalidMedia("Home authority required".into())
+        })?;
+        let checked = rules
+            .iter()
+            .map(|rule| self.checked_rule(rule))
+            .collect::<Result<Vec<_>>>()?;
+        let mut candidates = Vec::new();
+        if !corpus.library_ids().is_empty() && !checked.is_empty() {
+            let mut connection = self.pool.acquire().await?;
+            let mut accept = |candidate| {
+                candidates.push(candidate);
+                Ok(())
+            };
+            let needed = |kind| {
+                checked.iter().any(|(rule, _)| {
+                    media_type_may_match(&rule.predicate, kind)
+                })
+            };
+            let account = Some(corpus.account_id());
+            if needed(CollectionMediaKind::Movie) {
+                self.load_movie_candidates(
+                    &mut connection,
+                    account,
+                    &mut accept,
+                )
+                .await?;
+            }
+            if needed(CollectionMediaKind::Series) {
+                self.load_series_candidates(
+                    &mut connection,
+                    account,
+                    &mut accept,
+                )
+                .await?;
+            }
+            if needed(CollectionMediaKind::Episode) {
+                self.load_episode_candidates(
+                    &mut connection,
+                    account,
+                    &mut accept,
+                )
+                .await?;
+            }
+        }
+        checked
+            .into_iter()
+            .map(|(rule, report)| {
+                let matched = candidates
+                    .iter()
+                    .filter(|candidate| {
+                        predicate_matches(&rule.predicate, candidate)
+                    })
+                    .cloned()
+                    .collect();
+                Self::finish_evaluation(rule, report, matched)
+            })
+            .collect()
+    }
+
     /// Evaluate against the caller's coherent transaction without acquiring a
     /// second pool connection. Retention is bounded while scanning, using the
     /// same canonical predicate, limit-window and ordering implementation.
@@ -1266,6 +1332,33 @@ fn sort_field_is_supported(field: CollectionSortField) -> bool {
             | CollectionSortField::LastWatchedAt
             | CollectionSortField::WatchProgress
     )
+}
+
+// Conservative pruning only: unknown fields and negations still admit every kind.
+fn media_type_may_match(
+    predicate: &CollectionRulePredicate,
+    kind: CollectionMediaKind,
+) -> bool {
+    match predicate {
+        CollectionRulePredicate::All { clauses } => clauses
+            .iter()
+            .all(|clause| media_type_may_match(clause, kind)),
+        CollectionRulePredicate::Any { clauses } => clauses
+            .iter()
+            .any(|clause| media_type_may_match(clause, kind)),
+        CollectionRulePredicate::Field {
+            field: CollectionRuleField::MediaType,
+            operator,
+            value,
+        } => {
+            if *operator == CollectionRuleOperator::Exists {
+                exists_matches(value, true)
+            } else {
+                media_type_matches(*operator, value, kind)
+            }
+        }
+        _ => true,
+    }
 }
 
 fn predicate_matches(

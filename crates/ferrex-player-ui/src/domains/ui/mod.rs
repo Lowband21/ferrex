@@ -28,7 +28,6 @@ pub mod update;
 pub mod update_handlers;
 pub mod utils;
 pub mod view_model_ui;
-pub mod view_models;
 pub mod views;
 pub mod widgets;
 pub mod window_ui;

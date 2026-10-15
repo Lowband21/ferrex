@@ -1,21 +1,18 @@
 use crate::{
-    domains::{
-        metadata::demand_planner::DemandSnapshot,
-        ui::{
-            messages as ui,
-            motion_controller::{MotionController, MotionControllerConfig},
-            scroll_manager::CarouselScrollState,
-            shell_ui::Scope,
-            tabs::{TabId, TabState},
-            utils::bump_keep_alive,
-            views::{
-                detail::DetailRailImageRequestKind,
-                virtual_carousel::{
-                    messages::VirtualCarouselMessage as VCM,
-                    planner,
-                    registry::MotionState,
-                    types::{CarouselKey, DetailCarouselOwnerKind},
-                },
+    domains::ui::{
+        messages as ui,
+        motion_controller::{MotionController, MotionControllerConfig},
+        scroll_manager::CarouselScrollState,
+        shell_ui::Scope,
+        tabs::{TabId, TabState},
+        utils::bump_keep_alive,
+        views::{
+            detail::DetailRailImageRequestKind,
+            virtual_carousel::{
+                messages::VirtualCarouselMessage as VCM,
+                planner,
+                registry::MotionState,
+                types::{CarouselKey, DetailCarouselOwnerKind},
             },
         },
     },
@@ -323,181 +320,8 @@ pub fn handle_virtual_carousel_message(
                         }
                     }
                 }
-                CarouselKey::Custom(name) => {
-                    if let Some(handle) =
-                        state.domains.metadata.state.planner_handle.as_ref()
-                    {
-                        // Access All tab curated lists
-                        if let Some(TabState::Home(all_state)) =
-                            state.tab_manager.get_tab(TabId::Home)
-                        {
-                            match name {
-                                "ContinueWatching" => {
-                                    let ids = &all_state.continue_watching;
-                                    let total = ids.len();
-                                    if let Some(vc) = state
-                                        .domains
-                                        .ui
-                                        .state
-                                        .carousel_registry
-                                        .get(&key)
-                                    {
-                                        let (vis, mut pre, mut back) =
-                                            planner::collect_ranges_ids(
-                                                vc,
-                                                total,
-                                                |i| {
-                                                    ids.get(i).copied().and_then(|id| {
-                                                        crate::domains::ui::utils::primary_poster_iid_for_movie_or_series(state, id)
-                                                    })
-                                                },
-                                                &state.runtime_config,
-                                            );
-                                        pre.retain(|id| !vis.contains(id));
-                                        back.retain(|id| {
-                                            !vis.contains(id)
-                                                && !pre.contains(id)
-                                        });
-                                        let snap = DemandSnapshot {
-                                            visible_ids: vis,
-                                            prefetch_ids: pre,
-                                            background_ids: back,
-                                            timestamp: std::time::Instant::now(
-                                            ),
-                                            context: None,
-                                            poster_size: state
-                                                .domains
-                                                .settings
-                                                .display
-                                                .library_poster_quality,
-                                        };
-                                        handle.send(snap);
-                                    }
-                                }
-                                "RecentlyAddedMovies" => {
-                                    let ids = &all_state.recent_movies;
-                                    let total = ids.len();
-                                    if let Some(vc) = state
-                                        .domains
-                                        .ui
-                                        .state
-                                        .carousel_registry
-                                        .get(&key)
-                                    {
-                                        let snap =
-                                            planner::snapshot_for_visible(
-                                                vc,
-                                                total,
-                                                |i| {
-                                                    ids.get(i).copied().and_then(|id| {
-                                                        crate::domains::ui::utils::primary_poster_iid_for_movie_or_series(state, id)
-                                                    })
-                                                },
-                                                state
-                                                    .domains
-                                                    .settings
-                                                    .display
-                                                    .library_poster_quality,
-                                                None,
-                                                &state.runtime_config,
-                                            );
-                                        handle.send(snap);
-                                    }
-                                }
-                                "RecentlyAddedSeries" => {
-                                    let ids = &all_state.recent_series;
-                                    let total = ids.len();
-                                    if let Some(vc) = state
-                                        .domains
-                                        .ui
-                                        .state
-                                        .carousel_registry
-                                        .get(&key)
-                                    {
-                                        let snap =
-                                            planner::snapshot_for_visible(
-                                                vc,
-                                                total,
-                                                |i| {
-                                                    ids.get(i).copied().and_then(|id| {
-                                                        crate::domains::ui::utils::primary_poster_iid_for_movie_or_series(state, id)
-                                                    })
-                                                },
-                                                state
-                                                    .domains
-                                                    .settings
-                                                    .display
-                                                    .library_poster_quality,
-                                                None,
-                                                &state.runtime_config,
-                                            );
-                                        handle.send(snap);
-                                    }
-                                }
-                                "RecentlyReleasedMovies" => {
-                                    let ids = &all_state.released_movies;
-                                    let total = ids.len();
-                                    if let Some(vc) = state
-                                        .domains
-                                        .ui
-                                        .state
-                                        .carousel_registry
-                                        .get(&key)
-                                    {
-                                        let snap =
-                                            planner::snapshot_for_visible(
-                                                vc,
-                                                total,
-                                                |i| {
-                                                    ids.get(i).copied().and_then(|id| {
-                                                        crate::domains::ui::utils::primary_poster_iid_for_movie_or_series(state, id)
-                                                    })
-                                                },
-                                                state
-                                                    .domains
-                                                    .settings
-                                                    .display
-                                                    .library_poster_quality,
-                                                None,
-                                                &state.runtime_config,
-                                            );
-                                        handle.send(snap);
-                                    }
-                                }
-                                "RecentlyReleasedSeries" => {
-                                    let ids = &all_state.released_series;
-                                    let total = ids.len();
-                                    if let Some(vc) = state
-                                        .domains
-                                        .ui
-                                        .state
-                                        .carousel_registry
-                                        .get(&key)
-                                    {
-                                        let snap =
-                                            planner::snapshot_for_visible(
-                                                vc,
-                                                total,
-                                                |i| {
-                                                    ids.get(i).copied().and_then(|id| {
-                                                        crate::domains::ui::utils::primary_poster_iid_for_movie_or_series(state, id)
-                                                    })
-                                                },
-                                                state
-                                                    .domains
-                                                    .settings
-                                                    .display
-                                                    .library_poster_quality,
-                                                None,
-                                                &state.runtime_config,
-                                            );
-                                        handle.send(snap);
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
+                CarouselKey::HomeRow(_) => {
+                    super::super::home_rows::runtime::prefetch(state);
                 }
                 _ => {}
             }
@@ -1625,7 +1449,7 @@ pub(crate) fn maybe_send_snapshot_for_key(
     force: bool,
 ) {
     if super::super::home_rows::runtime::active(state)
-        && matches!(key, CarouselKey::LibraryMovies(_) | CarouselKey::LibrarySeries(_) | CarouselKey::Custom("ContinueWatching" | "RecentlyAddedMovies" | "RecentlyAddedSeries" | "RecentlyReleasedMovies" | "RecentlyReleasedSeries"))
+        && matches!(key, CarouselKey::HomeRow(_))
     {
         super::super::home_rows::runtime::prefetch(state);
         return;

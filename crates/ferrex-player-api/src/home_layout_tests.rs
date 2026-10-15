@@ -432,11 +432,29 @@ fn sources_v2_wire(request: &HomeLayoutReadRequest) -> HomeResponse {
 fn sources_v2_server(
     replies: Vec<(Vec<u8>, bool)>,
 ) -> (String, std::thread::JoinHandle<()>) {
+    home_sequence_server(
+        replies
+            .into_iter()
+            .map(|(body, v2)| {
+                (
+                    body,
+                    format!(
+                        "/api/v1/home?include_hidden=true&limit=20{}",
+                        if v2 { "&sources_version=2" } else { "" }
+                    ),
+                )
+            })
+            .collect(),
+    )
+}
+fn home_sequence_server(
+    replies: Vec<(Vec<u8>, String)>,
+) -> (String, std::thread::JoinHandle<()>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let thread = std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
-        for (body, v2) in replies {
+        for (body, path) in replies {
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             let mut socket = loop {
                 match listener.accept() {
@@ -461,8 +479,10 @@ fn sources_v2_server(
                 bytes.extend_from_slice(&buffer[..n]);
             }
             let request = String::from_utf8(bytes).unwrap();
-            let suffix = if v2 { "&sources_version=2" } else { "" };
-            assert!(request.starts_with(&format!("GET /api/v1/home?include_hidden=true&limit=20{suffix} HTTP/1.1\r\n")),"{request}");
+            assert!(
+                request.starts_with(&format!("GET {path} HTTP/1.1\r\n")),
+                "{request}"
+            );
             assert!(
                 request
                     .to_ascii_lowercase()
@@ -1534,6 +1554,51 @@ async fn home_write_keep_without_management_and_complete_fresh_set_admission() {
             client.prepare_home_layout_v2(&current, set).is_ok(),
             case == 2 || case == 3,
             "nonempty selection case {case}"
+        );
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn native_capabilities_choose_one_home_evaluation_for_new_and_legacy_servers()
+ {
+    for source_aware in [false, true] {
+        let request = request().negotiate_sources();
+        let capabilities = serde_json::json!({ "status": "success", "data": {
+            "schema_version": 1, "server_id": request.authority.server_id,
+            "home": { "version": 1, "row_sources": source_aware.then(|| ferrex_core::domain::home::source_support(true)) }
+        }});
+        let expected = if source_aware {
+            sources_v2_wire(&request)
+        } else {
+            wire(&request)
+        };
+        let (url, server) = home_sequence_server(vec![
+            (
+                serde_json::to_vec(&capabilities).unwrap(),
+                "/api/v1/native-capabilities".into(),
+            ),
+            (
+                body(expected.clone()),
+                format!(
+                    "/api/v1/home?include_hidden=true&limit=20{}",
+                    if source_aware {
+                        "&sources_version=2"
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+        ]);
+        let client = ApiClient::new(url);
+        client
+            .set_token(Some(token(request.authority.account_id, "captured")))
+            .await;
+        let response = client.read_home_layout(request).await.unwrap();
+        assert_eq!(response.wire.schema_version, expected.schema_version);
+        assert_eq!(
+            serde_json::to_value(response.wire.rows).unwrap(),
+            serde_json::to_value(expected.rows).unwrap()
         );
         server.join().unwrap();
     }

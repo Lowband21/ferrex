@@ -323,9 +323,7 @@ fn update_shell_ui_inner(
             ))
         }
         UiShellMessage::NavigateHome => {
-            if super::super::home_rows::runtime::managed(state) {
-                super::super::home_rows::runtime::start_visit(state);
-            }
+            super::super::home_rows::runtime::start_visit(state);
             // Clear navigation history when going home
             state.domains.ui.state.navigation_history.clear();
 

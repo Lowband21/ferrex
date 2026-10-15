@@ -35,6 +35,7 @@ pub enum CarouselKey {
         owner_id: Uuid,
     },
     Custom(&'static str),
+    HomeRow(String),
 }
 
 impl CarouselKey {

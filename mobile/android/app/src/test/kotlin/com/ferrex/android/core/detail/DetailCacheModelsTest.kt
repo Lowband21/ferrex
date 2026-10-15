@@ -1,5 +1,6 @@
 package com.ferrex.android.core.detail
 
+import com.ferrex.android.core.playback.ordinaryPlaybackTarget
 import com.ferrex.android.core.browse.BrowseMediaType
 import com.ferrex.android.core.browse.BrowseSourceSurface
 import com.ferrex.android.core.browse.MediaRouteArgs
@@ -275,6 +276,27 @@ class DetailCacheModelsTest {
         assertEquals(ids.episode.toString(), contract.logicalMediaId)
         assertFalse(contract.startOver)
         assertNull(contract.startPositionSeconds)
+    }
+
+    @Test
+    fun unwatchedEpisodeFromSeriesAndSeasonResolvesItsOwnAuthorityTargetAndRetainsCaller() {
+        val ids = Ids()
+        val library = LibraryInfo(ids.seriesLibrary.toString(), "Series", LibraryKind.Series)
+        val state = LibraryRepositoryState(seriesLibraries = listOf(CachedSeriesLibrary(
+            library, SeriesLibraryAccessor(seriesPayload(ids, includeEpisode = true)))))
+        for ((kind, id) in listOf(BrowseMediaType.Series to ids.series, BrowseMediaType.Season to ids.season)) {
+            val caller = MediaRouteArgs(kind, id.toString(), library.id, BrowseSourceSurface.LibraryGrid)
+            val detail = DetailCache.resolve(state, caller)
+            val contract = requireNotNull(DetailRouteContracts.continuePlayback(detail, WatchRepositoryState()))
+            val selected = requireNotNull(ordinaryPlaybackTarget(contract))
+            val episode = DetailCache.resolve(state, selected) as DetailLoadResult.Episode
+            assertEquals(ids.episode.toString(), selected.mediaId)
+            assertEquals(library.id, selected.libraryId)
+            assertEquals(episode.detail.playbackTargetId, contract.targetMediaId)
+            assertEquals(caller.toRouteString(), contract.sourceDetailRoute)
+            assertTrue(contract.startOver)
+            assertNull(ordinaryPlaybackTarget(contract.copy(sourceDetailRoute = caller.copy(libraryId = null).toRouteString())))
+        }
     }
 
     @Test

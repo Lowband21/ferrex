@@ -2,9 +2,7 @@
 use super::{ChannelAction, ChannelCardStatus, ChannelSlot, channel_card};
 use super::{
     actions::{self, Action},
-    demand::RowKey,
-    geometry::{self, Kind},
-    presentation::series_caption,
+    geometry,
     runtime::{self, Message},
 };
 use crate::{
@@ -15,8 +13,7 @@ use crate::{
         tabs::{TabId, TabState},
         theme,
         views::{
-            grid::{cards::truncate, macros::parse_hex_color},
-            library_surface::{self, SurfaceGeometry, card_summaries},
+            library_surface::{self, SurfaceGeometry},
             virtual_carousel,
         },
         widgets::{
@@ -40,344 +37,132 @@ use ferrex_core::{
 };
 use iced::{
     Element, Length,
-    widget::{
-        Id, Space, button, column, container, mouse_area, row, scrollable, text,
-    },
+    widget::{Id, Space, button, column, container, mouse_area, row, text},
 };
 
-fn retry(key: Option<RowKey>) -> UiMessage {
-    LibraryUiMessage::HomeRows(Message::Retry(key)).into()
-}
-fn card<'a>(
-    state: &'a State,
-    key: &RowKey,
-    index: usize,
-) -> Option<Element<'a, UiMessage>> {
-    let member = runtime::member(state, key, index)?;
-    let poster = member.poster_key(
-        runtime::controller(state).rows.visit(),
-        key.carousel.clone(),
-        &key.query,
-    );
-    let summary = card_summaries::lookup(
-        state,
-        member.card.media_id,
-        Some(member.card.library_id),
-    )
-    .and_then(|card| card.summary);
-    let layout = &state.domains.ui.state.scaled_layout;
-    let hovered =
-        state.domains.ui.state.hovered_media_id.as_ref() == Some(&poster);
-    let iid = summary.as_ref().and_then(|s| s.poster_iid);
-    let mut image = image_for(*member.card.media_id.as_uuid())
-        .iid(iid)
-        // The bounded Home viewport planner owns image demand.
-        .skip_request(true)
-        .request_size(ImageSize::Poster(
-            state.domains.settings.display.library_poster_quality,
-        ))
-        .display_size(layout.poster_width, layout.poster_height)
-        .radius(layout.corner_radius)
-        .animation_behavior(AnimationBehavior::default())
-        .placeholder(if matches!(member.card.media_id, MediaID::Movie(_)) {
-            lucide_icons::Icon::Film
-        } else {
-            lucide_icons::Icon::Tv
-        })
-        .priority(Priority::Visible)
-        .is_hovered(hovered)
-        .hover_scale_enabled(false)
-        .carousel_key(key.carousel.clone())
-        .item_identity(poster.item_identity.clone().unwrap())
-        .on_play(actions::message(poster.clone(), Action::Play))
-        .on_click(actions::message(poster.clone(), Action::Details));
-    if let Some(summary) = summary {
-        image = image.title(truncate(&mut summary.title.clone()));
-        let meta = match member.card.media_id {
-            MediaID::Series(_) => series_caption(
-                summary.available_seasons,
-                summary.number_of_seasons,
-            ),
-            _ => summary
-                .year
-                .map_or_else(String::new, |year| year.to_string()),
-        };
-        image = image.meta(meta);
-        if let Some(color) = summary
-            .theme_color
-            .as_deref()
-            .and_then(|hex| parse_hex_color(hex).ok())
-        {
-            image = image.theme_color(color);
-            if matches!(member.card.media_id, MediaID::Movie(_)) {
-                image = image.progress_color(color);
-            }
-        }
-    } else {
-        image = image.title("...");
-    }
-    if let Some(progress) = member.watch.and_then(|watch| watch.progress) {
-        image = image.progress(progress);
-    }
-    let (face, rotation) = if let Some(menu) =
-        state.domains.ui.state.poster_menu_states.get(&poster)
-    {
-        (menu.face_from_angle(), Some(menu.angle))
-    } else if state.domains.ui.state.poster_menu_open.as_ref() == Some(&poster)
-    {
-        (PosterFace::Back, Some(std::f32::consts::PI))
-    } else {
-        (PosterFace::Front, None)
-    };
-    image = image.face(face);
-    if let Some(rotation) = rotation {
-        image = image.rotation_y(rotation);
-    }
-    Some(
-        mouse_area(Element::from(image))
-            .on_enter(InteractionMessage::MediaHovered(poster.clone()).into())
-            .on_exit(InteractionMessage::MediaUnhovered(poster).into())
-            .into(),
-    )
-}
 pub fn content(state: &State) -> Element<'_, UiMessage> {
-    if runtime::layout::snapshot(state)
-        .is_some_and(|s| s.wire().schema_version == 2)
-    {
-        return source_rows(state);
-    }
-    match card_summaries::home_support(state) {
-        Some(true) => {}
-        capability => {
-            let error = card_summaries::capability_error(state);
-            let label = error.unwrap_or(if capability == Some(false) {
-                "Home browsing is unavailable on this server."
-            } else {
-                "Loading titles…"
-            });
-            let mut content = column![text(label)].spacing(12);
-            if capability == Some(false) || error.is_some() {
-                content =
-                    content.push(button("Check again").on_press(retry(None)));
-            }
-            return container(content).padding(20).into();
-        }
-    }
-    iced::widget::responsive(move |size| rows(state, size.width)).into()
-}
-fn rows(state: &State, width: f32) -> Element<'_, UiMessage> {
-    let layout = &state.domains.ui.state.scaled_layout;
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let mut content = column![]
-        .spacing(30.0 * layout.scale)
-        .padding([20.0 * layout.scale, 0.0])
-        .width(Length::Fill);
-    let vertical = runtime::vertical(state);
-    let specs = runtime::specs(state);
-    let sections = geometry::sections(state, &specs, width);
-    let mut measured = Vec::new();
-    let constructed = geometry::constructed_sections(&sections, &vertical);
-    for (index, (spec, section)) in specs.into_iter().zip(&sections).enumerate()
-    {
-        if constructed.binary_search(&index).is_err() {
-            // Preserve section geometry without constructing image widgets or
-            // probing summaries for rows outside the vertical viewport.
-            content = content
-                .push(Space::new().height(Length::Fixed(section.height)));
-            continue;
-        }
-        measured.push((index, section.descriptor.clone()));
-        let count = runtime::controller(state).rows.count(&spec.key);
-        if let Some(total) = count.total()
-            && let Some(vc) = state
-                .domains
-                .ui
-                .state
-                .carousel_registry
-                .get(&spec.key.carousel)
-        {
-            let Kind::Carousel { active } = section.descriptor.kind else {
-                unreachable!()
-            };
-            let key = spec.key.clone();
-            let carousel = virtual_carousel::virtual_carousel(
-                spec.key.carousel.clone(),
-                spec.title,
-                total,
-                vc,
-                move |index| {
-                    card(state, &key, index).or_else(|| {
-                        Some(
-                            Space::new()
-                                .width(Length::Fixed(layout.container_width))
-                                .height(Length::Fixed(layout.row_height))
-                                .into(),
-                        )
-                    })
-                },
-                active,
-                fonts,
-                layout,
-                grid_constants::VERTICAL_SCROLLBAR_RESERVED_WIDTH,
-            );
-            let section: Element<'_, UiMessage> =
-                if runtime::controller(state).rows.retry_required(&spec.key) {
-                    let overlay = container(
-                        button("Retry row")
-                            .on_press(retry(Some(spec.key.clone()))),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right)
-                    .align_y(iced::alignment::Vertical::Bottom)
-                    .padding(layout.min_viewport_padding());
-                    iced::widget::stack![carousel, overlay].into()
-                } else {
-                    carousel
-                };
-            content = content.push(section);
-        } else {
-            let Kind::Status {
-                label,
-                retry: can_retry,
-            } = section.descriptor.kind
-            else {
-                unreachable!()
-            };
-            let mut status = column![
-                text(spec.title).size(fonts.title),
-                text(label).color(theme::MediaServerTheme::TEXT_SECONDARY)
-            ]
-            .spacing(10.0 * layout.scale);
-            if can_retry {
-                status = status.push(
-                    button("Retry").on_press(retry(Some(spec.key.clone()))),
-                );
-            }
-            content = content.push(
-                container(status).padding([0.0, layout.min_viewport_padding()]),
-            );
-        }
-    }
-    let scroll = match state.tab_manager.get_tab(TabId::Home) {
-        Some(TabState::Home(tab)) => tab.focus.scrollable_id.clone(),
-        _ => iced::widget::Id::unique(),
-    };
-    min_thumb_scrollable(
-        geometry::observe(state, width, measured, content.into()),
-        state
-            .domains
-            .settings
-            .display
-            .scrollbar_scroller_min_length_px,
-    )
-    .id(scroll)
-    .on_scroll(|viewport| InteractionMessage::HomeScrolled(viewport).into())
-    .scrollbar_config(
-        grid_constants::VERTICAL_SCROLLBAR_WIDTH as f32,
-        grid_constants::VERTICAL_SCROLLBAR_SCROLLER_WIDTH as f32,
-        0.0,
-    )
-    .embed_scrollbar(0.0)
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
-}
-
-/// The source-aware read owns every displayed row and its order. Channel UUIDs
-/// never enter the media renderer, catalogue index or poster action actor.
-fn source_rows(state: &State) -> Element<'_, UiMessage> {
     let Some(snapshot) = runtime::layout::snapshot(state) else {
-        return Space::new().into();
+        let error = state.domains.ui.state.home_rows.layout.error.as_deref();
+        let mut status =
+            column![text(error.unwrap_or("Loading Home…"))].spacing(12);
+        if error.is_some() {
+            status = status.push(button("Retry").on_press(
+                LibraryUiMessage::HomeRows(Message::RetryLayout).into(),
+            ));
+        }
+        return container(status).padding(20).into();
     };
     let sizes = &state.domains.ui.state.size_provider;
+    let layout = &state.domains.ui.state.scaled_layout;
+    let specs = runtime::specs(state);
+    let sections = geometry::sections(state, &specs);
+    let viewport = runtime::vertical(state);
     let mut content = column![]
         .spacing(sizes.scale(30.0))
-        .padding([sizes.scale(20.0), sizes.scale(24.0)])
+        .padding([sizes.scale(20.0), 0.0])
         .width(Length::Fill);
     let mut channels = Vec::new();
     let mut media = Vec::new();
-    let mut sections = snapshot
+    let mut rows = snapshot
         .wire()
         .rows
         .iter()
-        .filter(|r| !r.hidden)
+        .filter(|row| !row.hidden)
         .collect::<Vec<_>>();
-    sections.sort_by_key(|r| r.position);
-    for section in sections {
-        let mut body =
-            column![text(section.title.clone()).size(sizes.font.title)]
-                .spacing(sizes.scale(12.0))
-                .width(Length::Fill);
-        if section.kind == HomeRowKind::Channels {
-            let selected = super::configured_channels(state);
-            let slots = super::configured_channel_slots(state);
-            if section.state == HomeRowState::Ready
-                && selected.is_some()
-                && !slots.is_empty()
-            {
-                let mut cards = row![].spacing(sizes.scale(16.0));
-                for slot in slots {
-                    let id = slot.widget_id();
-                    cards = cards.push(source_channel_card(state, &slot));
-                    channels.push((slot, id));
-                }
-                let id = selected.expect("selected row").scrollable_id();
-                body = body.push(scrollable(cards).id(id).direction(
-                    scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new(),
-                    ),
-                ));
-            } else {
-                let label = if selected.is_none() {
-                    "Loading channels…"
-                } else if section.state == HomeRowState::Unavailable {
-                    "Channels unavailable"
-                } else {
-                    "No channels selected"
-                };
-                body = body.push(
-                    text(label).color(theme::MediaServerTheme::TEXT_SECONDARY),
-                );
-            }
-        } else if section.state == HomeRowState::Ready
-            && !section.items.is_empty()
+    rows.sort_by_key(|row| row.position);
+    for (section, measured) in rows.into_iter().zip(sections) {
+        let geometry = row_geometry(state, section.kind);
+        if measured.top + measured.height < viewport.start - measured.height
+            || measured.top > viewport.end + measured.height
         {
-            let wide = section.kind == HomeRowKind::ContinueWatching;
-            let geometry = layout_card_geometry(state, wide);
-            let mut cards = row![].spacing(geometry.gap);
-            for (key, item) in snapshot.occurrences(section) {
-                let id = runtime::layout::desktop_slot_id(&key);
-                let card = source_media_card(state, &key, item, wide, geometry);
-                cards = cards.push(
-                    container(card)
-                        .id(id.clone())
-                        .width(geometry.card_width)
-                        .height(geometry.card_height),
-                );
-                media.push((key, id));
-            }
-            body = body.push(
-                scrollable(cards)
-                    .id(Id::from(format!(
-                        "desktop-home-row:{}",
-                        section.row_key
-                    )))
-                    .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new(),
-                    )),
-            );
-        } else {
-            let label = match section.state {
-                HomeRowState::Unavailable => "This row is unavailable.",
-                HomeRowState::Hidden => continue,
-                _ => "Nothing here yet.",
-            };
-            body = body.push(
-                text(label).color(theme::MediaServerTheme::TEXT_SECONDARY),
-            );
+            content = content.push(Space::new().height(measured.height));
+            continue;
         }
-        content = content.push(body);
+        let key = runtime::row_key(&section.row_key);
+        let slots = if section.kind == HomeRowKind::Channels {
+            super::configured_channel_slots(state)
+        } else {
+            vec![]
+        };
+        let occurrences = snapshot.occurrences(section).collect::<Vec<_>>();
+        let total = if section.kind == HomeRowKind::Channels {
+            slots.len()
+        } else {
+            occurrences.len()
+        };
+        if section.state == HomeRowState::Ready && total > 0 {
+            if let Some(carousel) =
+                state.domains.ui.state.carousel_registry.get(&key)
+            {
+                channels.extend(
+                    slots.iter().map(|slot| (slot.clone(), slot.widget_id())),
+                );
+                media.extend(occurrences.iter().map(|(key, _)| {
+                    (key.clone(), runtime::layout::desktop_slot_id(key))
+                }));
+                let mut carousel_layout = *layout;
+                carousel_layout.row_height = geometry.card_height;
+                let view = virtual_carousel::virtual_carousel(
+                    key.clone(),
+                    &section.title,
+                    total,
+                    carousel,
+                    move |index| {
+                        if section.kind == HomeRowKind::Channels {
+                            return slots
+                                .get(index)
+                                .map(|slot| source_channel_card(state, slot));
+                        }
+                        let (occurrence, item) = occurrences.get(index)?;
+                        Some(
+                            container(source_media_card(
+                                state,
+                                occurrence,
+                                item,
+                                section.kind == HomeRowKind::ContinueWatching,
+                                geometry,
+                            ))
+                            .id(runtime::layout::desktop_slot_id(occurrence))
+                            .width(geometry.card_width)
+                            .height(geometry.card_height)
+                            .into(),
+                        )
+                    },
+                    geometry::carousel_active(
+                        state,
+                        &key,
+                        std::time::Instant::now(),
+                    ),
+                    &sizes.font,
+                    &carousel_layout,
+                    grid_constants::VERTICAL_SCROLLBAR_RESERVED_WIDTH,
+                );
+                content = content.push(container(view).height(measured.height));
+                continue;
+            }
+        }
+        let label = if section.state == HomeRowState::Unavailable {
+            "This row is unavailable."
+        } else if total > 0 {
+            "Loading titles…"
+        } else {
+            "Nothing here yet."
+        };
+        let mut status = column![
+            text(section.title.clone()).size(sizes.font.title),
+            text(label).color(theme::MediaServerTheme::TEXT_SECONDARY)
+        ]
+        .spacing(sizes.scale(12.0));
+        if section.state == HomeRowState::Unavailable {
+            status = status.push(button("Retry").on_press(
+                LibraryUiMessage::HomeRows(Message::RetryLayout).into(),
+            ));
+        }
+        content = content.push(
+            container(status)
+                .padding([0.0, layout.min_viewport_padding()])
+                .height(measured.height),
+        );
     }
     if let Some(error) = &state.domains.ui.state.home_rows.layout.error {
         content = content.push(
@@ -394,7 +179,7 @@ fn source_rows(state: &State) -> Element<'_, UiMessage> {
         Some(TabState::Home(home)) => home.focus.scrollable_id.clone(),
         _ => Id::unique(),
     };
-    let scroll: Element<'_, UiMessage> = min_thumb_scrollable(
+    let scroll = min_thumb_scrollable(
         content,
         state
             .domains
@@ -414,6 +199,23 @@ fn source_rows(state: &State) -> Element<'_, UiMessage> {
     .height(Length::Fill)
     .into();
     geometry::observe_desktop(state, channels, media, scroll)
+}
+pub(super) fn row_geometry(
+    state: &State,
+    kind: HomeRowKind,
+) -> SurfaceGeometry {
+    if kind == HomeRowKind::Channels {
+        let size = channel_card::Layout::Desktop
+            .size(&state.domains.ui.state.size_provider);
+        return SurfaceGeometry {
+            columns: 1,
+            card_width: size.width,
+            card_height: size.height,
+            row_height: size.height,
+            gap: 16.0 * state.domains.ui.state.scaled_layout.scale,
+        };
+    }
+    layout_card_geometry(state, kind == HomeRowKind::ContinueWatching)
 }
 fn source_channel_card<'a>(
     state: &'a State,
@@ -539,10 +341,10 @@ pub(super) fn layout_card_geometry(
     } else {
         SurfaceGeometry {
             columns: 1,
-            card_width: layout.poster_width,
+            card_width: layout.container_width,
             card_height: layout.row_height,
             row_height: layout.row_height + 16.0 * layout.scale,
-            gap: 16.0 * layout.scale,
+            gap: layout.poster_gap,
         }
     }
 }
@@ -555,7 +357,8 @@ fn source_media_card<'a>(
 ) -> Element<'a, UiMessage> {
     let visit = runtime::layout::visit(state);
     let poster = runtime::layout::poster_key(visit, occurrence);
-    if !runtime::layout::desktop_visible(state).contains(occurrence)
+    if !runtime::layout::is_preview(state)
+        && !runtime::layout::desktop_visible(state).contains(occurrence)
         && state.domains.ui.state.poster_menu_open.as_ref() != Some(&poster)
     {
         return Space::new()
@@ -615,7 +418,8 @@ fn source_media_card<'a>(
             })
             .priority(Priority::Visible)
             .is_hovered(hovered)
-            .hover_scale_enabled(false)
+            .hover_scale_enabled(true)
+            .carousel_key(runtime::row_key(&occurrence.row_key))
             .item_identity(
                 poster
                     .item_identity
@@ -659,7 +463,7 @@ fn source_media_card<'a>(
         }
     };
     if !wide {
-        return portrait(geometry.card_width, layout.poster_height);
+        return portrait(layout.poster_width, layout.poster_height);
     }
     // The native shell is always measurable; the wide helper's eager artwork
     // lookup is constructed only after a real intersecting viewport receipt.
@@ -694,7 +498,8 @@ fn source_media_card<'a>(
         );
     }
     reading = reading.push(controls);
-    let Some(authority) = runtime::layout::authority(state, occurrence) else {
+    let Some(authority) = runtime::layout::artwork_authority(state, occurrence)
+    else {
         return Space::new().into();
     };
     let wide = library_surface::view::wide_discovery_card(

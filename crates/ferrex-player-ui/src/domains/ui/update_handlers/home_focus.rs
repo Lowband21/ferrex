@@ -5,7 +5,6 @@ use iced::widget::{operation::scroll_to, scrollable::AbsoluteOffset};
 
 use crate::domains::ui::messages::UiMessage;
 use crate::domains::ui::tabs::{self, TabId, TabState};
-use crate::infra::constants::virtual_carousel::layout as vcl;
 use crate::state::State;
 
 #[cfg_attr(
@@ -51,11 +50,7 @@ pub fn handle_home_scrolled(
 pub fn handle_home_focus_next(state: &mut State) -> Task<UiMessage> {
     // Build ordered keys without holding a mutable borrow
     let ordered = tabs::ordered_keys_for_home(state);
-    let main_h = if super::super::home_rows::runtime::managed(state) {
-        super::super::home_rows::runtime::section_height(state)
-    } else {
-        vcl::HEADER_HEIGHT_EST + vcl::HEADER_SCROLL_SPACING + vcl::SCROLL_HEIGHT
-    };
+    let main_h = super::super::home_rows::runtime::section_height(state);
 
     if let Some(TabState::Home(home_state)) =
         state.tab_manager.get_tab_mut(TabId::Home)

@@ -212,9 +212,10 @@ internal fun TvHomeScreen(
     LaunchedEffect(libraryRepository, scope) {
         libraryRepository?.refreshLibraries(scope)
     }
-    val homeVisible = childScreen == null
-    LaunchedEffect(homeController, state.sessionKey, homeVisible, homeFeature.status == HomeStatus.Unbound) {
-        if (homeVisible && homeFeature.status !in listOf(HomeStatus.Unbound, HomeStatus.Loading)) homeController?.load()?.await()
+    val homeVisible = childScreen == null && playbackSession?.activeRoute == null
+    LaunchedEffect(homeController, state.sessionKey, indexAuthority.epoch, homeVisible,
+        homeFeature.status == HomeStatus.Unbound, homeFeature.status == HomeStatus.Idle) {
+        if (homeVisible && homeFeature.status == HomeStatus.Idle) homeController?.loadIfNeeded()?.await()
     }
     LaunchedEffect(watchStateInvalidationBus, homeController) {
         watchStateInvalidationBus?.events?.collect { homeController?.load()?.await() }
@@ -670,8 +671,8 @@ internal fun TvHomeScreen(
                     val current = { childScreen == originatingChild && selectedTab == originatingTab &&
                         selectedMovieLibraryId == originatingMovieLibrary && selectedSeriesLibraryId == originatingSeriesLibrary &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }
-                    if (!ordinaryPlayback.request(decision.route, caller, current) { launched ->
-                            if (current() && !launched) playbackNotice = "Playback could not start. Press Play to check the original request."
+                    if (!ordinaryPlayback.request(decision.route, caller, current) { result ->
+                            if (current() && result is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable) playbackNotice = result.message
                         }) playbackNotice = "Playback is unavailable while another viewing request needs attention."
                 }
             }

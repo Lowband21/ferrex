@@ -222,8 +222,7 @@ fn select_destination(
         return DomainUpdateResult::task(Task::none());
     }
 
-    if scope == Scope::Home && super::super::home_rows::runtime::managed(state)
-    {
+    if scope == Scope::Home {
         super::super::home_rows::runtime::start_visit(state);
     }
     crate::domains::ui::library_ui::query_state::capture(state);

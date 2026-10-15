@@ -31,9 +31,7 @@ use ferrex_core::{
     domain::{
         content_access::AuthorizedCorpus,
         home::{
-            CHANNELS_ROW, CONTINUE_WATCHING, HomeCatalog,
-            MAX_ATTACHED_COLLECTIONS, MAX_HOME_ROWS, MAX_SOURCE_HOME_ROWS,
-            attached_collection,
+            CHANNELS_ROW, CONTINUE_WATCHING, HomeCatalog, attached_collection,
         },
     },
     error::MediaError,
@@ -278,6 +276,14 @@ pub async fn read(
     };
     // One budget across all rows; never reset a per-row timer into an unbounded GET.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let catalog_keys = prefs
+        .iter()
+        .filter(|pref| {
+            !pref.hidden && catalog.definition(&pref.row_key).is_some()
+        })
+        .map(|pref| pref.row_key.clone())
+        .collect::<Vec<_>>();
+    let mut evaluations = None;
     let mut rows = vec![];
     for pref in prefs {
         if pref.hidden && !q.include_hidden {
@@ -403,10 +409,33 @@ pub async fn read(
                     project_continue_backdrops(&state, &c, &mut row.items)
                         .await?;
                 } else {
-                    let (id, hash, members) = repo
-                        .evaluate(&c, &pref.row_key, limit)
-                        .await
-                        .map_err(error)?;
+                    if evaluations.is_none() {
+                        let keys = catalog_keys
+                            .iter()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>();
+                        evaluations = Some(
+                            repo.evaluate_many(&c, &keys, limit)
+                                .await
+                                .map_err(error),
+                        );
+                    }
+                    let (id, hash, members) = match evaluations
+                        .as_mut()
+                        .expect("evaluated catalog")
+                    {
+                        Ok(rows) => {
+                            rows.remove(&pref.row_key).ok_or_else(|| {
+                                AppError::not_found("home_not_found")
+                            })?
+                        }
+                        Err(error) => {
+                            return Err(AppError::new(
+                                error.status,
+                                error.message.clone(),
+                            ));
+                        }
+                    };
                     row.collection_id = Some(id);
                     row.source = Some(HomeRowSource::Catalog {
                         definition_revision: hash.clone(),
@@ -486,21 +515,9 @@ pub async fn read(
         },
         rows,
         channels_config_v1: source_aware.then_some(management),
-        row_sources: Some(HomeRowSourceSupport {
-            version: 1,
-            max_rows: if source_aware {
-                MAX_SOURCE_HOME_ROWS as u32
-            } else {
-                MAX_HOME_ROWS as u32
-            },
-            max_attached_collections: MAX_ATTACHED_COLLECTIONS as u32,
-            channels: Some(HomeChannelsCapabilityV1 {
-                version: 1,
-                read_version: 2,
-                layout_version: 2,
-                summary_window_limit: 20,
-            }),
-        }),
+        row_sources: Some(ferrex_core::domain::home::source_support(
+            source_aware,
+        )),
         suggestions: Some(HomeSuggestions::new(
             enrollment,
             catalog.recommendations(),

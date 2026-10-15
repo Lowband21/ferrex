@@ -53,21 +53,26 @@ impl OccurrenceKey {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub key: SnapshotKey,
-    response: HomeLayoutReadResponse,
+    response: Option<HomeLayoutReadResponse>,
+    preview: Option<HomeResponse>,
     authority: ContentTaskAuthority,
     channels: Option<Arc<ChannelSelection>>,
 }
 impl Snapshot {
     pub fn wire(&self) -> &HomeResponse {
-        &self.response.wire
+        self.response
+            .as_ref()
+            .map(|response| &response.wire)
+            .or(self.preview.as_ref())
+            .expect("Home projection")
     }
     fn current(&self, state: &State) -> bool {
         self.authority.is_current(state)
-            && self
-                .authority
-                .snapshot
-                .as_ref()
-                .is_some_and(|grant| self.response.is_current(grant))
+            && self.authority.snapshot.as_ref().is_some_and(|grant| {
+                self.response
+                    .as_ref()
+                    .is_none_or(|response| response.is_current(grant))
+            })
     }
     pub fn occurrences<'a>(
         &'a self,
@@ -131,7 +136,6 @@ pub(crate) fn desktop_visibility_context(
         || layout.pending.is_some()
         || layout.refresh_required
         || !current_scene(state)
-        || !sources_supported(state)
     {
         return None;
     }
@@ -197,7 +201,6 @@ pub struct Read {
     generation: u64,
     authority: ContentTaskAuthority,
     scene: (Option<iced::window::Id>, crate::state::InterfaceMode),
-    projection: u32,
 }
 pub fn snapshot(state: &State) -> Option<&Snapshot> {
     let snapshot = state.domains.ui.state.home_rows.layout.snapshot.as_ref()?;
@@ -267,8 +270,7 @@ pub fn occurrence<'a>(
         return None;
     }
     let row = snapshot
-        .response
-        .wire
+        .wire()
         .rows
         .iter()
         .find(|row| row.row_key == key.row_key && !row.hidden)?;
@@ -277,6 +279,16 @@ pub fn occurrence<'a>(
         .filter(|item| item.media_id == key.media_id)
 }
 pub fn authority(
+    state: &State,
+    key: &OccurrenceKey,
+) -> Option<ContentTaskAuthority> {
+    let snapshot = snapshot(state)?;
+    snapshot.response.as_ref()?;
+    artwork_authority(state, key)
+}
+/// Presentation-only authority also admits isolated preview artwork. Server
+/// actions continue to require `authority`, including its accepted response.
+pub(crate) fn artwork_authority(
     state: &State,
     key: &OccurrenceKey,
 ) -> Option<ContentTaskAuthority> {
@@ -290,9 +302,14 @@ pub fn generation(state: &State) -> u64 {
     state.domains.ui.state.home_rows.layout.generation
 }
 pub fn poster_key(visit: Uuid, key: &OccurrenceKey) -> PosterInstanceKey {
-    PosterInstanceKey::standalone(*key.media_id.as_uuid()).with_item_identity(
-        Some(format!("home-layout:{visit}:{}", key.presentation_id())),
+    PosterInstanceKey::new(
+        *key.media_id.as_uuid(),
+        Some(super::row_key(&key.row_key)),
     )
+    .with_item_identity(Some(format!(
+        "home-layout:{visit}:{}",
+        key.presentation_id()
+    )))
 }
 pub(crate) fn occurrence_for_poster(
     state: &State,
@@ -312,6 +329,56 @@ pub(crate) fn occurrence_for_poster(
             (poster_key(visit(state), &key) == *poster).then_some(key)
         })
 }
+pub fn is_preview(state: &State) -> bool {
+    snapshot(state).is_some_and(|snapshot| snapshot.preview.is_some())
+}
+/// Explicit isolated preset data enters the shared composition. It never grants
+/// a server action, mutation proof or playback owner.
+pub(crate) fn install_preview_rows(state: &mut State, rows: Vec<HomeRow>) {
+    use ferrex_core::api::types::home::*;
+    let Some(authority) = ContentTaskAuthority::capture(state) else {
+        return;
+    };
+    let Some(grant) = authority.snapshot.as_ref() else {
+        return;
+    };
+    let wire = HomeResponse {
+        schema_version: 1,
+        server_id: grant.server_id,
+        authority: HomeAuthority {
+            policy_revision: grant.policy_revision,
+            corpus_revision: grant.corpus_revision,
+        },
+        catalog_status: HomeCatalogStatus::Ready,
+        catalog_revision: "preview".into(),
+        layout_revision: 1,
+        taste: HomeTaste {
+            supported: false,
+            enabled: false,
+        },
+        rows,
+        suggestions: None,
+        row_sources: None,
+        channels_config_v1: None,
+    };
+    let key = SnapshotKey {
+        account_id: grant.account_id,
+        server_id: grant.server_id,
+        policy_revision: grant.policy_revision,
+        corpus_revision: grant.corpus_revision,
+        layout_revision: 1,
+        catalog_revision: "preview".into(),
+    };
+    revoke(state);
+    state.domains.ui.state.home_rows.layout.snapshot = Some(Snapshot {
+        key,
+        response: None,
+        preview: Some(wire),
+        authority,
+        channels: None,
+    });
+    super::initialize(state);
+}
 pub fn loading(state: &State) -> bool {
     state.domains.ui.state.home_rows.layout.pending.is_some()
 }
@@ -325,6 +392,9 @@ pub fn revoke(state: &mut State) {
     };
 }
 pub fn invalidate(state: &mut State) {
+    if is_preview(state) {
+        return;
+    }
     let layout = &mut state.domains.ui.state.home_rows.layout;
     layout.pending = None;
     layout.generation = layout.generation.wrapping_add(1);
@@ -340,7 +410,7 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         if layout.scene.take().is_some() {
             layout.pending = None;
             layout.generation = layout.generation.wrapping_add(1);
-            layout.refresh_required = true;
+            layout.desktop_visibility = None;
             layout.error = None;
         }
         return None;
@@ -375,33 +445,15 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         let layout = &mut state.domains.ui.state.home_rows.layout;
         layout.pending = None;
         layout.generation = layout.generation.wrapping_add(1);
-        layout.refresh_required = true;
+        layout.desktop_visibility = None;
         layout.error = None;
         layout.scene = Some(scene);
     }
-    let (request, projection) = if let Some(snapshot) = snapshot(state) {
-        match HomeLayoutReadRequest::new(grant.clone())
-            .with_sources_v2(&snapshot.response)
-        {
-            Ok(request) => (request, 2),
-            Err(_) if snapshot.wire().schema_version == 2 => {
-                state.domains.ui.state.home_rows.layout.error =
-                    Some("Home sources unavailable".into());
-                return None;
-            }
-            Err(_) => (HomeLayoutReadRequest::new(grant), 1),
-        }
-    } else {
-        (HomeLayoutReadRequest::new(grant), 1)
-    };
+    let request = HomeLayoutReadRequest::new(grant).negotiate_sources();
     let layout = &mut state.domains.ui.state.home_rows.layout;
     if layout.pending.is_some()
         || layout.error.is_some()
-        || (layout
-            .snapshot
-            .as_ref()
-            .is_some_and(|s| s.wire().schema_version == projection)
-            && !layout.refresh_required)
+        || (layout.snapshot.is_some() && !layout.refresh_required)
     {
         return None;
     }
@@ -414,7 +466,6 @@ pub fn begin(state: &mut State) -> Option<(Read, HomeLayoutReadRequest)> {
         generation: layout.generation,
         authority,
         scene,
-        projection,
     };
     layout.pending = Some(read.clone());
     layout.refresh_required = false;
@@ -456,9 +507,7 @@ pub fn install(
             .snapshot
             .as_ref()
             .ok_or("Home access is unavailable")?;
-        if !response.is_current(grant)
-            || response.wire.schema_version != read.projection
-        {
+        if !response.is_current(grant) {
             return Err("Home access changed. Reload to continue.".into());
         }
         let key = SnapshotKey {
@@ -472,7 +521,8 @@ pub fn install(
         let channels = ChannelSelection::from_wire(key.clone(), &response.wire);
         Ok(Snapshot {
             key,
-            response,
+            response: Some(response),
+            preview: None,
             authority: read.authority,
             channels,
         })

@@ -47,20 +47,20 @@ pub(crate) fn mutate_projection(
         .snapshot
         .as_mut()
         .unwrap();
-    change(&mut snapshot.response.wire);
+    let response = snapshot.response.as_mut().unwrap();
+    change(&mut response.wire);
     let grant = snapshot.authority.snapshot.as_ref().unwrap();
-    assert_eq!(snapshot.response.wire.server_id, grant.server_id);
+    assert_eq!(response.wire.server_id, grant.server_id);
     assert_eq!(
-        snapshot.response.wire.authority.policy_revision,
+        response.wire.authority.policy_revision,
         grant.policy_revision
     );
     assert_eq!(
-        snapshot.response.wire.authority.corpus_revision,
+        response.wire.authority.corpus_revision,
         grant.corpus_revision
     );
-    snapshot.key.layout_revision = snapshot.response.wire.layout_revision;
-    snapshot.key.catalog_revision =
-        snapshot.response.wire.catalog_revision.clone();
+    snapshot.key.layout_revision = response.wire.layout_revision;
+    snapshot.key.catalog_revision = response.wire.catalog_revision.clone();
 }
 
 pub(crate) async fn fixture() -> State {
@@ -206,11 +206,23 @@ pub(crate) async fn fixture_transport(
         channels_config_v1: None,
     };
     configure(&mut wire);
+    let capability =
+        serde_json::to_vec(&serde_json::json!({"status":"success","data":{
+            "schema_version":1,"server_id":grant.server_id,"home":{"version":1}
+        }}))
+        .unwrap();
     let body = serde_json::to_vec(&ApiResponse::success(wire)).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
         listener.set_nonblocking(true).unwrap();
+        let (mut cap_stream, cap_request) = bounded_request(&listener);
+        assert!(
+            cap_request
+                .starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n")
+        );
+        respond(&mut cap_stream, &capability);
+        drop(cap_stream);
         let (mut stream, request) = bounded_request(&listener);
         assert!(request.starts_with(
             b"GET /api/v1/home?include_hidden=true&limit=20 HTTP/1.1\r\n"
@@ -877,4 +889,81 @@ async fn completion_home_supplied_episode_resume_hydrates_only_exact_target_and_
             );
         }
     }
+}
+
+#[tokio::test]
+async fn desktop_server_rows_retain_carousels_and_skip_home_read_after_details_back()
+ {
+    use crate::domains::ui::tabs::{TabId, TabState};
+    let (mut state, server) = fixture_transport(|_| {}, vec![]).await;
+    server.join().unwrap();
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    state.tab_manager.set_active_tab(TabId::Home);
+    state.tab_manager.get_or_create_tab(TabId::Home);
+    assert!(
+        begin(&mut state).is_none(),
+        "mode change reuses accepted rows"
+    );
+    mutate_projection(&mut state, |wire| {
+        let row = &mut wire.rows[0];
+        row.kind = HomeRowKind::Collection;
+        row.items = std::iter::repeat_n(row.items[0].clone(), 20).collect();
+    });
+    runtime::initialize(&mut state);
+    let key = runtime::row_key("ordered_occurrences");
+    let retained_visit = visit(&state);
+    let count = runtime::specs(&state).len();
+    assert_eq!(
+        count, 2,
+        "hidden rows and library catalogue rails are absent"
+    );
+    let registry = &mut state.domains.ui.state.carousel_registry;
+    let carousel = registry.get_mut(&key).expect("original virtual carousel");
+    carousel.set_index_position(3.0);
+    carousel.set_reference_index(3.0);
+    let x = carousel.scroll_x;
+    assert!(x > 0.0);
+    if let Some(TabState::Home(home)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        home.focus.scroll_y = 127.0;
+        home.focus.active_carousel = Some(key.clone());
+    }
+    state.domains.ui.state.view = ViewState::MovieDetail {
+        movie_id: MovieID(Uuid::from_u128(7)),
+        backdrop_handle: None,
+    };
+    assert!(begin(&mut state).is_none());
+    assert!(
+        snapshot(&state).is_some(),
+        "leaving does not discard loaded Home"
+    );
+    state.domains.ui.state.view = ViewState::Library;
+    assert!(
+        begin(&mut state).is_none(),
+        "Back must not evaluate Home again"
+    );
+    runtime::initialize(&mut state);
+    assert_eq!(visit(&state), retained_visit);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&key)
+            .unwrap()
+            .scroll_x,
+        x
+    );
+    assert_eq!(runtime::specs(&state).len(), count);
+    let Some(TabState::Home(home)) = state.tab_manager.get_tab(TabId::Home)
+    else {
+        panic!("Home retained")
+    };
+    assert_eq!(home.focus.scroll_y, 127.0);
+    // A real authority change must still revoke the retained projection.
+    state.content_access.as_mut().unwrap().policy_revision += 1;
+    assert!(snapshot(&state).is_none());
+    assert!(begin(&mut state).is_some());
 }

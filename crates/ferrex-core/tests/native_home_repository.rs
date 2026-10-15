@@ -343,11 +343,11 @@ async fn single_connection_pool_evaluates_and_rejects_midflight_revocation(
     let repo = HomeRepository::new(single.clone(), catalog(false));
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        repo.evaluate(&c, "fixture_movies", 20),
+        repo.evaluate_many(&c, &["fixture_movies"], 20),
     )
     .await??;
-    assert_eq!(result.2.len(), 1);
-    assert_eq!(result.2[0].media_id, visible);
+    assert_eq!(result["fixture_movies"].2.len(), 1);
+    assert_eq!(result["fixture_movies"].2[0].media_id, visible);
 
     // Hold seeding after the initial authority check, then revoke through the
     // independent fixture pool. The final authority check must reject results.
@@ -359,7 +359,7 @@ async fn single_connection_pool_evaluates_and_rejects_midflight_revocation(
     let worker_corpus = c.clone();
     let worker = tokio::spawn(async move {
         worker_repo
-            .evaluate(&worker_corpus, "fixture_movies", 20)
+            .evaluate_many(&worker_corpus, &["fixture_movies"], 20)
             .await
     });
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -782,8 +782,19 @@ async fn eight_suggestion_rules_match_boundaries_missing_metadata_and_stable_lim
         ("science_fiction_mystery_movies", &["m-both-genres"]),
         ("comedy_series", &["Comedy available"]),
     ];
+    let keys = expected.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    let batch = repo.evaluate_many(&c, &keys, 40).await?;
     for (key, expected) in expected {
         let result = repo.evaluate(&c, key, 40).await?;
+        assert_eq!(
+            batch[*key]
+                .2
+                .iter()
+                .map(|row| row.media_id)
+                .collect::<Vec<_>>(),
+            result.2.iter().map(|row| row.media_id).collect::<Vec<_>>(),
+            "batched ordering and limits: {key}"
+        );
         let titles: Vec<_> =
             result.2.iter().map(|r| r.title.as_str()).collect();
         assert_eq!(&titles, expected, "{key}");
@@ -1038,6 +1049,10 @@ async fn basic_movie_presets_keep_resume_boundaries_and_completed_semantics(
         .await?;
     }
     sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,0,1234)").bind(c.account_id()).bind(completed.as_uuid()).execute(&pool).await?;
+    // This fixture is a new, initialized account. Global watched state is
+    // authoritative after migration 051; ordinary completion alone is history.
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count) SELECT $1,'v1:tmdb:movie:'||tmdb_id,true,1 FROM movie_references WHERE id=$2")
+        .bind(c.account_id()).bind(completed.as_uuid()).execute(&pool).await?;
     let repo =
         HomeRepository::new(pool.clone(), Arc::new(HomeCatalog::production()));
     assert_eq!(

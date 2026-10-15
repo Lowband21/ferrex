@@ -152,7 +152,6 @@ fn completion(message: Message) -> DomainMessage {
 fn needs_rich(state: &State) -> bool {
     if matches!(state.domains.ui.state.view, ViewState::Library)
         && state.domains.ui.state.scope == Scope::Home
-        && crate::domains::ui::home_rows::runtime::managed(state)
     {
         return false;
     }

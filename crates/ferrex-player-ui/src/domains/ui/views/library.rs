@@ -95,8 +95,7 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
             };
 
         if !is_collections_scope
-            && !(state.domains.ui.state.scope == Scope::Home
-                && super::super::home_rows::runtime::managed(state))
+            && state.domains.ui.state.scope != Scope::Home
             && !state.domains.ui.state.repo_accessor.is_initialized()
         {
             // Empty state
@@ -133,17 +132,7 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
             // Check display mode FIRST to ensure Curated mode always shows all content
             let library_content = match state.domains.ui.state.scope {
                 Scope::BrowseAll => browse_all(state),
-                Scope::Home => {
-                    if super::super::home_rows::runtime::managed(state)
-                        || library_surface::catalogue_bootstrap::poster_ready(
-                            state,
-                        )
-                    {
-                        view_home_content(state)
-                    } else {
-                        library_surface::catalogue_bootstrap::loading(state)
-                    }
-                }
+                Scope::Home => view_home_content(state),
                 Scope::Collections => view_collections(state),
                 Scope::Library(_) => library_results(state),
             };
@@ -576,11 +565,7 @@ fn desktop_content_inset(state: &State) -> f32 {
     }
 }
 /// Native result geometry shared with presentation consumers and renderer profiles.
-pub fn geometry(
-    state: &State,
-    mode: ViewMode,
-    width: f32,
-) -> SurfaceGeometry {
+pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
     let layout = &state.domains.ui.state.scaled_layout;
     SurfaceGeometry::new(
         mode,

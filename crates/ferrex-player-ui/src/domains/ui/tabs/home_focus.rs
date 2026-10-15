@@ -1,9 +1,7 @@
 use iced::widget::Id;
 
-use crate::domains::ui::tabs::{TabId, TabState};
 use crate::domains::ui::views::virtual_carousel::animator::SnapAnimator;
 use crate::domains::ui::views::virtual_carousel::types::CarouselKey;
-use crate::infra::api_types::LibraryType;
 use crate::infra::constants::virtual_carousel::layout as vcl;
 use crate::state::State;
 
@@ -50,52 +48,7 @@ impl HomeFocusState {
 
     /// Rebuild the display order of all carousels shown in Home view
     pub fn rebuild_ordered_keys(&mut self, state: &State) {
-        self.ordered_keys.clear();
-
-        // Curated sections first (only include non-empty lists)
-        if let Some(tab) = state.tab_manager.get_tab(TabId::Home)
-            && let TabState::Home(home) = tab
-        {
-            if !home.continue_watching.is_empty() {
-                self.ordered_keys
-                    .push(CarouselKey::Custom("ContinueWatching"));
-            }
-            if !home.recent_movies.is_empty() {
-                self.ordered_keys
-                    .push(CarouselKey::Custom("RecentlyAddedMovies"));
-            }
-            if !home.recent_series.is_empty() {
-                self.ordered_keys
-                    .push(CarouselKey::Custom("RecentlyAddedSeries"));
-            }
-            if !home.released_movies.is_empty() {
-                self.ordered_keys
-                    .push(CarouselKey::Custom("RecentlyReleasedMovies"));
-            }
-            if !home.released_series.is_empty() {
-                self.ordered_keys
-                    .push(CarouselKey::Custom("RecentlyReleasedSeries"));
-            }
-        }
-
-        // Then one section per library (Movies / Series)
-        for (lib_id, lib_type) in state.tab_manager.library_info() {
-            match lib_type {
-                LibraryType::Movies => {
-                    self.ordered_keys
-                        .push(CarouselKey::LibraryMovies(lib_id.to_uuid()));
-                }
-                LibraryType::Series => {
-                    self.ordered_keys
-                        .push(CarouselKey::LibrarySeries(lib_id.to_uuid()));
-                }
-            }
-        }
-
-        // Initialize focus if needed
-        if self.active_carousel.is_none() {
-            self.active_carousel = self.ordered_keys.first().cloned();
-        }
+        self.ordered_keys = ordered_keys_for_home(state);
     }
 
     pub fn next_key(&self) -> Option<CarouselKey> {
@@ -155,43 +108,8 @@ impl HomeFocusState {
 /// borrowing the Home tab mutably. This avoids borrow checker conflicts when
 /// assigning into `HomeFocusState` later.
 pub fn ordered_keys_for_home(state: &State) -> Vec<CarouselKey> {
-    if super::super::home_rows::runtime::managed(state) {
-        return super::super::home_rows::runtime::specs(state)
-            .into_iter()
-            .map(|spec| spec.key.carousel)
-            .collect();
-    }
-    let mut keys: Vec<CarouselKey> = Vec::new();
-
-    if let Some(TabState::Home(all)) = state.tab_manager.get_tab(TabId::Home) {
-        if !all.continue_watching.is_empty() {
-            keys.push(CarouselKey::Custom("ContinueWatching"));
-        }
-        if !all.recent_movies.is_empty() {
-            keys.push(CarouselKey::Custom("RecentlyAddedMovies"));
-        }
-        if !all.recent_series.is_empty() {
-            keys.push(CarouselKey::Custom("RecentlyAddedSeries"));
-        }
-        if !all.released_movies.is_empty() {
-            keys.push(CarouselKey::Custom("RecentlyReleasedMovies"));
-        }
-        if !all.released_series.is_empty() {
-            keys.push(CarouselKey::Custom("RecentlyReleasedSeries"));
-        }
-    }
-
-    // Libraries
-    for (lib_id, lib_type) in state.tab_manager.library_info() {
-        match lib_type {
-            LibraryType::Movies => {
-                keys.push(CarouselKey::LibraryMovies(lib_id.to_uuid()))
-            }
-            LibraryType::Series => {
-                keys.push(CarouselKey::LibrarySeries(lib_id.to_uuid()))
-            }
-        }
-    }
-
-    keys
+    super::super::home_rows::runtime::specs(state)
+        .into_iter()
+        .map(|spec| spec.key.carousel)
+        .collect()
 }

@@ -156,7 +156,7 @@ fn native_catalog_index_cold_details_save_and_return() {
                     == true
                 && s["extra"]["home"]["member"]["playback_media"]
                     == json!(continue_media)
-                && s["extra"]["home"]["member"]["playback_library"]
+                && s["extra"]["home"]["member"]["expected_library"]
                     == json!(library)
                 && s["extra"]["home"]["member"]["resume_seconds"]
                     .as_f64()

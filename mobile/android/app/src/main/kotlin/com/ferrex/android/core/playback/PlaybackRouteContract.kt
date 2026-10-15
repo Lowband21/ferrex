@@ -41,3 +41,23 @@ data class PlaybackRouteContract(
         append(sourceDetailRoute)
     }
 }
+
+/** Resolve the selected target without changing the caller retained for Back.
+ * Series and season controls launch an episode while remaining the return surface.
+ * This is a lookup key only: the caller must still verify current library authority
+ * and the exact logical/file identities against a resolved Details result.
+ */
+internal fun ordinaryPlaybackTarget(route: PlaybackRouteContract): com.ferrex.android.core.browse.MediaRouteArgs? {
+    val caller = MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute) ?: return null
+    if (caller.libraryId == null) return null
+    val validCaller = when (route.mediaType) {
+        BrowseMediaType.Movie -> caller.mediaType == BrowseMediaType.Movie && caller.mediaId == route.logicalMediaId
+        BrowseMediaType.Episode -> when (caller.mediaType) {
+            BrowseMediaType.Series, BrowseMediaType.Season -> true
+            BrowseMediaType.Episode -> caller.mediaId == route.logicalMediaId
+            else -> false
+        }
+        else -> false
+    }
+    return caller.takeIf { validCaller }?.copy(mediaType = route.mediaType, mediaId = route.logicalMediaId)
+}

@@ -28,6 +28,7 @@ pub struct HomeLayoutReadRequest {
     pub include_hidden: bool,
     pub limit: u16,
     sources_v2: Option<HomeSourcesProof>,
+    negotiate_sources: bool,
 }
 #[derive(Debug, Clone)]
 struct HomeSourcesProof {
@@ -42,7 +43,13 @@ impl HomeLayoutReadRequest {
             include_hidden: true,
             limit: HOME_LAYOUT_DEFAULT_LIMIT,
             sources_v2: None,
+            negotiate_sources: false,
         }
+    }
+    /// Negotiate with the cheap capability read under the same captured login.
+    pub fn negotiate_sources(mut self) -> Self {
+        self.negotiate_sources = true;
+        self
     }
     /// Opt in using a still-current captured Home read with the exact known capability.
     /// The existing ApiService method carries this request; no extra endpoint or client.
@@ -247,15 +254,9 @@ fn same_scope(a: &ContentAccessSnapshot, b: &ContentAccessSnapshot) -> bool {
         && a.permitted_library_ids == b.permitted_library_ids
 }
 fn supports_sources_v2(wire: &HomeResponse) -> bool {
-    wire.row_sources.as_ref().is_some_and(|support| {
-        support.supports_v1()
-            && support.channels.as_ref().is_some_and(|capability| {
-                capability.version == 1
-                    && capability.read_version == 2
-                    && capability.layout_version == 2
-                    && capability.summary_window_limit == 20
-            })
-    })
+    wire.row_sources
+        .as_ref()
+        .is_some_and(HomeRowSourceSupport::supports_sources_v2)
 }
 fn invalid() -> RepositoryError {
     RepositoryError::QueryFailed(
@@ -266,7 +267,7 @@ impl ApiClient {
     /// Capture before polling. One bounded GET; no refresh, retry, redirect or mutation.
     pub fn read_home_layout(
         &self,
-        request: HomeLayoutReadRequest,
+        mut request: HomeLayoutReadRequest,
     ) -> impl std::future::Future<
         Output = RepositoryResult<HomeLayoutReadResponse>,
     > + Send
@@ -284,6 +285,36 @@ impl ApiClient {
             if token.user_id != Some(request.authority.account_id) {
                 return Err(invalid());
             }
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_secs(HOME_LAYOUT_DEADLINE_SECONDS);
+            if request.negotiate_sources {
+                let capabilities: ferrex_core::api::types::native_capabilities::NativeCapabilities =
+                    tokio::time::timeout_at(deadline, client.personal_request_bounded(
+                        &lineage, reqwest::Method::GET, ferrex_core::api::routes::v1::native::CAPABILITIES,
+                        &[], None, false, HOME_LAYOUT_MAX_RESPONSE_BYTES,
+                    )).await.map_err(|_| invalid())?.map_err(|_| invalid())?;
+                if capabilities.schema_version != 1
+                    || capabilities.server_id != request.authority.server_id
+                {
+                    return Err(invalid());
+                }
+                let home = capabilities
+                    .home
+                    .filter(|home| home.version == 1)
+                    .ok_or_else(invalid)?;
+                request.sources_v2 = home
+                    .row_sources
+                    .as_ref()
+                    .is_some_and(HomeRowSourceSupport::supports_sources_v2)
+                    .then(|| HomeSourcesProof {
+                        authority: request.authority.clone(),
+                        session_fence: CardSessionFence::new(
+                            client.clone(),
+                            lineage.clone(),
+                        ),
+                    });
+                request.validate()?;
+            }
             let mut query = vec![
                 ("include_hidden", request.include_hidden.to_string()),
                 ("limit", request.limit.to_string()),
@@ -291,8 +322,8 @@ impl ApiClient {
             if request.sources_v2.is_some() {
                 query.push(("sources_version", "2".into()));
             }
-            let wire: HomeResponse = tokio::time::timeout(
-                Duration::from_secs(HOME_LAYOUT_DEADLINE_SECONDS),
+            let wire: HomeResponse = tokio::time::timeout_at(
+                deadline,
                 client.personal_request_bounded(
                     &lineage,
                     reqwest::Method::GET,

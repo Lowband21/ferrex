@@ -32,5 +32,18 @@ pub use runtime::channels::{
     status as channel_status,
 };
 
-#[cfg(test)]
-mod tests;
+/// Supply explicit isolated preset rows to the production Home composition.
+pub fn install_preview_rows(
+    state: &mut crate::state::State,
+    rows: Vec<ferrex_core::api::types::home::HomeRow>,
+) {
+    runtime::layout::install_preview_rows(state, rows);
+}
+
+pub use runtime::layout::{poster_key, snapshot, visit};
+pub fn card_geometry(
+    state: &crate::state::State,
+    kind: ferrex_core::api::types::home::HomeRowKind,
+) -> super::views::library_surface::SurfaceGeometry {
+    view::row_geometry(state, kind)
+}

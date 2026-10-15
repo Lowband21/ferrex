@@ -13,6 +13,23 @@ pub const CHANNELS_ROW: &str = "channels";
 pub const MAX_SOURCE_HOME_ROWS: usize = MAX_HOME_ROWS + 1;
 pub const MAX_HOME_ROWS: usize = 33;
 pub const MAX_ATTACHED_COLLECTIONS: usize = 16;
+pub fn source_support(source_aware: bool) -> HomeRowSourceSupport {
+    HomeRowSourceSupport {
+        version: 1,
+        max_rows: if source_aware {
+            MAX_SOURCE_HOME_ROWS
+        } else {
+            MAX_HOME_ROWS
+        } as u32,
+        max_attached_collections: MAX_ATTACHED_COLLECTIONS as u32,
+        channels: Some(HomeChannelsCapabilityV1 {
+            version: 1,
+            read_version: 2,
+            layout_version: 2,
+            summary_window_limit: 20,
+        }),
+    }
+}
 pub fn collection_row_key(id: CollectionId) -> String {
     format!("collection_{}", id.0.simple())
 }

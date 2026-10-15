@@ -330,7 +330,7 @@ fun PlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(FerrexDesignTokens.Palette.SlateBlack),
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         when (val state = playerState) {
@@ -775,11 +775,34 @@ private fun PlayerContent(
     var aspectRatioMode by remember { mutableStateOf(AspectRatioMode.Fit) }
     var builtInControlsVisible by remember { mutableStateOf(true) }
     val audioTrackWarning by session.audioWarning.collectAsState()
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    DisposableEffect(activity, exoPlayer, session, attachment) {
+        val window = activity?.window
+        val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        val previouslyKeptOn = window?.attributes?.flags?.and(flag) != 0 && window != null
+        fun updateScreenOn() {
+            val playing = attachment?.let(session::attached) == true && exoPlayer.playWhenReady &&
+                exoPlayer.playbackState in setOf(Player.STATE_BUFFERING, Player.STATE_READY) && exoPlayer.playerError == null
+            if (previouslyKeptOn || playing) window?.addFlags(flag) else window?.clearFlags(flag)
+        }
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) = updateScreenOn()
+        }
+        exoPlayer.addListener(listener)
+        updateScreenOn()
+        onDispose {
+            exoPlayer.removeListener(listener)
+            if (!previouslyKeptOn) window?.clearFlags(flag)
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = { ctx ->
                 PlayerView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
                     if (attachment?.let(session::attached) == true) player = exoPlayer
                     useController = chrome == PlayerChrome.Phone
                     controllerAutoShow = true

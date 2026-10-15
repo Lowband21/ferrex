@@ -15,9 +15,7 @@ use crate::{
             tabs::{TabId, TabState},
             update_handlers::{
                 emit_initial_all_tab_snapshots_combined, init_all_tab_view,
-                virtual_carousel_updates::maybe_send_snapshot_for_key,
             },
-            views::virtual_carousel::types::{CarouselConfig, CarouselKey},
         },
     },
     infra::api_types::Media,
@@ -1238,10 +1236,6 @@ fn mark_tabs_after_media_changes(
         state.tab_manager.refresh_active_tab();
     }
 
-    if active_tab == TabId::Home && !inline_updated.is_empty() {
-        sync_home_library_carousels(state, inline_updated);
-    }
-
     Task::batch(
         libraries
             .iter()
@@ -1250,52 +1244,6 @@ fn mark_tabs_after_media_changes(
             })
             .collect::<Vec<_>>(),
     )
-}
-
-/// Keep the active Home view's per-library rails in sync with inline scan
-/// additions without rebuilding every curated list for every discovered item.
-/// Poster demand is limited by the carousel snapshot debounce, while the item
-/// count itself changes immediately so each addition is visible to the view.
-fn sync_home_library_carousels(
-    state: &mut State,
-    libraries: &HashSet<LibraryId>,
-) {
-    for library_id in libraries {
-        let Some(TabState::Library(tab_state)) =
-            state.tab_manager.get_tab(TabId::Library(*library_id))
-        else {
-            continue;
-        };
-
-        let key = match tab_state.library_type {
-            crate::infra::api_types::LibraryType::Movies => {
-                CarouselKey::LibraryMovies(library_id.to_uuid())
-            }
-            crate::infra::api_types::LibraryType::Series => {
-                CarouselKey::LibrarySeries(library_id.to_uuid())
-            }
-        };
-        let total = tab_state.cached_index_ids.len();
-
-        if let Some(carousel) =
-            state.domains.ui.state.carousel_registry.get_mut(&key)
-        {
-            if carousel.total_items != total {
-                carousel.set_total_items(total);
-            }
-        } else {
-            let width = state.window_size.width.max(1.0);
-            let scale = state.domains.ui.state.scaled_layout.scale;
-            state.domains.ui.state.carousel_registry.ensure_default(
-                key.clone(),
-                total,
-                width,
-                CarouselConfig::poster_defaults(),
-                scale,
-            );
-        }
-        maybe_send_snapshot_for_key(state, &key, false);
-    }
 }
 
 #[cfg(test)]
@@ -1397,30 +1345,6 @@ mod tests {
             TabState::Library(tab) => tab.grid_state.total_items,
             TabState::Home(_) | TabState::Collections(_) => {
                 panic!("expected library tab")
-            }
-        }
-    }
-
-    fn home_movie_item_count(state: &State, library_id: LibraryId) -> usize {
-        state
-            .domains
-            .ui
-            .state
-            .carousel_registry
-            .get(&CarouselKey::LibraryMovies(library_id.to_uuid()))
-            .expect("Home movie carousel exists")
-            .total_items
-    }
-
-    fn home_recent_movie_count(state: &State) -> usize {
-        match state
-            .tab_manager
-            .get_tab(TabId::Home)
-            .expect("Home tab exists")
-        {
-            TabState::Home(tab) => tab.recent_movies.len(),
-            TabState::Library(_) | TabState::Collections(_) => {
-                panic!("expected Home tab")
             }
         }
     }
@@ -1720,7 +1644,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn home_movie_additions_stream_then_batch_replacement_deduplicates() {
+    async fn movie_additions_stream_then_batch_replacement_deduplicates() {
         use crate::infra::{
             api_types::LibraryType, repository::media_repo::MediaRepo,
         };
@@ -1733,9 +1657,11 @@ mod tests {
         state
             .tab_manager
             .register_library(library_id, LibraryType::Movies);
-        init_all_tab_view(&mut state);
-        assert_eq!(state.tab_manager.active_tab_id(), TabId::Home);
-        assert_eq!(home_movie_item_count(&state, library_id), 0);
+        state
+            .tab_manager
+            .get_or_create_tab(TabId::Library(library_id));
+        state.tab_manager.set_active_tab(TabId::Library(library_id));
+        assert_eq!(library_item_count(&state, library_id), 0);
 
         let movies: Vec<_> = (0..100)
             .map(|index| movie_reference(library_id, batch_id, index))
@@ -1749,14 +1675,13 @@ mod tests {
                 ))]),
             );
             assert_eq!(
-                home_movie_item_count(&state, library_id),
+                library_item_count(&state, library_id),
                 index + 1,
-                "Home must expose each MovieAdded event before batch finalization"
+                "Library must expose each MovieAdded event before batch finalization"
             );
-            assert_eq!(
-                home_recent_movie_count(&state),
-                0,
-                "per-item additions must not rebuild every curated Home rail"
+            assert!(
+                crate::domains::ui::home_rows::snapshot(&state).is_none(),
+                "catalogue changes do not construct a competing Home projection"
             );
         }
 
@@ -1776,7 +1701,6 @@ mod tests {
             },
         );
 
-        assert_eq!(home_movie_item_count(&state, library_id), 100);
         assert_eq!(library_item_count(&state, library_id), 100);
         assert!(
             state
@@ -1795,9 +1719,9 @@ mod tests {
             ))]),
         );
         assert_eq!(
-            home_movie_item_count(&state, library_id),
+            library_item_count(&state, library_id),
             100,
-            "a late duplicate MovieAdded must not duplicate a batch-backed Home item"
+            "a late duplicate MovieAdded must not duplicate a batch-backed library item"
         );
     }
 

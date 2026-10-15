@@ -309,6 +309,15 @@ impl HomeRowSourceSupport {
     pub fn supports_v1(&self) -> bool {
         self.version == 1
     }
+    pub fn supports_sources_v2(&self) -> bool {
+        self.supports_v1()
+            && self.channels.as_ref().is_some_and(|capability| {
+                capability.version == 1
+                    && capability.read_version == 2
+                    && capability.layout_version == 2
+                    && capability.summary_window_limit == 20
+            })
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

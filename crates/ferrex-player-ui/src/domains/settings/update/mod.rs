@@ -274,13 +274,6 @@ fn refresh_carousel_instances(state: &mut State) {
                         | CarouselKey::AllSeries
                         | CarouselKey::LibraryMovies(_)
                         | CarouselKey::LibrarySeries(_)
-                        | CarouselKey::Custom(
-                            "ContinueWatching"
-                                | "RecentlyAddedMovies"
-                                | "RecentlyAddedSeries"
-                                | "RecentlyReleasedMovies"
-                                | "RecentlyReleasedSeries"
-                        )
                 ) {
                     carousel.item_width = layout.container_width;
                     carousel.item_spacing = layout.poster_gap;
@@ -289,6 +282,7 @@ fn refresh_carousel_instances(state: &mut State) {
             carousel.update_dimensions(state.window_size.width.max(1.0));
         }
     }
+    crate::domains::ui::home_rows::runtime::initialize(state);
 }
 
 fn apply_hover_animation(

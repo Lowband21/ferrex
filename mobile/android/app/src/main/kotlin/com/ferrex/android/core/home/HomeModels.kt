@@ -23,7 +23,8 @@ internal data class HomeBinding(val route: RouteRestoreBinding, val policyRevisi
     val scope get() = HomeScope(route.identity.serverUrl, route.identity.serverId, route.identity.accountId)
 }
 internal class HomeCredentials(val bearer: String, val stillCurrent: () -> Boolean)
-@Serializable internal data class HomeServiceVersion(val version: Int)
+@Serializable internal data class HomeServiceVersion(val version: Int,
+    @Serializable(with = HomeRowSourcesSerializer::class) val row_sources: HomeRowSources? = null)
 @Serializable internal data class HomeCapabilities(val schema_version: Int, val server_id: String, val home: HomeServiceVersion? = null)
 @Serializable internal data class HomeAuthority(val policy_revision: Long, val corpus_revision: Long)
 @Serializable internal data class HomeTaste(val supported: Boolean, val enabled: Boolean)

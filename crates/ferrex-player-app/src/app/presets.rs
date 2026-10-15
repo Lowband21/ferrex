@@ -30,25 +30,18 @@ use crate::{
             types::ViewState,
             update_handlers::{
                 handle_view_episode, handle_view_movie_details,
-                handle_view_season, handle_view_series,
-                recompute_and_init_curated_carousels,
+                handle_view_season, handle_view_series, invalidate_home_rows,
             },
             views::{
-                tenfoot::{
-                    detail::{
-                        TenFootDetailAction, TenFootDetailFocusId,
-                        TenFootDetailItemId, TenFootDetailPanelId,
-                    },
-                    home::{TenFootCardId, TenFootFocusId, TenFootRailId},
+                tenfoot::detail::{
+                    TenFootDetailAction, TenFootDetailFocusId,
+                    TenFootDetailItemId, TenFootDetailPanelId,
                 },
                 virtual_carousel::types::{CarouselConfig, CarouselKey},
             },
         },
     },
-    infra::{
-        repository::media_repo::MediaRepo,
-        shader_widgets::poster::PosterInstanceKey,
-    },
+    infra::repository::media_repo::MediaRepo,
     state::State,
 };
 
@@ -975,7 +968,7 @@ fn assisted_curation_state(config: &AppConfig) -> State {
         );
     }
     state.tab_manager.refresh_all_tabs();
-    recompute_and_init_curated_carousels(&mut state);
+    invalidate_home_rows(&mut state);
     state
 }
 
@@ -1313,8 +1306,39 @@ fn poster_clipping_regression_state(
     let mut state = authenticated_base_state(config, false);
     seed_library_state(&mut state);
     seed_poster_clipping_extra_media(&mut state);
-    recompute_and_init_curated_carousels(&mut state);
-    configure_poster_clipping_home_lists(&mut state);
+    invalidate_home_rows(&mut state);
+    let mut seed = seeded_media();
+    seed.movies = (0..10)
+        .filter_map(|index| {
+            match state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&MediaID::Movie(seed_movie_id(index)))
+                .ok()?
+            {
+                Media::Movie(movie) => Some(*movie),
+                _ => None,
+            }
+        })
+        .collect();
+    seed.series = (0..7)
+        .filter_map(|index| {
+            match state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&MediaID::Series(seed_series_id(index)))
+                .ok()?
+            {
+                Media::Series(series) => Some(*series),
+                _ => None,
+            }
+        })
+        .collect();
+    home_rows::install(&mut state, &seed);
 
     state.domains.ui.state.view = ViewState::Library;
     state.domains.ui.state.scope = Scope::Home;
@@ -1500,49 +1524,6 @@ fn seed_poster_clipping_extra_media(state: &mut State) {
     state.tab_manager.refresh_all_tabs();
 }
 
-fn configure_poster_clipping_home_lists(state: &mut State) {
-    let movie_ids: Vec<Uuid> = (0..10)
-        .map(|index| seed_movie_id(index).to_uuid())
-        .collect();
-    let series_ids: Vec<Uuid> = (0..7)
-        .map(|index| seed_series_id(index).to_uuid())
-        .collect();
-
-    if let TabState::Home(home) =
-        state.tab_manager.get_or_create_tab(TabId::Home)
-    {
-        home.continue_watching = vec![movie_ids[0], movie_ids[1], movie_ids[2]];
-        home.recent_movies = movie_ids.clone();
-        home.released_movies = movie_ids.iter().rev().copied().collect();
-        home.recent_series = series_ids.clone();
-        home.released_series = series_ids.iter().rev().copied().collect();
-    }
-
-    let width = state.window_size.width.max(1.0);
-    let scale = state.domains.ui.state.scaled_layout.scale;
-    for (key, total) in [
-        (CarouselKey::Custom("ContinueWatching"), 3),
-        (CarouselKey::Custom("RecentlyAddedMovies"), movie_ids.len()),
-        (CarouselKey::Custom("RecentlyAddedSeries"), series_ids.len()),
-        (
-            CarouselKey::Custom("RecentlyReleasedMovies"),
-            movie_ids.len(),
-        ),
-        (
-            CarouselKey::Custom("RecentlyReleasedSeries"),
-            series_ids.len(),
-        ),
-    ] {
-        state.domains.ui.state.carousel_registry.ensure_default(
-            key,
-            total,
-            width,
-            CarouselConfig::poster_defaults(),
-            scale,
-        );
-    }
-}
-
 fn seed_low_quality_poster_artwork(
     state: &State,
     poster_iid: Option<Uuid>,
@@ -1585,14 +1566,25 @@ fn seed_low_quality_poster_artwork(
 }
 
 fn configure_poster_clipping_menu_and_hover(state: &mut State) {
-    let hovered_key = PosterInstanceKey::new(
-        seed_movie_id(7).to_uuid(),
-        Some(CarouselKey::Custom("RecentlyAddedMovies")),
-    );
-    let backface_key = PosterInstanceKey::new(
-        seed_series_id(1).to_uuid(),
-        Some(CarouselKey::Custom("RecentlyAddedSeries")),
-    );
+    let poster = |row_key: &str, media_id: MediaID| {
+        use crate::domains::ui::home_rows;
+        let snapshot = home_rows::snapshot(state).expect("installed Home rows");
+        let row = snapshot
+            .wire()
+            .rows
+            .iter()
+            .find(|r| r.row_key == row_key)
+            .expect("fixture row");
+        let (key, _) = snapshot
+            .occurrences(row)
+            .find(|(_, item)| item.media_id == media_id)
+            .expect("fixture poster");
+        home_rows::poster_key(home_rows::visit(state), &key)
+    };
+    let hovered_key =
+        poster("recently_added_movies", MediaID::Movie(seed_movie_id(7)));
+    let backface_key =
+        poster("recently_added_series", MediaID::Series(seed_series_id(1)));
 
     state.domains.ui.state.hovered_media_id = Some(hovered_key);
     state.domains.ui.state.poster_menu_open = Some(backface_key);
@@ -1712,10 +1704,10 @@ fn detail_rail_scroll_restore_task(
 
 fn poster_clipping_scroll_keys() -> [CarouselKey; 4] {
     [
-        CarouselKey::Custom("RecentlyAddedMovies"),
-        CarouselKey::Custom("RecentlyAddedSeries"),
-        CarouselKey::Custom("RecentlyReleasedMovies"),
-        CarouselKey::Custom("RecentlyReleasedSeries"),
+        CarouselKey::HomeRow("recently_added_movies".into()),
+        CarouselKey::HomeRow("recently_added_series".into()),
+        CarouselKey::HomeRow("recently_released_movies".into()),
+        CarouselKey::HomeRow("recently_released_series".into()),
     ]
 }
 
@@ -2170,47 +2162,10 @@ fn seed_library_state_from(
         .get_or_create_tab(TabId::Library(seed.series_library.id));
     state.tab_manager.refresh_all_tabs();
     state.tab_manager.set_active_tab(TabId::Home);
-    recompute_and_init_curated_carousels(state);
-    ensure_tenfoot_home_focus(state);
+    invalidate_home_rows(state);
     seed_artwork(state, &seed);
 
     seed
-}
-
-fn ensure_tenfoot_home_focus(state: &mut State) {
-    use crate::domains::ui::{
-        home_rows::demand::RowKey, views::library_surface::MediaKey,
-    };
-
-    state.domains.ui.state.tenfoot_home.focus_id =
-        Some(TenFootFocusId::RailCard {
-            rail: TenFootRailId(RowKey {
-                carousel: CarouselKey::Custom("RecentlyAddedMovies"),
-                query: "home-v1".into(),
-            }),
-            card: TenFootCardId::Media(MediaKey {
-                library_id: seed_library_id(0),
-                media_id: MediaID::Movie(seed_movie_id(0)),
-            }),
-        });
-
-    if let Some(TabState::Home(home)) =
-        state.tab_manager.get_tab_mut(TabId::Home)
-    {
-        if home.recent_movies.is_empty() {
-            home.recent_movies =
-                vec![seed_movie_id(0).to_uuid(), seed_movie_id(1).to_uuid()];
-        }
-        if home.recent_series.is_empty() {
-            home.recent_series = vec![seed_series_id(0).to_uuid()];
-        }
-        if home.released_movies.is_empty() {
-            home.released_movies = home.recent_movies.clone();
-        }
-        if home.released_series.is_empty() {
-            home.released_series = home.recent_series.clone();
-        }
-    }
 }
 
 fn seeded_media() -> SeededLibraryState {
@@ -3175,12 +3130,31 @@ mod tests {
             "scrolled harness should seed a vertical scroll offset"
         );
 
-        let Some(TabState::Home(home)) = top.tab_manager.get_tab(TabId::Home)
+        let Some(TabState::Home(_)) = top.tab_manager.get_tab(TabId::Home)
         else {
             panic!("home tab should exist");
         };
-        assert!(home.recent_movies.len() >= 8);
-        assert!(home.recent_series.len() >= 6);
+        let rows = crate::domains::ui::home_rows::snapshot(&top)
+            .unwrap()
+            .wire();
+        assert!(
+            rows.rows
+                .iter()
+                .find(|r| r.row_key == "recently_added_movies")
+                .unwrap()
+                .items
+                .len()
+                >= 8
+        );
+        assert!(
+            rows.rows
+                .iter()
+                .find(|r| r.row_key == "recently_added_series")
+                .unwrap()
+                .items
+                .len()
+                >= 6
+        );
 
         for key in poster_clipping_scroll_keys() {
             let top_carousel = top
@@ -3388,22 +3362,33 @@ mod tests {
             8
         );
 
-        let Some(TabState::Home(home)) = state.tab_manager.get_tab(TabId::Home)
+        let Some(TabState::Home(_)) = state.tab_manager.get_tab(TabId::Home)
         else {
             panic!("home tab should exist");
         };
-        assert!(!home.recent_movies.is_empty());
-        assert_eq!(home.recent_series, vec![seed_series_id(0).to_uuid()]);
-        assert_eq!(home.released_series, vec![seed_series_id(0).to_uuid()]);
-        // This is the typed access used by the production series card. The
-        // previous flattened fixture fed a child ID here and panicked.
-        for id in &home.recent_series {
+        let rows = crate::domains::ui::home_rows::snapshot(&state)
+            .unwrap()
+            .wire();
+        let series = rows
+            .rows
+            .iter()
+            .find(|r| r.row_key == "recently_added_series")
+            .unwrap();
+        assert_eq!(
+            series
+                .items
+                .iter()
+                .map(|item| item.media_id)
+                .collect::<Vec<_>>(),
+            vec![MediaID::Series(seed_series_id(0))]
+        );
+        for item in &series.items {
             state
                 .domains
                 .ui
                 .state
                 .repo_accessor
-                .get_series_yoke(&MediaID::Series(SeriesID(*id)))
+                .get_series_yoke(&item.media_id)
                 .expect("every series rail item is a series");
         }
     }

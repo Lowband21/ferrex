@@ -48,6 +48,7 @@ class PhoneDetailComposition(
     val recovery: List<PhoneDetailRecovery>,
     val technicalDetails: @Composable () -> Unit,
     val secondaryActions: List<PhoneDetailSecondaryAction> = emptyList(),
+    val actionNotice: PhoneDetailRecovery? = null,
 )
 class PhoneDetailSecondaryAction(val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
 class PhoneDetailRecovery(val label: String, val actionLabel: String? = null, val enabled: Boolean = true, val onAction: (() -> Unit)? = null)
@@ -106,6 +107,7 @@ internal fun PhoneCompactDetail(
                         }
                     }
                     PhoneDetailActions(page.stableKey, playback, watchAction, overflowActions, composition, callbacks)
+                    composition.actionNotice?.let { PhoneDetailRecoveryNotice(it) }
                     if (playback != null && playback.playbackContract == null) Text("Playback unavailable", style = MaterialTheme.typography.bodySmall)
                 }
             }

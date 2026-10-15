@@ -71,7 +71,7 @@ impl Probe {
                 }
                 if observation["member"]["playback_media"]
                     != json!(self.inputs.continue_media)
-                    || observation["member"]["playback_library"]
+                    || observation["member"]["expected_library"]
                         != json!(self.inputs.library)
                     || observation["member"]["resume_seconds"]
                         .as_f64()

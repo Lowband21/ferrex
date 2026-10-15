@@ -231,9 +231,9 @@ internal class AndroidConnectedPlaybackRoot(
     }
     private fun authorizedOrdinaryRoute(route: PlaybackRouteContract): Boolean {
         val content = channelBinding() ?: return false
-        val source = MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute) ?: return false
+        val source = ordinaryPlaybackTarget(route) ?: return false
         val owner = source.libraryId ?: return false
-        if (source.mediaType != route.mediaType || source.mediaId != route.logicalMediaId || owner !in content.route.permittedLibraries) return false
+        if (owner !in content.route.permittedLibraries) return false
         verifiedRoutes["${route.mediaType.routeValue}:${route.logicalMediaId}"]?.let { verified ->
             if (verified.content == content && verified.route.targetMediaId == route.targetMediaId &&
                 MediaRoutePersistence.decodeRouteString(verified.route.sourceDetailRoute)?.libraryId == owner) return true

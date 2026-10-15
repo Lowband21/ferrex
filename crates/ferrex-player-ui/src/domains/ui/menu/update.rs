@@ -79,8 +79,10 @@ fn handle_button_click(
     if button.is_disabled() {
         return DomainUpdateResult::task(Task::none());
     }
-    let layout_home =
-        crate::domains::ui::views::tenfoot::home::is_tenfoot_home_route(state);
+    let layout_home = instance_key
+        .item_identity
+        .as_deref()
+        .is_some_and(|id| id.starts_with("home-layout:"));
     let layout_command = layout_home
         .then(|| {
             super::super::home_rows::actions::layout_menu_message(
@@ -90,12 +92,6 @@ fn handle_button_click(
             )
         })
         .flatten();
-    let catalog_home = layout_home
-        && super::super::home_rows::runtime::member_for_poster(
-            state,
-            &instance_key,
-        )
-        .is_some();
     let ui_state = &mut state.domains.ui.state;
 
     // Close the menu (flip back to front)
@@ -112,25 +108,13 @@ fn handle_button_click(
     ui_state.poster_anim_active_until =
         Some(now + std::time::Duration::from_millis(MENU_KEEPALIVE_MS));
 
-    if layout_home && !catalog_home {
+    if layout_home {
         return layout_command.map_or_else(
             || DomainUpdateResult::task(Task::none()),
             |message| crate::domains::ui::update::update_ui(state, message),
         );
     }
 
-    if instance_key
-        .item_identity
-        .as_deref()
-        .is_some_and(|id| id.starts_with("home:"))
-    {
-        if let Some(message) =
-            super::super::home_rows::actions::menu_message(instance_key, button)
-        {
-            return crate::domains::ui::update::update_ui(state, message);
-        }
-        return DomainUpdateResult::task(Task::none());
-    }
     if state.interface_mode.is_tenfoot() {
         let message = match crate::domains::ui::views::tenfoot::route(state) {
             Some(crate::domains::ui::views::tenfoot::Route::Browse(_)) => {

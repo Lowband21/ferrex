@@ -41,7 +41,7 @@ impl TabManager {
         let mut tabs = HashMap::new();
 
         // Always start with the All tab (without repo accessor initially)
-        tabs.insert(TabId::Home, TabState::new_all(repo_accessor.clone()));
+        tabs.insert(TabId::Home, TabState::new_all());
 
         Self {
             tabs,

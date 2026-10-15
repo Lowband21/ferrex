@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::domains::auth::AuthenticationFlow;
 use crate::domains::auth::messages::AuthMessage;
 use crate::domains::auth::types::PinEntryTarget;
-use crate::domains::ui::update_handlers::curated;
+use crate::domains::ui::update_handlers::home_tab;
 use crate::{
     domains::auth::security::secure_credential::SecureCredential,
     infra::services::auth::AuthService, state::State,
@@ -702,8 +702,8 @@ pub fn handle_watch_status_loaded(
             );
             state.domains.media.state.user_watch_state = Some(watch_state);
             // Update curated carousels now that we have watch state
-            curated::recompute_and_init_curated_carousels(state);
-            curated::emit_initial_curated_snapshots(state);
+            home_tab::invalidate_home_rows(state);
+            home_tab::emit_initial_all_tab_snapshots_combined(state);
         }
         Err(e) => {
             log::error!("Failed to load watch status: {}", e);

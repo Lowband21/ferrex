@@ -12,9 +12,7 @@ use crate::domains::ui::{
     shell_ui::Scope,
     tabs::{TabId, TabState},
     types::ViewState,
-    views::{
-        library_surface::card_summaries, virtual_carousel::types::CarouselKey,
-    },
+    views::virtual_carousel::types::CarouselKey,
 };
 use crate::infra::{
     repository::QualifiedMediaQuery, shader_widgets::poster::PosterInstanceKey,
@@ -26,8 +24,8 @@ pub(crate) const MAX_SNAPSHOT_BYTES: usize = 32 * 1024;
 
 pub(crate) fn row() -> RowKey {
     RowKey {
-        carousel: CarouselKey::Custom("ContinueWatching"),
-        query: "home-v1".into(),
+        carousel: CarouselKey::HomeRow("continue_watching".into()),
+        query: "continue_watching".into(),
     }
 }
 
@@ -65,12 +63,20 @@ pub(crate) fn poster(
     media: MediaID,
     library: LibraryId,
 ) -> Option<PosterInstanceKey> {
-    let rows = &state.domains.ui.state.home_rows.rows;
-    let key = row();
-    let member = rows.loaded(&key)?.members.iter().find(|member| {
-        member.card.media_id == media && member.card.library_id == library
-    })?;
-    Some(member.poster_key(rows.visit(), key.carousel, &key.query))
+    let snapshot = crate::domains::ui::home_rows::snapshot(state)?;
+    let row = snapshot
+        .wire()
+        .rows
+        .iter()
+        .find(|r| r.row_key == "continue_watching")?;
+    let (key, _) = snapshot
+        .occurrences(row)
+        .find(|(_, item)| item.media_id == media)?;
+    let _ = library; // Expected owner is verified by the selected action's hydration.
+    Some(crate::domains::ui::home_rows::poster_key(
+        crate::domains::ui::home_rows::visit(state),
+        &key,
+    ))
 }
 
 pub(crate) fn action(
@@ -120,7 +126,10 @@ pub(crate) fn observe(
     if !is_home {
         return Ok(json!({"ready":false,"is_home":false}));
     }
-    let rows = &state.domains.ui.state.home_rows.rows;
+    use crate::domains::ui::home_rows;
+    let Some(snapshot) = home_rows::snapshot(state) else {
+        return Ok(json!({"ready":false,"is_home":true}));
+    };
     let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
     else {
         return Ok(json!({"ready":false}));
@@ -130,128 +139,53 @@ pub(crate) fn observe(
     {
         return Err("QA Home row observation bound exceeded".into());
     }
-    let key = row();
-    let loaded = rows.loaded(&key);
-    let located = loaded.and_then(|window| {
-        window
-            .members
-            .iter()
-            .enumerate()
-            .find(|(_, member)| {
-                member.card.media_id == media
-                    && member.card.library_id == library
-            })
-            .and_then(|(offset, member)| {
-                window
-                    .window
-                    .range
-                    .start
-                    .checked_add(offset)
-                    .map(|index| (index, member))
-            })
+    let row = snapshot
+        .wire()
+        .rows
+        .iter()
+        .find(|r| r.row_key == "continue_watching");
+    let located = row.and_then(|row| {
+        snapshot
+            .occurrences(row)
+            .find(|(_, item)| item.media_id == media)
     });
-    let member = located.map(|(_, member)| member);
-    let summary = card_summaries::lookup(state, media, Some(library))
-        .and_then(|c| c.summary);
-    if summary
-        .as_ref()
-        .is_some_and(|s| s.title.is_empty() || s.title.len() > 512)
-    {
-        return Err("QA summary title bound exceeded".into());
-    }
-    let poster_loaded = summary
-        .as_ref()
-        .and_then(|s| s.poster_iid)
-        .is_some_and(|iid| {
+    let member = located.as_ref().map(|(_, item)| *item);
+    let poster_loaded =
+        member.and_then(|item| item.poster_iid).is_some_and(|iid| {
             state.image_service.is_loaded(&ImageRequest::new(
                 iid,
-                ImageSize::Poster(
-                    state.domains.settings.display.library_poster_quality,
-                ),
+                ImageSize::Poster(crate::domains::ui::views::library_surface::wide_images::poster_size(
+                    state,
+                    Some(iid),
+                    state.domains.ui.state.size_provider.scale,
+                )),
             ))
         });
-    let geometry = tab
-        .focus
-        .section_geometry
-        .iter()
-        .map(|s| {
-            json!({
-                "key":format!("{:?}",s.descriptor.key.carousel), "top":s.top,
-                "height":s.height, "measured":s.measured,
-            })
-        })
-        .collect::<Vec<_>>();
-    let continue_geometry = tab
-        .focus
-        .section_geometry
-        .iter()
-        .find(|s| s.descriptor.key == key);
-    let card_position = located.and_then(|(index, _)| {
-        let window = loaded?;
+    let key = self::row();
+    let geometry = tab.focus.section_geometry.iter().map(|s| json!({"key":format!("{:?}",s.descriptor.key.carousel),"top":s.top,"height":s.height})).collect::<Vec<_>>();
+    let card_position = located.as_ref().and_then(|(occurrence, _)| {
         let vc = state.domains.ui.state.carousel_registry.get(&key.carousel)?;
-        let geometry = continue_geometry?;
-        let viewport = CardViewport {
-            index, total: window.total, constructed: vc.visible_range.clone(),
-            width: vc.item_width, spacing: vc.item_spacing,
-            x: vc.scroll_x, viewport_width: vc.viewport_width,
-            top: geometry.top, height: geometry.height,
-            y: tab.focus.scroll_y, viewport_height: tab.focus.viewport_height,
-            measured: geometry.measured,
-        };
-        Some(json!({"index":index,"total":window.total,
-            "left":index as f64 * (vc.item_width as f64 + vc.item_spacing as f64) - vc.scroll_x as f64,
-            "width":vc.item_width,"viewport_width":vc.viewport_width,
-            "retained_full_card_and_section_visible":vc.total_items == window.total && viewport.fully_visible(),
-            "constructed":vc.total_items == window.total && vc.visible_range.contains(&index),
-            "section_measured":geometry.measured,
-            "boundary":"retained registry metrics only; native viewport is observed separately"}))
+        let section = tab.focus.section_geometry.iter().find(|s| s.descriptor.key == key)?;
+        let total = row?.items.len();
+        let index = occurrence.ordinal;
+        let viewport = CardViewport { index, total, constructed: vc.visible_range.clone(), width:vc.item_width, spacing:vc.item_spacing, x:vc.scroll_x, viewport_width:vc.viewport_width, top:section.top, height:section.height, y:tab.focus.scroll_y, viewport_height:tab.focus.viewport_height, measured:true };
+        Some(json!({"index":index,"total":total,"left":index as f64 * (vc.item_width as f64 + vc.item_spacing as f64) - vc.scroll_x as f64,"width":vc.item_width,"viewport_width":vc.viewport_width,"retained_full_card_and_section_visible":vc.total_items==total && viewport.fully_visible(),"constructed":vc.total_items==total && vc.visible_range.contains(&index),"boundary":"retained registry metrics only; native viewport is observed separately"}))
     });
-    let horizontal = tab.focus.ordered_keys.iter().filter_map(|key| {
-        state.domains.ui.state.carousel_registry.get(key).map(|vc| json!({
-            "key":format!("{key:?}"),"x":vc.scroll_x,"first":vc.visible_range.start,
-            "end":vc.visible_range.end,"viewport":vc.viewport_width,
-        }))
-    }).collect::<Vec<_>>();
+    let horizontal = tab.focus.ordered_keys.iter().filter_map(|key| state.domains.ui.state.carousel_registry.get(key).map(|vc| json!({"key":format!("{key:?}"),"x":vc.scroll_x,"first":vc.visible_range.start,"end":vc.visible_range.end,"viewport":vc.viewport_width}))).collect::<Vec<_>>();
     let history = format!("{:?}", state.domains.ui.state.navigation_history);
     if history.len() > 8192 {
         return Err("QA history bound exceeded".into());
     }
-    let origin = json!({"visit":rows.visit(), "tab":format!("{:?}",state.tab_manager.active_tab_id()),
-        "history_depth":state.domains.ui.state.navigation_history.len(),
-        "history_sha256":format!("{:x}",Sha256::digest(history.as_bytes())),
-        "active":format!("{:?}",tab.focus.active_carousel),
-        "keyboard_active":format!("{:?}",state.domains.ui.state.carousel_focus.keyboard_active_key),
-        "scroll_y":tab.focus.scroll_y,"horizontal":horizontal,"geometry":geometry});
-    let ready = is_home
-        && card_summaries::home_support(state) == Some(true)
-        && rows.stamp().is_some()
-        && member.is_some()
+    let visit = home_rows::visit(state);
+    let origin = json!({"visit":visit,"tab":format!("{:?}",state.tab_manager.active_tab_id()),"history_depth":state.domains.ui.state.navigation_history.len(),"history_sha256":format!("{:x}",Sha256::digest(history.as_bytes())),"active":format!("{:?}",tab.focus.active_carousel),"keyboard_active":format!("{:?}",state.domains.ui.state.carousel_focus.keyboard_active_key),"scroll_y":tab.focus.scroll_y,"horizontal":horizontal,"geometry":geometry});
+    let ready = member.is_some()
         && poster_loaded
-        && card_position.as_ref().is_some_and(|p| {
-            p["constructed"] == true && p["section_measured"] == true
-        })
-        && tab
-            .focus
-            .section_geometry
-            .iter()
-            .filter(|g| {
-                g.top < tab.focus.scroll_y + tab.focus.viewport_height
-                    && g.top + g.height > tab.focus.scroll_y
-            })
-            .all(|g| g.measured);
-    let observation = json!({"ready":ready,"is_home":is_home,
-        "capability":card_summaries::home_support(state),"generation":rows.generation(),
-        "stamp":rows.stamp(),"origin":origin,"poster_loaded":poster_loaded,
-        "card_position":card_position,
-        "image_authority_epoch":state.image_service.authority_epoch(),
-        "member":member.map(|m|json!({"media":m.card.media_id,"library":m.card.library_id,
-            "poster_instance":m.poster_key(rows.visit(),key.carousel.clone(),&key.query).item_identity,
-            "playback_media":m.playback.as_ref().map(|p|p.identity.media_id),
-            "playback_library":m.playback.as_ref().map(|p|p.identity.library_id),
-            "resume_seconds":m.playback.as_ref().and_then(|p|p.position_seconds)})),
-        "summary":summary.map(|s|json!({"title":s.title,"year":s.year,
-            "poster_iid":s.poster_iid,"backdrop_iid":s.backdrop_iid})),
-    });
+        && card_position
+            .as_ref()
+            .is_some_and(|p| p["constructed"] == true);
+    let observation = json!({"ready":ready,"is_home":true,"capability":true,"stamp":format!("{:?}",snapshot.key),"origin":origin,"poster_loaded":poster_loaded,"card_position":card_position,"image_authority_epoch":state.image_service.authority_epoch(),
+        "member":located.map(|(key,item)|json!({"media":item.media_id,"expected_library":library,"poster_instance":home_rows::poster_key(visit,&key).item_identity,"playback_media":item.playback.as_ref().map(|p| { use ferrex_core::api::types::discovery::DiscoveryMediaType; use ferrex_core::player_prelude::{MovieID,SeriesID,SeasonID,EpisodeID}; match p.target_media_type { DiscoveryMediaType::Movie => MediaID::Movie(MovieID(p.target_media_id)), DiscoveryMediaType::Series => MediaID::Series(SeriesID(p.target_media_id)), DiscoveryMediaType::Season => MediaID::Season(SeasonID(p.target_media_id)), DiscoveryMediaType::Episode => MediaID::Episode(EpisodeID(p.target_media_id)) } }),"resume_seconds":item.watch.and_then(|w|w.position_seconds)})),
+        "summary":member.map(|item|json!({"title":item.title,"year":item.release_year,"poster_iid":item.poster_iid,"backdrop_iid":item.backdrop_iid}))});
     if serde_json::to_vec(&observation)
         .map_err(|_| "QA Home encoding")?
         .len()

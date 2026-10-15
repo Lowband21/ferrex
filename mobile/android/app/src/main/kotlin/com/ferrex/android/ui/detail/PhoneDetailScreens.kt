@@ -212,12 +212,12 @@ internal fun PhoneDetailScreen(
                     recovery = buildList {
                         if (connectionStatus.visible) add(PhoneDetailRecovery(connectionStatus.title, "Retry", connectionStatus.retryEnabled, onRetryConnection))
                         if (episodeUnavailable != null) add(PhoneDetailRecovery("Episodes unavailable", "Retry", connectionStatus.networkActionsEnabled, onRetryEpisodes))
-                        if (actionNotice != null) add(PhoneDetailRecovery(actionNotice,
-                            actionLabel = onOpenNowPlaying?.let { "Now Playing" }, onAction = onOpenNowPlaying))
                         manualRecovery?.let(::add)
                         seriesFollow?.recovery?.let(::add)
                     },
                     secondaryActions = secondaryActions,
+                    actionNotice = actionNotice?.let { PhoneDetailRecovery(it,
+                        actionLabel = onOpenNowPlaying?.let { "Now Playing" }, onAction = onOpenNowPlaying) },
                     technicalDetails = {
                         PhoneDetailChrome(preparedPlaybackContract, connectionStatus, actionNotice, episodeUnavailable, interactionMode, onRetryConnection, onRetryEpisodes)
                     },

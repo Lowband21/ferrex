@@ -30,7 +30,10 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     @Volatile var sourceHome: HomeResponse? = null
     @Volatile var sourceRead: (() -> MockResponse)? = null
     @Volatile var legacyRead: (() -> MockResponse)? = null
-    @Volatile var capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1))
+    @Volatile private var capabilityOverride: HomeCapabilities? = null
+    var capabilities: HomeCapabilities
+        get() = capabilityOverride ?: HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1, home.row_sources))
+        set(value) { capabilityOverride = value }
     @Volatile var mutation: (RecordedRequest, JsonObject) -> MockResponse = { _, body ->
         home = home.copy(layout_revision = 1, suggestions = HomeSuggestions(1, HomeEnrollment.Configured))
         homeResponse(homeLayoutResult(body.getValue("mutation_id").jsonPrimitive.content))
@@ -76,7 +79,8 @@ class HomeControllerTest {
                 channels_config_v1 = HomeChannelsConfigState.Configured(HomeChannelsConfigV1(1, listOf(HOME_ACCOUNT, HOME_SERVER))))
             h.ready()
             assertEquals(2, h.controller.state.value.home!!.schema_version)
-            assertTrue(h.reads.last().endsWith("sources_version=2"))
+            assertEquals(1, h.reads.size)
+            assertTrue(h.reads.single().endsWith("sources_version=2"))
             h.controller.beginChoices().await()
             val originalDraft = h.controller.state.value.draft!!
             assertEquals(listOf(HOME_ACCOUNT, HOME_SERVER), (originalDraft.savedChannels as HomeChannelsConfigState.Configured).config.channel_ids)

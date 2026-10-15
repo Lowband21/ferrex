@@ -78,12 +78,6 @@ pub struct Flight {
     owner: Owner,
     expected: Vec<(MediaID, Option<LibraryId>)>,
 }
-#[derive(Debug)]
-struct HomeProtection {
-    authority: ContentTaskAuthority,
-    visit: Uuid,
-    keys: HashSet<MediaID>,
-}
 #[derive(Debug, Default)]
 enum CapabilityState {
     #[default]
@@ -100,7 +94,6 @@ pub struct Cache {
     receipt_fence: Option<CardSessionFence>,
     stamp: Option<AllLibraryIndexStamp>,
     entries: HashMap<MediaID, Entry>,
-    home_protection: Option<HomeProtection>,
     bytes: usize,
     tick: Cell<u64>,
     flight: Option<Flight>,
@@ -135,7 +128,6 @@ fn message(value: Message) -> DomainMessage {
 }
 impl Cache {
     fn clear_cards(&mut self) {
-        self.home_protection = None;
         self.entries.clear();
         self.bytes = 0;
         self.stamp = None;
@@ -144,19 +136,11 @@ impl Cache {
         self.failed.clear();
         self.error = None;
     }
-    fn protected(&self, id: &MediaID) -> bool {
-        self.home_protection
-            .as_ref()
-            .is_some_and(|p| p.keys.contains(id))
-    }
     fn trim(&mut self) {
-        let mut unprotected =
-            self.entries.keys().filter(|id| !self.protected(id)).count();
-        while unprotected > MAX_ENTRIES || self.bytes > MAX_BYTES {
+        while self.entries.len() > MAX_ENTRIES || self.bytes > MAX_BYTES {
             let Some(id) = self
                 .entries
                 .iter()
-                .filter(|(id, _)| !self.protected(id))
                 .min_by_key(|(_, entry)| entry.touched.get())
                 .map(|(id, _)| *id)
             else {
@@ -164,12 +148,9 @@ impl Cache {
             };
             if let Some(old) = self.entries.remove(&id) {
                 self.bytes -= old.bytes;
-                unprotected -= 1;
             }
         }
-        let limit = self.home_protection.as_ref().map_or(0, |p| p.keys.len())
-            + MAX_ENTRIES;
-        if self.entries.capacity() > 2 * limit {
+        if self.entries.capacity() > 2 * MAX_ENTRIES {
             self.entries.shrink_to_fit();
         }
     }
@@ -196,38 +177,6 @@ pub fn support(state: &State) -> Option<bool> {
 pub fn scoped_support(state: &State) -> Option<bool> {
     capabilities(state).map(|caps| caps.library_scoped_indices)
 }
-pub fn home_support(state: &State) -> Option<bool> {
-    capabilities(state).map(|caps| caps.home_row_windows)
-}
-/// Last observed authority-matching catalogue/watch revision, including a
-/// newer Browse/Collection observation while Home was suspended.
-pub(crate) fn observed_stamp(state: &State) -> Option<&AllLibraryIndexStamp> {
-    let c = cache(state);
-    (c.authority.as_ref().is_some_and(|a| a.is_current(state))
-        && c.receipt_fence
-            .as_ref()
-            .is_none_or(CardSessionFence::is_current))
-    .then_some(c.stamp.as_ref())
-    .flatten()
-}
-/// Presence includes a verified missing summary/art result. No canonical
-/// fallback, allocation or I/O is needed to detect actual shared-cache eviction.
-pub(crate) fn has_presentation(
-    state: &State,
-    id: MediaID,
-    owner: LibraryId,
-    stamp: &AllLibraryIndexStamp,
-) -> bool {
-    observed_stamp(state) == Some(stamp)
-        && cache(state).entries.get(&id).is_some_and(|entry| {
-            entry.stamp == *stamp
-                && entry.card.library_id.is_none_or(|library| library == owner)
-        })
-}
-pub(crate) fn retry_home_capability(state: &mut State) -> Task<DomainMessage> {
-    cache_mut(state).capabilities = CapabilityState::Idle;
-    Task::none()
-}
 pub(crate) fn session_fence(state: &State) -> Option<CardSessionFence> {
     capabilities(state).and_then(|caps| caps.session_fence.clone())
 }
@@ -250,16 +199,6 @@ pub fn error(state: &State) -> Option<&str> {
     cache(state).error.as_deref()
 }
 pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
-    if cache(state).home_protection.as_ref().is_some_and(|p| {
-        !p.authority.is_current(state)
-            || p.visit
-                != crate::domains::ui::home_rows::runtime::controller(state)
-                    .rows
-                    .visit()
-            || !crate::domains::ui::home_rows::runtime::active(state)
-    }) {
-        release_home(state);
-    }
     let Some(login) = SessionScope::capture(state) else {
         if cache(state).login.is_some() {
             *cache_mut(state) = Cache::default();
@@ -399,127 +338,6 @@ fn active_stamp(state: &State) -> Option<&AllLibraryIndexStamp> {
 }
 /// Protect only the current Home visit's active typed identities. Identical
 /// demand does not allocate or shrink containers again on each frame.
-pub(crate) fn protect_home(state: &mut State, keys: &HashSet<MediaID>) {
-    let Some(authority) =
-        ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))
-    else {
-        return;
-    };
-    let visit = crate::domains::ui::home_rows::runtime::controller(state)
-        .rows
-        .visit();
-    if cache(state).home_protection.as_ref().is_some_and(|p| {
-        p.visit == visit && p.authority.is_current(state) && p.keys == *keys
-    }) {
-        return;
-    }
-    let mut keys = keys.clone();
-    keys.shrink_to_fit();
-    let c = cache_mut(state);
-    c.home_protection = Some(HomeProtection {
-        authority,
-        visit,
-        keys,
-    });
-    c.trim();
-}
-pub(crate) fn release_home(state: &mut State) {
-    let c = cache_mut(state);
-    if c.home_protection.take().is_some() {
-        c.trim();
-    }
-}
-/// Pure preflight: replacement and negative entries count toward the same
-/// global ceiling. No prior row or cache entry is published/removed on refusal.
-pub(crate) fn home_fits(
-    state: &State,
-    response: &ferrex_player_api::home_rows::HomeRowsResponse,
-    keys: &HashSet<MediaID>,
-) -> bool {
-    let incoming = response
-        .wire
-        .windows
-        .iter()
-        .flat_map(|row| &row.members)
-        .map(|m| (m.media_id, m))
-        .collect::<HashMap<_, _>>();
-    let c = cache(state);
-    let mut bytes = 0usize;
-    for id in keys {
-        let next = incoming
-            .get(id)
-            .map(|m| summary_entry_bytes(m.summary.as_ref()))
-            .or_else(|| {
-                c.entries
-                    .get(id)
-                    .filter(|e| e.stamp == response.wire.stamp)
-                    .map(|e| e.bytes)
-            })
-            .unwrap_or(0);
-        let Some(total) =
-            bytes.checked_add(next).filter(|total| *total <= MAX_BYTES)
-        else {
-            return false;
-        };
-        bytes = total;
-    }
-    true
-}
-/// Only the Home controller calls this after admitting its exact captured
-/// visit/query/stamp response. Curation's released lookup/ensure API is unchanged.
-pub(crate) fn install_home(
-    state: &mut State,
-    response: &ferrex_player_api::home_rows::HomeRowsResponse,
-    protected: &HashSet<MediaID>,
-) {
-    let Some(authority) =
-        ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))
-    else {
-        return;
-    };
-    let visit = crate::domains::ui::home_rows::runtime::controller(state)
-        .rows
-        .visit();
-    let c = cache_mut(state);
-    if c.stamp
-        .as_ref()
-        .is_some_and(|stamp| stamp != &response.wire.stamp)
-    {
-        c.clear_cards();
-    }
-    c.home_protection = Some(HomeProtection {
-        authority: authority.clone(),
-        visit,
-        keys: protected.clone(),
-    });
-    c.authority = Some(authority);
-    c.stamp = Some(response.wire.stamp.clone());
-    c.receipt_fence = response.session_fence.clone();
-    for member in response.wire.windows.iter().flat_map(|row| &row.members) {
-        let card = ResolvedMediaCard {
-            media_id: member.media_id,
-            library_id: Some(member.library_id),
-            summary: member.summary.clone(),
-        };
-        let bytes = retained_bytes(&card);
-        c.tick.set(c.tick.get().wrapping_add(1));
-        if let Some(old) = c.entries.remove(&card.media_id) {
-            c.bytes -= old.bytes;
-        }
-        c.bytes += bytes;
-        c.entries.insert(
-            card.media_id,
-            Entry {
-                card,
-                stamp: response.wire.stamp.clone(),
-                touched: Cell::new(c.tick.get()),
-                bytes,
-            },
-        );
-    }
-    c.trim();
-}
-
 /// Pure point lookup apart from bounded LRU touch. Never performs network I/O.
 pub fn lookup(
     state: &State,
@@ -553,9 +371,7 @@ pub fn lookup(
             },
         );
     }
-    if state.domains.ui.state.scope == Scope::Home
-        && crate::domains::ui::home_rows::runtime::managed(state)
-    {
+    if state.domains.ui.state.scope == Scope::Home {
         return None;
     }
     from_full(state, id, expected)

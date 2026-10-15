@@ -11,9 +11,7 @@ use crate::{
             self, ChannelAction, ChannelKey, ChannelSlot,
             actions::{self, Action},
             channel_card,
-            demand::{self, Demand, RowKey, RowViewport},
-            presentation::Member,
-            runtime::{self, RowSpec, layout as home_layout},
+            runtime::{self, layout as home_layout},
         },
         library_ui::LibraryUiMessage,
         menu::{MenuButton, PosterMenuMessage},
@@ -21,12 +19,7 @@ use crate::{
         shell_ui::{Scope, UiShellMessage},
         tabs::{TabId, TabState},
         types::ViewState,
-        views::{
-            library_surface::{
-                self, ItemKey, LibraryCard, MediaKey, SurfaceGeometry,
-            },
-            virtual_carousel::types::CarouselKey,
-        },
+        views::library_surface::{self, SurfaceGeometry},
     },
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
@@ -44,9 +37,6 @@ use iced::{
 };
 use std::{collections::HashMap, ops::Range};
 use uuid::Uuid;
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct TenFootRailId(pub RowKey);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LayoutFocusId {
@@ -92,21 +82,23 @@ impl<'a> LayoutHome<'a> {
     fn from_state(state: &'a State) -> Option<Self> {
         let snapshot = home_layout::snapshot(state)?;
         let configured = home_rows::configured_channels(state);
+        let mut rows = snapshot
+            .wire()
+            .rows
+            .iter()
+            .filter(|row| {
+                !row.hidden
+                    && (row.kind != HomeRowKind::Channels
+                        || configured.as_ref().is_some_and(|source| {
+                            source.row_key() == row.row_key
+                        }))
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|row| row.position);
         Some(Self {
             snapshot,
             visit: home_layout::visit(state),
-            rows: snapshot
-                .wire()
-                .rows
-                .iter()
-                .filter(|row| {
-                    !row.hidden
-                        && (row.kind != HomeRowKind::Channels
-                            || configured.as_ref().is_some_and(|source| {
-                                source.row_key() == row.row_key
-                            }))
-                })
-                .collect(),
+            rows,
             channels: home_rows::configured_channel_slots(state),
         })
     }
@@ -284,18 +276,6 @@ fn layout_row_height(row: &HomeRow, layout: Layout) -> f32 {
         } else {
             104.0 * layout.scale
         }
-}
-
-fn layout_prefix_height(state: &State, layout: Layout) -> f32 {
-    let banner = layout_notice(state)
-        .map_or(0.0, |_| 64.0 * layout.scale + layout.section_gap);
-    banner
-        + LayoutHome::from_state(state).map_or(0.0, |data| {
-            data.rows
-                .iter()
-                .map(|row| layout_row_height(row, layout) + layout.section_gap)
-                .sum::<f32>()
-        })
 }
 
 fn layout_remembered(
@@ -484,10 +464,7 @@ fn layout_resolved_focus(
     Some(data.focus(row, layout_remembered(home, visit, row), false))
 }
 
-fn resolved_home_focus(
-    state: &State,
-    data: &HomeData,
-) -> Option<TenFootFocusId> {
+fn resolved_home_focus(state: &State) -> Option<TenFootFocusId> {
     let home = &state.domains.ui.state.tenfoot_home;
     if home.focus_id.is_none()
         && let Some(saved) = home_rows::channel_focus(state)
@@ -502,85 +479,33 @@ fn resolved_home_focus(
             layout.channel_focus(slot, saved.action),
         ));
     }
-    if let Some(TenFootFocusId::Layout(focus)) = &home.focus_id {
-        return layout_resolved_focus(state, Some(focus))
-            .map(TenFootFocusId::Layout)
-            .or_else(|| home.resolved_focus(data));
-    }
-    if let Some(focus) = &home.focus_id {
-        if focus.row_card().is_some_and(|(row, _, _)| {
-            row.carousel == CarouselKey::Custom("ContinueWatching")
-        }) && let Some(layout) = LayoutHome::from_state(state)
-            && let Some(row) = layout
-                .rows
-                .iter()
-                .copied()
-                .find(|row| row.kind == HomeRowKind::ContinueWatching)
-        {
-            let media = focus.row_card().and_then(|(_, card, _)| {
-                if let TenFootCardId::Media(key) = card {
-                    Some(key.media_id)
-                } else {
-                    None
-                }
-            });
-            let index = media
-                .and_then(|media| {
-                    row.items.iter().position(|item| item.media_id == media)
-                })
-                .unwrap_or(0);
-            return Some(TenFootFocusId::Layout(
-                layout.focus(row, index, false),
-            ));
-        }
-        if focus
-            .row_card()
-            .is_some_and(|(key, _, _)| data.rail(key).is_some())
-            || matches!(focus, TenFootFocusId::Retry(_))
-        {
-            return home.resolved_focus(data);
-        }
-    }
-    layout_resolved_focus(state, None)
-        .map(TenFootFocusId::Layout)
-        .or_else(|| home.resolved_focus(data))
+    let current = home.focus_id.as_ref().map(|focus| {
+        let TenFootFocusId::Layout(focus) = focus;
+        focus
+    });
+    layout_resolved_focus(state, current).map(TenFootFocusId::Layout)
 }
 
 fn move_home_focus(
     state: &State,
-    legacy: &HomeData,
     direction: SpatialDirection,
 ) -> Option<TenFootFocusId> {
     let home = &state.domains.ui.state.tenfoot_home;
-    let current = resolved_home_focus(state, legacy)?;
-    let legacy_first = || {
-        legacy
-            .rails
-            .iter()
-            .find(|rail| rail.navigable())
-            .map(|rail| {
-                rail.entry_focus(
-                    *home.remembered.get(&rail.spec.key).unwrap_or(&0),
-                )
-            })
-    };
+    let current = resolved_home_focus(state)?;
     if let TenFootFocusId::Layout(focus) = &current {
         let data = LayoutHome::from_state(state);
         if let LayoutFocusId::Retry { .. } = focus {
             return match direction {
                 SpatialDirection::Up => None,
-                SpatialDirection::Down => data
-                    .as_ref()
-                    .and_then(|data| {
-                        data.rows.first().map(|row| {
-                            TenFootFocusId::Layout(data.focus(
-                                row,
-                                layout_remembered(home, data.visit, row),
-                                false,
-                            ))
-                        })
+                SpatialDirection::Down => data.as_ref().and_then(|data| {
+                    data.rows.first().map(|row| {
+                        TenFootFocusId::Layout(data.focus(
+                            row,
+                            layout_remembered(home, data.visit, row),
+                            false,
+                        ))
                     })
-                    .or_else(legacy_first),
+                }),
                 _ => Some(current),
             };
         }
@@ -707,7 +632,7 @@ fn move_home_focus(
                         visit: data.visit,
                     }));
             }
-            SpatialDirection::Down => return legacy_first(),
+            SpatialDirection::Down => return None,
             _ => return Some(current),
         }?;
         let row = data.rows[next];
@@ -717,77 +642,15 @@ fn move_home_focus(
             false,
         )));
     }
-    let mut presentation = home.clone();
-    presentation.focus_id = Some(current);
-    legacy.move_focus(&presentation, direction).or_else(|| {
-        (direction == SpatialDirection::Up)
-            .then(|| {
-                LayoutHome::from_state(state).and_then(|data| {
-                    data.rows.last().map(|row| {
-                        TenFootFocusId::Layout(data.focus(
-                            row,
-                            layout_remembered(home, data.visit, row),
-                            false,
-                        ))
-                    })
-                })
-            })
-            .flatten()
-            .or_else(|| {
-                (direction == SpatialDirection::Up
-                    && layout_notice(state).is_some_and(|(_, retry)| retry))
-                .then_some(TenFootFocusId::Layout(LayoutFocusId::Retry {
-                    visit: home_layout::visit(state),
-                }))
-            })
-    })
-}
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum TenFootCardId {
-    Media(MediaKey),
-    /// Only an unhydrated position uses an index. An admitted member replaces it
-    /// with its qualified typed identity without moving the selected position.
-    Pending(usize),
+    None
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TenFootFocusId {
     Layout(LayoutFocusId),
-    RailCard {
-        rail: TenFootRailId,
-        card: TenFootCardId,
-    },
-    RailMenu {
-        rail: TenFootRailId,
-        card: TenFootCardId,
-    },
-    Retry(Option<RowKey>),
-}
-impl TenFootFocusId {
-    fn row_card(&self) -> Option<(&RowKey, &TenFootCardId, bool)> {
-        match self {
-            Self::RailCard { rail, card } => Some((&rail.0, card, false)),
-            Self::RailMenu { rail, card } => Some((&rail.0, card, true)),
-            Self::Layout(_) | Self::Retry(_) => None,
-        }
-    }
-    fn card(row: RowKey, card: TenFootCardId, menu: bool) -> Self {
-        if menu {
-            Self::RailMenu {
-                rail: TenFootRailId(row),
-                card,
-            }
-        } else {
-            Self::RailCard {
-                rail: TenFootRailId(row),
-                card,
-            }
-        }
-    }
 }
 #[derive(Debug, Clone)]
 struct TenFootPosterMenuOrigin {
     focus: TenFootFocusId,
-    index: usize,
 }
 #[derive(Debug, Clone)]
 pub struct TenFootHomeState {
@@ -795,8 +658,6 @@ pub struct TenFootHomeState {
     pub scrollable_id: iced::widget::Id,
     pub scroll_y: f32,
     pub viewport_height: f32,
-    rail_windows: HashMap<RowKey, usize>,
-    remembered: HashMap<RowKey, usize>,
     poster_menu_origin: Option<TenFootPosterMenuOrigin>,
     selected_menu_button: MenuButton,
     layout_visit: Option<Uuid>,
@@ -816,8 +677,6 @@ impl Default for TenFootHomeState {
             scrollable_id: iced::widget::Id::unique(),
             scroll_y: 0.0,
             viewport_height: 0.0,
-            rail_windows: HashMap::new(),
-            remembered: HashMap::new(),
             poster_menu_origin: None,
             selected_menu_button: MenuButton::Play,
             layout_visit: None,
@@ -852,74 +711,6 @@ impl TenFootHomeState {
             _ => self.selected_menu_button,
         };
     }
-    pub fn rail_window_start(
-        &self,
-        rail: TenFootRailId,
-        total: usize,
-        visible: usize,
-    ) -> usize {
-        bounded_window_start(
-            *self.rail_windows.get(&rail.0).unwrap_or(&0),
-            None,
-            total,
-            visible,
-        )
-    }
-    fn index(&self, rail: &HomeRail, card: &TenFootCardId) -> usize {
-        let fallback = *self.remembered.get(&rail.spec.key).unwrap_or(&0);
-        match card {
-            TenFootCardId::Pending(index) => *index,
-            TenFootCardId::Media(media) => rail
-                .members
-                .iter()
-                .find_map(|(index, member)| {
-                    (media.library_id == member.card.library_id
-                        && media.media_id == member.card.media_id)
-                        .then_some(*index)
-                })
-                .unwrap_or(fallback),
-        }
-        .min(rail.total.unwrap_or(1).saturating_sub(1))
-    }
-    fn resolved_focus(&self, data: &HomeData) -> Option<TenFootFocusId> {
-        if let Some(focus) = &self.focus_id {
-            if let Some((key, card, menu)) = focus.row_card() {
-                if let Some(rail) = data.rail(key).filter(|r| r.navigable()) {
-                    return Some(
-                        if rail.retry && rail.total.is_none_or(|n| n == 0) {
-                            rail.entry_focus(0)
-                        } else {
-                            rail.focus(self.index(rail, card), menu)
-                        },
-                    );
-                }
-                if let Some(rail) = data.rails.iter().find(|r| {
-                    r.spec.key.carousel == key.carousel && r.navigable()
-                }) {
-                    return Some(
-                        if rail.retry && rail.total.is_none_or(|n| n == 0) {
-                            rail.entry_focus(0)
-                        } else {
-                            rail.focus(
-                                *self.remembered.get(key).unwrap_or(&0),
-                                menu,
-                            )
-                        },
-                    );
-                }
-            } else if let TenFootFocusId::Retry(key) = focus {
-                if key
-                    .as_ref()
-                    .is_some_and(|key| data.rail(key).is_some_and(|r| r.retry))
-                {
-                    return Some(focus.clone());
-                }
-            }
-        }
-        data.rails.iter().find(|r| r.navigable()).map(|r| {
-            r.entry_focus(*self.remembered.get(&r.spec.key).unwrap_or(&0))
-        })
-    }
 }
 #[derive(Debug, Clone)]
 pub enum TenFootHomeMessage {
@@ -947,203 +738,6 @@ pub enum TenFootHomeMessage {
 impl From<TenFootHomeMessage> for UiMessage {
     fn from(message: TenFootHomeMessage) -> Self {
         UiMessage::TenFootHome(message)
-    }
-}
-#[derive(Debug, Clone)]
-struct HomeRail {
-    spec: RowSpec,
-    title: String,
-    total: Option<usize>,
-    members: Vec<(usize, Member)>,
-    retry: bool,
-}
-impl HomeRail {
-    fn navigable(&self) -> bool {
-        self.retry || self.total != Some(0)
-    }
-    fn entry_focus(&self, index: usize) -> TenFootFocusId {
-        if self.retry && self.total.is_none_or(|total| total == 0) {
-            TenFootFocusId::Retry(Some(self.spec.key.clone()))
-        } else {
-            self.focus(index, false)
-        }
-    }
-    fn member(&self, index: usize) -> Option<&Member> {
-        self.members
-            .iter()
-            .find(|(i, _)| *i == index)
-            .map(|(_, m)| m)
-    }
-    fn focus(&self, index: usize, menu: bool) -> TenFootFocusId {
-        let index = index.min(self.total.unwrap_or(1).saturating_sub(1));
-        let card = self.member(index).map_or(
-            TenFootCardId::Pending(index),
-            |member| {
-                TenFootCardId::Media(MediaKey {
-                    library_id: member.card.library_id,
-                    media_id: member.card.media_id,
-                })
-            },
-        );
-        TenFootFocusId::card(self.spec.key.clone(), card, menu)
-    }
-    fn wide(&self) -> bool {
-        self.spec.key.carousel == CarouselKey::Custom("ContinueWatching")
-    }
-}
-#[derive(Debug, Clone, Default)]
-struct HomeData {
-    rails: Vec<HomeRail>,
-}
-impl HomeData {
-    fn from_state(state: &State) -> Self {
-        if library_surface::card_summaries::home_support(state) != Some(true) {
-            return Self::default();
-        }
-        let controller = runtime::controller(state);
-        Self {
-            rails: runtime::specs(state)
-                .into_iter()
-                .filter(|spec| {
-                    spec.key.carousel != CarouselKey::Custom("ContinueWatching")
-                })
-                .map(|spec| {
-                    let total = controller.rows.count(&spec.key).total();
-                    let members = controller
-                        .rows
-                        .loaded(&spec.key)
-                        .map(|loaded| {
-                            loaded
-                                .window
-                                .range
-                                .clone()
-                                .filter_map(|index| {
-                                    runtime::member(state, &spec.key, index)
-                                        .cloned()
-                                        .map(|member| (index, member))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let title = match &spec.key.carousel {
-                        CarouselKey::LibraryMovies(id)
-                        | CarouselKey::LibrarySeries(id) => state
-                            .domains
-                            .library
-                            .state
-                            .libraries
-                            .iter()
-                            .find(|library| library.id.0 == *id)
-                            .map(|library| library.name.clone())
-                            .unwrap_or_else(|| spec.title.into()),
-                        _ => spec.title.into(),
-                    };
-                    HomeRail {
-                        retry: controller.rows.retry_required(&spec.key),
-                        spec,
-                        title,
-                        total,
-                        members,
-                    }
-                })
-                .collect(),
-        }
-    }
-    fn rail(&self, key: &RowKey) -> Option<&HomeRail> {
-        self.rails.iter().find(|r| r.spec.key == *key)
-    }
-    fn position<'a>(
-        &'a self,
-        home: &TenFootHomeState,
-        focus: &TenFootFocusId,
-    ) -> Option<(&'a HomeRail, usize, bool)> {
-        let (key, card, menu) = focus.row_card()?;
-        let rail = self.rail(key)?;
-        Some((rail, home.index(rail, card), menu))
-    }
-    fn move_focus(
-        &self,
-        home: &TenFootHomeState,
-        direction: SpatialDirection,
-    ) -> Option<TenFootFocusId> {
-        let current = home.resolved_focus(self)?;
-        let Some((rail, index, menu)) = self.position(home, &current) else {
-            if let TenFootFocusId::Retry(Some(key)) = &current {
-                let index =
-                    self.rails.iter().position(|rail| rail.spec.key == *key)?;
-                let next = match direction {
-                    SpatialDirection::Down
-                        if self.rails[index].total.is_some_and(|n| n > 0) =>
-                    {
-                        let rail = &self.rails[index];
-                        return Some(rail.focus(
-                            *home.remembered.get(&rail.spec.key).unwrap_or(&0),
-                            false,
-                        ));
-                    }
-                    SpatialDirection::Up => self
-                        .rails
-                        .iter()
-                        .take(index)
-                        .rev()
-                        .find(|rail| rail.navigable()),
-                    SpatialDirection::Down => self
-                        .rails
-                        .iter()
-                        .skip(index + 1)
-                        .find(|rail| rail.navigable()),
-                    _ => return Some(current),
-                }?;
-                return Some(next.entry_focus(
-                    *home.remembered.get(&next.spec.key).unwrap_or(&0),
-                ));
-            }
-            return self
-                .rails
-                .iter()
-                .find(|r| r.navigable())
-                .map(|r| r.entry_focus(0));
-        };
-        let row_index = self
-            .rails
-            .iter()
-            .position(|r| r.spec.key == rail.spec.key)?;
-        match direction {
-            SpatialDirection::Left => {
-                Some(rail.focus(index.saturating_sub(1), menu))
-            }
-            SpatialDirection::Right => {
-                Some(rail.focus(index.saturating_add(1), menu))
-            }
-            SpatialDirection::Down if !menu && rail.member(index).is_some() => {
-                Some(rail.focus(index, true))
-            }
-            SpatialDirection::Up if menu => Some(rail.focus(index, false)),
-            SpatialDirection::Up if rail.retry => {
-                Some(TenFootFocusId::Retry(Some(rail.spec.key.clone())))
-            }
-            SpatialDirection::Down => self
-                .rails
-                .iter()
-                .skip(row_index + 1)
-                .find(|r| r.navigable())
-                .map(|r| {
-                    r.entry_focus(
-                        *home.remembered.get(&r.spec.key).unwrap_or(&index),
-                    )
-                }),
-            SpatialDirection::Up => self
-                .rails
-                .iter()
-                .take(row_index)
-                .rev()
-                .find(|r| r.navigable())
-                .map(|r| {
-                    r.entry_focus(
-                        *home.remembered.get(&r.spec.key).unwrap_or(&index),
-                    )
-                }),
-        }
     }
 }
 #[derive(Debug, Clone, Copy)]
@@ -1210,25 +804,6 @@ impl Layout {
             }
     }
 }
-fn row_window(
-    home: &TenFootHomeState,
-    rail: &HomeRail,
-    visible: usize,
-) -> usize {
-    let focused = home
-        .focus_id
-        .as_ref()
-        .and_then(TenFootFocusId::row_card)
-        .filter(|(key, _, _)| **key == rail.spec.key)
-        .map(|(_, card, _)| home.index(rail, card));
-    bounded_window_start(
-        *home.rail_windows.get(&rail.spec.key).unwrap_or(&0),
-        focused,
-        rail.total.unwrap_or(0),
-        visible,
-    )
-}
-
 pub(crate) fn layout_poster_key(
     visit: Uuid,
     occurrence: &home_layout::OccurrenceKey,
@@ -1623,12 +1198,10 @@ fn open_layout_menu(
         return Task::none();
     };
     let key = layout_poster_key(*visit, occurrence);
-    let index = occurrence.ordinal;
     let focus_task = set_layout_focus(state, focus.clone());
     state.domains.ui.state.tenfoot_home.poster_menu_origin =
         Some(TenFootPosterMenuOrigin {
             focus: TenFootFocusId::Layout(focus),
-            index,
         });
     Task::batch([
         focus_task.map(DomainMessage::Ui),
@@ -1641,44 +1214,6 @@ pub fn is_tenfoot_home_route(state: &State) -> bool {
         && matches!(state.domains.ui.state.view, ViewState::Library)
         && state.domains.ui.state.scope == Scope::Home
 }
-/// Shared runtime hook. Request planning uses the same geometry and windows as
-/// rendering. A later typed channel row can compose beside these media rows;
-/// it must never be represented by a counterfeit Movie/Series Member.
-pub(crate) fn demands(state: &State, specs: &[RowSpec]) -> Vec<Demand> {
-    let layout = Layout::new(state, state.window_size.width);
-    let home = &state.domains.ui.state.tenfoot_home;
-    let data = HomeData::from_state(state);
-    let mut top = layout.section_gap + layout_prefix_height(state, layout);
-    demand::plan(
-        specs
-            .iter()
-            .filter(|spec| {
-                spec.key.carousel != CarouselKey::Custom("ContinueWatching")
-            })
-            .map(|spec| {
-                let count = runtime::controller(state).rows.count(&spec.key);
-                let wide = spec.key.carousel
-                    == CarouselKey::Custom("ContinueWatching");
-                let cards = layout.cards(wide);
-                let height = layout.height(count.total(), wide);
-                let start = data
-                    .rail(&spec.key)
-                    .map_or(0, |rail| row_window(home, rail, cards.columns));
-                let row = RowViewport {
-                    row: spec.key.clone(),
-                    top,
-                    height,
-                    count,
-                    visible: start..start.saturating_add(cards.columns),
-                    overscan_before: 1,
-                    overscan_after: 1,
-                };
-                top += height + layout.section_gap;
-                row
-            }),
-        vertical(state),
-    )
-}
 pub(crate) fn vertical(state: &State) -> Range<f32> {
     let home = &state.domains.ui.state.tenfoot_home;
     // Home fills the shell below its header. A retained on-scroll observation
@@ -1689,132 +1224,19 @@ pub(crate) fn vertical(state: &State) -> Range<f32> {
 pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
     direction == SpatialDirection::Up
         && state.domains.ui.state.poster_menu_open.is_none()
-        && move_home_focus(state, &HomeData::from_state(state), direction)
-            .is_none()
+        && move_home_focus(state, direction).is_none()
 }
-fn set_focus(
-    state: &mut State,
-    data: &HomeData,
-    focus: TenFootFocusId,
-) -> Task<UiMessage> {
-    if let TenFootFocusId::Layout(focus) = &focus {
-        return set_layout_focus(state, focus.clone());
-    }
-    let layout = Layout::new(state, state.window_size.width);
-    let prefix_height = layout_prefix_height(state, layout);
-    let position = data
-        .position(&state.domains.ui.state.tenfoot_home, &focus)
-        .map(|(rail, index, _)| {
-            (
-                rail.spec.key.clone(),
-                index,
-                rail.total.unwrap_or(1),
-                rail.wide(),
-            )
-        })
-        .or_else(|| {
-            let TenFootFocusId::Retry(Some(key)) = &focus else {
-                return None;
-            };
-            let rail = data.rail(key)?;
-            Some((key.clone(), 0, rail.total.unwrap_or(1), rail.wide()))
-        });
-    let fallback_height = components::content_height(state);
-    let home = &mut state.domains.ui.state.tenfoot_home;
-    home.focus_id = Some(focus);
-    home.channel_construction = None;
-    let Some((key, index, total, wide)) = position else {
-        return Task::none();
-    };
-    home.remembered.insert(key.clone(), index);
-    let start = bounded_window_start(
-        *home.rail_windows.get(&key).unwrap_or(&0),
-        Some(index),
-        total,
-        layout.cards(wide).columns,
-    );
-    home.rail_windows.insert(key.clone(), start);
-    let mut top = layout.section_gap + prefix_height;
-    for rail in &data.rails {
-        let height = layout.height(rail.total, rail.wide());
-        if rail.spec.key == key {
-            let viewport = fallback_height.max(1.0);
-            let margin = 16.0 * layout.scale;
-            let target = if top < home.scroll_y + margin {
-                (top - margin).max(0.0)
-            } else if top + height > home.scroll_y + viewport - margin {
-                (top + height + margin - viewport).max(0.0)
-            } else {
-                home.scroll_y
-            };
-            if (target - home.scroll_y).abs() > 0.5 {
-                home.scroll_y = target;
-                return scroll_to(
-                    home.scrollable_id.clone(),
-                    scrollable::AbsoluteOffset { x: 0.0, y: target },
-                );
-            }
-            break;
-        }
-        top += height + layout.section_gap;
-    }
-    Task::none()
+fn set_focus(state: &mut State, focus: TenFootFocusId) -> Task<UiMessage> {
+    let TenFootFocusId::Layout(focus) = focus;
+    set_layout_focus(state, focus)
 }
 fn menu_task(message: PosterMenuMessage) -> Task<DomainMessage> {
     Task::done(DomainMessage::Ui(UiMessage::PosterMenu(message)))
 }
-fn poster_key(
-    state: &State,
-    rail: &HomeRail,
-    member: &Member,
-) -> PosterInstanceKey {
-    member.poster_key(
-        runtime::controller(state).rows.visit(),
-        rail.spec.key.carousel.clone(),
-        &rail.spec.key.query,
-    )
+fn activate(state: &State, focus: &TenFootFocusId) -> Option<UiMessage> {
+    let TenFootFocusId::Layout(focus) = focus;
+    activate_layout(state, focus, None)
 }
-fn activate(
-    state: &State,
-    data: &HomeData,
-    focus: &TenFootFocusId,
-) -> Option<UiMessage> {
-    if let TenFootFocusId::Layout(focus) = focus {
-        return activate_layout(state, focus, None);
-    }
-    if let TenFootFocusId::Retry(key) = focus {
-        return Some(
-            LibraryUiMessage::HomeRows(runtime::Message::Retry(key.clone()))
-                .into(),
-        );
-    }
-    let (rail, index, menu) =
-        data.position(&state.domains.ui.state.tenfoot_home, focus)?;
-    let member = rail.member(index)?;
-    if focus.row_card()?.1
-        != &TenFootCardId::Media(MediaKey {
-            library_id: member.card.library_id,
-            media_id: member.card.media_id,
-        })
-    {
-        return None;
-    }
-    if menu {
-        Some(TenFootHomeMessage::OpenMenu(focus.clone()).into())
-    } else {
-        Some(actions::message(
-            poster_key(state, rail, member),
-            if rail.wide() {
-                Action::Play
-            } else {
-                Action::Details
-            },
-        ))
-    }
-}
-
-/// Record the qualified leaf point before synchronously entering the canonical
-/// actor. Its async preparation therefore cannot capture a later Home selection.
 fn channel_press(
     state: &mut State,
     slot: ChannelSlot,
@@ -1918,7 +1340,7 @@ pub(crate) fn focused_channel_action(
         return None;
     }
     let data = LayoutHome::from_state(state)?;
-    let focus = resolved_home_focus(state, &HomeData::from_state(state))?;
+    let focus = resolved_home_focus(state)?;
     let TenFootFocusId::Layout(focus @ LayoutFocusId::Channel { .. }) = focus
     else {
         return None;
@@ -2001,43 +1423,12 @@ pub(crate) fn restore_channel_focus(
     remember_channel_point(state, &current, action);
     Task::none()
 }
-fn open_menu(
-    state: &mut State,
-    data: &HomeData,
-    focus: TenFootFocusId,
-) -> Task<DomainMessage> {
-    if let TenFootFocusId::Layout(focus) = &focus {
-        return open_layout_menu(state, focus.clone());
-    }
-    let Some((rail, index, _)) =
-        data.position(&state.domains.ui.state.tenfoot_home, &focus)
-    else {
-        return Task::none();
-    };
-    let Some(member) = rail.member(index) else {
-        return Task::none();
-    };
-    if focus.row_card().is_none_or(|(_, card, _)| {
-        *card
-            != TenFootCardId::Media(MediaKey {
-                library_id: member.card.library_id,
-                media_id: member.card.media_id,
-            })
-    }) {
-        return Task::none();
-    }
-    let key = poster_key(state, rail, member);
-    let focus_task = set_focus(state, data, focus.clone());
-    state.domains.ui.state.tenfoot_home.poster_menu_origin =
-        Some(TenFootPosterMenuOrigin { focus, index });
-    Task::batch([
-        focus_task.map(DomainMessage::Ui),
-        menu_task(PosterMenuMessage::Open(key)),
-    ])
+fn open_menu(state: &mut State, focus: TenFootFocusId) -> Task<DomainMessage> {
+    let TenFootFocusId::Layout(focus) = focus;
+    open_layout_menu(state, focus)
 }
 fn close_menu(
     state: &mut State,
-    data: &HomeData,
     key: PosterInstanceKey,
     selected: Option<MenuButton>,
 ) -> Task<DomainMessage> {
@@ -2051,25 +1442,13 @@ fn close_menu(
     let restored = origin
         .as_ref()
         .and_then(|origin| {
-            if let TenFootFocusId::Layout(focus) = &origin.focus {
-                return layout_resolved_focus(state, Some(focus))
-                    .map(TenFootFocusId::Layout);
-            }
-            let (row, card, menu) = origin.focus.row_card()?;
-            let rail = data.rail(row)?;
-            let index = state.domains.ui.state.tenfoot_home.index(rail, card);
-            Some(rail.focus(
-                if rail.member(index).is_some() {
-                    index
-                } else {
-                    origin.index
-                },
-                menu,
-            ))
+            let TenFootFocusId::Layout(focus) = &origin.focus;
+            layout_resolved_focus(state, Some(focus))
+                .map(TenFootFocusId::Layout)
         })
-        .or_else(|| resolved_home_focus(state, data));
+        .or_else(|| resolved_home_focus(state));
     let focus_task =
-        restored.map_or_else(Task::none, |focus| set_focus(state, data, focus));
+        restored.map_or_else(Task::none, |focus| set_focus(state, focus));
     state
         .domains
         .ui
@@ -2089,7 +1468,6 @@ pub fn update_tenfoot_home(
     if !is_tenfoot_home_route(state) {
         return DomainUpdateResult::task(Task::none());
     }
-    let data = HomeData::from_state(state);
     let task = match message {
         TenFootHomeMessage::ChannelCommand {
             slot,
@@ -2121,25 +1499,23 @@ pub fn update_tenfoot_home(
                     .move_poster_menu_selection(direction);
                 Task::none()
             } else {
-                move_home_focus(state, &data, direction).map_or_else(
-                    Task::none,
-                    |focus| {
-                        set_focus(state, &data, focus).map(DomainMessage::Ui)
-                    },
-                )
+                move_home_focus(state, direction)
+                    .map_or_else(Task::none, |focus| {
+                        set_focus(state, focus).map(DomainMessage::Ui)
+                    })
             }
         }
         TenFootHomeMessage::Focus(focus) => {
             if state.domains.ui.state.poster_menu_open.is_some() {
                 Task::none()
             } else {
-                set_focus(state, &data, focus).map(DomainMessage::Ui)
+                set_focus(state, focus).map(DomainMessage::Ui)
             }
         }
         TenFootHomeMessage::ActivateFocused => {
             if state.domains.ui.state.poster_menu_open.is_none()
                 && let Some(TenFootFocusId::Layout(focus)) =
-                    resolved_home_focus(state, &data)
+                    resolved_home_focus(state)
             {
                 if matches!(focus, LayoutFocusId::Channel { .. }) {
                     return activate_channel(state, &focus);
@@ -2151,43 +1527,14 @@ pub fn update_tenfoot_home(
                         }),
                 );
             }
-            if library_surface::card_summaries::home_support(state)
-                != Some(true)
-                && !state
-                    .domains
-                    .ui
-                    .state
-                    .tenfoot_home
-                    .poster_menu_origin
-                    .as_ref()
-                    .is_some_and(|origin| {
-                        matches!(origin.focus, TenFootFocusId::Layout(_))
-                    })
-            {
-                if library_surface::card_summaries::home_support(state)
-                    == Some(false)
-                    || library_surface::card_summaries::capability_error(state)
-                        .is_some()
-                {
-                    return DomainUpdateResult::task(Task::done(
-                        DomainMessage::Ui(
-                            LibraryUiMessage::HomeRows(
-                                runtime::Message::Retry(None),
-                            )
-                            .into(),
-                        ),
-                    ));
-                }
-                return DomainUpdateResult::task(Task::none());
-            }
             if let Some(key) = state.domains.ui.state.poster_menu_open.clone() {
                 let selected =
                     state.domains.ui.state.tenfoot_home.selected_menu_button;
-                close_menu(state, &data, key, Some(selected))
+                close_menu(state, key, Some(selected))
             } else {
-                resolved_home_focus(state, &data)
+                resolved_home_focus(state)
                     .as_ref()
-                    .and_then(|focus| activate(state, &data, focus))
+                    .and_then(|focus| activate(state, focus))
                     .map_or_else(Task::none, |message| {
                         Task::done(DomainMessage::Ui(message))
                     })
@@ -2203,8 +1550,8 @@ pub fn update_tenfoot_home(
             if state.domains.ui.state.poster_menu_open.is_some() {
                 Task::none()
             } else {
-                let message = activate(state, &data, &focus);
-                let focus_task = set_focus(state, &data, focus);
+                let message = activate(state, &focus);
+                let focus_task = set_focus(state, focus);
                 Task::batch([
                     focus_task.map(DomainMessage::Ui),
                     message.map_or_else(Task::none, |message| {
@@ -2217,17 +1564,15 @@ pub fn update_tenfoot_home(
             if state.domains.ui.state.poster_menu_open.is_some() {
                 Task::none()
             } else {
-                resolved_home_focus(state, &data)
-                    .map_or_else(Task::none, |focus| {
-                        open_menu(state, &data, focus)
-                    })
+                resolved_home_focus(state)
+                    .map_or_else(Task::none, |focus| open_menu(state, focus))
             }
         }
         TenFootHomeMessage::OpenMenu(focus) => {
             if state.domains.ui.state.poster_menu_open.is_some() {
                 Task::none()
             } else {
-                open_menu(state, &data, focus)
+                open_menu(state, focus)
             }
         }
         TenFootHomeMessage::Play(focus) => {
@@ -2245,36 +1590,13 @@ pub fn update_tenfoot_home(
                 let action =
                     activate_layout(state, layout_focus, Some(Action::Play));
                 return DomainUpdateResult::task(Task::batch([
-                    set_focus(state, &data, focus).map(DomainMessage::Ui),
+                    set_focus(state, focus).map(DomainMessage::Ui),
                     action.map_or_else(Task::none, |action| {
                         Task::done(DomainMessage::Ui(action))
                     }),
                 ]));
             }
-            let action = data
-                .position(&state.domains.ui.state.tenfoot_home, &focus)
-                .and_then(|(rail, index, _)| {
-                    let member = rail.member(index)?;
-                    let (_, card, _) = focus.row_card()?;
-                    (*card
-                        == TenFootCardId::Media(MediaKey {
-                            library_id: member.card.library_id,
-                            media_id: member.card.media_id,
-                        }))
-                    .then(|| {
-                        actions::message(
-                            poster_key(state, rail, member),
-                            Action::Play,
-                        )
-                    })
-                });
-            let focus_task = set_focus(state, &data, focus);
-            Task::batch([
-                focus_task.map(DomainMessage::Ui),
-                action.map_or_else(Task::none, |action| {
-                    Task::done(DomainMessage::Ui(action))
-                }),
-            ])
+            Task::none()
         }
         TenFootHomeMessage::LayoutCommand(focus, command) => {
             if let LayoutFocusId::Channel { action, .. } = &focus {
@@ -2301,7 +1623,7 @@ pub fn update_tenfoot_home(
         )),
         TenFootHomeMessage::Back => {
             if let Some(key) = state.domains.ui.state.poster_menu_open.clone() {
-                close_menu(state, &data, key, None)
+                close_menu(state, key, None)
             } else {
                 Task::done(DomainMessage::Ui(
                     UiShellMessage::NavigateBack.into(),
@@ -2325,51 +1647,6 @@ pub fn update_tenfoot_home(
 }
 fn focus_name(focus: &TenFootFocusId) -> String {
     format!("tenfoot-home-{focus:?}")
-}
-fn progress_actions<'a>(
-    state: &'a State,
-    rail: &HomeRail,
-    member: &Member,
-    focus: TenFootFocusId,
-    menu_focus: TenFootFocusId,
-    focused: Option<&TenFootFocusId>,
-) -> Element<'a, UiMessage> {
-    let scale = state.domains.ui.state.size_provider.scale;
-    let primary = if rail.wide() {
-        match member.playback.as_ref().map(|p| p.hint) { Some(ferrex_core::api::types::discovery::DiscoveryPlaybackHint::Resume) => "Resume", _ => "Play" }
-    } else {
-        "Details"
-    };
-    if !rail.wide() {
-        return action(
-            "Title actions",
-            focus_name(&menu_focus),
-            TenFootHomeMessage::OpenMenu(menu_focus.clone()).into(),
-            false,
-            focused == Some(&menu_focus),
-            scale,
-        );
-    }
-    row![
-        action(
-            primary,
-            focus_name(&focus),
-            TenFootHomeMessage::Activate(focus.clone()).into(),
-            false,
-            focused == Some(&focus),
-            scale
-        ),
-        action(
-            "Title actions",
-            focus_name(&menu_focus),
-            TenFootHomeMessage::OpenMenu(menu_focus.clone()).into(),
-            false,
-            focused == Some(&menu_focus),
-            scale
-        )
-    ]
-    .spacing(6.0 * scale)
-    .into()
 }
 fn view_layout_card<'a>(
     state: &'a State,
@@ -2517,7 +1794,9 @@ fn view_layout_card<'a>(
             );
         }
         reading = reading.push(commands);
-        let Some(authority) = home_layout::authority(state, &occurrence) else {
+        let Some(authority) =
+            home_layout::artwork_authority(state, &occurrence)
+        else {
             return Space::new()
                 .width(layout.cards(wide).card_width)
                 .height(layout.cards(wide).card_height)
@@ -2964,150 +2243,10 @@ fn view_layout_row<'a>(
         .into()
 }
 
-fn media_card<'a>(
-    state: &'a State,
-    rail: &HomeRail,
-    index: usize,
-    mut geometry: SurfaceGeometry,
-    focused: Option<&TenFootFocusId>,
-) -> Element<'a, UiMessage> {
-    let scale = state.domains.ui.state.size_provider.scale;
-    // The focus outline is outside the shared card, reserving its sharp edge
-    // without expanding a row beyond the geometry used by viewport demand.
-    geometry.card_width = (geometry.card_width - 8.0 * scale).max(1.0);
-    geometry.card_height = (geometry.card_height - 8.0 * scale).max(1.0);
-    let focus = rail.focus(index, false);
-    let menu_focus = rail.focus(index, true);
-    let is_focused = focused == Some(&focus) || focused == Some(&menu_focus);
-    let Some(member) = rail.member(index) else {
-        return frame(
-            container(
-                label("Loading title…", 22.0 * scale).color(components::MUTED),
-            )
-            .center_x(geometry.card_width)
-            .center_y(geometry.card_height)
-            .style(|_| container::Style {
-                background: Some(components::INK.into()),
-                ..Default::default()
-            })
-            .into(),
-            is_focused,
-            scale,
-        );
-    };
-    let key = poster_key(state, rail, member);
-    let summary = library_surface::card_summaries::lookup(
-        state,
-        member.card.media_id,
-        Some(member.card.library_id),
-    )
-    .and_then(|c| c.summary);
-    let title = summary.as_ref().map_or_else(
-        || "Title information unavailable".into(),
-        |s| s.title.clone(),
-    );
-    let metadata = summary.as_ref().map_or_else(String::new, |s| {
-        if matches!(
-            member.card.media_id,
-            ferrex_core::player_prelude::MediaID::Series(_)
-        ) {
-            crate::domains::ui::home_rows::presentation::series_caption(
-                s.available_seasons,
-                s.number_of_seasons,
-            )
-        } else {
-            s.year.map_or_else(String::new, |year| year.to_string())
-        }
-    });
-    let iid = summary.as_ref().and_then(|s| s.poster_iid);
-    let progress = member.watch.and_then(|watch| watch.progress);
-    let primary: UiMessage = TenFootHomeMessage::Activate(focus.clone()).into();
-    let play: UiMessage = TenFootHomeMessage::Play(focus.clone()).into();
-    let menu_open =
-        state.domains.ui.state.poster_menu_open.as_ref() == Some(&key);
-    let make_poster = |width, height| {
-        components::poster(
-            state,
-            Poster {
-                media: member.card.media_id,
-                iid,
-                title: title.clone(),
-                metadata: metadata.clone(),
-                progress,
-                key: key.clone(),
-                width,
-                height,
-                skip_request: true,
-                primary: primary.clone(),
-                play: play.clone(),
-                selected_menu: Some(
-                    state.domains.ui.state.tenfoot_home.selected_menu_button,
-                ),
-                context_menu: true,
-                native_caption: !rail.wide(),
-            },
-        )
-    };
-    let actions =
-        progress_actions(state, rail, member, focus, menu_focus, focused);
-    let content = if rail.wide() {
-        let mut reading = column![].spacing(5.0 * scale);
-        if let Some(progress) = progress {
-            reading = reading.push(
-                iced::widget::progress_bar(0.0..=1.0, progress)
-                    .girth(4.0 * scale),
-            );
-        }
-        reading = reading.push(actions);
-        let card = LibraryCard {
-            key: ItemKey(
-                key.item_identity.clone().expect("Home occurrence identity"),
-            ),
-            media: Some(MediaKey {
-                library_id: member.card.library_id,
-                media_id: member.card.media_id,
-            }),
-            title: title.clone(),
-            metadata: metadata.clone(),
-            synopsis: None,
-            backdrop: summary.as_ref().and_then(|s| s.backdrop_iid),
-        };
-        let wide = library_surface::view::wide_card_with_poster_priority(
-            state,
-            card,
-            geometry,
-            iid,
-            Priority::Visible,
-            reading.into(),
-        );
-        if menu_open {
-            iced::widget::stack![
-                wide,
-                container(make_poster(152.0 * scale, 228.0 * scale))
-                    .center_x(geometry.card_width)
-                    .center_y(geometry.card_height)
-            ]
-            .into()
-        } else {
-            wide
-        }
-    } else {
-        column![
-            make_poster(geometry.card_width, geometry.card_width * 1.5),
-            container(actions).height(components::poster_actions_height(scale))
-        ]
-        .spacing(4.0 * scale)
-        .width(geometry.card_width)
-        .height(geometry.card_height)
-        .into()
-    };
-    frame(content, is_focused, scale)
-}
 pub fn view_tenfoot_home(state: &State) -> Element<'_, UiMessage> {
     let inner = iced::widget::responsive(move |bounds| {
-        let data = HomeData::from_state(state);
         let home = &state.domains.ui.state.tenfoot_home;
-        let focused = resolved_home_focus(state, &data);
+        let focused = resolved_home_focus(state);
         let layout = Layout::new(state, bounds.width);
         let vertical = vertical(state);
         let mut top = layout.section_gap;
@@ -3167,103 +2306,11 @@ pub fn view_tenfoot_home(state: &State) -> Element<'_, UiMessage> {
                 top += height + layout.section_gap;
             }
         }
-        if library_surface::card_summaries::home_support(state) != Some(true) {
-            let support = library_surface::card_summaries::home_support(state);
-            let error =
-                library_surface::card_summaries::capability_error(state);
-            let message = error.unwrap_or(if support == Some(false) {
-                "Library rows are unavailable on this server."
-            } else {
-                "Loading library rows…"
-            });
-            let mut notice =
-                column![label(message.to_owned(), 24.0 * layout.scale)]
-                    .spacing(12.0 * layout.scale);
-            if error.is_some() || support == Some(false) {
-                let focus = TenFootFocusId::Retry(None);
-                notice = notice.push(action(
-                    "Check again",
-                    focus_name(&focus),
-                    TenFootHomeMessage::Activate(focus.clone()).into(),
-                    false,
-                    focused.as_ref() == Some(&focus),
-                    layout.scale,
-                ));
-            }
-            rows = rows.push(notice);
-        } else if data.rails.is_empty()
-            && LayoutHome::from_state(state)
-                .is_none_or(|layout| layout.rows.is_empty())
-            && home_layout::snapshot(state).is_some()
+        if LayoutHome::from_state(state)
+            .is_some_and(|layout| layout.rows.is_empty())
         {
             rows =
                 rows.push(label("No Home rows to show.", 26.0 * layout.scale));
-        }
-        for rail in &data.rails {
-            let height = layout.height(rail.total, rail.wide());
-            if top + height < vertical.start - height
-                || top > vertical.end + height
-            {
-                rows = rows.push(Space::new().height(height));
-                top += height + layout.section_gap;
-                continue;
-            }
-            let geometry = layout.cards(rail.wide());
-            let mut heading = row![
-                label(rail.title.clone(), 30.0 * layout.scale),
-                Space::new().width(Length::Fill)
-            ]
-            .align_y(iced::Alignment::Center);
-            if rail.retry {
-                let focus = TenFootFocusId::Retry(Some(rail.spec.key.clone()));
-                heading = heading.push(action(
-                    "Retry row",
-                    focus_name(&focus),
-                    TenFootHomeMessage::Activate(focus.clone()).into(),
-                    false,
-                    focused.as_ref() == Some(&focus),
-                    layout.scale,
-                ));
-            }
-            let content: Element<'_, UiMessage> = if let Some(total) =
-                rail.total.filter(|n| *n > 0)
-            {
-                let start = row_window(home, rail, geometry.columns);
-                let end = (start + geometry.columns).min(total);
-                let cards = row((start..end).map(|index| {
-                    media_card(state, rail, index, geometry, focused.as_ref())
-                }))
-                .spacing(layout.gap);
-                heading = heading.push(
-                    label(
-                        format!("{}–{} / {total}", start + 1, end),
-                        20.0 * layout.scale,
-                    )
-                    .color(components::MUTED),
-                );
-                cards.into()
-            } else {
-                container(
-                    label(
-                        if rail.retry {
-                            "Titles could not be loaded."
-                        } else if rail.total == Some(0) {
-                            "No titles in this row."
-                        } else {
-                            "Loading titles…"
-                        },
-                        24.0 * layout.scale,
-                    )
-                    .color(components::MUTED),
-                )
-                .height(104.0 * layout.scale)
-                .into()
-            };
-            rows = rows.push(
-                column![container(heading).height(layout.header), content]
-                    .height(height),
-            );
-            top += height + layout.section_gap;
         }
         scrollable(
             container(rows)
@@ -3457,7 +2504,7 @@ mod tests {
         assert_ne!(primary, menu_focus);
         assert_eq!(layout_secondary(&state, &primary), None);
         assert_eq!(
-            resolved_home_focus(&state, &HomeData::from_state(&state)),
+            resolved_home_focus(&state),
             Some(TenFootFocusId::Layout(primary))
         );
         let result = update_tenfoot_home(
@@ -3607,147 +2654,5 @@ mod tests {
             assert_eq!(key.media_id, Uuid::from_u128(42));
             assert_eq!(slots.get(key), Some(&index));
         }
-    }
-
-    fn rail(total: usize, members: &[(usize, MediaID)]) -> HomeRail {
-        HomeRail {
-            spec: RowSpec {
-                key: RowKey {
-                    carousel: CarouselKey::Custom("ContinueWatching"),
-                    query: "home-v1".into(),
-                },
-                title: "Continue Watching",
-                wire: HomeRowKey::ContinueWatching,
-                query: None,
-            },
-            title: "Continue Watching".into(),
-            total: Some(total),
-            retry: false,
-            members: members
-                .iter()
-                .map(|(index, media)| {
-                    (
-                        *index,
-                        Member {
-                            card: CatalogIndexEntry {
-                                library_id: LibraryId(Uuid::from_u128(1)),
-                                media_id: *media,
-                            },
-                            watch: None,
-                            playback: None,
-                        },
-                    )
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn logical_navigation_crosses_unloaded_members_then_resolves_typed_identity()
-     {
-        let movie = MediaID::Movie(MovieID(Uuid::from_u128(2)));
-        let initial = rail(100, &[(3, movie)]);
-        let data = HomeData {
-            rails: vec![initial.clone()],
-        };
-        let mut home = TenFootHomeState::new();
-        home.focus_id = Some(initial.focus(3, false));
-        home.remembered.insert(initial.spec.key.clone(), 3);
-        let next = data.move_focus(&home, SpatialDirection::Right).unwrap();
-        assert_eq!(next, initial.focus(4, false));
-        assert!(matches!(
-            next.row_card().unwrap().1,
-            TenFootCardId::Pending(4)
-        ));
-        home.focus_id = Some(next);
-        home.remembered.insert(initial.spec.key.clone(), 4);
-        let arrived =
-            rail(100, &[(4, MediaID::Series(SeriesID(Uuid::from_u128(2))))]);
-        assert_eq!(
-            home.resolved_focus(&HomeData {
-                rails: vec![arrived.clone()]
-            }),
-            Some(arrived.focus(4, false))
-        );
-        assert_eq!(bounded_window_start(0, Some(31), 100, 4), 28);
-    }
-
-    #[test]
-    fn refresh_restores_member_identity_and_removal_uses_same_row_neighbor() {
-        let a = MediaID::Movie(MovieID(Uuid::from_u128(2)));
-        let b = MediaID::Movie(MovieID(Uuid::from_u128(3)));
-        let initial = rail(5, &[(3, a)]);
-        let mut home = TenFootHomeState::new();
-        home.focus_id = Some(initial.focus(3, true));
-        home.remembered.insert(initial.spec.key.clone(), 3);
-        let reordered = rail(5, &[(1, a), (3, b)]);
-        assert_eq!(
-            home.resolved_focus(&HomeData {
-                rails: vec![reordered.clone()]
-            }),
-            Some(reordered.focus(1, true))
-        );
-        let removed = rail(3, &[(2, b)]);
-        assert_eq!(
-            home.resolved_focus(&HomeData {
-                rails: vec![removed.clone()]
-            }),
-            Some(removed.focus(2, true))
-        );
-        let data = HomeData {
-            rails: vec![removed],
-        };
-        home.focus_id = Some(data.rails[0].focus(2, false));
-        assert_eq!(data.move_focus(&home, SpatialDirection::Up), None);
-    }
-
-    #[tokio::test]
-    async fn completion_home_retry_is_reachable_with_retained_or_empty_members()
-    {
-        let movie = MediaID::Movie(MovieID(Uuid::from_u128(2)));
-        let mut failed = rail(5, &[(3, movie)]);
-        failed.retry = true;
-        let data = HomeData {
-            rails: vec![failed.clone()],
-        };
-        let mut home = TenFootHomeState::new();
-        home.focus_id = Some(failed.focus(3, false));
-        home.remembered.insert(failed.spec.key.clone(), 3);
-        let retry = TenFootFocusId::Retry(Some(failed.spec.key.clone()));
-        assert_eq!(
-            data.move_focus(&home, SpatialDirection::Up),
-            Some(retry.clone())
-        );
-        home.focus_id = Some(retry.clone());
-        assert_eq!(
-            data.move_focus(&home, SpatialDirection::Down),
-            Some(failed.focus(3, false))
-        );
-        let state = State::new("http://127.0.0.1:9".into());
-        assert!(
-            matches!(activate(&state, &data, &retry), Some(UiMessage::Library(LibraryUiMessage::HomeRows(runtime::Message::Retry(Some(key))))) if key == failed.spec.key)
-        );
-
-        failed.total = Some(0);
-        failed.members.clear();
-        let empty = HomeData {
-            rails: vec![failed],
-        };
-        home.focus_id = None;
-        assert_eq!(home.resolved_focus(&empty), Some(retry));
-    }
-
-    #[test]
-    fn completion_home_capability_recovery_leaves_the_global_retry_focus() {
-        let ready =
-            rail(1, &[(0, MediaID::Movie(MovieID(Uuid::from_u128(2))))]);
-        let mut home = TenFootHomeState::new();
-        home.focus_id = Some(TenFootFocusId::Retry(None));
-        assert_eq!(
-            home.resolved_focus(&HomeData {
-                rails: vec![ready.clone()]
-            }),
-            Some(ready.focus(0, false))
-        );
     }
 }

@@ -962,10 +962,12 @@ internal fun PhoneHomeScreen(
                     val current = { detailCurrent() && collectionSaveController?.state?.value?.inspection?.navigationId == inspection &&
                         companionRoot.playbackDestinationCurrent() &&
                         com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false }
-                    if (!ordinaryPlayback.request(decision.route, callerCurrent = current) { launched ->
+                    if (!ordinaryPlayback.request(decision.route, callerCurrent = current) { result ->
                             if (current()) {
-                                if (launched) routes.selectPlayback(decision.route)
-                                else showPlaybackFailure("Playback did not start")
+                                when (result) {
+                                    com.ferrex.android.core.di.OrdinaryLaunchResult.Started -> routes.selectPlayback(decision.route)
+                                    is com.ferrex.android.core.di.OrdinaryLaunchResult.Unavailable -> showPlaybackFailure(result.message)
+                                }
                             }
                         }) showPlaybackFailure("Playback needs attention")
                 }

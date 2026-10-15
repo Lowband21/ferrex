@@ -330,7 +330,9 @@ pub(crate) fn boot(
         auto_capture: preview.auto_capture,
         auto_capture_due: None,
         applied_at_unix_ms: None,
-        atmosphere: (preview.scenario == PlayerScenario::DesktopAtmosphereLibrary).then(crate::app::presets::atmosphere::session),
+        atmosphere: (preview.scenario
+            == PlayerScenario::DesktopAtmosphereLibrary)
+            .then(crate::app::presets::atmosphere::session),
         continuation: (preview.scenario
             == PlayerScenario::DesktopCollectionContinuation)
             .then(crate::app::presets::collection_continuation::session),
@@ -496,7 +498,9 @@ pub(crate) fn update(
         return Task::none();
     }
     match message {
-        Message::Atmosphere(action) => { return crate::atmosphere_preview::update(state, action); },
+        Message::Atmosphere(action) => {
+            return crate::atmosphere_preview::update(state, action);
+        }
         Message::CollectionContinuation(action) => {
             return crate::collection_continuation_preview::update(
                 state, action,
@@ -633,7 +637,8 @@ fn reset(state: &mut State, name: &str) -> Task<DomainMessage> {
         return Task::none();
     }
     preview.scenario = scenario.to_string();
-    preview.atmosphere = (scenario == PlayerScenario::DesktopAtmosphereLibrary).then(crate::app::presets::atmosphere::session);
+    preview.atmosphere = (scenario == PlayerScenario::DesktopAtmosphereLibrary)
+        .then(crate::app::presets::atmosphere::session);
     preview.continuation = (scenario
         == PlayerScenario::DesktopCollectionContinuation)
         .then(crate::app::presets::collection_continuation::session);
@@ -726,7 +731,9 @@ pub(crate) fn view<'a>(
     let content = crate::curation_preview::view(state, content);
     if preview.atmosphere.is_some() {
         let rail = container(row![text("Native study · curated local assets · deterministic directions").size(11), button(text("Capture").size(11)).padding([2,8]).on_press(DomainMessage::DesignPreview(Message::Capture)), button(text("Reset").size(11)).padding([2,8]).on_press(DomainMessage::DesignPreview(Message::Reset))].spacing(14)).padding([2,12]).width(Length::Fill).style(container::dark);
-        return column![container(content).height(Length::Fill), rail].height(Length::Fill).into();
+        return column![container(content).height(Length::Fill), rail]
+            .height(Length::Fill)
+            .into();
     }
     let current = PlayerScenario::parse(&preview.scenario);
     let controls = row![
@@ -1293,7 +1300,7 @@ mod tests {
             .ui
             .state
             .carousel_registry
-            .get(&crate::domains::ui::views::virtual_carousel::types::CarouselKey::Custom("RecentlyAddedMovies"))
+            .get(&crate::domains::ui::views::virtual_carousel::types::CarouselKey::HomeRow("recently_added_movies".into()))
             .expect("seeded home poster rail");
         assert_eq!(
             home_rail.item_width,
