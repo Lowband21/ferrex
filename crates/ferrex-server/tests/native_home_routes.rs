@@ -1186,3 +1186,257 @@ async fn home_channels_negotiated_http_keeps_legacy_recovery_and_filters_unavail
     );
     Ok(())
 }
+
+async fn management_retained_channels(
+    pool: &PgPool,
+    owner: Uuid,
+    count: usize,
+) -> Result<Vec<Uuid>> {
+    use ferrex_core::api::types::channels::*;
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        let id = Uuid::now_v7();
+        let definition = PersonalChannelDefinitionV2 {
+            id,
+            schema_version: PERSONAL_CHANNEL_SCHEMA_VERSION,
+            revision: 1,
+            title: "PRIVATE MANAGEMENT LABEL".into(),
+            archived: false,
+            source_order: SourceOrder::Ordered,
+            turn_length: TurnLength::OneItem,
+            sources: vec![],
+            follow_role: None,
+        };
+        let session = PersonalChannelSessionV2 {
+            id: Uuid::now_v7(),
+            channel_id: id,
+            schema_version: PERSONAL_CHANNEL_SCHEMA_VERSION,
+            revision: 0,
+            definition_revision: 1,
+            scheduler_revision: 0,
+            status: PersonalSessionStatus::Paused,
+            round: RoundState {
+                round_id: Uuid::now_v7(),
+                number: 0,
+                source_ids: vec![],
+                next_index: 0,
+                visited_source_ids: vec![],
+            },
+            current_turn: None,
+            item_index: 0,
+            position_ms: 0,
+            duration_ms: None,
+            ticket: None,
+            source_states: vec![],
+            future: ChannelForecastV2::default(),
+        };
+        sqlx::query("INSERT INTO channels(id,owner_id,document) VALUES($1,$2,$3)").bind(id).bind(owner)
+            .bind(json!({"kind":"personal","definition":definition,"session":session})).execute(pool).await?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_management_http_exposes_complete_own_config_and_current_replay_projection(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::home::CHANNELS_ROW;
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "management-owner")
+            .await?;
+    let (foreign, foreign_token) =
+        common::create_test_account(&server, &state, "management-foreign")
+            .await?;
+    let bearer = format!("Bearer {token}");
+    let other_bearer = format!("Bearer {foreign_token}");
+    let path = "/api/v1/home?include_hidden=true&sources_version=2";
+    let initial = server.get(path).add_header("authorization", &bearer).await;
+    initial.assert_status_ok();
+    let initial = initial.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert_eq!(
+        initial.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::NotConfigured)
+    );
+    let ids = management_retained_channels(&pool, owner, 3).await?;
+    let mut rows: Vec<_> = initial
+        .rows
+        .iter()
+        .map(|r| HomePreference {
+            row_key: r.row_key.clone(),
+            hidden: r.hidden,
+            pinned: r.pinned,
+            position: r.position,
+        })
+        .collect();
+    rows.push(HomePreference {
+        row_key: CHANNELS_ROW.into(),
+        hidden: false,
+        pinned: false,
+        position: rows.len() as u32,
+    });
+    let original = HomeLayoutRequestV2 {
+        schema_version: 2,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: initial.layout_revision,
+        expected_catalog_revision: initial.catalog_revision,
+        rows,
+        suggestion_action: Some(HomeSuggestionAction::SaveChoices),
+        channels: HomeChannelsChangeV1::Set {
+            channel_ids: ids[..2].to_vec(),
+        },
+    };
+    let first = server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", &bearer)
+        .json(&original)
+        .await;
+    first.assert_status_ok();
+    let first = first
+        .json::<ApiResponse<HomeLayoutResponse>>()
+        .data
+        .unwrap();
+    assert_eq!(
+        first.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::Configured {
+            config: HomeChannelsConfigV1 {
+                version: 1,
+                channel_ids: ids[..2].to_vec()
+            }
+        })
+    );
+    sqlx::query("UPDATE channels SET owner_id=$2 WHERE id=$1")
+        .bind(ids[1])
+        .bind(foreign)
+        .execute(&pool)
+        .await?;
+    let read = server.get(path).add_header("authorization", &bearer).await;
+    read.assert_status_ok();
+    assert!(
+        !read
+            .json::<Value>()
+            .to_string()
+            .contains("PRIVATE MANAGEMENT LABEL")
+    );
+    let read = read.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    let row = read
+        .rows
+        .iter()
+        .find(|r| r.row_key == CHANNELS_ROW)
+        .unwrap();
+    assert!(
+        matches!(&row.source,Some(HomeRowSource::Channels {channel_ids,..}) if channel_ids==&vec![ids[0]])
+    );
+    assert_eq!(read.channels_config_v1, first.channels_config_v1);
+    let other = server
+        .get(path)
+        .add_header("authorization", &other_bearer)
+        .await;
+    other.assert_status_ok();
+    let other = other.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert_eq!(
+        other.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::NotConfigured)
+    );
+    assert!(!serde_json::to_string(&other)?.contains(&ids[1].to_string()));
+    let new_order = vec![ids[2], ids[1], ids[0]];
+    let changed = HomeLayoutRequestV2 {
+        schema_version: 2,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: read.layout_revision,
+        expected_catalog_revision: read.catalog_revision,
+        rows: read
+            .rows
+            .iter()
+            .map(|r| HomePreference {
+                row_key: r.row_key.clone(),
+                hidden: r.hidden,
+                pinned: r.pinned,
+                position: r.position,
+            })
+            .collect(),
+        suggestion_action: None,
+        channels: HomeChannelsChangeV1::Set {
+            channel_ids: new_order.clone(),
+        },
+    };
+    let current = server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", &bearer)
+        .json(&changed)
+        .await;
+    current.assert_status_ok();
+    let current = current
+        .json::<ApiResponse<HomeLayoutResponse>>()
+        .data
+        .unwrap();
+    let replay = server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", &bearer)
+        .json(&original)
+        .await;
+    replay.assert_status_ok();
+    let replay = replay
+        .json::<ApiResponse<HomeLayoutResponse>>()
+        .data
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.layout_revision, current.layout_revision);
+    assert_eq!(replay.receipt.revision, first.receipt.revision);
+    assert_eq!(
+        replay.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::Configured {
+            config: HomeChannelsConfigV1 {
+                version: 1,
+                channel_ids: new_order
+            }
+        })
+    );
+    let legacy = server
+        .get("/api/v1/home?include_hidden=true")
+        .add_header("authorization", &bearer)
+        .await;
+    legacy.assert_status_ok();
+    assert!(
+        legacy.json::<Value>()["data"]
+            .get("channels_config_v1")
+            .is_none()
+    );
+    let mut rows = current.rows;
+    rows.retain(|r| r.row_key != CHANNELS_ROW);
+    for (i, r) in rows.iter_mut().enumerate() {
+        r.position = i as u32;
+    }
+    let remove = HomeLayoutRequestV2 {
+        schema_version: 2,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: current.layout_revision,
+        expected_catalog_revision: current.catalog_revision,
+        rows,
+        suggestion_action: None,
+        channels: HomeChannelsChangeV1::Remove,
+    };
+    let removed = server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", &bearer)
+        .json(&remove)
+        .await;
+    removed.assert_status_ok();
+    assert_eq!(
+        removed
+            .json::<ApiResponse<HomeLayoutResponse>>()
+            .data
+            .unwrap()
+            .channels_config_v1,
+        Some(HomeChannelsConfigStateV1::NotConfigured)
+    );
+    server
+        .get(path)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}

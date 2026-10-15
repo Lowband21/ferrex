@@ -185,6 +185,38 @@ pub struct HomeLayoutReadResponse {
     session_fence: CardSessionFence,
 }
 impl HomeLayoutReadResponse {
+    /// Complete saved selection for Set editing, never the authorized display subset.
+    /// Absence, unsupported/invalid data or stale identity permits no editing proof.
+    pub fn channels_config_for_editing(
+        &self,
+        current: &ContentAccessSnapshot,
+    ) -> Option<&HomeChannelsConfigStateV1> {
+        if self.wire.schema_version != 2 || !self.is_current(current) {
+            return None;
+        }
+        let management = self.wire.channels_config_v1.as_ref()?;
+        if !management.is_supported() {
+            return None;
+        }
+        for row in &self.wire.rows {
+            if let Some(HomeRowSource::Channels { channel_ids, .. }) =
+                &row.source
+            {
+                match management {
+                    HomeChannelsConfigStateV1::Configured { config }
+                        if {
+                            let mut saved = config.channel_ids.iter();
+                            channel_ids.iter().all(|id| {
+                                saved.by_ref().any(|saved| saved == id)
+                            })
+                        } => {}
+                    _ => return None,
+                }
+            }
+        }
+        Some(management)
+    }
+
     /// Recheck before installing or consuming a retained asynchronous response.
     pub fn is_current(&self, current: &ContentAccessSnapshot) -> bool {
         self.session_fence.is_current()

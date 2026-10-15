@@ -140,7 +140,7 @@ impl HomeRepository {
         Ok(sources.channels)
     }
 
-    /// Source-aware snapshot; filtering never rewrites the retained configuration.
+    /// Source-aware display snapshot, retained for existing consumers.
     pub async fn snapshot_sources(
         &self,
         c: &AuthorizedCorpus,
@@ -152,11 +152,44 @@ impl HomeRepository {
         Option<HomeChannelsConfigV1>,
         bool,
     )> {
+        let (
+            revision,
+            rows,
+            enrollment,
+            catalog_revision,
+            channels,
+            retained,
+            _,
+        ) = self.snapshot_sources_with_management(c).await?;
+        Ok((
+            revision,
+            rows,
+            enrollment,
+            catalog_revision,
+            channels,
+            retained,
+        ))
+    }
+
+    /// Same owner transaction: complete opaque management config and filtered display IDs.
+    pub async fn snapshot_sources_with_management(
+        &self,
+        c: &AuthorizedCorpus,
+    ) -> Result<(
+        i64,
+        Vec<HomePreference>,
+        HomeSuggestionEnrollment,
+        String,
+        Option<HomeChannelsConfigV1>,
+        bool,
+        HomeChannelsConfigStateV1,
+    )> {
         let mut tx = self.begin(c).await?;
         let (revision, rows, enrollment) = Self::scope(&mut tx, c).await?;
         let mut channels = Self::channels_on(&mut tx, c).await?;
         let catalog_revision =
             self.catalog.revision_for_sources(&rows, channels.as_ref());
+        let management = management_state(channels.as_ref());
         let configured = channels.is_some();
         let retained_nonempty =
             channels.as_ref().is_some_and(|c| !c.channel_ids.is_empty());
@@ -173,6 +206,7 @@ impl HomeRepository {
             catalog_revision,
             channels,
             retained_nonempty,
+            management,
         ))
     }
 
@@ -323,6 +357,7 @@ impl HomeRepository {
                 receipt: serde_json::from_value(old.receipt)?,
                 replayed: true,
                 suggestion_enrollment: Some(enrollment),
+                channels_config_v1: source_aware.then(|| management_state(sources.as_ref())),
             });
         }
         let source_aware = r.schema_version == 2 && channels_change.is_some();
@@ -554,6 +589,8 @@ impl HomeRepository {
             receipt,
             replayed: false,
             suggestion_enrollment: Some(next_enrollment),
+            channels_config_v1: source_aware
+                .then(|| management_state(sources.as_ref())),
         })
     }
     pub async fn collection_snapshot(
@@ -729,4 +766,15 @@ impl HomeRepository {
 fn valid_channel_ids(ids: &[Uuid]) -> bool {
     let mut seen = std::collections::HashSet::new();
     ids.iter().all(|id| !id.is_nil() && seen.insert(*id))
+}
+
+fn management_state(
+    config: Option<&HomeChannelsConfigV1>,
+) -> HomeChannelsConfigStateV1 {
+    match config {
+        Some(config) => HomeChannelsConfigStateV1::Configured {
+            config: config.clone(),
+        },
+        None => HomeChannelsConfigStateV1::NotConfigured,
+    }
 }

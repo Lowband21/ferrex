@@ -68,6 +68,9 @@ pub struct HomeResponse {
     pub suggestions: Option<HomeSuggestions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_sources: Option<HomeRowSourceSupport>,
+    /// Complete owner-managed opaque references; absent is unsupported/unprovided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels_config_v1: Option<HomeChannelsConfigStateV1>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +116,9 @@ pub struct HomeLayoutResponse {
     pub replayed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion_enrollment: Option<HomeSuggestionEnrollment>,
+    /// Current configuration with current layout revision, independent of original receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels_config_v1: Option<HomeChannelsConfigStateV1>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -379,4 +385,61 @@ pub struct HomeLayoutRequestV2 {
 pub enum HomeLayoutCommand {
     Legacy(HomeLayoutRequest),
     Sources(HomeLayoutRequestV2),
+}
+
+/// Management completeness is independent of the current-authorized display subset.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HomeChannelsConfigStateV1 {
+    NotConfigured,
+    Configured {
+        config: HomeChannelsConfigV1,
+    },
+    /// Unknown/malformed projection: keep Home readable, never enable Set editing.
+    Unsupported,
+}
+impl HomeChannelsConfigStateV1 {
+    pub fn is_supported(&self) -> bool {
+        match self {
+            Self::NotConfigured => true,
+            Self::Configured { config } => {
+                let mut ids = std::collections::HashSet::new();
+                config.version == 1
+                    && config
+                        .channel_ids
+                        .iter()
+                        .all(|id| !id.is_nil() && ids.insert(*id))
+            }
+            Self::Unsupported => false,
+        }
+    }
+}
+impl<'de> Deserialize<'de> for HomeChannelsConfigStateV1 {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let object = value.as_object();
+        let state = value.get("state").and_then(serde_json::Value::as_str);
+        let parsed = match state {
+            Some("not_configured") if object.is_some_and(|o| o.len() == 1) => {
+                Some(Self::NotConfigured)
+            }
+            Some("configured")
+                if object.is_some_and(|o| {
+                    o.len() == 2 && o.contains_key("config")
+                }) =>
+            {
+                serde_json::from_value::<HomeChannelsConfigV1>(
+                    value["config"].clone(),
+                )
+                .ok()
+                .map(|config| Self::Configured { config })
+            }
+            _ => None,
+        };
+        Ok(parsed
+            .filter(Self::is_supported)
+            .unwrap_or(Self::Unsupported))
+    }
 }

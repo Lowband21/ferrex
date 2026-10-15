@@ -36,6 +36,7 @@ fn wire(request: &HomeLayoutReadRequest) -> HomeResponse {
     let collection_id = CollectionId(Uuid::from_u128(6));
     let now = chrono::Utc::now();
     HomeResponse {
+        channels_config_v1: None,
         schema_version: 1,
         server_id: request.authority.server_id,
         authority: HomeAuthority {
@@ -681,6 +682,185 @@ async fn sources_v2_hidden_empty_unavailable_are_distinct_from_media_row_counts(
         assert_eq!(
             serde_json::to_value(response.wire).unwrap(),
             serde_json::to_value(expected).unwrap()
+        );
+        server.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn management_projection_complete_order_is_separate_from_display_and_requires_current_scope()
+ {
+    let request = request();
+    let mut expected = sources_v2_wire(&request);
+    let complete: Vec<_> = (100..130).rev().map(Uuid::from_u128).collect();
+    if let Some(HomeRowSource::Channels { channel_ids, .. }) =
+        &mut expected.rows.last_mut().unwrap().source
+    {
+        *channel_ids = complete
+            .iter()
+            .copied()
+            .filter(|id| id.as_u128() < 125)
+            .collect();
+    }
+    expected.channels_config_v1 = Some(HomeChannelsConfigStateV1::Configured {
+        config: HomeChannelsConfigV1 {
+            version: 1,
+            channel_ids: complete.clone(),
+        },
+    });
+    let (url, server) = sources_v2_server(vec![
+        (body(sources_v2_advertisement(&request)), false),
+        (body(expected), true),
+    ]);
+    let client = ApiClient::new(url);
+    client
+        .set_token(Some(token(request.authority.account_id, "captured")))
+        .await;
+    let advertised = client.read_home_layout(request.clone()).await.unwrap();
+    let result = client
+        .read_home_layout(request.clone().with_sources_v2(&advertised).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        matches!(result.channels_config_for_editing(&request.authority),Some(HomeChannelsConfigStateV1::Configured {config}) if config.channel_ids==complete)
+    );
+    assert!(
+        matches!(&result.wire.rows.last().unwrap().source,Some(HomeRowSource::Channels {channel_ids,..}) if channel_ids.len()==25)
+    );
+    let mut changed = request.authority.clone();
+    changed.policy_revision += 1;
+    assert!(result.channels_config_for_editing(&changed).is_none());
+    client
+        .set_token(Some(token(request.authority.account_id, "replacement")))
+        .await;
+    assert!(
+        result
+            .channels_config_for_editing(&request.authority)
+            .is_none()
+    );
+    server.join().unwrap();
+}
+#[tokio::test]
+async fn management_projection_absent_unknown_and_invalid_remain_readable_without_set_proof()
+ {
+    let id = Uuid::from_u128(100);
+    let projections = vec![
+        None,
+        Some(serde_json::json!({"state":"future","label":"STALE_LABEL"})),
+        Some(
+            serde_json::json!({"state":"configured","config":{"version":2,"channel_ids":[id]}}),
+        ),
+        Some(
+            serde_json::json!({"state":"configured","config":{"version":1,"channel_ids":[id,id]}}),
+        ),
+        Some(
+            serde_json::json!({"state":"configured","config":{"version":1,"channel_ids":[Uuid::nil()]}}),
+        ),
+        Some(
+            serde_json::json!({"state":"configured","config":{"version":1,"channel_ids":"invalid"}}),
+        ),
+        Some(serde_json::json!({"state":"not_configured"})),
+        Some(
+            serde_json::json!({"state":"configured","config":{"version":1,"channel_ids":[Uuid::from_u128(999)]}}),
+        ),
+        Some(
+            serde_json::json!({"state":"configured","config":{"version":1,"channel_ids":(100..125).rev().map(Uuid::from_u128).collect::<Vec<_>>()}}),
+        ),
+    ];
+    for projection in projections {
+        let request = request();
+        let mut legacy = serde_json::to_value(ApiResponse::success(
+            sources_v2_advertisement(&request),
+        ))
+        .unwrap();
+        let mut response = serde_json::to_value(ApiResponse::success(
+            sources_v2_wire(&request),
+        ))
+        .unwrap();
+        if let Some(projection) = projection {
+            // A future descriptor on legacy reads must remain harmless as well.
+            legacy["data"]["channels_config_v1"] = projection.clone();
+            response["data"]["channels_config_v1"] = projection;
+        }
+        let (url, server) = sources_v2_server(vec![
+            (serde_json::to_vec(&legacy).unwrap(), false),
+            (serde_json::to_vec(&response).unwrap(), true),
+        ]);
+        let client = ApiClient::new(url);
+        client
+            .set_token(Some(token(request.authority.account_id, "captured")))
+            .await;
+        let advertised =
+            client.read_home_layout(request.clone()).await.unwrap();
+        assert!(
+            advertised
+                .channels_config_for_editing(&request.authority)
+                .is_none(),
+            "legacy schema never grants source editing"
+        );
+        let result = client
+            .read_home_layout(
+                request.clone().with_sources_v2(&advertised).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(result.is_current(&request.authority));
+        assert!(
+            result
+                .channels_config_for_editing(&request.authority)
+                .is_none()
+        );
+        assert!(
+            !serde_json::to_string(&result.wire)
+                .unwrap()
+                .contains("STALE_LABEL")
+        );
+        server.join().unwrap();
+    }
+}
+#[tokio::test]
+async fn management_projection_not_configured_and_configured_empty_are_distinct()
+ {
+    for empty in [false, true] {
+        let request = request();
+        let mut expected = sources_v2_wire(&request);
+        let management = if empty {
+            let row = expected.rows.last_mut().unwrap();
+            row.state = HomeRowState::Empty;
+            row.source = Some(HomeRowSource::Channels {
+                version: 1,
+                channel_ids: vec![],
+            });
+            HomeChannelsConfigStateV1::Configured {
+                config: HomeChannelsConfigV1 {
+                    version: 1,
+                    channel_ids: vec![],
+                },
+            }
+        } else {
+            expected.rows.pop();
+            HomeChannelsConfigStateV1::NotConfigured
+        };
+        expected.channels_config_v1 = Some(management.clone());
+        let (url, server) = sources_v2_server(vec![
+            (body(sources_v2_advertisement(&request)), false),
+            (body(expected), true),
+        ]);
+        let client = ApiClient::new(url);
+        client
+            .set_token(Some(token(request.authority.account_id, "captured")))
+            .await;
+        let advertised =
+            client.read_home_layout(request.clone()).await.unwrap();
+        let result = client
+            .read_home_layout(
+                request.clone().with_sources_v2(&advertised).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.channels_config_for_editing(&request.authority),
+            Some(&management)
         );
         server.join().unwrap();
     }

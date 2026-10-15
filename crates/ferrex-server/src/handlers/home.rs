@@ -248,21 +248,33 @@ pub async fn read(
         catalog_revision,
         channels,
         retained_nonempty,
+        management,
     ) = if source_aware {
-        tokio::time::timeout(Duration::from_secs(5), repo.snapshot_sources(&c))
-            .await
-            .map_err(|_| {
-                AppError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "home_source_timeout",
-                )
-            })?
-            .map_err(error)?
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            repo.snapshot_sources_with_management(&c),
+        )
+        .await
+        .map_err(|_| {
+            AppError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "home_source_timeout",
+            )
+        })?
+        .map_err(error)?
     } else {
         let (revision, prefs, enrollment) =
             repo.snapshot(&c).await.map_err(error)?;
         let revision_key = catalog.revision_for(&prefs);
-        (revision, prefs, enrollment, revision_key, None, false)
+        (
+            revision,
+            prefs,
+            enrollment,
+            revision_key,
+            None,
+            false,
+            HomeChannelsConfigStateV1::NotConfigured,
+        )
     };
     // One budget across all rows; never reset a per-row timer into an unbounded GET.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -473,6 +485,7 @@ pub async fn read(
             enabled: false,
         },
         rows,
+        channels_config_v1: source_aware.then_some(management),
         row_sources: Some(HomeRowSourceSupport {
             version: 1,
             max_rows: if source_aware {

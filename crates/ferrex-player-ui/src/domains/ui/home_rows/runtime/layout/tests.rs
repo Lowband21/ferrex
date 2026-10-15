@@ -187,6 +187,7 @@ async fn fixture_transport(
     unavailable.state = HomeRowState::Unavailable;
     unavailable.items.clear();
     let mut wire = HomeResponse {
+        channels_config_v1: None,
         schema_version: 1,
         server_id: grant.server_id,
         authority: HomeAuthority {

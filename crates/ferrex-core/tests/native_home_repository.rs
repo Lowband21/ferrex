@@ -1701,3 +1701,194 @@ async fn home_channels_unavailable_selection_survives_keep_skip_and_explicit_edi
     );
     Ok(())
 }
+
+#[test]
+fn home_management_projection_states_and_unknown_layout_metadata_are_tolerant()
+-> Result<()> {
+    use serde_json::json;
+    let state = HomeChannelsConfigStateV1::NotConfigured;
+    assert_eq!(
+        serde_json::to_value(&state)?,
+        json!({"state":"not_configured"})
+    );
+    let empty = HomeChannelsConfigStateV1::Configured {
+        config: HomeChannelsConfigV1 {
+            version: 1,
+            channel_ids: vec![],
+        },
+    };
+    assert_eq!(
+        serde_json::to_value(&empty)?,
+        json!({"state":"configured","config":{"version":1,"channel_ids":[]}})
+    );
+    let legacy = HomeLayoutResponse {
+        schema_version: 1,
+        layout_revision: 2,
+        catalog_revision: "current".into(),
+        rows: vec![],
+        receipt: HomeLayoutReceipt {
+            mutation_id: Uuid::new_v4(),
+            revision: 1,
+            catalog_revision: "original".into(),
+        },
+        replayed: true,
+        suggestion_enrollment: None,
+        channels_config_v1: None,
+    };
+    let raw = serde_json::to_value(&legacy)?;
+    assert!(raw.get("channels_config_v1").is_none());
+    let id = Uuid::new_v4();
+    for projection in [
+        json!({"state":"future","title":"STALE_LABEL"}),
+        json!({"state":"configured","config":{"version":2,"channel_ids":[id]}}),
+        json!({"state":"configured","config":{"version":1,"channel_ids":[id,id]}}),
+        json!({"state":"configured","config":{"version":1,"channel_ids":[Uuid::nil()]}}),
+        json!({"state":"configured","config":{"version":1,"channel_ids":"invalid"}}),
+        json!({"state":"not_configured","config":{"version":1,"channel_ids":[id]}}),
+    ] {
+        let mut future = raw.clone();
+        future["channels_config_v1"] = projection;
+        let decoded: HomeLayoutResponse = serde_json::from_value(future)?;
+        assert_eq!(
+            decoded.channels_config_v1,
+            Some(HomeChannelsConfigStateV1::Unsupported)
+        );
+        assert!(!serde_json::to_string(&decoded)?.contains("STALE_LABEL"));
+        assert!(!decoded.channels_config_v1.as_ref().unwrap().is_supported());
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_management_projection_is_complete_scoped_and_current_beside_original_receipt(
+    pool: PgPool,
+) -> Result<()> {
+    let c = account(&pool).await?;
+    let other = account(&pool).await?;
+    let repo = HomeRepository::new(pool.clone(), catalog(false));
+    let (revision, rows) = repo.preferences(&c).await?;
+    let legacy = HomeLayoutRequest {
+        schema_version: 1,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: revision,
+        expected_catalog_revision: repo.catalog().revision().into(),
+        rows,
+        suggestion_action: Some(HomeSuggestionAction::Skip),
+    };
+    let legacy_result = repo.layout(&c, legacy.clone()).await?;
+    assert!(legacy_result.channels_config_v1.is_none());
+    assert!(
+        serde_json::to_value(&legacy_result)?
+            .get("channels_config_v1")
+            .is_none()
+    );
+    assert_eq!(
+        repo.snapshot_sources_with_management(&c).await?.6,
+        HomeChannelsConfigStateV1::NotConfigured
+    );
+    let ids = home_channels_empty(&pool, c.account_id(), 3).await?;
+    let original = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: ids[..2].to_vec(),
+        },
+    )
+    .await?;
+    let first = repo.layout_sources(&c, original.clone()).await?;
+    let expected = HomeChannelsConfigStateV1::Configured {
+        config: HomeChannelsConfigV1 {
+            version: 1,
+            channel_ids: ids[..2].to_vec(),
+        },
+    };
+    assert_eq!(first.channels_config_v1, Some(expected.clone()));
+    sqlx::query("UPDATE channels SET owner_id=$2 WHERE id=$1")
+        .bind(ids[1])
+        .bind(other.account_id())
+        .execute(&pool)
+        .await?;
+    let snapshot = repo.snapshot_sources_with_management(&c).await?;
+    assert_eq!(snapshot.4.unwrap().channel_ids, vec![ids[0]]);
+    assert_eq!(
+        snapshot.6, expected,
+        "management retains complete opaque saved references"
+    );
+    assert_eq!(
+        repo.snapshot_sources_with_management(&other).await?.6,
+        HomeChannelsConfigStateV1::NotConfigured
+    );
+    assert!(!serde_json::to_string(&snapshot.6)?.contains("PRIVATE"));
+    let new_order = vec![ids[2], ids[1], ids[0]];
+    let changed = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: new_order.clone(),
+        },
+    )
+    .await?;
+    let latest = repo.layout_sources(&c, changed).await?;
+    let replay = repo.layout_sources(&c, original.clone()).await?;
+    assert!(replay.replayed);
+    assert_eq!(replay.layout_revision, latest.layout_revision);
+    assert_eq!(replay.receipt.revision, first.receipt.revision);
+    assert_ne!(replay.layout_revision, replay.receipt.revision);
+    assert_eq!(
+        replay.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::Configured {
+            config: HomeChannelsConfigV1 {
+                version: 1,
+                channel_ids: new_order
+            }
+        })
+    );
+    let before = home_channels_config(&pool, &c).await?;
+    let keep =
+        home_channels_command(&repo, &c, HomeChannelsChangeV1::Keep).await?;
+    let kept = repo.layout_sources(&c, keep).await?;
+    assert_eq!(kept.channels_config_v1, replay.channels_config_v1);
+    assert_eq!(home_channels_config(&pool, &c).await?, before);
+    let old_replay = repo.layout(&c, legacy).await?;
+    assert!(old_replay.replayed && old_replay.channels_config_v1.is_none());
+    let empty = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: vec![],
+        },
+    )
+    .await?;
+    let empty = repo.layout_sources(&c, empty).await?;
+    assert_eq!(
+        empty.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::Configured {
+            config: HomeChannelsConfigV1 {
+                version: 1,
+                channel_ids: vec![]
+            }
+        })
+    );
+    let remove =
+        home_channels_command(&repo, &c, HomeChannelsChangeV1::Remove).await?;
+    let removed = repo.layout_sources(&c, remove).await?;
+    assert_eq!(
+        removed.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::NotConfigured)
+    );
+    let replay = repo.layout_sources(&c, original).await?;
+    assert!(replay.replayed);
+    assert_eq!(
+        replay.channels_config_v1,
+        Some(HomeChannelsConfigStateV1::NotConfigured)
+    );
+    assert_eq!(replay.layout_revision, removed.layout_revision);
+    assert_eq!(replay.receipt.revision, first.receipt.revision);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM channel_modes")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    Ok(())
+}
