@@ -152,3 +152,97 @@ async fn executor_retirement_enrollment_epoch_zero_seeds_actual_snapshot_sequenc
     assert_eq!(projector.epoch, 0);
     assert_eq!(projector.first_sequence, 16);
 }
+
+#[tokio::test]
+async fn fresh_next_target_capability_requires_bound_reporters_and_exact_target_kind()
+ {
+    let receiver =
+        super::super::driver::tests::receiver("http://fixture.invalid".into())
+            .await;
+    let ack = super::super::driver::AcknowledgedEpoch {
+        run: receiver.identity().run_id,
+        incarnation: receiver.identity().incarnation,
+        epoch: 1,
+        local_gate: 1,
+        snapshot_sequence: None,
+    };
+    let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
+    let kinds = [
+        ContextKind::Ordinary,
+        ContextKind::FiniteChannel,
+        ContextKind::PersonalChannel,
+    ];
+    let requests = [Action::NextEpisode, Action::NextItem, Action::NextTurn];
+    let next = [
+        ActionKind::NextEpisode,
+        ActionKind::NextItem,
+        ActionKind::NextTurn,
+    ];
+    // Exercise the capability producer actually used by the real empty-target
+    // projection; no worker, empty readback or native witness is constructed.
+    for (action, kind) in requests.iter().zip(kinds) {
+        assert!(matches!(
+            projector.source_target_capabilities(action, kind),
+            Err(DriverError::Unavailable)
+        ));
+    }
+    assert!(
+        !projector
+            .empty_capabilities(&kinds)
+            .actions
+            .iter()
+            .any(|a| next.contains(a))
+    );
+    projector.bind_boundary_reporters();
+    assert!(
+        !projector
+            .empty_capabilities(&kinds)
+            .actions
+            .iter()
+            .any(|a| next.contains(a)),
+        "generic idle is not a Next preparation"
+    );
+    for ((action, kind), expected) in requests.iter().zip(kinds).zip(next) {
+        let caps = projector.source_target_capabilities(action, kind).unwrap();
+        assert_eq!(caps.contexts, vec![kind]);
+        assert!(caps.actions.contains(&ActionKind::PlaySelected));
+        assert!(caps.actions.contains(&ActionKind::Transfer));
+        assert_eq!(
+            caps.actions
+                .iter()
+                .filter(|a| next.contains(a))
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![expected]
+        );
+    }
+    assert!(matches!(
+        projector.source_target_capabilities(
+            &Action::NextItem,
+            ContextKind::Ordinary
+        ),
+        Err(DriverError::Invalid)
+    ));
+    assert!(matches!(
+        projector.source_target_capabilities(
+            &Action::NextTurn,
+            ContextKind::FiniteChannel
+        ),
+        Err(DriverError::Invalid)
+    ));
+    let selected = Action::PlaySelected {
+        target: StartTarget::FiniteChannel {
+            channel_id: uuid::Uuid::from_u128(100),
+        },
+        placement: Placement::Now,
+    };
+    assert!(
+        !projector
+            .source_target_capabilities(&selected, ContextKind::FiniteChannel)
+            .unwrap()
+            .actions
+            .iter()
+            .any(|a| next.contains(a))
+    );
+    assert!(projector.last.is_none());
+}

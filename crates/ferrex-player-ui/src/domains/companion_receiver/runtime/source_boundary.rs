@@ -278,7 +278,11 @@ impl Runtime {
                     self.projector
                         .as_mut()
                         .ok_or(DriverError::Unavailable)?
-                        .project_empty(native, &[closed.source.target_kind()])
+                        .project_source_target(
+                            native,
+                            closed.source.action(),
+                            closed.source.target_kind(),
+                        )
                 });
             let projected = match projected {
                 Ok(projected) => projected,

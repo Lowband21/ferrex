@@ -189,6 +189,79 @@ impl SnapshotProjector {
         native: EmptyRuntimeReadback,
         contexts: &[ContextKind],
     ) -> Result<ProjectedEmptyRuntime, DriverError> {
+        self.project_empty_with_capabilities(
+            native,
+            self.empty_capabilities(contexts),
+        )
+    }
+    pub(super) fn project_source_target(
+        &mut self,
+        native: EmptyRuntimeReadback,
+        action: &Action,
+        target: ContextKind,
+    ) -> Result<ProjectedEmptyRuntime, DriverError> {
+        let capabilities = self.source_target_capabilities(action, target)?;
+        self.project_empty_with_capabilities(native, capabilities)
+    }
+    fn empty_capabilities(
+        &self,
+        contexts: &[ContextKind],
+    ) -> ReceiverCapabilities {
+        ReceiverCapabilities {
+            contexts: contexts.to_vec(),
+            actions: if self.boundary_reporters_bound {
+                vec![ActionKind::PlaySelected, ActionKind::Transfer]
+            } else {
+                vec![ActionKind::PlaySelected]
+            },
+        }
+    }
+    fn source_target_capabilities(
+        &self,
+        action: &Action,
+        target: ContextKind,
+    ) -> Result<ReceiverCapabilities, DriverError> {
+        let (kind, next) = match action {
+            Action::NextEpisode => {
+                (ContextKind::Ordinary, Some(ActionKind::NextEpisode))
+            }
+            Action::NextItem => {
+                (ContextKind::FiniteChannel, Some(ActionKind::NextItem))
+            }
+            Action::NextTurn => {
+                (ContextKind::PersonalChannel, Some(ActionKind::NextTurn))
+            }
+            Action::PlaySelected {
+                target: StartTarget::OrdinaryMedia { .. },
+                placement: Placement::Now,
+            } => (ContextKind::Ordinary, None),
+            Action::PlaySelected {
+                target: StartTarget::FiniteChannel { .. },
+                placement: Placement::Now,
+            } => (ContextKind::FiniteChannel, None),
+            Action::PlaySelected {
+                target: StartTarget::PersonalChannel { .. },
+                placement: Placement::Now,
+            } => (ContextKind::PersonalChannel, None),
+            _ => return Err(DriverError::Invalid),
+        };
+        if kind != target {
+            return Err(DriverError::Invalid);
+        }
+        let mut capabilities = self.empty_capabilities(&[target]);
+        if let Some(next) = next {
+            if !self.boundary_reporters_bound {
+                return Err(DriverError::Unavailable);
+            }
+            capabilities.actions.push(next);
+        }
+        Ok(capabilities)
+    }
+    fn project_empty_with_capabilities(
+        &mut self,
+        native: EmptyRuntimeReadback,
+        capabilities: ReceiverCapabilities,
+    ) -> Result<ProjectedEmptyRuntime, DriverError> {
         let raw = native.snapshot();
         let stamp = native.local_control_stamp();
         if raw.generation.get() == 0
@@ -225,14 +298,7 @@ impl SnapshotProjector {
             subtitle_tracks: vec![],
             selected_audio: None,
             selected_subtitle: None,
-            capabilities: ReceiverCapabilities {
-                contexts: contexts.to_vec(),
-                actions: if self.boundary_reporters_bound {
-                    vec![ActionKind::PlaySelected, ActionKind::Transfer]
-                } else {
-                    vec![ActionKind::PlaySelected]
-                },
-            },
+            capabilities,
         };
         self.advance_freshness(&mut snapshot, None)?;
         self.local_stamp = Some(stamp);
