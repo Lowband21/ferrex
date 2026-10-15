@@ -865,3 +865,676 @@ async fn management_projection_not_configured_and_configured_empty_are_distinct(
         server.join().unwrap();
     }
 }
+
+// Real HTTP assertions exercise dispatch/receipt boundaries rather than mirroring helpers.
+struct HomeWriteStep {
+    target: String,
+    bearer: &'static str,
+    body: Vec<u8>,
+    status: u16,
+    reply: Option<Vec<u8>>,
+}
+fn home_write_server(
+    steps: Vec<HomeWriteStep>,
+) -> (String, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let thread = std::thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        for step in steps {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    other => panic!(
+                        "expected Home request {}: {other:?}",
+                        step.target
+                    ),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let header_end = loop {
+                if let Some(i) = bytes.windows(4).position(|p| p == b"\r\n\r\n")
+                {
+                    break i + 4;
+                }
+                let mut buf = [0; 1024];
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0 && bytes.len() + n < 40 * 1024);
+                bytes.extend_from_slice(&buf[..n]);
+            };
+            let headers =
+                String::from_utf8(bytes[..header_end].to_vec()).unwrap();
+            assert!(
+                headers.starts_with(&format!("{} HTTP/1.1\r\n", step.target)),
+                "{headers}"
+            );
+            let lower = headers.to_ascii_lowercase();
+            assert!(lower.contains(&format!(
+                "authorization: bearer {}\r\n",
+                step.bearer
+            )));
+            let length: usize = lower
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap_or("0")
+                .parse()
+                .unwrap();
+            while bytes.len() - header_end < length {
+                let mut buf = [0; 4096];
+                let n = socket.read(&mut buf).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(&bytes[header_end..], step.body);
+            if let Some(reply) = step.reply {
+                write!(socket,"HTTP/1.1 {} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",step.status,reply.len()).unwrap();
+                let _ = socket.write_all(&reply);
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(100);
+        while std::time::Instant::now() < deadline {
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock,
+                "unexpected automatic retry/downgrade or refused dispatch"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    (url, thread)
+}
+fn home_get(
+    wire: HomeResponse,
+    v2: bool,
+    bearer: &'static str,
+) -> HomeWriteStep {
+    HomeWriteStep {
+        target: format!(
+            "GET /api/v1/home?include_hidden=true&limit=20{}",
+            if v2 { "&sources_version=2" } else { "" }
+        ),
+        bearer,
+        body: vec![],
+        status: 200,
+        reply: Some(body(wire)),
+    }
+}
+fn home_put(
+    request: &HomeLayoutRequestV2,
+    bearer: &'static str,
+    status: u16,
+    reply: Option<Vec<u8>>,
+) -> HomeWriteStep {
+    HomeWriteStep {
+        target: "PUT /api/v1/home/layout".into(),
+        bearer,
+        body: serde_json::to_vec(request).unwrap(),
+        status,
+        reply,
+    }
+}
+fn write_command(
+    wire: &HomeResponse,
+    channels: HomeChannelsChangeV1,
+) -> HomeLayoutRequestV2 {
+    HomeLayoutRequestV2 {
+        schema_version: 2,
+        mutation_id: Uuid::from_u128(900),
+        expected_revision: wire.layout_revision,
+        expected_catalog_revision: wire.catalog_revision.clone(),
+        rows: wire
+            .rows
+            .iter()
+            .map(|r| HomePreference {
+                row_key: r.row_key.clone(),
+                hidden: r.hidden,
+                pinned: r.pinned,
+                position: r.position,
+            })
+            .collect(),
+        suggestion_action: None,
+        channels,
+    }
+}
+fn write_ack(request: &HomeLayoutRequestV2) -> HomeLayoutResponse {
+    HomeLayoutResponse {
+        schema_version: 2,
+        layout_revision: request.expected_revision + 1,
+        catalog_revision: "new-catalog".into(),
+        rows: request.rows.clone(),
+        receipt: HomeLayoutReceipt {
+            mutation_id: request.mutation_id,
+            revision: request.expected_revision + 1,
+            catalog_revision: "new-catalog".into(),
+        },
+        replayed: false,
+        suggestion_enrollment: None,
+        channels_config_v1: Some(HomeChannelsConfigStateV1::Unsupported),
+    }
+}
+fn ack_body(wire: HomeLayoutResponse) -> Vec<u8> {
+    serde_json::to_vec(&ApiResponse::success(wire)).unwrap()
+}
+fn managed_wire(read: &HomeLayoutReadRequest) -> HomeResponse {
+    let mut wire = sources_v2_wire(read);
+    wire.channels_config_v1 = Some(HomeChannelsConfigStateV1::Configured {
+        config: HomeChannelsConfigV1 {
+            version: 1,
+            channel_ids: (100..126).map(Uuid::from_u128).collect(),
+        },
+    });
+    wire
+}
+async fn captured_write_read(
+    client: &ApiClient,
+    request: &HomeLayoutReadRequest,
+) -> HomeLayoutReadResponse {
+    let legacy = client.read_home_layout(request.clone()).await.unwrap();
+    client
+        .read_home_layout(request.clone().with_sources_v2(&legacy).unwrap())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn home_write_trait_exact_set_preserves_unavailable_ids_and_current_guard()
+ {
+    use crate::{
+        adapters::api_client_adapter::ApiClientAdapter,
+        services::api::ApiService,
+    };
+    use std::sync::Arc;
+    let read = request();
+    let expected = managed_wire(&read);
+    // Twenty is a summary window; full Set preserves the undisclosed saved ID125.
+    let command = write_command(
+        &expected,
+        HomeChannelsChangeV1::Set {
+            channel_ids: (100..126).map(Uuid::from_u128).collect(),
+        },
+    );
+    let (url, server) = home_write_server(vec![
+        home_get(sources_v2_advertisement(&read), false, "captured"),
+        home_get(expected, true, "captured"),
+        home_put(
+            &command,
+            "captured",
+            200,
+            Some(ack_body(write_ack(&command))),
+        ),
+    ]);
+    let client = Arc::new(ApiClient::new(url));
+    client
+        .set_token(Some(token(read.authority.account_id, "captured")))
+        .await;
+    let current = captured_write_read(&client, &read).await;
+    let service: &dyn ApiService = &ApiClientAdapter::new(client.clone());
+    let prepared = service
+        .prepare_home_layout_v2(&current, command.clone())
+        .unwrap();
+    assert_eq!(prepared.mutation_id(), command.mutation_id);
+    let stored = prepared.stored_intent();
+    assert!(!format!("{prepared:?} {stored:?}").contains("channel_ids"));
+    assert!(!serde_json::to_string(&stored).unwrap().contains("captured"));
+    let response = service.submit_home_layout_v2(prepared).await.unwrap();
+    assert!(response.is_current(&read.authority));
+    let mut changed = read.authority.clone();
+    changed.policy_revision += 1;
+    assert!(!response.is_current(&changed));
+    client.retire_endpoint();
+    assert!(!response.is_current(&read.authority));
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn home_write_original_recovers_after_process_replacement_without_set_metadata()
+ {
+    use crate::channels::PersonalDelivery;
+    let read = request();
+    let expected = managed_wire(&read);
+    let command = write_command(
+        &expected,
+        HomeChannelsChangeV1::Set {
+            channel_ids: (100..126).map(Uuid::from_u128).collect(),
+        },
+    );
+    let mut replay = write_ack(&command);
+    replay.replayed = true;
+    replay.layout_revision += 5;
+    replay.catalog_revision = "later-catalog".into();
+    replay.rows.reverse();
+    // A replay carries current data, not necessarily the old submitted selection.
+    replay.rows.retain(|r| r.row_key != CHANNELS_ROW);
+    for (i, row) in replay.rows.iter_mut().enumerate() {
+        row.position = i as u32;
+    }
+    let (url, server) = home_write_server(vec![
+        home_get(sources_v2_advertisement(&read), false, "captured"),
+        home_get(expected, true, "captured"),
+        home_put(&command, "captured", 200, None),
+        home_get(wire(&read), false, "restored"),
+        home_put(
+            &command,
+            "restored",
+            409,
+            Some(
+                br#"{"error":{"message":"home_layout_conflict","status":409}}"#
+                    .to_vec(),
+            ),
+        ),
+        home_put(&command, "restored", 200, Some(ack_body(replay))),
+    ]);
+    let old = ApiClient::new(url.clone());
+    old.set_token(Some(token(read.authority.account_id, "captured")))
+        .await;
+    let current = captured_write_read(&old, &read).await;
+    let prepared = old
+        .prepare_home_layout_v2(&current, command.clone())
+        .unwrap();
+    let original_error = old
+        .submit_home_layout_v2(prepared.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(original_error.delivery, PersonalDelivery::Uncertain);
+    old.retire_endpoint();
+    // Export after retirement, serialize as caller pending state, then discard all old handles.
+    let saved = serde_json::to_vec(&prepared.stored_intent()).unwrap();
+    assert_eq!(
+        old.submit_home_layout_v2(prepared)
+            .await
+            .unwrap_err()
+            .delivery,
+        PersonalDelivery::NotDispatched
+    );
+    drop(current);
+    drop(old);
+    let stored: StoredHomeLayoutV2 = serde_json::from_slice(&saved).unwrap();
+    let fresh = ApiClient::new(url);
+    fresh
+        .set_token(Some(token(read.authority.account_id, "restored")))
+        .await;
+    let identity = fresh.read_home_layout(read.clone()).await.unwrap();
+    assert!(
+        identity
+            .channels_config_for_editing(&read.authority)
+            .is_none()
+    );
+    let recovered = fresh.restore_home_layout_v2(&identity, &stored).unwrap();
+    let later_error = fresh
+        .submit_home_layout_v2(recovered.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        later_error.delivery,
+        PersonalDelivery::Uncertain,
+        "generic409 cannot settle the earlier uncertain command"
+    );
+    let ack = fresh.submit_home_layout_v2(recovered).await.unwrap();
+    assert!(ack.wire.replayed);
+    assert_eq!(ack.wire.receipt.mutation_id, command.mutation_id);
+    assert!(ack.is_current(&read.authority));
+    assert_eq!(serde_json::to_vec(&stored).unwrap(), saved);
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn home_write_fresh_admission_preserves_complete_rows_and_private_proof()
+{
+    use crate::channels::PersonalDelivery;
+    let read = request();
+    let expected = managed_wire(&read);
+    let command = write_command(&expected, HomeChannelsChangeV1::Keep);
+    let (url, server) = home_write_server(vec![
+        home_get(sources_v2_advertisement(&read), false, "captured"),
+        home_get(expected, true, "captured"),
+    ]);
+    let client = ApiClient::new(url);
+    client
+        .set_token(Some(token(read.authority.account_id, "captured")))
+        .await;
+    let mut current = captured_write_read(&client, &read).await;
+    for case in 0..10 {
+        let mut bad = command.clone();
+        match case {
+            0 => bad.schema_version = 1,
+            1 => bad.mutation_id = Uuid::nil(),
+            2 => bad.expected_revision += 1,
+            3 => bad.expected_catalog_revision = "another".into(),
+            4 => {
+                bad.rows.pop();
+            }
+            5 => bad.rows[1].position = bad.rows[0].position,
+            6 => bad.rows[1].row_key = bad.rows[0].row_key.clone(),
+            7 => {
+                bad.channels = HomeChannelsChangeV1::Set {
+                    channel_ids: vec![Uuid::nil()],
+                }
+            }
+            8 => {
+                bad.channels = HomeChannelsChangeV1::Set {
+                    channel_ids: vec![Uuid::from_u128(100); 2],
+                }
+            }
+            _ => {
+                bad.channels = HomeChannelsChangeV1::Set {
+                    channel_ids: (1000..2500).map(Uuid::from_u128).collect(),
+                }
+            }
+        }
+        assert_eq!(
+            client
+                .prepare_home_layout_v2(&current, bad)
+                .unwrap_err()
+                .delivery,
+            PersonalDelivery::NotDispatched,
+            "case {case}"
+        );
+    }
+    let mut remove = command.clone();
+    remove.channels = HomeChannelsChangeV1::Remove;
+    assert!(
+        client
+            .prepare_home_layout_v2(&current, remove.clone())
+            .is_err()
+    );
+    remove.rows.retain(|r| r.row_key != CHANNELS_ROW);
+    assert!(client.prepare_home_layout_v2(&current, remove).is_ok());
+    // Public data edits cannot grant fresh revision/key authority.
+    current.wire.layout_revision += 1;
+    current.wire.rows.pop();
+    assert!(
+        client
+            .prepare_home_layout_v2(&current, command.clone())
+            .is_ok()
+    );
+    let fabricated = write_command(&current.wire, HomeChannelsChangeV1::Keep);
+    assert!(client.prepare_home_layout_v2(&current, fabricated).is_err());
+    let prepared = client
+        .prepare_home_layout_v2(&current, command.clone())
+        .unwrap();
+    let pending = client.submit_home_layout_v2(prepared.clone());
+    client
+        .set_token(Some(token(Uuid::from_u128(77), "foreign")))
+        .await;
+    assert_eq!(
+        pending.await.unwrap_err().delivery,
+        PersonalDelivery::NotDispatched
+    );
+    assert!(client.prepare_home_layout_v2(&current, command).is_err());
+    assert!(
+        client
+            .restore_home_layout_v2(&current, &prepared.stored_intent())
+            .is_err()
+    );
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn home_write_bad_ack_or_http_failure_remains_uncertain_without_internal_retry()
+ {
+    use crate::channels::PersonalDelivery;
+    let read = request();
+    let expected = managed_wire(&read);
+    let command = write_command(&expected, HomeChannelsChangeV1::Keep);
+    let mut steps = vec![
+        home_get(sources_v2_advertisement(&read), false, "captured"),
+        home_get(expected, true, "captured"),
+    ];
+    for case in 0..8 {
+        let mut ack = write_ack(&command);
+        match case {
+            0 => ack.receipt.mutation_id = Uuid::from_u128(901),
+            1 => ack.receipt.revision += 1,
+            2 => ack.schema_version = 1,
+            3 => ack.rows[1].position = ack.rows[0].position,
+            4 => ack.layout_revision += 1,
+            5 => ack.catalog_revision = "wrong-fresh-catalog".into(),
+            _ => {}
+        }
+        steps.push(home_put(
+            &command,
+            "captured",
+            if case == 7 { 401 } else { 200 },
+            Some(if case == 6 {
+                vec![b'x'; HOME_LAYOUT_MAX_RESPONSE_BYTES + 1]
+            } else {
+                ack_body(ack)
+            }),
+        ));
+    }
+    let (url, server) = home_write_server(steps);
+    let client = ApiClient::new(url);
+    client
+        .set_token(Some(token(read.authority.account_id, "captured")))
+        .await;
+    let current = captured_write_read(&client, &read).await;
+    let prepared = client.prepare_home_layout_v2(&current, command).unwrap();
+    for case in 0..8 {
+        assert_eq!(
+            client
+                .submit_home_layout_v2(prepared.clone())
+                .await
+                .unwrap_err()
+                .delivery,
+            PersonalDelivery::Uncertain,
+            "case {case}"
+        );
+    }
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn home_write_restore_refuses_foreign_scope_corruption_and_stale_identity()
+ {
+    use crate::channels::PersonalDelivery;
+    let read = request();
+    let expected = managed_wire(&read);
+    let command = write_command(&expected, HomeChannelsChangeV1::Keep);
+    let mut foreign_read = read.clone();
+    foreign_read.authority.account_id = Uuid::from_u128(77);
+    let (url, server) = home_write_server(vec![
+        home_get(sources_v2_advertisement(&read), false, "captured"),
+        home_get(expected, true, "captured"),
+        home_get(wire(&foreign_read), false, "foreign"),
+    ]);
+    let client = ApiClient::new(url.clone());
+    client
+        .set_token(Some(token(read.authority.account_id, "captured")))
+        .await;
+    let mut current = captured_write_read(&client, &read).await;
+    let prepared = client.prepare_home_layout_v2(&current, command).unwrap();
+    let stored = prepared.stored_intent();
+    let saved = serde_json::to_value(&stored).unwrap();
+    for case in 0..9 {
+        let mut corrupt = saved.clone();
+        match case {
+            0 => corrupt["version"] = 2.into(),
+            1 => corrupt["origin"] = "https://another.invalid".into(),
+            2 => corrupt["server_id"] = Uuid::from_u128(70).to_string().into(),
+            3 => corrupt["account_id"] = Uuid::from_u128(71).to_string().into(),
+            4 => {
+                corrupt["body"] =
+                    format!("{} ", corrupt["body"].as_str().unwrap()).into()
+            }
+            5 => corrupt["body"] = "x".repeat(32 * 1024 + 1).into(),
+            _ => {
+                let mut body: serde_json::Value =
+                    serde_json::from_str(corrupt["body"].as_str().unwrap())
+                        .unwrap();
+                match case {
+                    6 => body["unknown"] = true.into(),
+                    7 => body["mutation_id"] = Uuid::nil().to_string().into(),
+                    _ => body["expected_revision"] = (-1).into(),
+                };
+                corrupt["body"] = serde_json::to_string(&body).unwrap().into();
+            }
+        }
+        let corrupt: StoredHomeLayoutV2 =
+            serde_json::from_value(corrupt).unwrap();
+        assert_eq!(
+            client
+                .restore_home_layout_v2(&current, &corrupt)
+                .unwrap_err()
+                .delivery,
+            PersonalDelivery::NotDispatched,
+            "case {case}"
+        );
+    }
+    let unbound = ApiClient::new(url.clone());
+    unbound
+        .set_token(Some(token(read.authority.account_id, "captured")))
+        .await;
+    assert!(
+        unbound
+            .prepare_home_layout_v2(
+                &current,
+                write_command(&current.wire, HomeChannelsChangeV1::Keep)
+            )
+            .is_err()
+    );
+    assert!(unbound.restore_home_layout_v2(&current, &stored).is_err());
+    assert_eq!(
+        unbound
+            .submit_home_layout_v2(prepared)
+            .await
+            .unwrap_err()
+            .delivery,
+        PersonalDelivery::NotDispatched
+    );
+    current.authority.expires_at =
+        chrono::Utc::now() - chrono::Duration::seconds(1);
+    assert!(client.restore_home_layout_v2(&current, &stored).is_err());
+    client.retire_endpoint();
+    let foreign = ApiClient::new(url);
+    foreign
+        .set_token(Some(token(foreign_read.authority.account_id, "foreign")))
+        .await;
+    let foreign_identity =
+        foreign.read_home_layout(foreign_read).await.unwrap();
+    assert!(
+        foreign
+            .restore_home_layout_v2(&foreign_identity, &stored)
+            .is_err()
+    );
+    assert_eq!(
+        serde_json::to_value(stored).unwrap(),
+        saved,
+        "refusal must not rewrite/delete retained intent"
+    );
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn home_write_keep_without_management_and_complete_fresh_set_admission() {
+    let read = request();
+    // Unsupported/absent management permits unrelated Keep, never Set. A public
+    // wire edit cannot manufacture support; partial reads cannot imply completeness.
+    for case in 0..5 {
+        let mut expected = managed_wire(&read);
+        let mut partial = read.clone();
+        match case {
+            0 => expected.channels_config_v1 = None,
+            1 => {
+                expected.channels_config_v1 =
+                    Some(HomeChannelsConfigStateV1::Unsupported)
+            }
+            2 => {
+                expected.rows.retain(|r| r.row_key != CHANNELS_ROW);
+                expected.channels_config_v1 =
+                    Some(HomeChannelsConfigStateV1::NotConfigured);
+            }
+            3 => {
+                let row = expected
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.row_key == CHANNELS_ROW)
+                    .unwrap();
+                row.source = Some(HomeRowSource::Channels {
+                    version: 1,
+                    channel_ids: vec![],
+                });
+                row.state = HomeRowState::Empty;
+                expected.channels_config_v1 =
+                    Some(HomeChannelsConfigStateV1::Configured {
+                        config: HomeChannelsConfigV1 {
+                            version: 1,
+                            channel_ids: vec![],
+                        },
+                    });
+            }
+            _ => {
+                partial.include_hidden = false;
+                expected.rows.retain(|r| !r.hidden);
+            }
+        }
+        let mut get = home_get(expected.clone(), true, "captured");
+        if case == 4 {
+            get.target = get
+                .target
+                .replace("include_hidden=true", "include_hidden=false");
+        }
+        let (url, server) = home_write_server(vec![
+            home_get(sources_v2_advertisement(&read), false, "captured"),
+            get,
+        ]);
+        let client = ApiClient::new(url);
+        client
+            .set_token(Some(token(read.authority.account_id, "captured")))
+            .await;
+        let legacy = client.read_home_layout(read.clone()).await.unwrap();
+        let mut current = client
+            .read_home_layout(partial.with_sources_v2(&legacy).unwrap())
+            .await
+            .unwrap();
+        let keep = write_command(&expected, HomeChannelsChangeV1::Keep);
+        assert_eq!(
+            client
+                .prepare_home_layout_v2(&current, keep.clone())
+                .is_ok(),
+            case != 4
+        );
+        current.wire.channels_config_v1 =
+            Some(HomeChannelsConfigStateV1::Configured {
+                config: HomeChannelsConfigV1 {
+                    version: 1,
+                    channel_ids: (100..126).map(Uuid::from_u128).collect(),
+                },
+            });
+        let mut set = keep;
+        set.channels = HomeChannelsChangeV1::Set {
+            channel_ids: vec![],
+        };
+        if case == 2 {
+            set.rows.push(HomePreference {
+                row_key: CHANNELS_ROW.into(),
+                hidden: false,
+                pinned: false,
+                position: set.rows.len() as u32,
+            });
+        }
+        assert_eq!(
+            client.prepare_home_layout_v2(&current, set.clone()).is_ok(),
+            case == 3,
+            "empty selection case {case}"
+        );
+        set.channels = HomeChannelsChangeV1::Set {
+            channel_ids: vec![Uuid::from_u128(126)],
+        };
+        assert_eq!(
+            client.prepare_home_layout_v2(&current, set).is_ok(),
+            case == 2 || case == 3,
+            "nonempty selection case {case}"
+        );
+        server.join().unwrap();
+    }
+}

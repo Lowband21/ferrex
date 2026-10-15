@@ -174,6 +174,47 @@ pub trait ApiService: Send + Sync + Debug {
         ))))
     }
 
+    /// Prepare synchronously from a complete captured source-aware Home read.
+    fn prepare_home_layout_v2(
+        &self,
+        _current: &crate::home_layout::HomeLayoutReadResponse,
+        _request: ferrex_core::api::types::home::HomeLayoutRequestV2,
+    ) -> crate::home_layout::HomeLayoutWriteResult<
+        crate::home_layout::PreparedHomeLayoutV2,
+    > {
+        Err(crate::channels::PersonalChannelError::unsupported())
+    }
+
+    /// Explicitly rebind the original bytes after same-account session restoration.
+    fn restore_home_layout_v2(
+        &self,
+        _current_identity: &crate::home_layout::HomeLayoutReadResponse,
+        _original: &crate::home_layout::StoredHomeLayoutV2,
+    ) -> crate::home_layout::HomeLayoutWriteResult<
+        crate::home_layout::PreparedHomeLayoutV2,
+    > {
+        Err(crate::channels::PersonalChannelError::unsupported())
+    }
+
+    /// Submit the captured original once. Uncertainty remains caller-owned.
+    fn submit_home_layout_v2(
+        &self,
+        _prepared: crate::home_layout::PreparedHomeLayoutV2,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = crate::home_layout::HomeLayoutWriteResult<
+                        crate::home_layout::HomeLayoutWriteResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(std::future::ready(Err(
+            crate::channels::PersonalChannelError::unsupported(),
+        )))
+    }
+
     fn read_home_rows(&self, _request: crate::home_rows::HomeRowsRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::home_rows::HomeRowsResponse>> + Send + 'static>> {
         Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Home rows are unavailable".into()))))
     }

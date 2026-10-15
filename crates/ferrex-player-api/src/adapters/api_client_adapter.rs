@@ -515,6 +515,45 @@ impl ApiService for ApiClientAdapter {
         Box::pin(client.read_home_layout(request))
     }
 
+    fn prepare_home_layout_v2(
+        &self,
+        current: &crate::home_layout::HomeLayoutReadResponse,
+        request: ferrex_core::api::types::home::HomeLayoutRequestV2,
+    ) -> crate::home_layout::HomeLayoutWriteResult<
+        crate::home_layout::PreparedHomeLayoutV2,
+    > {
+        let client = self.client.clone();
+        client.prepare_home_layout_v2(current, request)
+    }
+
+    fn restore_home_layout_v2(
+        &self,
+        current_identity: &crate::home_layout::HomeLayoutReadResponse,
+        original: &crate::home_layout::StoredHomeLayoutV2,
+    ) -> crate::home_layout::HomeLayoutWriteResult<
+        crate::home_layout::PreparedHomeLayoutV2,
+    > {
+        let client = self.client.clone();
+        client.restore_home_layout_v2(current_identity, original)
+    }
+
+    fn submit_home_layout_v2(
+        &self,
+        prepared: crate::home_layout::PreparedHomeLayoutV2,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = crate::home_layout::HomeLayoutWriteResult<
+                        crate::home_layout::HomeLayoutWriteResponse,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        let client = self.client.clone();
+        client.submit_home_layout_v2(prepared)
+    }
+
     fn read_home_rows(&self, request: crate::home_rows::HomeRowsRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::home_rows::HomeRowsResponse>> + Send + 'static>> {
         Box::pin(self.client.read_home_rows(request))
     }

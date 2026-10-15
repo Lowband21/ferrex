@@ -1,5 +1,5 @@
-//! Read-only personalized Home rows from the existing Home service.
-//! Layout writes use core's `HomeLayoutResponse`; this module reads `HomeResponse`.
+//! Captured personalized Home reads and exact prepared source-aware layout writes.
+mod write;
 use crate::{ApiClient, history::Delivery, media_cards::CardSessionFence};
 pub use ferrex_core::api::types::home::HomeResponse;
 use ferrex_core::{
@@ -11,6 +11,10 @@ use ferrex_core::{
 };
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use std::{collections::HashSet, time::Duration};
+pub use write::{
+    HomeLayoutWriteResponse, HomeLayoutWriteResult, PreparedHomeLayoutV2,
+    StoredHomeLayoutV2,
+};
 
 pub const HOME_LAYOUT_DEFAULT_LIMIT: u16 = 20;
 pub const HOME_LAYOUT_MAX_LIMIT: u16 = 40;
@@ -183,6 +187,7 @@ pub struct HomeLayoutReadResponse {
     pub wire: HomeResponse,
     authority: ContentAccessSnapshot,
     session_fence: CardSessionFence,
+    write_proof: write::HomeReadProof,
 }
 impl HomeLayoutReadResponse {
     /// Complete saved selection for Set editing, never the authorized display subset.
@@ -194,27 +199,7 @@ impl HomeLayoutReadResponse {
         if self.wire.schema_version != 2 || !self.is_current(current) {
             return None;
         }
-        let management = self.wire.channels_config_v1.as_ref()?;
-        if !management.is_supported() {
-            return None;
-        }
-        for row in &self.wire.rows {
-            if let Some(HomeRowSource::Channels { channel_ids, .. }) =
-                &row.source
-            {
-                match management {
-                    HomeChannelsConfigStateV1::Configured { config }
-                        if {
-                            let mut saved = config.channel_ids.iter();
-                            channel_ids.iter().all(|id| {
-                                saved.by_ref().any(|saved| saved == id)
-                            })
-                        } => {}
-                    _ => return None,
-                }
-            }
-        }
-        Some(management)
+        supported_channels_config(&self.wire)
     }
 
     /// Recheck before installing or consuming a retained asynchronous response.
@@ -230,6 +215,30 @@ impl HomeLayoutReadResponse {
                 == current.permitted_library_ids
     }
 }
+fn supported_channels_config(
+    wire: &HomeResponse,
+) -> Option<&HomeChannelsConfigStateV1> {
+    let management = wire.channels_config_v1.as_ref()?;
+    if !management.is_supported() {
+        return None;
+    }
+    for row in &wire.rows {
+        if let Some(HomeRowSource::Channels { channel_ids, .. }) = &row.source {
+            match management {
+                HomeChannelsConfigStateV1::Configured { config }
+                    if {
+                        let mut saved = config.channel_ids.iter();
+                        channel_ids
+                            .iter()
+                            .all(|id| saved.by_ref().any(|saved| saved == id))
+                    } => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(management)
+}
+
 fn same_scope(a: &ContentAccessSnapshot, b: &ContentAccessSnapshot) -> bool {
     a.account_id == b.account_id
         && a.server_id == b.server_id
@@ -308,8 +317,12 @@ impl ApiClient {
                 .check_native_lineage(&lineage, Delivery::ReadOnly)
                 .map_err(|_| invalid())?;
             request.validate_wire(&wire)?;
+            let write_proof =
+                write::HomeReadProof::new(&client, &lineage, &request, &wire)
+                    .map_err(|_| invalid())?;
             Ok(HomeLayoutReadResponse {
                 wire,
+                write_proof,
                 authority: request.authority,
                 session_fence: CardSessionFence::new(client, lineage),
             })
