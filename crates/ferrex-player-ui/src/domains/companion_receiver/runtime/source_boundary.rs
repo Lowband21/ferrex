@@ -156,7 +156,7 @@ impl Runtime {
             self.next_presence = Instant::now() + Duration::from_secs(10);
             let run = self.identity().run_id;
             return Ok(task(run, async move {
-                let result = driver.refresh_presence().await;
+                let result = driver.read_presence().await;
                 (driver, IoOutcome::Presence(result))
             }));
         }

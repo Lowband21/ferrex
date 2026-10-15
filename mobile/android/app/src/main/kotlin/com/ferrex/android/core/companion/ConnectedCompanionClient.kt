@@ -969,6 +969,15 @@ class ConnectedCompanionClient(
             }.isSuccess
         }
     }
+    /** Source-role cancellation preserves the original transfer identity and never dispatches native work. */
+    suspend fun cancelReceiverTransfer(delivery: TransferDelivery, prior: TransferReceipt): CompanionHttpResult<TransferReceipt> {
+        if (!isCurrent() || !transferReceiptMatches(delivery, prior) || prior.ownershipCommitted || prior.state != TransferState.SourcePausedObserved)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/cancel", connectedJson.encodeToString(CancelCommand(prior.sequence))) {
+            runCatching { it.validateFor(delivery.request); require(it.operationId == delivery.request.operationId &&
+                !it.ownershipCommitted && it.state == TransferState.Cancelled) }.isSuccess
+        }
+    }
     suspend fun cancelTransfer(original: RecoveredCompanionTransfer, capturedBody: String): CompanionHttpResult<TransferReceipt> {
         if (!originalTransferScope(original) || original.originalAuthSessionId.value != authority.serverAuthSessionId)
             return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)

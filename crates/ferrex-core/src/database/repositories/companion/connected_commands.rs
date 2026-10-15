@@ -1,5 +1,5 @@
-//! Durable ordinary controls. The production constructor leaves support empty;
-//! this service alone cannot claim that a native receiver path is implemented.
+//! Consequential playback operations and historical control receipts.
+//! Fresh ordinary controls use the live connection exclusively.
 use super::*;
 use crate::api::types::channels::ChannelMode;
 use crate::database::repositories::watch_status::{
@@ -193,38 +193,9 @@ impl PostgresCompanionRepository {
             snapshot.state,
             RuntimeState::Playing | RuntimeState::Paused
         );
-        let mut actions = if active
-            && (matches!(
-                snapshot.context,
-                Some(PlaybackContext::Ordinary { .. })
-            ) || self.connected_channel_controls
-                && matches!(
-                    snapshot.context,
-                    Some(
-                        PlaybackContext::FiniteChannel { .. }
-                            | PlaybackContext::PersonalChannel { .. }
-                    )
-                )) {
-            self.connected_controls.clone()
-        } else {
-            vec![]
-        };
-        if snapshot.context.is_none()
-            && snapshot.state == RuntimeState::Idle
-            && snapshot.volume.is_some()
-        {
-            actions.extend(
-                self.connected_controls
-                    .iter()
-                    .filter(|action| {
-                        matches!(
-                            action,
-                            ActionKind::SetVolume | ActionKind::SetMuted
-                        )
-                    })
-                    .copied(),
-            );
-        }
+        // Ordinary capabilities belong to the live snapshot. This projection
+        // advertises only operations this durable endpoint can admit.
+        let mut actions = vec![];
         if self.connected_transfers_enabled
             && queue_ready
             && (snapshot.context.is_some() && active
@@ -620,6 +591,18 @@ impl PostgresCompanionRepository {
             return Ok(receipt);
         }
         let queue_command = Self::is_connected_queue_action(&request.action);
+        if matches!(
+            request.action,
+            Action::Play
+                | Action::Pause
+                | Action::Seek { .. }
+                | Action::SetVolume { .. }
+                | Action::SetMuted { .. }
+                | Action::SelectAudio { .. }
+                | Action::SelectSubtitle { .. }
+        ) {
+            return Err(CompanionError::Conflict("live_control_required"));
+        }
         let channel_next =
             matches!(request.action, Action::NextItem | Action::NextTurn);
         let selected_start = matches!(
@@ -717,6 +700,14 @@ impl PostgresCompanionRepository {
         if count >= MAX_OPERATIONS || (!queue_command && active >= MAX_ACTIVE) {
             return Err(CompanionError::Capacity);
         }
+        // Establish queue evidence before the first durable operation is stored.
+        // Registration and live control never enter this path.
+        Self::load_connected_queue(
+            &mut tx,
+            actor.owner_id,
+            receiver.incarnation,
+        )
+        .await?;
         let now_return = if selected_start {
             self.capture_connected_now_return(
                 &mut tx,
@@ -1017,6 +1008,18 @@ impl PostgresCompanionRepository {
             Self::load_command(&mut tx, actor.owner_id, id).await?;
         if stored.receiver != actor.auth_session_id {
             return Err(CompanionError::NotFound);
+        }
+        if matches!(
+            stored.operation.request().action,
+            Action::Play
+                | Action::Pause
+                | Action::Seek { .. }
+                | Action::SetVolume { .. }
+                | Action::SetMuted { .. }
+                | Action::SelectAudio { .. }
+                | Action::SelectSubtitle { .. }
+        ) {
+            return Err(CompanionError::Conflict("live_control_required"));
         }
         let receiver =
             Self::connected_own_receiver(&mut tx, actor, stored.incarnation)

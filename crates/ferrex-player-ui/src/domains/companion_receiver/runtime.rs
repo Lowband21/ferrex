@@ -55,9 +55,12 @@ pub struct Runtime {
     next_recovery_read: Instant,
     recovery_read_cursor: usize,
     transfer_join_running: bool,
+    transfer_input_waiting: bool,
+    transfer_admission: bool,
     pending: Option<PendingExecution>,
     status: RuntimeStatus,
     next_poll: Instant,
+    delivery_wakeup: bool,
     next_presence: Instant,
     local_intent_pending: bool,
     retirement_pending: Option<PendingExecutorRetirement>,
@@ -161,11 +164,6 @@ enum IoOutcome {
         proof: RetiredExecutor,
         result: Result<(), DriverError>,
     },
-    Maintained {
-        outcome: Box<IoOutcome>,
-        commands: Result<Vec<ReceivedOperation>, DriverError>,
-        transfers: Result<Vec<ReceivedTransfer>, DriverError>,
-    },
     Transfer(Box<transfer::TransferIo>),
     Polled {
         commands: Result<Vec<ReceivedOperation>, DriverError>,
@@ -212,24 +210,40 @@ enum IoOutcome {
     },
 }
 impl Runtime {
+    pub fn wake(&mut self) {
+        self.delivery_wakeup = true;
+        self.next_poll = Instant::now();
+        self.next_recovery_read = Instant::now();
+    }
+    /// Durable operations attach to the presence already owned by the live
+    /// connection. Opening this store must never register another receiver.
+    pub async fn attach_live(
+        session: ferrex_player_api::companion::CompanionSession,
+        root: PathBuf,
+        incarnation: Uuid,
+    ) -> Result<Self, DriverError> {
+        let receiver = Receiver::capture(session)
+            .await
+            .map_err(|_| DriverError::Unavailable)?;
+        if receiver.identity().incarnation != incarnation {
+            return Err(DriverError::Fenced);
+        }
+        let root = super::storage::prepare(root)
+            .await
+            .map_err(|_| DriverError::Unavailable)?;
+        let mut driver = Driver::open(&receiver, root).await?;
+        let ack = driver.bootstrap_enrollment().await?;
+        let projector = SnapshotProjector::new(&receiver, &ack)?;
+        let mut runtime = Self::with_driver(receiver, driver);
+        runtime.projector = Some(projector);
+        Ok(runtime)
+    }
     pub async fn open(
         receiver: Receiver,
         root: PathBuf,
     ) -> Result<Self, DriverError> {
         let driver = Driver::open(&receiver, root).await?;
         Ok(Self::with_driver(receiver, driver))
-    }
-    pub async fn enroll(
-        session: ferrex_player_api::companion::CompanionSession,
-        root: PathBuf,
-    ) -> Result<Self, DriverError> {
-        let (receiver, mut driver) =
-            super::enrollment::open(session, root).await?;
-        let ack = driver.bootstrap_enrollment().await?;
-        let projector = SnapshotProjector::new(&receiver, &ack)?;
-        let mut runtime = Self::with_driver(receiver, driver);
-        runtime.projector = Some(projector);
-        Ok(runtime)
     }
     fn with_driver(receiver: Receiver, driver: Driver) -> Self {
         let status = if driver.has_unresolved_recovery() {
@@ -254,9 +268,12 @@ impl Runtime {
             next_recovery_read: now,
             recovery_read_cursor: 0,
             transfer_join_running: false,
+            transfer_input_waiting: false,
+            transfer_admission: false,
             pending: None,
             status,
             next_poll: now,
+            delivery_wakeup: true,
             next_presence: now + Duration::from_secs(10),
             local_intent_pending: false,
             retirement_pending: None,
@@ -1130,16 +1147,7 @@ impl Runtime {
                 }
                 _ => IoOutcome::Reconciled(driver.reconcile(operation).await),
             };
-            let commands = driver.poll().await;
-            let transfers = driver.poll_transfers().await;
-            (
-                driver,
-                IoOutcome::Maintained {
-                    outcome: Box::new(outcome),
-                    commands,
-                    transfers,
-                },
-            )
+            (driver, outcome)
         })
     }
     /// Factual own-receiver counters are persisted before snapshot publication.
@@ -1201,6 +1209,18 @@ impl Runtime {
             }
             if self.status != RuntimeStatus::Revoked {
                 self.status = RuntimeStatus::Unavailable;
+            }
+            // The live owner may already have recovered this same incarnation.
+            // A missed lease read cannot permanently strand durable features.
+            if Instant::now() >= self.next_presence {
+                self.next_presence = Instant::now() + Duration::from_secs(5);
+                if let Some(mut driver) = self.driver.take() {
+                    let run = self.identity().run_id;
+                    return task(run, async move {
+                        let result = driver.read_presence().await;
+                        (driver, IoOutcome::Presence(result))
+                    });
+                }
             }
             return Task::none();
         }
@@ -1395,7 +1415,7 @@ impl Runtime {
             self.next_presence = Instant::now() + Duration::from_secs(10);
             let run = self.identity().run_id;
             return task(run, async move {
-                let result = driver.refresh_presence().await;
+                let result = driver.read_presence().await;
                 (driver, IoOutcome::Presence(result))
             });
         }
@@ -1453,14 +1473,23 @@ impl Runtime {
             });
         }
         if Instant::now() >= self.next_poll {
+            let delivery_wakeup = std::mem::take(&mut self.delivery_wakeup);
             self.next_poll = Instant::now() + Duration::from_secs(1);
             let run = self.identity().run_id;
             return task(run, async move {
                 let result = driver.publish(projected.snapshot()).await;
                 let outcome = match result {
                     Ok(()) => {
-                        let commands = driver.poll().await;
-                        let transfers = driver.poll_transfers().await;
+                        let commands = if delivery_wakeup {
+                            driver.poll().await
+                        } else {
+                            Ok(vec![])
+                        };
+                        let transfers = if delivery_wakeup {
+                            driver.poll_transfers().await
+                        } else {
+                            Ok(vec![])
+                        };
                         IoOutcome::Polled {
                             commands,
                             transfers,
@@ -1718,31 +1747,6 @@ impl Runtime {
                 else {
                     return Task::none();
                 };
-                let outcome = match outcome {
-                    IoOutcome::Maintained {
-                        outcome,
-                        commands,
-                        transfers,
-                    } => {
-                        if self.status != RuntimeStatus::Revoked
-                            && self.receiver.check_current().is_ok()
-                        {
-                            if let Ok(commands) = commands
-                                && self.queue.len() + commands.len() <= 64
-                            {
-                                self.queue.extend(commands);
-                            }
-                            if let Ok(transfers) = transfers
-                                && self.transfer_queue.len() + transfers.len()
-                                    <= 64
-                            {
-                                self.transfer_queue.extend(transfers);
-                            }
-                        }
-                        *outcome
-                    }
-                    outcome => outcome,
-                };
                 let mut outcome = match outcome {
                     IoOutcome::WorkerClosed(result) => {
                         match result {
@@ -1895,9 +1899,6 @@ impl Runtime {
                     return Task::none();
                 }
                 match outcome {
-                    IoOutcome::Maintained { .. } => {
-                        unreachable!("maintenance return normalized above")
-                    }
                     IoOutcome::Transfer(_) | IoOutcome::Polled { .. } => {
                         unreachable!("transfer return consumed above")
                     }
@@ -2176,7 +2177,7 @@ impl Runtime {
             self.next_presence = Instant::now() + Duration::from_secs(10);
             let run = self.identity().run_id;
             return task(run, async move {
-                let result = driver.refresh_presence().await;
+                let result = driver.read_presence().await;
                 (driver, IoOutcome::Presence(result))
             });
         }

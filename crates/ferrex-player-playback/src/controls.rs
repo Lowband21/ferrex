@@ -72,6 +72,7 @@ impl PlayerDomainState {
                                 self.current_media
                                     .as_ref()
                                     .map(|m| m.filename.clone())
+                                    .or_else(|| self.current_source.as_ref()?.title().map(str::to_owned))
                                     .unwrap_or_else(|| "Unknown".to_string())
                             )
                             .size(18)

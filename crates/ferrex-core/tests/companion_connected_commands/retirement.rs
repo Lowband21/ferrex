@@ -26,10 +26,9 @@ async fn connected_receiver_retirement_is_receiver_only_same_full_family_and_fac
     let controller_token = refresh_token(&pool, &c, f.controller).await?;
     let receiver_token = refresh_token(&pool, &c, f.receiver).await?;
     let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
+    let permit = seed_historical_control(&pool, &f, &request, true)
+        .await?
+        .unwrap();
     let mut retire = retirement(&f, &permit);
     // A positively closed executor may have accepted zero native dispatches.
     retire.quiescence.dispatch_barrier = 0;
@@ -158,9 +157,7 @@ async fn connected_receiver_retirement_missing_authorization_cannot_create_no_ef
     let c = crypto()?;
     let token = refresh_token(&pool, &c, f.receiver).await?;
     let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
+    seed_historical_control(&pool, &f, &request, false).await?;
     let renewed = rotate(&pool, c, &token).await?;
     let claim = RetireReceiverCommand {
         version: 1,
@@ -201,10 +198,9 @@ async fn connected_receiver_retirement_refuses_wrong_execution_fence_and_incompl
     let c = crypto()?;
     let token = refresh_token(&pool, &c, f.receiver).await?;
     let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
+    let permit = seed_historical_control(&pool, &f, &request, true)
+        .await?
+        .unwrap();
     let renewed = rotate(&pool, c, &token).await?;
     let valid = retirement(&f, &permit);
     let before = recover(&f, renewed, request.operation_id, f.receiver).await?;
@@ -287,10 +283,9 @@ async fn connected_receiver_retirement_preserves_known_observed_and_before_effec
     let c = crypto()?;
     let token = refresh_token(&pool, &c, f.receiver).await?;
     let first = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, first.clone())
-        .await?;
-    let first_permit = authorize(&f, &first).await?;
+    let first_permit = seed_historical_control(&pool, &f, &first, true)
+        .await?
+        .unwrap();
     let report = observed(&f, &first_permit);
     let observed_fact = f
         .repo
@@ -303,10 +298,9 @@ async fn connected_receiver_retirement_preserves_known_observed_and_before_effec
         .await?;
     f.snapshot = report.snapshot;
     let second = command(&f, Action::SetMuted { muted: true });
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, second.clone())
-        .await?;
-    let second_permit = authorize(&f, &second).await?;
+    let second_permit = seed_historical_control(&pool, &f, &second, true)
+        .await?
+        .unwrap();
     let before_effect = f
         .repo
         .fail_connected_command(

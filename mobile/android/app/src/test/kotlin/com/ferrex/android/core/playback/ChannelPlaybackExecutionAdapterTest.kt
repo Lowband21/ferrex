@@ -68,6 +68,7 @@ class ChannelPlaybackExecutionAdapterTest {
         assertEquals(ProgressPolicy.Independent, checkpoint.observation.ticket.viewing_binding.progress_policy)
         assertEquals(id, checkpoint.observation.local_engine_generation)
         assertEquals(12000, checkpoint.observation.position_ms)
+        position = 100000L
         events.ended(); events.ended(); runCurrent()
         host.finish(); runCurrent()
         assertEquals(2, commands.size)

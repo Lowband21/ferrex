@@ -53,18 +53,16 @@ internal class Media3ReceiverNativePort(
         } finally { host.endNativeObservation(token) }
     }
 
-    /** Explicit status sampling after a real native queue event; useful before advertising Seek. */
+    /** Passive sampling joins the native queue without reserving control authority.
+     * Source identity is checked again after the barrier; actual source quiescence
+     * and Started confirmation keep their own exclusive observation boundaries. */
     suspend fun refreshPosition(): ReceiverSnapshot? = withContext(Dispatchers.Main.immediate + NonCancellable) {
         val expected = snapshot()?.expected() ?: return@withContext null
         val player = host.player as? ExoPlayer ?: return@withContext null
-        val context = host.context ?: return@withContext null
-        val token = host.beginNativeObservation(host.launchId, context) ?: return@withContext null
-        try {
-            val barrier = try { Media3NativeQueue.after(player) } catch (_: Exception) { brokenQueue = true; return@withContext null }
-            pending += Pending(player, barrier)
-            barrier.join()
-            snapshots.completed(player, expected)
-        } finally { host.endNativeObservation(token) }
+        val barrier = try { Media3NativeQueue.after(player) } catch (_: Exception) { brokenQueue = true; return@withContext null }
+        pending += Pending(player, barrier)
+        barrier.join()
+        snapshots.completed(player, expected)
     }
 
     /** Delivery owner calls before Authorize, never after receiving a permit or from factual recovery. */
@@ -383,6 +381,20 @@ internal class Media3ReceiverNativePort(
         val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson)
         return packet.execution_id == record.executionId && packet.effect is ObservedEffect.Started && snapshots.confirmTransferStarted(packet, receipt)
     }
+    suspend fun confirmSourceTransferCancelled(record: ReceiverExecutionRecord): Boolean {
+        if (record.scope != snapshots.scope || record.authorizationKind != ReceiverAuthorizationKind.TransferSource ||
+            record.transferFacts?.let { it.state == TransferState.Cancelled && !it.ownershipCommitted && it.sourceOwnershipVerifiedAtClose } != true) return false
+        val closure = connectedJson.decodeFromString<ReceiverTransferSourceClosure>(record.sourceClosureJson ?: return false)
+        val context = host.context ?: return false
+        if (host.nativeGeneration != closure.snapshot.fence.localGeneration || !transferContextCompatible(closure.snapshot.context, context.toReceiverWireContext()) ||
+            host.localMutationSequence != record.transferRequest?.localMutationSequence || host.player?.let { it.isPlaying || it.playWhenReady } != false) return false
+        val original = record.transferRequest?.delivery()?.request ?: return false
+        val receipt = record.transferFacts ?: return false
+        if (closure.snapshot.context is PlaybackContext.Ordinary) {
+            if (ordinary?.confirmTransferCancelled(original, receipt, closure) != true) return false
+        } else if (channels?.confirmReceiverCheckpointCancelled(original, receipt, closure) != true) return false
+        return host.cancelTransferSuspension(host.launchId, context)
+    }
     suspend fun confirmSourceOwnershipMoved(record: ReceiverExecutionRecord): Boolean {
         if (record.scope != snapshots.scope || record.authorizationKind != ReceiverAuthorizationKind.TransferSource ||
             record.transferFacts?.ownershipCommitted != true || record.observedPacketJson == null) return false
@@ -403,85 +415,20 @@ internal class Media3ReceiverNativePort(
         return true // Original writer is closed; a newer local runtime is neither released nor resumed here.
     }
 
-    override fun dispatch(permit: ExecutionPermit): ReceiverNativeTask {
-        val context = host.context
-        val player = host.player as? ExoPlayer
-        val current = snapshot()
-        if (context == null || player == null || current == null || current.fence != permit.expected.fence ||
-            current.context != permit.expected.context || !host.acceptsExecution(host.launchId, context) ||
-            permit.action.actionKind() !in current.capabilities.actions || permit.prepared != null) return completedUnknown()
-        val action = permit.action
-        val track = when (action) {
-            is Action.SelectAudio -> snapshots.address(action.trackId)?.takeIf { it.type == C.TRACK_TYPE_AUDIO } ?: return completedUnknown()
-            is Action.SelectSubtitle -> action.trackId?.let { snapshots.address(it)?.takeIf { it.type == C.TRACK_TYPE_TEXT } ?: return completedUnknown() }
-            else -> null
-        }
-        // No transport hops between this exact native ownership check and the setter.
-        if (host.nativeGeneration != permit.expected.fence.localGeneration || host.player !== player ||
-            !host.acceptsExecution(host.launchId, context)) return completedUnknown()
-        if (action is Action.Seek && (action.positionMs < 0 || (player.duration > 0 && player.duration != C.TIME_UNSET && action.positionMs > player.duration))) return completedUnknown()
-        if (action is Action.SetVolume && action.level !in 0..1000) return completedUnknown()
-        if (action !is Action.Seek && action !is Action.SetVolume && action !is Action.SetMuted &&
-            action !is Action.SelectAudio && action !is Action.SelectSubtitle && action != Action.Play && action != Action.Pause) return completedUnknown()
-        val token = host.beginNativeObservation(host.launchId, context) ?: return completedUnknown()
-        var failed = false
-        try {
-            when (action) {
-                Action.Play -> player.playWhenReady = true
-                Action.Pause -> player.playWhenReady = false
-                is Action.Seek -> {
-                    player.seekTo(action.positionMs)
-                }
-                is Action.SetVolume -> host.setVolume(action.level / 1000f)
-                is Action.SetMuted -> host.setMuted(action.muted)
-                is Action.SelectAudio, is Action.SelectSubtitle -> {
-                    val type = if (action is Action.SelectAudio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
-                    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-                        .clearOverridesOfType(type).setTrackTypeDisabled(type, track == null)
-                        .apply { if (track != null) addOverride(track.override) }.build()
-                }
-                else -> error("Unsupported receiver setter")
-            }
-        } catch (_: Exception) { failed = true }
-        // Retain a barrier even if a setter partially dispatched then threw. Never claim before-effect.
-        val queue = try { Media3NativeQueue.after(player) } catch (failure: Exception) {
-            brokenQueue = true
-            host.endNativeObservation(token)
-            throw failure
-        }
-        pending += Pending(player, queue)
-        return object : ReceiverNativeTask {
-            override suspend fun join(): ReceiverObservedPacket? = withContext(NonCancellable + Dispatchers.Main.immediate) {
-                try {
-                    queue.join()
-                    val actual = snapshots.completed(player, permit.expected) ?: return@withContext null
-                    if (failed) return@withContext null
-                    val effect = when (action) {
-                        Action.Play -> ObservedEffect.PlaybackState(true).takeIf { actual.state == RuntimeState.Playing }
-                        Action.Pause -> ObservedEffect.PlaybackState(false).takeIf { actual.state == RuntimeState.Paused }
-                        is Action.Seek -> actual.position?.let(ObservedEffect::Seek)
-                        is Action.SetVolume -> actual.volume?.let(ObservedEffect::Volume)
-                        is Action.SetMuted -> actual.volume?.let(ObservedEffect::Volume)
-                        is Action.SelectAudio -> actual.selectedAudio?.let(ObservedEffect::Audio)
-                        is Action.SelectSubtitle -> ObservedEffect.Subtitle(actual.selectedSubtitle)
-                        else -> null
-                    } ?: return@withContext null
-                    ReceiverObservedPacket(permit.executionId, effect = effect, snapshot = actual)
-                } finally { host.endNativeObservation(token) }
-            }
-        }
-    }
+    // Historical ordinary permits are receipts only. This adapter retains the
+    // consequential source/target operations above; live controls execute at
+    // PlaybackSessionHost through LivePlaybackTarget, never this journal port.
+    override fun dispatch(permit: ExecutionPermit): ReceiverNativeTask = completedUnknown()
     private fun completedUnknown() = object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
 
     override suspend fun joinDispatchBarrier() = withContext(NonCancellable) {
         check(!brokenQueue) { "A partial Media3 dispatch has no positively joined queue handle" }
         // Each original queue handle must complete; releasing/cancelling the player isn't an attestation.
         pending.toList().forEach { it.queue.join() }
-        val players = pending.map { it.player }.distinct()
-        players.forEach { player ->
-            val final = withContext(Dispatchers.Main.immediate) { Media3NativeQueue.after(player) }
-            final.join()
-        }
+        // The executor has joined its dispatch tasks before reaching this boundary.
+        // Their original handles cover the issued work, including passive samples.
+        // A local stop may already have released the old player; sending another
+        // message there cannot establish any additional completion fact.
         pending.clear()
     }
 }

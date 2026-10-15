@@ -228,6 +228,146 @@ fn companion_receiver_driver_live_fence_does_not_adopt_a_new_epoch() {
 }
 
 #[tokio::test]
+async fn selected_source_resolves_logical_title_before_requesting_file_ticket()
+{
+    use ferrex_core::{
+        api::types::media_references::ResolveMediaReferencesRequest,
+        domain::content_access::ContentAccessSnapshot,
+        player_prelude::{LibraryId, Media, MediaID, MovieBatchId},
+    };
+    use ferrex_player_api::{
+        adapters::api_client_adapter::ApiClientAdapter,
+        testing::media_fixtures::movie_reference,
+    };
+    let library = LibraryId::new();
+    let mut movie = movie_reference(library, MovieBatchId::new(1).unwrap(), 1);
+    movie.file.id = Uuid::from_u128(99);
+    let logical = MediaID::Movie(movie.id);
+    let file = movie.file.id;
+    assert_ne!(logical.as_uuid(), &file);
+    let now = chrono::Utc::now();
+    let authority = ContentAccessSnapshot {
+        account_id: Uuid::from_u128(2),
+        server_id: Uuid::from_u128(1),
+        policy_revision: 1,
+        corpus_revision: 1,
+        permitted_library_ids: vec![library],
+        verified_at: now,
+        expires_at: now + chrono::Duration::minutes(5),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for step in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let split = loop {
+                let mut buffer = [0; 4096];
+                let count = stream.read(&mut buffer).unwrap();
+                assert!(count > 0);
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(index) =
+                    bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    break index + 4;
+                }
+            };
+            let headers = String::from_utf8(bytes[..split].to_vec()).unwrap();
+            assert!(
+                headers
+                    .to_lowercase()
+                    .contains("authorization: bearer fixture")
+            );
+            let size = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|v| v.trim().parse::<usize>().unwrap())
+                })
+                .unwrap_or(0);
+            while bytes.len() < split + size {
+                let mut buffer = [0; 4096];
+                let count = stream.read(&mut buffer).unwrap();
+                assert!(count > 0);
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+            let data = match step {
+                0 => {
+                    assert!(
+                        headers.starts_with(
+                            "GET /api/v1/users/me/content-access "
+                        )
+                    );
+                    serde_json::to_value(&authority).unwrap()
+                }
+                1 => {
+                    assert!(
+                        headers.starts_with(
+                            "POST /api/v1/media/references:resolve "
+                        )
+                    );
+                    let request: ResolveMediaReferencesRequest =
+                        serde_json::from_slice(&bytes[split..split + size])
+                            .unwrap();
+                    assert_eq!(request.media_ids, vec![logical]);
+                    serde_json::json!({"schema_version":1,"request_id":request.request_id,"authority":request.expected.unwrap(),
+                        "items":[{"media_id":logical,"library_id":library,"reference":Media::Movie(Box::new(movie.clone()))}]})
+                }
+                _ => {
+                    assert!(headers.starts_with(&format!(
+                        "GET /api/v1/stream/{file}/ticket "
+                    )));
+                    serde_json::json!({"access_token":"playback-fixture","expires_in":60})
+                }
+            };
+            let body = serde_json::to_vec(
+                &serde_json::json!({"status":"success","data":data}),
+            )
+            .unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    let api = Arc::new(ApiClient::new(origin));
+    api.set_token(Some(AuthToken {
+        access_token: "fixture".into(),
+        refresh_token: "fixture".into(),
+        expires_in: 3600,
+        session_id: Some(Uuid::from_u128(3)),
+        device_session_id: Some(Uuid::from_u128(4)),
+        user_id: Some(Uuid::from_u128(2)),
+        scope: Default::default(),
+    }))
+    .await;
+    let receiver = receiver_from_api(&api).await;
+    let directory = tempfile::tempdir().unwrap();
+    let driver = Driver::open(&receiver, directory.path().join("receiver"))
+        .await
+        .unwrap();
+    let source = driver
+        .resolve_prepared_source(
+            logical,
+            driver.identity.run_id,
+            driver.fence.epoch.load(Ordering::SeqCst),
+            Instant::now() + Duration::from_secs(30),
+            Arc::new(ApiClientAdapter::new(api)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(source.uri().path(), format!("/api/v1/stream/{file}"));
+    assert_eq!(
+        source.headers()[0].value.expose_secret(),
+        "Bearer playback-fixture"
+    );
+    server.join().unwrap();
+    driver.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn observation_handoff_report_keeps_seek_frame_through_durable_http() {
     observed_report_case(false).await;
 }

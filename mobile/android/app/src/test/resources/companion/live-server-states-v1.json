@@ -1,0 +1,219 @@
+[
+  {
+    "type": "state",
+    "target": {
+      "key": {
+        "server_id": "00000000-0000-0000-0000-000000000001",
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "client_device_id": "00000000-0000-0000-0000-000000000003"
+      },
+      "receiver": {
+        "incarnation": "00000000-0000-0000-0000-000000000004",
+        "device_session_id": "00000000-0000-0000-0000-000000000005",
+        "client_device_id": "00000000-0000-0000-0000-000000000003",
+        "device_name": "Desktop fixture",
+        "platform": "iced",
+        "sequence": 1,
+        "expires_at": "2026-10-15T12:00:30Z",
+        "state": "fresh"
+      }
+    },
+    "state": {
+      "sequence": 1,
+      "generation": 1,
+      "context": {
+        "kind": "ordinary",
+        "binding": {
+          "version": 1,
+          "viewing_id": "00000000-0000-0000-0000-000000000010",
+          "media_id": {
+            "Movie": "00000000-0000-0000-0000-000000000011"
+          },
+          "canonical_media_key": {
+            "kind": "movie",
+            "provider": "tmdb",
+            "movie_id": 42
+          },
+          "device_id": "00000000-0000-0000-0000-000000000012",
+          "delivery_id": "00000000-0000-0000-0000-000000000013",
+          "server_generation": 1,
+          "revision": 1,
+          "progress_policy": "ordinary"
+        }
+      },
+      "state": "playing",
+      "position": {
+        "event_sequence": 1,
+        "position_ms": 1000,
+        "duration_ms": 30000
+      },
+      "volume": {
+        "level": 500,
+        "muted": false
+      },
+      "audio_tracks": [],
+      "subtitle_tracks": [],
+      "selected_audio": null,
+      "selected_subtitle": null,
+      "capabilities": {
+        "contexts": [
+          "ordinary"
+        ],
+        "actions": [
+          "play",
+          "pause",
+          "seek",
+          "set_volume"
+        ]
+      }
+    }
+  },
+  {
+    "type": "state",
+    "target": {
+      "key": {
+        "server_id": "00000000-0000-0000-0000-000000000001",
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "client_device_id": "00000000-0000-0000-0000-000000000003"
+      },
+      "receiver": {
+        "incarnation": "00000000-0000-0000-0000-000000000004",
+        "device_session_id": "00000000-0000-0000-0000-000000000005",
+        "client_device_id": "00000000-0000-0000-0000-000000000003",
+        "device_name": "Desktop fixture",
+        "platform": "iced",
+        "sequence": 1,
+        "expires_at": "2026-10-15T12:00:30Z",
+        "state": "fresh"
+      }
+    },
+    "state": {
+      "sequence": 2,
+      "generation": 2,
+      "context": {
+        "kind": "finite_channel",
+        "mode_revision": 8,
+        "session_revision": 8,
+        "ticket": {
+          "directive_id": "50000000-0000-0000-0000-000000000001",
+          "channel_id": "10000000-0000-0000-0000-000000000001",
+          "session_id": "30000000-0000-0000-0000-000000000001",
+          "occurrence_id": "90000000-0000-0000-0000-000000000001",
+          "server_generation": 3,
+          "lease_epoch": null,
+          "media_id": {
+            "Episode": "40000000-0000-0000-0000-000000000001"
+          },
+          "resume_position_ms": 700
+        }
+      },
+      "state": "playing",
+      "position": {
+        "event_sequence": 1,
+        "position_ms": 1000,
+        "duration_ms": 30000
+      },
+      "volume": {
+        "level": 500,
+        "muted": false
+      },
+      "audio_tracks": [],
+      "subtitle_tracks": [],
+      "selected_audio": null,
+      "selected_subtitle": null,
+      "capabilities": {
+        "contexts": [
+          "finite_channel"
+        ],
+        "actions": [
+          "play",
+          "pause",
+          "seek",
+          "set_volume"
+        ]
+      }
+    }
+  },
+  {
+    "type": "state",
+    "target": {
+      "key": {
+        "server_id": "00000000-0000-0000-0000-000000000001",
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "client_device_id": "00000000-0000-0000-0000-000000000003"
+      },
+      "receiver": {
+        "incarnation": "00000000-0000-0000-0000-000000000004",
+        "device_session_id": "00000000-0000-0000-0000-000000000005",
+        "client_device_id": "00000000-0000-0000-0000-000000000003",
+        "device_name": "Desktop fixture",
+        "platform": "iced",
+        "sequence": 1,
+        "expires_at": "2026-10-15T12:00:30Z",
+        "state": "fresh"
+      }
+    },
+    "state": {
+      "sequence": 3,
+      "generation": 3,
+      "context": {
+        "kind": "personal_channel",
+        "mode_revision": 8,
+        "session_revision": 8,
+        "ticket": {
+          "directive_id": "50000000-0000-0000-0000-000000000001",
+          "channel_id": "10000000-0000-0000-0000-000000000001",
+          "session_id": "30000000-0000-0000-0000-000000000001",
+          "occurrence_id": "90000000-0000-0000-0000-000000000001",
+          "server_generation": 3,
+          "lease_epoch": null,
+          "media_id": {
+            "Episode": "40000000-0000-0000-0000-000000000001"
+          },
+          "resume_position_ms": 700,
+          "viewing_binding": {
+            "version": 1,
+            "turn_id": "80000000-0000-0000-0000-000000000001",
+            "source_id": "60000000-0000-0000-0000-000000000001",
+            "viewing_id": "70000000-0000-0000-0000-000000000001",
+            "canonical_media_key": {
+              "kind": "episode",
+              "provider": "tmdb",
+              "series_id": 999,
+              "season_number": 2,
+              "episode_number": 4
+            },
+            "progress_policy": "independent",
+            "cursor_id": "70000000-0000-0000-0000-000000000001",
+            "cursor_cycle": 0
+          }
+        }
+      },
+      "state": "playing",
+      "position": {
+        "event_sequence": 1,
+        "position_ms": 1000,
+        "duration_ms": 30000
+      },
+      "volume": {
+        "level": 500,
+        "muted": false
+      },
+      "audio_tracks": [],
+      "subtitle_tracks": [],
+      "selected_audio": null,
+      "selected_subtitle": null,
+      "capabilities": {
+        "contexts": [
+          "personal_channel"
+        ],
+        "actions": [
+          "play",
+          "pause",
+          "seek",
+          "set_volume"
+        ]
+      }
+    }
+  }
+]

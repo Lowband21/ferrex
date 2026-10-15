@@ -14,7 +14,9 @@ pub(super) async fn pair(f: &mut Fixture) -> Result<Pair> {
         .repo
         .clone()
         .with_connected_queue()
-        .with_connected_transfers();
+        .with_connected_transfers()
+        .with_connected_idle_starts()
+        .with_connected_ordinary_replacements();
     for action in [
         ActionKind::Transfer,
         ActionKind::PlaySelected,
@@ -577,7 +579,16 @@ async fn connected_transfer_source_unknown_cancel_and_positive_failure_never_mov
     assert_eq!(unchanged, reserved);
     assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
     // Same original fence: no synthetic generation bump can hide an early release.
-    let competing = command(&f, Action::Pause);
+    let competing = command(
+        &f,
+        Action::PlaySelected {
+            target: StartTarget::OrdinaryMedia {
+                media_id: f.snapshot.context.as_ref().unwrap().media_id(),
+                intent: OrdinaryViewingStartIntent::Resume,
+            },
+            placement: Placement::Now,
+        },
+    );
     assert!(matches!(
         f.repo
             .submit_connected_command(
@@ -710,7 +721,21 @@ async fn connected_transfer_idle_pair_reserves_both_rotates_once_moves_queue_and
             .submit_connected_command(
                 f.controller,
                 &f.corpus,
-                command(&f, Action::Pause)
+                command(
+                    &f,
+                    Action::PlaySelected {
+                        target: StartTarget::OrdinaryMedia {
+                            media_id: f
+                                .snapshot
+                                .context
+                                .as_ref()
+                                .unwrap()
+                                .media_id(),
+                            intent: OrdinaryViewingStartIntent::Resume
+                        },
+                        placement: Placement::Now
+                    }
+                )
             )
             .await,
         Err(CompanionError::Conflict("receiver_busy"))
@@ -724,7 +749,13 @@ async fn connected_transfer_idle_pair_reserves_both_rotates_once_moves_queue_and
         grant_id: pair.grant.grant_id,
         grant_revision: pair.grant.revision,
         expected: pair.snapshot.expected(),
-        action: Action::SetVolume { level: 500 },
+        action: Action::PlaySelected {
+            target: StartTarget::OrdinaryMedia {
+                media_id: f.snapshot.context.as_ref().unwrap().media_id(),
+                intent: OrdinaryViewingStartIntent::Resume,
+            },
+            placement: Placement::Now,
+        },
     };
     assert!(matches!(
         f.repo
@@ -1003,7 +1034,18 @@ async fn connected_transfer_idle_pair_reserves_both_rotates_once_moves_queue_and
                 grant_id: pair.grant.grant_id,
                 grant_revision: pair.grant.revision,
                 expected: started.expected(),
-                action: Action::Pause,
+                action: Action::PlaySelected {
+                    target: StartTarget::OrdinaryMedia {
+                        media_id: f
+                            .snapshot
+                            .context
+                            .as_ref()
+                            .unwrap()
+                            .media_id(),
+                        intent: OrdinaryViewingStartIntent::Resume,
+                    },
+                    placement: Placement::Next,
+                },
             },
         )
         .await?;

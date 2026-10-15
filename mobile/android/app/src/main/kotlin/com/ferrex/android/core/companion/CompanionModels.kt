@@ -38,6 +38,8 @@ data class CompanionSelection(
     val grantRevision: Long,
     val validUntilMillis: Long,
     val allowed: Set<CompanionCapability>,
+    /** Ordinary control authority is the current socket, never these durable grant fields. */
+    val liveConnectionId: String? = null,
 )
 
 data class DestinationIntent(val key: ReceiverKey, val label: String)
@@ -178,6 +180,14 @@ data class CompanionActionFence private constructor(
     }
     internal fun matchesRead(state: CompanionState): Boolean = matchesIdentity(state) && state.observation?.queueRevision == queueRevision
     internal fun matches(state: CompanionState, command: CompanionCommand): Boolean {
+        if (command.isOrdinaryControl() && state.selection?.liveConnectionId != null) {
+            if (state.authority != readFence.authority || state.generation != readFence.generation ||
+                state.selectionSequence != readFence.selectionSequence || state.selection.target.key != receiver) return false
+            return when (command) {
+                is CompanionCommand.Seek, is CompanionCommand.AudioTrack, is CompanionCommand.SubtitleTrack -> state.observation?.localGeneration == localGeneration
+                else -> true
+            }
+        }
         if (!matchesIdentity(state)) return false
         val observation = state.observation ?: return false
         return when (command) {

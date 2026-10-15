@@ -33,7 +33,9 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class ChannelTransferDeliveryBindingTest {
-    @Test fun originalPersonalCheckpointMovesBetweenTheActualPairedServiceOwnersWithoutNormalSdkHttp() = runTest {
+    @Test fun originalPersonalCheckpointMovesBetweenTheActualPairedServiceOwnersWithoutNormalSdkHttp() = exercise(false)
+    @Test fun cancelledPersonalTransferReturnsOriginalCheckpointToItsOnlyChannelOwnerBeforeInput() = exercise(true)
+    private fun exercise(cancelForInput: Boolean) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "channel-transfer-")
         val server = MockWebServer().also { it.start() }
@@ -48,7 +50,7 @@ class ChannelTransferDeliveryBindingTest {
         val destinationScope = ReceiverExecutionScope(destinationEndpoint, rxId(21), 6)
         val queues = mutableListOf<ExoPlayer>(); val hosts = mutableListOf<PlaybackSessionHost>(); val sessions = mutableListOf<ServiceReceiverSession>()
         val paths = mutableListOf<String>(); val receipt = AtomicReference<TransferReceipt?>()
-        var sourceLoads = 0; var destinationLoads = 0; var pauses = 0; var commits = 0
+        var sourceLoads = 0; var destinationLoads = 0; var pauses = 0; var plays = 0; var commits = 0
         lateinit var sourceEvents: SessionPlayer.Events
         fun host(source: Boolean): PlaybackSessionHost {
             val changes = MutableStateFlow(0)
@@ -71,6 +73,7 @@ class ChannelTransferDeliveryBindingTest {
                     "getPlayWhenReady", "isPlaying" -> nativePlaying
                     "getPlayerError" -> null
                     "pause" -> { if (source) pauses++; nativePlaying = false; events.changed(); events.paused(); null }
+                    "play" -> { if (source) plays++; nativePlaying = true; events.changed(); null }
                     "hashCode" -> System.identityHashCode(self)
                     "equals" -> self === args?.get(0)
                     else -> null
@@ -111,12 +114,13 @@ class ChannelTransferDeliveryBindingTest {
         }
         val sourceChannels = channels(true); val destinationChannels = channels(false)
         val checkpointGate = CompletableDeferred<Unit>()
+        var sdkRevision = 7L
         sourceSdk.answer = { mutation ->
             val body = channelJson.decodeFromString<PersonalCommandRequest>(mutation.body)
             val checkpoint = body.command is PersonalCommand.Checkpoint
             assertTrue(checkpoint || body.command is PersonalCommand.Resume)
             if (checkpoint) checkpointGate.await()
-            val revision = if (checkpoint) 9L else 8L
+            val revision = ++sdkRevision
             val session = personalSession(sourceChannelBinding, revision = revision)
             ChannelResult.Success(ChannelMutationValue.Command(ChannelCommandResponse(ChannelMode(revision, CH_CHANNEL, CH_DEVICE, 3),
                 ChannelSessionDocument.Personal(session), if (checkpoint) null else ChannelDirective.Personal(session.ticket!!),
@@ -179,6 +183,13 @@ class ChannelTransferDeliveryBindingTest {
                         val next = receipt.get()!!.copy(sequence = 3, state = TransferState.SourcePausedObserved)
                         receipt.set(next); response(connectedJson.encodeToJsonElement(next))
                     }
+                    path.endsWith("/cancel") -> {
+                        check(cancelForInput)
+                        val body = connectedJson.decodeFromString<CancelCommand>(request.body.readUtf8())
+                        assertEquals(receipt.get()!!.sequence, body.expectedSequence)
+                        val cancelled = receipt.get()!!.copy(sequence = body.expectedSequence + 1, state = TransferState.Cancelled, sourceOwnershipVerifiedAtClose = true)
+                        receipt.set(cancelled); response(connectedJson.encodeToJsonElement(cancelled))
+                    }
                     path.endsWith("/prepare-destination") -> {
                         val raw = request.body.readUtf8(); val body = connectedJson.decodeFromString<PrepareTransferDestination>(raw)
                         assertEquals(raw, runBlocking { destinationStore.read(destinationScope) }.transfers.single().authorizationJson)
@@ -205,7 +216,10 @@ class ChannelTransferDeliveryBindingTest {
         }
         suspend fun <T> actual(block: suspend () -> T): T {
             val pending = backgroundScope.async { block() }; runCurrent()
-            return withContext(Dispatchers.Default) { withTimeout(10000) { pending.await() } }
+            val until = System.nanoTime() + 10_000_000_000L
+            while (!pending.isCompleted && System.nanoTime() < until) { runCurrent(); Thread.sleep(5) }
+            check(pending.isCompleted) { "Native/HTTP fixture did not settle" }
+            return pending.await()
         }
         try {
             sourceChannels.controller.bind(sourceChannelBinding); destinationChannels.controller.bind(destinationChannelBinding); runCurrent()
@@ -240,6 +254,25 @@ class ChannelTransferDeliveryBindingTest {
             assertNull(sourceBinding.lastFailure); assertEquals(1, pauses); assertEquals(1, sourceLoads); assertEquals(0, destinationLoads)
             assertEquals(2, sourceSdk.mutations.size); assertTrue(destinationSdk.mutations.isEmpty())
             assertTrue(sourceSupervisor.enroll(facts(sourceScope))); runCurrent(); assertNull(sourceSession.publicationSnapshot())
+            if (cancelForInput) {
+                val held = sourceMemory.records.values.single().mutation
+                sourceHost.transferResolutionRequired = sourceBinding::hasTransferringSource
+                sourceHost.resolveTransferForInput = sourceBinding::resolveSourceInput
+                val applied = CompletableDeferred<Boolean>()
+                assertTrue(sourceHost.dispatchOrdinary(completed = { applied.complete(it) }) { sourceHost.player!!.play() })
+                sourceHost.screenPlayer!!.pause()
+                assertTrue("failure=${sourceBinding.lastFailure}; receipt=${receipt.get()}; pending=${sourceChannels.controller.admittedState().pending}; mutations=${sourceSdk.mutations.map { it.body }}; snapshot=${sourceSession.publicationSnapshot()}", actual { applied.await() }); runCurrent()
+                assertEquals(1, plays); assertEquals(2, pauses)
+                assertEquals(1, sourceLoads); assertEquals(0, destinationLoads); assertEquals(0, commits)
+                assertEquals(TransferState.Cancelled, receipt.get()!!.state)
+                assertEquals(4, sourceSdk.mutations.size)
+                assertEquals(held.body, sourceSdk.mutations[2].body)
+                assertEquals(4, sourceSdk.mutations.map { it.operationId }.toSet().size)
+                assertTrue(sourceMemory.records.isEmpty()); assertTrue(destinationSdk.mutations.isEmpty())
+                assertEquals(RuntimeState.Paused, sourceSession.publicationSnapshot()!!.state)
+                assertFalse(sourceBinding.hasTransferringSource())
+                return@runTest
+            }
             val target = TransferDelivery(accepted.destinationOperationId, "b".repeat(64), original, receipt.get()!!)
             assertEquals(TransferState.DestinationStarted, actual { destinationBinding.onDelivery(target) }?.state)
             assertNull(destinationBinding.lastFailure); assertEquals(1, destinationLoads)

@@ -92,6 +92,7 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
     private fun stageDisplayedPlay(target: CompanionStartTarget, displayed: CompanionActionFence, title: String?, recovery: CompanionChannelRecoveryOrigin?,
         queueReturn: CompanionQueueReturnFrame? = null, queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null,
         transferRecovery: CompanionTransferRecoveryFrame? = null, playbackRecovery: CompanionPlaybackRecoveryFrame? = null): Boolean {
+        gateway.tracePlay(displayed)
         gateway.tick()
         val state = gateway.controller.state.value
         val nowCommand = CompanionCommand.PlayItem(target, Placement.Now, recovery, queueReturn, queuedRecovery, transferRecovery, playbackRecovery)

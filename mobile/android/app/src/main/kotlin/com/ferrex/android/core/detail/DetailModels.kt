@@ -340,6 +340,27 @@ object DetailRouteContracts {
 }
 
 object DetailCache {
+    /** Resolve ownership without hydrating descriptions, credits or episode lists.
+     * Home needs this identity for admission, not a full detail-page model. */
+    fun libraryId(state: LibraryRepositoryState, route: MediaRouteArgs): String? = when (route.mediaType) {
+        BrowseMediaType.Movie -> matchingMovieLibraries(state, route.libraryId).firstNotNullOfOrNull {
+            it.accessor.movieById(route.mediaId)?.libraryId?.toUuidString()
+        }
+        BrowseMediaType.Series -> matchingSeriesLibraries(state, route.libraryId).firstNotNullOfOrNull {
+            it.accessor.seriesById(route.mediaId)?.libraryId?.toUuidString()
+        }
+        BrowseMediaType.Episode -> matchingSeriesLibraries(state, route.libraryId).firstNotNullOfOrNull {
+            it.accessor.episodeById(route.mediaId)?.libraryId?.toUuidString()
+        }
+        BrowseMediaType.Season -> matchingSeriesLibraries(state, route.libraryId).firstNotNullOfOrNull { cached ->
+            (0 until cached.accessor.seasonCount).firstNotNullOfOrNull { index ->
+                cached.accessor.seasonAt(index)?.takeIf { it.id.toUuidString() == route.mediaId }
+                    ?.let { cached.accessor.seriesById(it.seriesId.toUuidString())?.libraryId?.toUuidString() }
+            }
+        }
+        BrowseMediaType.Unknown -> null
+    }
+
     fun resolve(state: LibraryRepositoryState?, route: MediaRouteArgs): DetailLoadResult {
         if (state == null) return missing(route, "Library cache has not loaded yet.")
         return when (route.mediaType) {

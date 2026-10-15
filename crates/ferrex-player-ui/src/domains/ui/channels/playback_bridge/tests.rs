@@ -95,12 +95,51 @@ pub(super) fn playing() -> (State, ChannelPlaybackTicket) {
     (state, ticket)
 }
 
+enum DurableControl {
+    Pause,
+    Next,
+    Exit,
+}
+
 async fn captured_control(
     state: &mut State,
-    message: PlayerMessage,
+    control: DurableControl,
 ) -> Vec<ChannelsMessage> {
-    let task =
-        crate::domains::player::update::update_player(state, message).task;
+    // Explicit domain suspension still retires a channel ticket. Ordinary
+    // player pause no longer does; the linked native-control test covers it.
+    let task = match control {
+        DurableControl::Pause => {
+            let observation =
+                confirmed_channel_observation(&state.domains.player.state);
+            let PlaybackContext::Channel(ticket) =
+                state.domains.player.state.playback_context.clone()
+            else {
+                panic!("channel source required")
+            };
+            pause_engine(state);
+            Task::done(DomainMessage::Ui(
+                ChannelsMessage::Engine(engine::ChannelCommand::Pause {
+                    ticket,
+                    observation,
+                })
+                .into(),
+            ))
+        }
+        DurableControl::Next => {
+            crate::domains::player::update::update_player(
+                state,
+                PlayerMessage::NextEpisode,
+            )
+            .task
+        }
+        DurableControl::Exit => {
+            crate::domains::player::update::update_player(
+                state,
+                PlayerMessage::Stop,
+            )
+            .task
+        }
+    };
     assert!(state.domains.player.state.channel_suspended);
     assert!(
         confirmed_channel_observation(&state.domains.player.state).is_none(),
@@ -124,9 +163,9 @@ async fn captured_control(
 async fn controls_carry_observed_position_through_suspension_into_authoritative_transition()
  {
     for (message, expected) in [
-        (PlayerMessage::Pause, "pause"),
-        (PlayerMessage::NextEpisode, "next"),
-        (PlayerMessage::Stop, "exit"),
+        (DurableControl::Pause, "pause"),
+        (DurableControl::Next, "next"),
+        (DurableControl::Exit, "exit"),
     ] {
         let (mut state, ticket) = playing();
         let deliveries = captured_control(&mut state, message).await;
@@ -220,7 +259,7 @@ async fn controls_carry_observed_position_through_suspension_into_authoritative_
 #[tokio::test]
 async fn captured_controls_cannot_escape_ticket_or_observation_fences() {
     let (mut state, _) = playing();
-    let delivery = captured_control(&mut state, PlayerMessage::Pause).await;
+    let delivery = captured_control(&mut state, DurableControl::Pause).await;
     state.domains.ui.state.channels.mode.mode.active_channel_id =
         Some(Uuid::new_v4());
     for message in delivery {
@@ -230,7 +269,8 @@ async fn captured_controls_cannot_escape_ticket_or_observation_fences() {
 
     for change_context in [false, true] {
         let (mut state, _) = playing();
-        let delivery = captured_control(&mut state, PlayerMessage::Pause).await;
+        let delivery =
+            captured_control(&mut state, DurableControl::Pause).await;
         if change_context {
             state.domains.player.state.playback_context =
                 PlaybackContext::Ordinary;
@@ -277,7 +317,7 @@ async fn captured_controls_cannot_escape_ticket_or_observation_fences() {
 
     let (mut state, _) = playing();
     state.domains.player.state.external_mpv_snapshot = None;
-    let delivery = captured_control(&mut state, PlayerMessage::Pause).await;
+    let delivery = captured_control(&mut state, DurableControl::Pause).await;
     for message in delivery {
         drop(super::super::update(&mut state, message));
     }
@@ -375,7 +415,7 @@ async fn queued_control_rechecks_local_generation_without_changing_submitted_req
         .pending
         .clone()
         .unwrap();
-    for message in captured_control(&mut state, PlayerMessage::Pause).await {
+    for message in captured_control(&mut state, DurableControl::Pause).await {
         drop(super::super::update(&mut state, message));
     }
     assert_eq!(state.domains.ui.state.channels.queued_commands.len(), 1);
@@ -562,7 +602,7 @@ async fn guide_next_after_acknowledged_pause_starts_next_without_reobserving_out
  {
     let (mut state, _) = playing();
     let mut authority = state.domains.ui.state.channels.mode.clone();
-    for delivery in captured_control(&mut state, PlayerMessage::Pause).await {
+    for delivery in captured_control(&mut state, DurableControl::Pause).await {
         drop(super::super::update(&mut state, delivery));
     }
     let pause = state
@@ -636,7 +676,7 @@ async fn accepted_stop_returns_to_guide_but_late_stop_cannot_close_new_playback(
         let (mut state, _) = playing();
         state.domains.ui.state.view = ViewState::Player;
         let mut authority = state.domains.ui.state.channels.mode.clone();
-        for delivery in captured_control(&mut state, PlayerMessage::Stop).await
+        for delivery in captured_control(&mut state, DurableControl::Exit).await
         {
             drop(super::super::update(&mut state, delivery));
         }

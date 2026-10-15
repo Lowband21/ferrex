@@ -813,6 +813,16 @@ impl Driver {
             .filter(|operation| {
                 self.durable.records[operation].delivery.receipt.execution
                     == Execution::Pending
+                    && !matches!(
+                        self.durable.records[operation].delivery.receipt.action,
+                        Action::Play
+                            | Action::Pause
+                            | Action::Seek { .. }
+                            | Action::SetVolume { .. }
+                            | Action::SetMuted { .. }
+                            | Action::SelectAudio { .. }
+                            | Action::SelectSubtitle { .. }
+                    )
             })
             .map(|operation| ReceivedOperation {
                 operation,
@@ -904,16 +914,13 @@ impl Driver {
             &record.delivery.receipt.action,
             snapshot.context.as_ref(),
         );
-        let action = if source_boundary {
-            NativeAction::Paused(true)
-        } else {
-            native_action(&record.delivery.receipt.action)?
-        };
-        if !snapshot.capabilities.actions.contains(&if source_boundary {
-            ActionKind::Pause
-        } else {
-            record.delivery.receipt.action.kind()
-        }) {
+        // This journal owns consequential source quiescence only. Historical
+        // ordinary permits remain readable, but can never reach a native setter.
+        if !source_boundary {
+            return Err(DriverError::Unavailable);
+        }
+        let action = NativeAction::Paused(true);
+        if !snapshot.capabilities.actions.contains(&ActionKind::Pause) {
             return Err(DriverError::Unavailable);
         }
         let capabilities = self
@@ -1540,28 +1547,6 @@ impl Driver {
         self.fence.revoke();
         self.journal.close().await.map_err(DriverError::Journal)
     }
-}
-fn native_action(action: &Action) -> Result<NativeAction, DriverError> {
-    Ok(match action {
-        Action::Play => NativeAction::Paused(false),
-        Action::Pause => NativeAction::Paused(true),
-        Action::Seek { position_ms } if *position_ms <= i64::MAX as u64 => {
-            NativeAction::Seek(Duration::from_millis(*position_ms))
-        }
-        Action::SetVolume { level } if *level <= 1000 => {
-            NativeAction::Volume(f64::from(*level) / 1000.0)
-        }
-        Action::SetMuted { muted } => NativeAction::Muted(*muted),
-        Action::SelectAudio { track_id } => NativeAction::Audio(
-            ferrex_player_playback::contract::TrackId::new(track_id),
-        ),
-        Action::SelectSubtitle { track_id } => NativeAction::Subtitle(
-            track_id
-                .as_ref()
-                .map(ferrex_player_playback::contract::TrackId::new),
-        ),
-        _ => return Err(DriverError::Unavailable),
-    })
 }
 fn linked_progress_matches_snapshot(
     progress: &IdentifiedObservation,

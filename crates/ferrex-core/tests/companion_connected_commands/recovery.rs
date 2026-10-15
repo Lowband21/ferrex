@@ -72,10 +72,9 @@ async fn connected_recovery_actual_full_rotation_is_factual_and_routes_stay_stri
     let controller_token = refresh_token(&pool, &c, f.controller).await?;
     let receiver_token = refresh_token(&pool, &c, f.receiver).await?;
     let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
+    let permit = seed_historical_control(&pool, &f, &request, true)
+        .await?
+        .unwrap();
     let before: (serde_json::Value, i64) = sqlx::query_as("SELECT document,(SELECT sequence FROM companion_connected_sequences WHERE owner_id=$1) FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
         .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
     let renewed_controller =
@@ -192,9 +191,7 @@ async fn connected_recovery_denies_family_account_device_client_origin_and_acces
     let c = crypto()?;
     let token = refresh_token(&pool, &c, f.controller).await?;
     let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
+    seed_historical_control(&pool, &f, &request, false).await?;
     // A currently valid original authority is not a replacement.
     assert!(
         recover(&f, f.controller, request.operation_id, f.controller)
@@ -315,9 +312,7 @@ async fn connected_recovery_missing_evidence_refuses_and_endpoint_identity_is_im
     let c = crypto()?;
     let token = refresh_token(&pool, &c, f.controller).await?;
     let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
+    seed_historical_control(&pool, &f, &request, false).await?;
     let renewed = rotate(&pool, c, &token).await?;
     assert!(
         recover(&f, renewed, request.operation_id, f.controller)

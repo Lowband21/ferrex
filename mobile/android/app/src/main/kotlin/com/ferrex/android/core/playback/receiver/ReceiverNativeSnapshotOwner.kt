@@ -110,6 +110,12 @@ internal class ReceiverNativeSnapshotOwner(
     }
     /** Actual private snapshot remains available for Authorize; periodic publication waits for correlated Started. */
     fun publicSnapshot(): ReceiverSnapshot? = if (allocationWithheld || sourceContinuationWithheld) null else snapshot()
+    fun confirmCancelledSource(source: ReceiverSnapshot): Boolean {
+        val actual = capture(null, confirmed = false) ?: return false
+        if (scope.predecessorClosureWitness == null || !transferContextCompatible(source.context, actual.context) || actual.state != RuntimeState.Paused || actual.fence != source.fence) return false
+        sourceContinuationWithheld = false
+        return true
+    }
     fun confirmTransferredSourceIdle(source: ReceiverSnapshot): Boolean {
         val actual = capture(null, confirmed = false) ?: return false
         if (scope.predecessorClosureWitness == null || actual.context != null || actual.state != RuntimeState.Idle ||
@@ -181,44 +187,12 @@ internal class ReceiverNativeSnapshotOwner(
         val runtimeContext = host.context
         val context = runtimeContext?.toReceiverWireContext()
         if (runtimeContext != null && context == null) { last = null; addresses = emptyMap(); return null }
-        val state = if (context == null) RuntimeState.Idle else when (actual?.playbackState) {
-            Player.STATE_READY -> if (actual.isPlaying) RuntimeState.Playing else if (!actual.playWhenReady) RuntimeState.Paused else RuntimeState.Loading
-            Player.STATE_ENDED -> RuntimeState.Ended
-            Player.STATE_IDLE -> if (actual.playerError != null) RuntimeState.Failed else RuntimeState.Loading
-            else -> RuntimeState.Loading
-        }
-        val position = positions.retained(nativeGeneration).let { previous ->
-            if (confirmed && actual != null && context != null && actual.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED)) {
-                positions.sampled(nativeGeneration, actual.currentPosition.coerceAtLeast(0),
-                    actual.duration.takeIf { it >= 0 && it != C.TIME_UNSET })
-            } else previous
-        }.takeIf { context != null }
-        val commands = actual?.availableCommands
-        fun available(command: Int) = commands?.contains(command) == true
-        val tracks = mutableMapOf<String, ReceiverTrackAddress>()
-        fun trackList(type: Int): List<Track> {
-            if (!available(Player.COMMAND_GET_TRACKS)) return emptyList()
-            val result = mutableListOf<Track>()
-            actual!!.currentTracks.groups.forEachIndexed { groupIndex, group ->
-                if (group.type == type) for (trackIndex in 0 until group.length) {
-                    if (!group.isTrackSupported(trackIndex) || result.size >= 64) continue
-                    val format = group.getTrackFormat(trackIndex)
-                    // The complete current native address belongs to this generation, never a title/media surrogate.
-                    val digest = receiverSha256((group.mediaTrackGroup.id + ":" + format.toString()).toByteArray()).take(24)
-                    val id = "$nativeGeneration:$type:$groupIndex:$trackIndex:$digest"
-                    fun text(value: String, limit: Int) = value.filterNot(Char::isISOControl).take(limit).ifEmpty { "Track ${trackIndex + 1}" }
-                    result += Track(id, text(format.label ?: format.language ?: "Track ${trackIndex + 1}", 64), format.language?.let { text(it, 8) })
-                    tracks[id] = ReceiverTrackAddress(type, groupIndex, trackIndex, TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
-                }
-            }
-            return result
-        }
-        val audio = trackList(C.TRACK_TYPE_AUDIO); val subtitle = trackList(C.TRACK_TYPE_TEXT)
-        fun selected(list: List<Track>): String? = list.firstOrNull { track ->
-            val address = tracks.getValue(track.id)
-            actual!!.currentTracks.groups[address.group].isTrackSelected(address.track)
-        }?.id
-        addresses = tracks
+        if (!host.playbackAuthorityCurrent) { last = null; addresses = emptyMap(); return null }
+        val facts = host.captureNativePlaybackFacts(confirmed)
+        val state = facts.state
+        val position = facts.position
+        val audio = facts.audio; val subtitle = facts.subtitles
+        addresses = facts.addresses
         val idleContexts = if (context == null) buildList {
             if (idleOrdinaryStartAvailable()) add(ContextKind.Ordinary)
             for (kind in listOf(ContextKind.FiniteChannel, ContextKind.PersonalChannel)) if (idleChannelStartAvailable(kind)) add(kind)
@@ -240,21 +214,13 @@ internal class ReceiverNativeSnapshotOwner(
                 nativeGeneration == freshNextTargetGeneration && freshNextTargetAction != null && freshNextTargetAvailable())
                 add(freshNextTargetAction.actionKind())
             if (transferAvailable(context) && (context == null || state in setOf(RuntimeState.Playing, RuntimeState.Paused))) add(ActionKind.Transfer)
-            if (context != null && actual != null && state in setOf(RuntimeState.Playing, RuntimeState.Paused)) {
-                if (available(Player.COMMAND_PLAY_PAUSE)) { add(ActionKind.Play); add(ActionKind.Pause) }
-                if (position != null && available(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) add(ActionKind.Seek)
-                if (available(Player.COMMAND_GET_VOLUME) && available(Player.COMMAND_SET_VOLUME)) { add(ActionKind.SetVolume); add(ActionKind.SetMuted) }
-                if (available(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) {
-                    if (audio.isNotEmpty()) add(ActionKind.SelectAudio)
-                    if (subtitle.isNotEmpty()) add(ActionKind.SelectSubtitle)
-                }
-            }
+            addAll(facts.actions)
         }
+
         check(sequence < Long.MAX_VALUE)
         return ReceiverSnapshot(1, ReceiverFence(scope.incarnation, scope.controlEpoch, nativeGeneration), ++sequence,
             context, state, position,
-            actual?.volume?.takeIf { available(Player.COMMAND_GET_VOLUME) }?.let { PlayerVolume((it * 1000).roundToInt().coerceIn(0,1000), host.muted) },
-            audio, subtitle, selected(audio), selected(subtitle), ReceiverCapabilities(if (context == null) idleContexts else
+            facts.volume, audio, subtitle, facts.selectedAudio, facts.selectedSubtitle, ReceiverCapabilities(if (context == null) idleContexts else
                 (listOfNotNull(context?.contextKind()) + replacementContexts).distinct(), actions))
             .also { it.validate(); last = it }
     }

@@ -205,6 +205,41 @@ internal class ServiceTransferDeliveryBinding(
             }
         }
     }
+    fun hasTransferringSource(): Boolean = current() && live.values.any {
+        it.role == TransferEndpointRole.Source && !it.sourceReleased &&
+            (it.nativeRecord != null || it.latest.state !in setOf(TransferState.Cancelled, TransferState.Superseded, TransferState.Expired, TransferState.DestinationStarted))
+    }
+
+    /** Join the already admitted source work, request cancellation, then read the
+     * canonical outcome. An uncertain response never releases a suspended source. */
+    suspend fun resolveSourceInput(): Boolean = serial.withLock {
+        if (!current()) return@withLock false
+        for (value in live.values.filter { it.role == TransferEndpointRole.Source && !it.sourceReleased }) {
+            readFacts(value)
+            // Terminal facts before any native pause have no source to release.
+            if (value.nativeRecord == null && value.latest.state in setOf(TransferState.Cancelled, TransferState.Superseded, TransferState.Expired)) {
+                value.sourceReleased = true
+                continue
+            }
+            if (value.latest.state == TransferState.SourcePausedObserved && !value.latest.ownershipCommitted) {
+                when (val reply = client.cancelReceiverTransfer(value.original, value.latest)) {
+                    is CompanionHttpResult.Success -> if (!admit(value, reply.value)) return@withLock false
+                    is CompanionHttpResult.Failure -> { lastFailure = reply; readFacts(value) }
+                }
+            }
+            if (value.latest.ownershipCommitted) return@withLock false
+            if (value.latest.state != TransferState.Cancelled || !value.latest.sourceOwnershipVerifiedAtClose) return@withLock false
+            val record = value.nativeRecord
+            if (record != null) {
+                val originalSession = value.session ?: return@withLock false
+                if (value.sourceClosed == null || !originalSession.confirmSourceTransferCancelled(record, value.latest)) return@withLock false
+                val successor = currentSession()
+                if (successor != null && successor !== originalSession && !successor.confirmCancelledSource(record)) return@withLock false
+            }
+            value.sourceReleased = true
+        }
+        true
+    }
     private suspend fun readFacts(value: Live) {
         when (val result = client.receiverTransferFacts(endpoint.serverOrigin, endpoint.serverAuthSessionId, value.original)) {
             is CompanionHttpResult.Failure -> lastFailure = result

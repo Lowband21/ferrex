@@ -159,10 +159,9 @@ async fn connected_queue_storage_successor_graph_pins_predecessors_until_last_co
     let mut operations = Vec::new();
     for _ in 0..3 {
         let request = command(&f, Action::Pause);
-        f.repo
-            .submit_connected_command(f.controller, &f.corpus, request.clone())
-            .await?;
-        let permit = authorize(&f, &request).await?;
+        let permit = seed_historical_control(&pool, &f, &request, true)
+            .await?
+            .unwrap();
         let report = observed(&f, &permit);
         f.repo
             .observe_connected_command(
@@ -466,6 +465,12 @@ async fn connected_queue_storage_readback_is_session_scoped_and_missing_is_not_r
     );
     sqlx::query("DELETE FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2")
         .bind(f.owner).bind(f.incarnation).execute(&pool).await?;
+    // An untouched lazy queue is reconstructible; historical operation evidence
+    // makes a subsequently missing queue an actual loss, never an empty queue.
+    let historical = command(&f, Action::Pause);
+    seed_historical_control(&pool, &f, &historical, false).await?;
+    sqlx::query("DELETE FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(f.incarnation).execute(&pool).await?;
     assert!(matches!(
         f.repo
             .read_connected_queue(f.controller, f.grant.grant_id)
@@ -484,10 +489,9 @@ async fn connected_queue_storage_pending_and_unknown_phase_records_cannot_be_pru
 ) -> Result<()> {
     let f = fixture(&pool).await?;
     let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
+    let permit = seed_historical_control(&pool, &f, &request, true)
+        .await?
+        .unwrap();
     let Some(PlaybackContext::Ordinary { binding }) = &f.snapshot.context
     else {
         unreachable!()

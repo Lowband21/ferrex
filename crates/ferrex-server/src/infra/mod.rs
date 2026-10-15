@@ -12,6 +12,7 @@ pub mod app_state;
 pub mod cache;
 /// Background scalar catalog lifecycle.
 pub mod catalog_projection;
+pub mod companion_live;
 /// Configuration re-exports sourced from `ferrexctl`.
 pub mod config;
 /// Server constants used by handlers and infrastructure.

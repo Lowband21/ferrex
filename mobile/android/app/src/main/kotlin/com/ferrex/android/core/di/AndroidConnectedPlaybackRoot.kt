@@ -151,7 +151,10 @@ internal class AndroidConnectedPlaybackRoot(
         if (model.fence != fence || (if (nextTurn) model.board?.canNextTurn != true else model.board?.localPlay?.action == null)) return false
         channelDispatchFailureMutable.value = null
         channelDispatchJob = scope.launch {
-            val result = try { if (nextTurn) channelFeature.nextTurn(fence) else channelFeature.playLocal(fence) }
+            val result = try {
+                if (!host.resolveSourceChange()) ApiResult.NetworkError("Transfer source outcome is still unconfirmed")
+                else if (nextTurn) channelFeature.nextTurn(fence) else channelFeature.playLocal(fence)
+            }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { ApiResult.NetworkError("Channel action unavailable") }
             if (result !is ApiResult.Success && !closed.get() && current(fence.binding) && channelFeature.snapshot().fence == fence)
@@ -425,6 +428,12 @@ internal class AndroidConnectedPlaybackRoot(
     val companion get() = companionGateway.controller
     val companionActions = PhoneCompanionActions(companionGateway, now)
     private val companionPublications = CompanionRootPublications(companion)
+    private val liveController = LiveCompanionController(companion,
+        context.getSharedPreferences("playback-targets-v1", Context.MODE_PRIVATE), now, CompanionDisplayCache(::companionDisplay))
+    private lateinit var liveConnection: LiveCompanionConnection
+    private lateinit var livePlayback: LivePlaybackTarget
+    private var livePresence: ReceiverPresence? = null
+
     private fun clearCompanionFacts() {
         localReceiverMutable.value = null
         ownEnrollmentMutable.value = null
@@ -517,6 +526,29 @@ internal class AndroidConnectedPlaybackRoot(
                 if (binding != null && current(binding) && ChannelJournalScope.from(binding) == original.key.scope)
                     watchChanges.notifyWatchStateChanged("channel source commitment")
             })
+        livePlayback = LivePlaybackTarget(host, scope, now,
+            publish = { liveConnection.publish(it) }, result = { id, outcome, sequence -> liveConnection.result(id, outcome, sequence) })
+        liveConnection = LiveCompanionConnection(scope, companionHttp, now,
+            if (com.ferrex.android.BuildConfig.FLAVOR == "tv") ReceiverPlatform.AndroidTv else ReceiverPlatform.AndroidPhone,
+            selected = liveController::restore, event = { message ->
+                liveController.event(message)
+                if (message is LiveServerMessage.Welcome) {
+                    livePresence = message.target.receiver
+                    localReceiverMutable.value = ReceiverKey(message.target.receiver.deviceSessionId.value, message.target.receiver.incarnation.value)
+                    livePlayback.connected()
+                }
+                if (message is LiveServerMessage.Cancel) livePlayback.cancel(message.id)
+                if (message is LiveServerMessage.DurableChanged) {
+                    receiverRuntime.bind(companionClientMutable.value, channelBinding(), livePresence?.incarnation)
+                    receiverRuntime.wake(); companionGateway.durableChanged()
+                }
+            }, disconnected = {
+                livePresence = null; liveController.disconnected(); livePlayback.disconnected()
+            }, execute = livePlayback::execute)
+        liveController.connection = liveConnection
+        companionGateway.live = liveController
+        liveController.changed = companionGateway::durableChanged
+        companion.liveRequest = liveController::request
         host.onLocalMutation = { _, sequence -> receiverRuntime.localMutation(sequence) }
         host.bindCompanion(companion, now) { it == localReceiverMutable.value }
         companionGateway.startUpdates()
@@ -529,6 +561,7 @@ internal class AndroidConnectedPlaybackRoot(
                     companionActions.closeChoices()
                     clearCompanionFacts()
                     companionGateway.bind(null)
+                    liveConnection.bind(null)
                     receiverRuntime.bind(null, null)
                     companionClientMutable.value = null
                 }
@@ -544,7 +577,7 @@ internal class AndroidConnectedPlaybackRoot(
                 if (channelDispatchFailureMutable.value?.fence?.binding != channel) channelDispatchFailureMutable.value = null
                 val captured = synchronized(interceptor) {
                     val device = auth.authenticatedDeviceIdentity() ?: return@synchronized null
-                    val content = channelBinding() ?: return@synchronized null
+                    val content = channelBinding()
                     captureCompanionRootPublication(interceptor, device, content,
                         serverSessionCurrent = { auth.serverAuthSessionId.value },
                         deviceCurrent = { if (closed.get()) null else auth.authenticatedDeviceIdentity() },
@@ -556,7 +589,8 @@ internal class AndroidConnectedPlaybackRoot(
                 val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal) }
                 companionClientMutable.value = client
                 companionGateway.bind(client)
-                receiverRuntime.bind(client, captured?.content)
+                liveConnection.bind(captured?.http)
+                receiverRuntime.bind(null, null)
                 ordinaryPlayback.publicationChanged()
                 // Read-only discovery never selects a target or restores a playback permit.
                 if (client != null) scope.launch { companionGateway.refresh() }
@@ -608,6 +642,7 @@ internal class AndroidConnectedPlaybackRoot(
             clearCompanionFacts()
             companionPublications.publish(null)
             companionActions.closeChoices()
+            liveConnection.close()
             companionGateway.close()
             receiverRuntime.close()
             host.onLocalMutation = { _, _ -> }

@@ -6,6 +6,9 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CompanionCapabilities {
     pub version: u16,
+    /// Independent of the durable command and synchronized-room protocols.
+    #[serde(default)]
+    pub live_control_version: Option<u16>,
     pub target_presence: bool,
     pub selection_grants: bool,
     pub command_actions: Vec<String>,
@@ -107,3 +110,4 @@ pub struct SelectionGrant {
 pub mod operations;
 
 pub mod connected;
+pub mod live;

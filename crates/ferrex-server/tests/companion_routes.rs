@@ -300,256 +300,356 @@ async fn fresh_login_recovers_own_prior_incarnation_through_protected_route(
     Ok(())
 }
 
-#[sqlx::test(
-    migrator = "ferrex_core::MIGRATOR",
-    fixtures(path = "../../ferrex-core/fixtures", scripts("test_libraries"))
-)]
-async fn pause_routes_bind_receiver_and_only_observation_writes_watch(
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn retired_pause_routes_cannot_admit_a_second_control_executor(
     pool: PgPool,
 ) -> Result<()> {
-    use ferrex_core::{
-        api::types::{channels::*, companion::operations::*},
-        database::repositories::channels::PostgresChannelRepository,
-    };
-    use ferrex_model::{LibraryId, MediaID, MovieID};
-    let (s, state, _temp) = server(pool.clone()).await?;
-    let user = owner(&pool).await?;
-    // The ordinary channel device repository joins the administered credentials row.
-    sqlx::query(
-        "INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)",
+    let (server, state, _temp) = server(pool.clone()).await?;
+    let account = owner(&pool).await?;
+    let (token, _, _) = login(&pool, &state, account).await?;
+    let response = server
+        .get("/api/v1/companion/operations/capabilities")
+        .add_header("authorization", &token)
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.json::<Value>()["data"]["pause_lifecycle"], false);
+    for path in [
+        "/api/v1/companion/operations".to_string(),
+        "/api/v1/companion/grants/pause".into(),
+        format!("/api/v1/companion/receivers/{}/protocol", Uuid::new_v4()),
+        format!("/api/v1/companion/operations/{}/authorize", Uuid::new_v4()),
+    ] {
+        server
+            .post(&path)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        let response = server
+            .post(&path)
+            .add_header("authorization", &token)
+            .json(&json!({}))
+            .await;
+        response.assert_status(StatusCode::CONFLICT);
+        assert!(response.text().contains("live_control_required"));
+    }
+    let operations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_operations WHERE owner_id=$1",
     )
-    .bind(user)
-    .bind(
-        state
-            .auth_crypto()
-            .hash_password("isolated-C2-fixture-only")?,
-    )
-    .execute(&pool)
+    .bind(account)
+    .fetch_one(&pool)
     .await?;
+    assert_eq!(operations, 0);
+    Ok(())
+}
 
-    let (tv, _, device_session) = login(&pool, &state, user).await?;
-    let (phone, _, _) = login(&pool, &state, user).await?;
-    let device:Uuid=sqlx::query_scalar("SELECT (metadata->>'device_id')::uuid FROM auth_device_sessions WHERE id=$1").bind(device_session).fetch_one(&pool).await?;
-    s.get("/api/v1/companion/operations/capabilities")
+// These use the protected production router and real WebSockets. No player,
+// journal, content-cache lease or queue document is needed to join the directory.
+type LiveSocket = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+async fn live_connect(
+    s: &TestServer,
+    token: &str,
+    run: Uuid,
+) -> Result<(LiveSocket, live::Target)> {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    let mut url = s.server_address().unwrap().join(live::PATH)?;
+    url.set_scheme("ws").unwrap();
+    let mut request = url.as_str().into_client_request()?;
+    request
+        .headers_mut()
+        .insert("Authorization", token.parse()?);
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await?;
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&live::ClientMessage::Hello {
+                version: live::VERSION,
+                platform: ReceiverPlatform::Iced,
+                run_id: run,
+            })?
+            .into(),
+        ))
+        .await?;
+    let live::ServerMessage::Welcome { target, .. } =
+        live_next(&mut socket).await?
+    else {
+        anyhow::bail!("missing welcome")
+    };
+    Ok((socket, target))
+}
+async fn live_next(socket: &mut LiveSocket) -> Result<live::ServerMessage> {
+    use futures_util::StreamExt;
+    loop {
+        let message = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            socket.next(),
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("socket closed"))??;
+        if let tokio_tungstenite::tungstenite::Message::Text(text) = message {
+            return Ok(serde_json::from_str(&text)?);
+        }
+    }
+}
+async fn live_send(
+    socket: &mut LiveSocket,
+    value: live::ClientMessage,
+) -> Result<()> {
+    use futures_util::SinkExt;
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            serde_json::to_string(&value)?.into(),
+        ))
+        .await?;
+    Ok(())
+}
+async fn live_until(
+    socket: &mut LiveSocket,
+    predicate: impl Fn(&live::ServerMessage) -> bool,
+) -> Result<live::ServerMessage> {
+    for _ in 0..20 {
+        let message = live_next(socket).await?;
+        if predicate(&message) {
+            return Ok(message);
+        }
+    }
+    anyhow::bail!("expected live message absent")
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn live_route_presence_control_recovery_and_account_isolation(
+    pool: PgPool,
+) -> Result<()> {
+    use connected::{PlayerVolume, RuntimeState};
+    use live::{
+        ClientMessage as C, Control, ControlOutcome, ServerMessage as S,
+    };
+    let (server, state, _temp) = server(pool.clone()).await?;
+    let account = owner(&pool).await?;
+    let foreign = owner(&pool).await?;
+    let (receiver_token, _, receiver_device) =
+        login(&pool, &state, account).await?;
+    let (controller_token, controller_auth, controller_device) =
+        login(&pool, &state, account).await?;
+    // Real Android password logins leave these devices pending when the user
+    // does not remember them. Exercise the entire live path in that state.
+    sqlx::query("UPDATE auth_device_sessions SET status='pending',trusted_until=NULL,metadata=metadata || '{\"remember_device\":false}'::jsonb WHERE id=ANY($1)")
+        .bind(vec![receiver_device, controller_device]).execute(&pool).await?;
+    let (foreign_token, _, _) = login(&pool, &state, foreign).await?;
+    server
+        .get(live::PATH)
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
-    let cap = s
-        .get("/api/v1/companion/operations/capabilities")
-        .add_header("authorization", &phone)
-        .await;
-    cap.assert_status_ok();
-    let caps: PauseServiceCapabilities =
-        serde_json::from_value(cap.json::<Value>()["data"].clone())?;
-    assert!(caps.pause_lifecycle);
-    assert!(!caps.native_pause_verified);
-    let target_response = s
-        .post("/api/v1/companion/receivers")
-        .add_header("authorization", &tv)
-        .json(&register())
-        .await;
-    target_response.assert_status_ok();
-    let target: ReceiverPresence = serde_json::from_value(
-        target_response.json::<Value>()["data"].clone(),
-    )?;
-    let protocol_path = format!(
-        "/api/v1/companion/receivers/{}/protocol",
-        target.incarnation
-    );
-    s.post(&protocol_path)
-        .add_header("authorization", &phone)
-        .json(&json!({"version":2,"actions":["pause"]}))
-        .await
-        .assert_status(StatusCode::NOT_FOUND);
-    s.post(&protocol_path)
-        .add_header("authorization", &tv)
-        .json(&json!({"version":2,"actions":["pause"]}))
-        .await
-        .assert_status_ok();
-    let selection=s.post("/api/v1/companion/grants").add_header("authorization",&phone).json(&json!({"request_id":Uuid::now_v7(),"issued_at":Utc::now()-Duration::seconds(1),"target_device_session_id":target.device_session_id,"expected_incarnation":target.incarnation})).await;
-    selection.assert_status_ok();
-    let selected: SelectionGrant =
-        serde_json::from_value(selection.json::<Value>()["data"].clone())?;
-    let grant = s
-        .post("/api/v1/companion/grants/pause")
-        .add_header("authorization", &phone)
-        .json(&PauseGrantRequest {
-            request_id: Uuid::now_v7(),
-            issued_at: Utc::now() - Duration::seconds(1),
-            selection_grant_id: selected.grant_id,
-            expected_revision: selected.revision,
-        })
-        .await;
-    grant.assert_status_ok();
-    let grant: SelectionGrant =
-        serde_json::from_value(grant.json::<Value>()["data"].clone())?;
-    let library =
-        LibraryId(Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")?);
-    let media = Uuid::now_v7();
-    let file = Uuid::now_v7();
-    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'movie',$4,'fixture.mkv',100)").bind(file).bind(library.to_uuid()).bind(media).bind(format!("/fixture/{media}.mkv")).execute(&pool).await?;
-    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,123,'Pause route fixture',1)").bind(media).bind(library.to_uuid()).bind(file).execute(&pool).await?;
-    let channels = PostgresChannelRepository::new(pool.clone());
-    let preview = channels
-        .preview(
-            user,
-            ChannelPreviewRequest {
-                title: "Pause fixture".into(),
-                library_id: library,
-                additional_library_ids: vec![],
-                source: ChannelSource::Manual {
-                    media_ids: vec![MediaID::Movie(MovieID(media))],
-                },
-                policy: Default::default(),
-            },
-        )
-        .await?;
-    let definition = channels
-        .save(
-            user,
-            SaveChannelRequest {
-                preview_id: preview.preview_id,
-                command_id: Uuid::now_v7(),
-            },
-        )
-        .await?;
-    let start = ChannelCommandRequest {
-        command_id: Uuid::now_v7(),
-        expected_mode_revision: channels.mode(user).await?.mode.revision,
-        expected_session_revision: Some(
-            channels.session(user, definition.id).await?.revision,
-        ),
-        expected_definition_revision: None,
-        device_id: device,
-        command: ChannelCommand::Start {
-            channel_id: definition.id,
-        },
+    let run = Uuid::new_v4();
+    let (mut receiver, target) =
+        live_connect(&server, &receiver_token, run).await?;
+    let (mut controller, _) =
+        live_connect(&server, &controller_token, Uuid::new_v4()).await?;
+    let (mut stranger, _) =
+        live_connect(&server, &foreign_token, Uuid::new_v4()).await?;
+    let S::Directory { targets } =
+        live_until(&mut stranger, |m| matches!(m, S::Directory { .. })).await?
+    else {
+        unreachable!()
     };
-    s.post("/api/v1/channel-mode/commands")
-        .add_header("authorization", &phone)
-        .json(&start)
-        .await
-        .assert_status(StatusCode::FORBIDDEN);
-    s.post("/api/v1/channel-mode/commands")
-        .add_header("authorization", &tv)
-        .json(&start)
-        .await
-        .assert_status_ok();
-    let context = s
-        .get(&format!(
-            "/api/v1/companion/grants/{}/channel-context",
-            grant.grant_id
-        ))
-        .add_header("authorization", &phone)
-        .await;
-    context.assert_status_ok();
-    let context: PauseContext =
-        serde_json::from_value(context.json::<Value>()["data"].clone())?;
-    let now = Utc::now() - Duration::milliseconds(10);
-    let id = Uuid::now_v7();
-    let request = SubmitPause {
-        operation_id: id,
-        issued_at: now,
-        expires_at: now + Duration::seconds(15),
-        grant_id: grant.grant_id,
-        grant_revision: grant.revision,
-        incarnation: target.incarnation,
-        context: context.clone(),
-        intent: PauseIntent::Pause,
-    };
-    s.post("/api/v1/companion/operations")
-        .add_header("authorization", &phone)
-        .json(&request)
-        .await
-        .assert_status_ok();
-    let events = s
-        .get(&format!(
-            "/api/v1/companion/receivers/{}/operations",
-            target.incarnation
-        ))
-        .add_header("authorization", &tv)
-        .await;
-    events.assert_status_ok();
-    let events: PauseEventPage =
-        serde_json::from_value(events.json::<Value>()["data"].clone())?;
-    let path = format!("/api/v1/companion/operations/{id}");
-    s.post(&format!("{path}/delivered"))
-        .add_header("authorization", &tv)
-        .json(&DeliveryAck {
-            payload_digest: events.events[0].payload_digest.clone(),
-        })
-        .await
-        .assert_status_ok();
-    let observation = ChannelPlaybackObservation {
-        ticket: context.ticket,
-        local_engine_generation: 1,
-        event_sequence: 1,
-        position_ms: 1000,
-        duration_ms: Some(600000),
-    };
-    s.post(&format!("{path}/authorize"))
-        .add_header("authorization", &phone)
-        .json(&AuthorizePause {
-            observation: observation.clone(),
-        })
-        .await
-        .assert_status(StatusCode::NOT_FOUND);
-    let auth = s
-        .post(&format!("{path}/authorize"))
-        .add_header("authorization", &tv)
-        .json(&AuthorizePause {
-            observation: observation.clone(),
-        })
-        .await;
-    auth.assert_status_ok();
-    let auth: PauseAuthorization =
-        serde_json::from_value(auth.json::<Value>()["data"].clone())?;
-    s.post(&format!("{path}/authorize"))
-        .add_header("authorization", &tv)
-        .json(&AuthorizePause {
-            observation: observation.clone(),
-        })
-        .await
-        .assert_status(StatusCode::CONFLICT);
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM user_watch_progress WHERE user_id=$1",
+    assert!(targets.iter().all(|t| t.key.account_id == foreign));
+    let queues: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_queues WHERE owner_id=$1",
     )
-    .bind(user)
+    .bind(account)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(count, 0);
-    let report = ObservedPause {
-        execution_id: auth.execution_id,
-        observed_at: Utc::now(),
-        observation: ChannelPlaybackObservation {
-            event_sequence: 2,
-            position_ms: 1200,
-            ..observation
+    assert_eq!(queues, 0, "idle presence must not open durable queues");
+    live_send(
+        &mut controller,
+        C::Subscribe {
+            target: Some(target.key.clone()),
         },
-    };
-    let observed = s
-        .post(&format!("{path}/observations"))
-        .add_header("authorization", &tv)
-        .json(&report)
-        .await;
-    observed.assert_status_ok();
-    let receipt: PauseReceipt =
-        serde_json::from_value(observed.json::<Value>()["data"].clone())?;
-    assert_eq!(receipt.execution, Execution::Observed);
-    s.post(&format!("{path}/observations"))
-        .add_header("authorization", &tv)
-        .json(&report)
-        .await
-        .assert_status_ok();
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM user_watch_progress WHERE user_id=$1",
     )
-    .bind(user)
+    .await?;
+    let mut playback = live::PlaybackState::idle(1, 1);
+    playback.state = RuntimeState::Playing;
+    playback.volume = Some(PlayerVolume {
+        level: 700,
+        muted: false,
+    });
+    live_send(
+        &mut receiver,
+        C::Publish {
+            state: playback.clone(),
+        },
+    )
+    .await?;
+    let S::State {
+        state: observed, ..
+    } = live_until(&mut controller, |m| matches!(m, S::State { .. })).await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(observed, playback);
+    let command = Uuid::new_v4();
+    let request = C::Control {
+        id: command,
+        sequence: 1,
+        target: target.key.clone(),
+        incarnation: target.receiver.incarnation,
+        action: Control::Pause,
+    };
+    live_send(&mut controller, request.clone()).await?;
+    let S::Execute {
+        id,
+        controller_id,
+        action,
+        ..
+    } = live_until(&mut receiver, |m| matches!(m, S::Execute { .. })).await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(id, command);
+    assert!(!controller_id.is_nil());
+    assert_eq!(action, Control::Pause);
+    playback.sequence += 1;
+    playback.state = RuntimeState::Paused;
+    live_send(
+        &mut receiver,
+        C::Publish {
+            state: playback.clone(),
+        },
+    )
+    .await?;
+    live_send(
+        &mut receiver,
+        C::Result {
+            id,
+            outcome: ControlOutcome::Observed,
+            state_sequence: Some(playback.sequence),
+        },
+    )
+    .await?;
+    let S::Result {
+        outcome,
+        state_sequence,
+        ..
+    } = live_until(&mut controller, |m| matches!(m, S::Result { .. })).await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(outcome, ControlOutcome::Observed);
+    assert_eq!(state_sequence, Some(2));
+    let operations: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1",
+    )
+    .bind(account)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(count, 1);
-    assert_eq!(
-        channels.session(user, definition.id).await?.status,
-        ChannelSessionStatus::Paused
+    assert_eq!(operations, 0, "ordinary control has no durable transaction");
+    // Same request cannot execute again after its result was consumed.
+    live_send(&mut controller, request).await?;
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            live_until(&mut receiver, |m| matches!(m, S::Execute { .. }))
+        )
+        .await
+        .is_err()
     );
+    receiver.close(None).await?;
+    live_until(&mut controller, |m| matches!(m, S::Directory { targets } if targets.iter().all(|t| t.key != target.key))).await?;
+    let (mut receiver, mut resumed) =
+        live_connect(&server, &receiver_token, run).await?;
+    assert_eq!(resumed.key, target.key);
+    assert_eq!(resumed.receiver.incarnation, target.receiver.incarnation);
+    // The existing subscription follows the stable device automatically. A
+    // complete snapshot is needed; the relay never rebuilds it from commands.
+    playback.sequence += 1;
+    playback.generation += 1;
+    playback.state = RuntimeState::Playing;
+    live_send(
+        &mut receiver,
+        C::Publish {
+            state: playback.clone(),
+        },
+    )
+    .await?;
+    let S::State {
+        state: followed, ..
+    } = live_until(&mut controller, |m| matches!(m, S::State { .. })).await?
+    else {
+        unreachable!()
+    };
+    assert_eq!(followed.generation, 2);
+    let (replacement, restarted) =
+        live_connect(&server, &receiver_token, Uuid::new_v4()).await?;
+    assert_eq!(restarted.key, resumed.key);
+    assert_ne!(restarted.receiver.incarnation, resumed.receiver.incarnation);
+    live_until(&mut receiver, |m| matches!(m, S::Replaced)).await?;
+    receiver = replacement;
+    resumed = restarted;
+    live_send(
+        &mut receiver,
+        C::Publish {
+            state: live::PlaybackState::idle(1, 1),
+        },
+    )
+    .await?;
+    let S::State { target: followed_target, state: idle, .. } = live_until(&mut controller, |m| matches!(m, S::State { target, .. } if target.receiver.incarnation == resumed.receiver.incarnation)).await? else { unreachable!() };
+    assert_eq!(followed_target.key, target.key);
+    assert_eq!(idle.state, RuntimeState::Idle);
+    // A controller disconnect/revocation withdraws admitted inputs still waiting
+    // at the target. The target must discard them before any delayed dispatch.
+    let abandoned = Uuid::new_v4();
+    live_send(
+        &mut controller,
+        C::Control {
+            id: abandoned,
+            sequence: 2,
+            target: target.key.clone(),
+            incarnation: resumed.receiver.incarnation,
+            action: Control::Play,
+        },
+    )
+    .await?;
+    live_until(
+        &mut receiver,
+        |m| matches!(m, S::Execute { id, .. } if *id == abandoned),
+    )
+    .await?;
+    // A revoked session loses both input and observation authority on the live socket.
+    sqlx::query("UPDATE auth_sessions SET revoked=true WHERE id=$1")
+        .bind(controller_auth)
+        .execute(&pool)
+        .await?;
+    live_send(&mut controller, C::Ping).await?;
+    assert!(
+        live_until(&mut controller, |m| matches!(m, S::Pong { .. }))
+            .await
+            .is_err()
+    );
+    live_until(
+        &mut receiver,
+        |m| matches!(m, S::Cancel { id } if *id == abandoned),
+    )
+    .await?;
+    live_send(
+        &mut stranger,
+        C::Subscribe {
+            target: Some(target.key.clone()),
+        },
+    )
+    .await?;
+    assert!(
+        live_until(&mut stranger, |m| matches!(m, S::State { .. }))
+            .await
+            .is_err()
+    );
+    receiver.close(None).await?;
+    let application_pool = state.postgres().pool().clone();
+    drop(receiver);
+    drop(controller);
+    drop(stranger);
+    drop(server);
+    drop(state);
+    application_pool.close().await;
+    pool.close().await;
     Ok(())
 }

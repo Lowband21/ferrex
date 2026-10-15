@@ -330,662 +330,6 @@ async fn watch_snapshot(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn connected_commands_actual_controls_are_durable_one_shot_and_default_off(
-    pool: PgPool,
-) -> Result<()> {
-    let mut f = fixture(&pool).await?;
-    let disabled = PostgresCompanionRepository::new(pool.clone());
-    let r = command(&f, Action::Pause);
-    assert!(matches!(
-        disabled
-            .submit_connected_command(f.controller, &f.corpus, r)
-            .await,
-        Err(CompanionError::Conflict("unsupported_action"))
-    ));
-    assert!(
-        disabled
-            .connected_capabilities(f.controller)
-            .await?
-            .actions
-            .is_empty()
-    );
-    let before = watch_snapshot(&pool, f.owner).await?;
-    for action in [
-        Action::Pause,
-        Action::Play,
-        Action::Seek {
-            position_ms: 60_000,
-        },
-        Action::SetVolume { level: 700 },
-        Action::SetMuted { muted: true },
-        Action::SelectAudio {
-            track_id: "audio:2".into(),
-        },
-        Action::SelectSubtitle {
-            track_id: Some("sub:1".into()),
-        },
-        Action::SelectSubtitle { track_id: None },
-    ] {
-        let request = command(&f, action);
-        let accepted = f
-            .repo
-            .submit_connected_command(f.controller, &f.corpus, request.clone())
-            .await?;
-        assert_eq!(accepted.execution, Execution::Pending);
-        assert!(accepted.execution_id.is_none());
-        assert_eq!(
-            f.repo
-                .submit_connected_command(
-                    f.controller,
-                    &f.corpus,
-                    request.clone()
-                )
-                .await?,
-            accepted
-        );
-        let permit = authorize(&f, &request).await?;
-        let fact = f
-            .repo
-            .connected_command_receipt(f.controller, request.operation_id)
-            .await?;
-        assert_eq!(fact.execution, Execution::Authorized);
-        assert_eq!(fact.execution_id, Some(permit.execution_id));
-        assert!(
-            matches!(authorize(&f,&request).await,Err(error) if error.to_string().contains("execution_already_authorized"))
-        );
-        let report = observed(&f, &permit);
-        let receipt = f
-            .repo
-            .observe_connected_command(
-                f.receiver,
-                &f.corpus,
-                request.operation_id,
-                report.clone(),
-            )
-            .await?;
-        assert_eq!(receipt.execution, Execution::Observed);
-        assert_eq!(
-            f.repo
-                .observe_connected_command(
-                    f.receiver,
-                    &f.corpus,
-                    request.operation_id,
-                    report.clone()
-                )
-                .await?,
-            receipt
-        );
-        f.snapshot = report.snapshot;
-    }
-    assert_eq!(watch_snapshot(&pool, f.owner).await?, before); // Pure controls are not a second progress writer.
-    Ok(())
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn connected_commands_scope_immutability_busy_cancel_unknown_and_local_fences(
-    pool: PgPool,
-) -> Result<()> {
-    let f = fixture(&pool).await?;
-    let request = command(&f, Action::Pause);
-    let accepted = f
-        .repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    assert!(matches!(
-        f.repo
-            .connected_command_receipt(f.sibling, request.operation_id)
-            .await,
-        Err(CompanionError::NotFound)
-    ));
-    assert!(matches!(
-        f.repo
-            .authorize_connected_command(
-                f.sibling,
-                &f.corpus,
-                request.operation_id,
-                AuthorizeCommand {
-                    payload_digest: "0".repeat(64),
-                    snapshot: f.snapshot.clone()
-                }
-            )
-            .await,
-        Err(CompanionError::NotFound)
-    ));
-    let mut changed = request.clone();
-    changed.action = Action::Play;
-    assert!(matches!(
-        f.repo
-            .submit_connected_command(f.controller, &f.corpus, changed)
-            .await,
-        Err(CompanionError::Conflict("command_id_reused"))
-    ));
-    assert!(matches!(
-        f.repo
-            .submit_connected_command(
-                f.controller,
-                &f.corpus,
-                command(&f, Action::Play)
-            )
-            .await,
-        Err(CompanionError::Conflict("receiver_busy"))
-    ));
-    assert!(matches!(
-        f.repo
-            .connected_command_delivered(
-                f.receiver,
-                request.operation_id,
-                AcknowledgeDelivery {
-                    payload_digest: "0".repeat(64)
-                }
-            )
-            .await,
-        Err(CompanionError::Conflict("delivery_digest_changed"))
-    ));
-    assert_eq!(
-        f.repo
-            .cancel_connected_command(
-                f.controller,
-                request.operation_id,
-                CancelCommand {
-                    expected_sequence: accepted.sequence
-                }
-            )
-            .await?
-            .execution,
-        Execution::Cancelled
-    );
-    assert!(authorize(&f, &request).await.is_err());
-    let active = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, active.clone())
-        .await?;
-    let permit = authorize(&f, &active).await?;
-    assert!(
-        f.repo
-            .cancel_connected_command(
-                f.controller,
-                active.operation_id,
-                CancelCommand {
-                    expected_sequence: 2
-                }
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        f.repo
-            .fail_connected_command(
-                f.receiver,
-                active.operation_id,
-                ReportFailure {
-                    execution_id: permit.execution_id,
-                    kind: FailureKind::Unknown
-                }
-            )
-            .await?
-            .execution,
-        Execution::Unknown
-    );
-    assert!(matches!(
-        f.repo
-            .submit_connected_command(
-                f.controller,
-                &f.corpus,
-                command(&f, Action::Play)
-            )
-            .await,
-        Err(CompanionError::Conflict("receiver_busy"))
-    ));
-    // Positive no-effect witness, unlike an uncertain transport failure, closes execution.
-    assert_eq!(
-        f.repo
-            .fail_connected_command(
-                f.receiver,
-                active.operation_id,
-                ReportFailure {
-                    execution_id: permit.execution_id,
-                    kind: FailureKind::BeforeEffect
-                }
-            )
-            .await?
-            .execution,
-        Execution::FailedBeforeEffect
-    );
-    let local = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, local.clone())
-        .await?;
-    let old = authorize(&f, &local).await?;
-    f.repo
-        .local_supersession(
-            f.receiver,
-            f.incarnation,
-            LocalSupersession {
-                expected_control_epoch: 0,
-                local_sequence: 1,
-            },
-        )
-        .await?;
-    assert_eq!(
-        f.repo
-            .connected_command_receipt(f.controller, local.operation_id)
-            .await?
-            .execution,
-        Execution::Superseded
-    );
-    assert!(
-        f.repo
-            .observe_connected_command(
-                f.receiver,
-                &f.corpus,
-                local.operation_id,
-                observed(&f, &old)
-            )
-            .await
-            .is_err()
-    );
-    f.repo.revoke(f.controller, f.selection.grant_id).await?;
-    assert!(
-        f.repo
-            .submit_connected_command(
-                f.controller,
-                &f.corpus,
-                command(&f, Action::Play)
-            )
-            .await
-            .is_err()
-    );
-    Ok(())
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn connected_commands_observation_hook_and_receipt_commit_or_rollback_together(
-    pool: PgPool,
-) -> Result<()> {
-    let mut f = fixture(&pool).await?;
-    let request = command(
-        &f,
-        Action::Seek {
-            position_ms: 95_000,
-        },
-    );
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
-    let mut report = observed(&f, &permit);
-    let Some(PlaybackContext::Ordinary { binding }) = &report.snapshot.context
-    else {
-        unreachable!()
-    };
-    let binding = binding.clone();
-    let revision:i64=sqlx::query_scalar("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2").bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
-    let position = report.snapshot.position.clone().unwrap();
-    let progress = OrdinaryViewingObservationRequest {
-        command_id: Uuid::now_v7(),
-        binding: binding.clone(),
-        local_engine_generation: report.snapshot.fence.local_generation,
-        event_sequence: position.event_sequence,
-        position_ms: position.position_ms,
-        duration_ms: position.duration_ms,
-        terminal: OrdinaryViewingTerminal::Heartbeat,
-        expected_viewing_revision: revision as u64,
-    };
-    report.progress = Some(IdentifiedObservation::Ordinary {
-        request: progress.clone(),
-    });
-    let before = watch_snapshot(&pool, f.owner).await?;
-    sqlx::raw_sql("CREATE FUNCTION connected_test_abort_observed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.execution='observed' THEN RAISE EXCEPTION 'fixture observed save failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER connected_test_abort BEFORE UPDATE ON companion_connected_operations FOR EACH ROW EXECUTE FUNCTION connected_test_abort_observed();").execute(&pool).await?;
-    assert!(
-        f.repo
-            .observe_connected_command(
-                f.receiver,
-                &f.corpus,
-                request.operation_id,
-                report.clone()
-            )
-            .await
-            .is_err()
-    );
-    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
-    let phases: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2")
-        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
-    assert_eq!(
-        phases, 0,
-        "late caller failure must roll back phase capture and first fact"
-    );
-    assert_eq!(
-        f.repo
-            .connected_command_receipt(f.controller, request.operation_id)
-            .await?
-            .execution,
-        Execution::Authorized
-    );
-    sqlx::raw_sql("DROP TRIGGER connected_test_abort ON companion_connected_operations; DROP FUNCTION connected_test_abort_observed();").execute(&pool).await?;
-    assert_eq!(
-        f.repo
-            .observe_connected_command(
-                f.receiver,
-                &f.corpus,
-                request.operation_id,
-                report.clone()
-            )
-            .await?
-            .execution,
-        Execution::Observed
-    );
-    let committed = watch_snapshot(&pool, f.owner).await?;
-    let phase: (Uuid, serde_json::Value, serde_json::Value) = sqlx::query_as("SELECT domain_command_id,request,first_fact FROM companion_connected_domain_attempts WHERE owner_id=$1 AND operation_id=$2 AND phase='observe'")
-        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
-    assert_eq!(phase.0, progress.command_id);
-    assert_eq!(
-        phase.1,
-        serde_json::json!({"kind":"observe","request": progress})
-    );
-    let fact: OrdinaryViewingReceipt = serde_json::from_value(phase.2.clone())?;
-    assert_eq!(fact.command_id, progress.command_id);
-    assert!(sqlx::query("UPDATE companion_connected_domain_attempts SET request=jsonb_set(request,'{request,event_sequence}','999') WHERE owner_id=$1 AND operation_id=$2")
-        .bind(f.owner).bind(request.operation_id).execute(&pool).await.is_err());
-    assert!(sqlx::query("UPDATE companion_connected_domain_attempts SET first_fact='{}'::jsonb WHERE owner_id=$1 AND operation_id=$2")
-        .bind(f.owner).bind(request.operation_id).execute(&pool).await.is_err());
-    assert!(sqlx::query("DELETE FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2")
-        .bind(f.owner).bind(progress.command_id).execute(&pool).await.is_err());
-    let watch = PostgresWatchStatusRepository::new(pool.clone());
-    watch
-        .observe_ordinary_viewing_authorized(
-            &f.corpus,
-            binding.device_id,
-            binding.viewing_id,
-            &progress,
-        )
-        .await?;
-    assert_eq!(watch_snapshot(&pool, f.owner).await?, committed);
-    let count:i64=sqlx::query_scalar("SELECT count(*) FROM watch_events WHERE owner_id=$1 AND kind='completion'").bind(f.owner).fetch_one(&pool).await?;
-    assert_eq!(count, 1);
-    // Conversely, a normal reporter's admitted request satisfies a later
-    // companion observation without an equal-sequence/new-ID ledger write.
-    f.snapshot = report.snapshot;
-    let next = command(
-        &f,
-        Action::Seek {
-            position_ms: 60_000,
-        },
-    );
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, next.clone())
-        .await?;
-    let permit = authorize(&f, &next).await?;
-    let mut report = observed(&f, &permit);
-    let revision:i64=sqlx::query_scalar("SELECT revision FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2").bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
-    let p = report.snapshot.position.clone().unwrap();
-    let normal = OrdinaryViewingObservationRequest {
-        command_id: Uuid::now_v7(),
-        binding: binding.clone(),
-        local_engine_generation: report.snapshot.fence.local_generation,
-        event_sequence: p.event_sequence,
-        position_ms: p.position_ms,
-        duration_ms: p.duration_ms,
-        terminal: OrdinaryViewingTerminal::Heartbeat,
-        expected_viewing_revision: revision as u64,
-    };
-    watch
-        .observe_ordinary_viewing_authorized(
-            &f.corpus,
-            binding.device_id,
-            binding.viewing_id,
-            &normal,
-        )
-        .await?;
-    let normal_committed = watch_snapshot(&pool, f.owner).await?;
-    report.progress = Some(IdentifiedObservation::Ordinary { request: normal });
-    f.repo
-        .observe_connected_command(
-            f.receiver,
-            &f.corpus,
-            next.operation_id,
-            report,
-        )
-        .await?;
-    assert_eq!(watch_snapshot(&pool, f.owner).await?, normal_committed);
-    let phase_count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_domain_attempts WHERE owner_id=$1 AND phase='observe' AND first_fact IS NOT NULL")
-        .bind(f.owner).fetch_one(&pool).await?;
-    assert_eq!(phase_count, 2);
-    Ok(())
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn connected_commands_changed_grant_revision_and_readiness_refuse_fresh_effects(
-    pool: PgPool,
-) -> Result<()> {
-    let mut f = fixture(&pool).await?;
-    let pending = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, pending.clone())
-        .await?;
-    sqlx::query("UPDATE companion_connected_grants SET revision=2 WHERE owner_id=$1 AND id=$2").bind(f.owner).bind(f.grant.grant_id).execute(&pool).await?;
-    assert_eq!(
-        f.repo
-            .connected_command_receipt(f.controller, pending.operation_id)
-            .await?
-            .execution,
-        Execution::Superseded
-    );
-    f.grant.revision = 2;
-    let active = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, active.clone())
-        .await?;
-    let permit = authorize(&f, &active).await?;
-    sqlx::query("UPDATE companion_connected_grants SET revision=3 WHERE owner_id=$1 AND id=$2").bind(f.owner).bind(f.grant.grant_id).execute(&pool).await?;
-    assert!(matches!(
-        f.repo
-            .observe_connected_command(
-                f.receiver,
-                &f.corpus,
-                active.operation_id,
-                observed(&f, &permit)
-            )
-            .await,
-        Err(CompanionError::Conflict("selection_changed"))
-    ));
-    assert_eq!(
-        f.repo
-            .connected_command_receipt(f.controller, active.operation_id)
-            .await?
-            .execution,
-        Execution::Unknown
-    );
-    // Preserve the existing initialization boundary while keeping factual
-    // reconciliation available. A fresh request must not create any effects.
-    f.grant.revision = 3;
-    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1").bind(f.owner).execute(&pool).await?;
-    let before = watch_snapshot(&pool, f.owner).await?;
-    let request = command(&f, Action::Play);
-    let rejected = f
-        .repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await;
-    // Unknown execution still serializes this receiver; after a positive local
-    // fence rotation, readiness remains the reason a fresh command is refused.
-    assert!(matches!(
-        rejected,
-        Err(CompanionError::Conflict("receiver_busy"))
-    ));
-    f.repo
-        .local_supersession(
-            f.receiver,
-            f.incarnation,
-            LocalSupersession {
-                expected_control_epoch: 0,
-                local_sequence: 1,
-            },
-        )
-        .await?;
-    f.snapshot.fence.control_epoch = 1;
-    f.snapshot.sequence += 1;
-    f.repo
-        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
-        .await?;
-    let fresh = command(&f, Action::Play);
-    assert!(matches!(
-        f.repo
-            .submit_connected_command(f.controller, &f.corpus, fresh)
-            .await,
-        Err(CompanionError::Conflict(
-            "watch_state_initialization_required"
-        ))
-    ));
-    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
-    assert_eq!(
-        f.repo
-            .submit_connected_command(f.controller, &f.corpus, active)
-            .await?
-            .execution,
-        Execution::Superseded
-    );
-    // Even an integration-enabled service must not expose ordinary controls
-    // for an idle receiver merely because its native adapter declares them.
-    f.snapshot.fence.local_generation += 1;
-    f.snapshot.sequence += 1;
-    f.snapshot.context = None;
-    f.snapshot.position = None;
-    f.snapshot.state = RuntimeState::Idle;
-    f.repo
-        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
-        .await?;
-    assert!(
-        f.repo
-            .read_connected_state(f.controller, f.grant.grant_id)
-            .await?
-            .unwrap()
-            .capabilities
-            .actions
-            .is_empty()
-    );
-    Ok(())
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn connected_commands_retired_pending_receiver_does_not_pin_active_quota(
-    pool: PgPool,
-) -> Result<()> {
-    let mut f = fixture(&pool).await?;
-    let previous = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, previous.clone())
-        .await?;
-    let target = f
-        .repo
-        .register(
-            f.receiver,
-            RegisterReceiver {
-                request_id: Uuid::now_v7(),
-                issued_at: Utc::now(),
-                expected_incarnation: Some(f.incarnation),
-                platform: ReceiverPlatform::AndroidTv,
-                protocol_version: 1,
-                supported_actions: vec![],
-            },
-        )
-        .await?;
-    f.incarnation = target.incarnation;
-    f.snapshot.fence.incarnation = target.incarnation;
-    f.repo
-        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
-        .await?;
-    f.selection = f
-        .repo
-        .select(
-            f.controller,
-            SelectTarget {
-                request_id: Uuid::now_v7(),
-                issued_at: Utc::now(),
-                target_device_session_id: target.device_session_id,
-                expected_incarnation: target.incarnation,
-            },
-        )
-        .await?;
-    f.grant = f
-        .repo
-        .connect_selection(
-            f.controller,
-            ConnectSelection {
-                request_id: Uuid::now_v7(),
-                issued_at: Utc::now(),
-                selection_grant_id: f.selection.grant_id,
-                expected_revision: f.selection.revision as u64,
-            },
-        )
-        .await?;
-    let current = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, current)
-        .await?;
-    // Observe durable housekeeping before GET readback itself can refresh the
-    // old row. Retired, never-authorized work must stop occupying active quota.
-    let state:String=sqlx::query_scalar("SELECT execution FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
-        .bind(f.owner).bind(previous.operation_id).fetch_one(&pool).await?;
-    assert_eq!(state, "superseded");
-    let old = f
-        .repo
-        .connected_command_receipt(f.controller, previous.operation_id)
-        .await?;
-    assert_eq!(old.execution, Execution::Superseded);
-    assert!(old.execution_id.is_none());
-    Ok(())
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn connected_review_permit_and_durable_deadline_follow_current_authority(
-    pool: PgPool,
-) -> Result<()> {
-    let f = fixture(&pool).await?;
-    sqlx::query("UPDATE companion_connected_grants SET expires_at=clock_timestamp()+interval '5 seconds' WHERE owner_id=$1 AND id=$2")
-        .bind(f.owner).bind(f.grant.grant_id).execute(&pool).await?;
-    let grant_deadline: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT expires_at FROM companion_connected_grants WHERE owner_id=$1 AND id=$2")
-        .bind(f.owner).bind(f.grant.grant_id).fetch_one(&pool).await?;
-    let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
-    assert_eq!(permit.expires_at, grant_deadline);
-    let durable: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT (document->>'execution_deadline')::timestamptz FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
-        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
-    assert_eq!(durable, permit.expires_at);
-    f.repo
-        .fail_connected_command(
-            f.receiver,
-            request.operation_id,
-            ReportFailure {
-                execution_id: permit.execution_id,
-                kind: FailureKind::BeforeEffect,
-            },
-        )
-        .await?;
-    // Authority shortened after selection must also clamp a longer grant.
-    sqlx::query("UPDATE companion_connected_grants SET expires_at=clock_timestamp()+interval '30 seconds' WHERE owner_id=$1 AND id=$2")
-        .bind(f.owner).bind(f.grant.grant_id).execute(&pool).await?;
-    sqlx::query("UPDATE auth_sessions SET expires_at=clock_timestamp()+interval '5 seconds' WHERE id=$1")
-        .bind(f.receiver.auth_session_id).execute(&pool).await?;
-    let session_deadline: chrono::DateTime<Utc> =
-        sqlx::query_scalar("SELECT expires_at FROM auth_sessions WHERE id=$1")
-            .bind(f.receiver.auth_session_id)
-            .fetch_one(&pool)
-            .await?;
-    let request = command(&f, Action::Pause);
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
-    assert_eq!(permit.expires_at, session_deadline);
-    let durable: chrono::DateTime<Utc> = sqlx::query_scalar("SELECT (document->>'execution_deadline')::timestamptz FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
-        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
-    assert_eq!(durable, session_deadline);
-    Ok(())
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn connected_review_first_completion_can_trail_passive_status_without_rewind(
     pool: PgPool,
 ) -> Result<()> {
@@ -996,10 +340,9 @@ async fn connected_review_first_completion_can_trail_passive_status_without_rewi
             position_ms: 95_000,
         },
     );
-    f.repo
-        .submit_connected_command(f.controller, &f.corpus, request.clone())
-        .await?;
-    let permit = authorize(&f, &request).await?;
+    let permit = seed_historical_control(&pool, &f, &request, true)
+        .await?
+        .unwrap();
     let mut report = observed(&f, &permit); // completion snapshot N+1
     let Some(PlaybackContext::Ordinary { binding }) = &report.snapshot.context
     else {
@@ -1093,6 +436,7 @@ async fn connected_review_first_completion_can_trail_passive_status_without_rewi
         )
         .await?;
     assert_eq!(receipt.execution, Execution::Observed);
+    latest.capabilities.actions.clear(); // Ordinary controls are advertised by live state only.
     assert_eq!(
         f.repo
             .read_connected_state(f.controller, f.grant.grant_id)
@@ -1113,6 +457,7 @@ async fn connected_review_first_completion_can_trail_passive_status_without_rewi
         receipt
     );
     assert_eq!(watch_snapshot(&pool, f.owner).await?, committed);
+    latest.capabilities.actions.clear(); // Ordinary controls are advertised by live state only.
     assert_eq!(
         f.repo
             .read_connected_state(f.controller, f.grant.grant_id)
@@ -1202,6 +547,129 @@ async fn connected_review_enrollment_is_factual_own_receiver_bootstrap(
     ));
     assert!(
         f.repo.connected_capabilities(f.controller).await?.transfer == false
+    );
+    Ok(())
+}
+
+/// Pre-upgrade rows are fixture data, never freshly authorized through production
+/// HTTP/repository entry points. Preserve them to exercise factual recovery.
+async fn seed_historical_control(
+    pool: &PgPool,
+    f: &Fixture,
+    request: &SubmitCommand,
+    authorized: bool,
+) -> Result<Option<ExecutionPermit>> {
+    use ferrex_core::domain::companion::connected::ConnectedOperation;
+    use sha2::{Digest, Sha256};
+    let mut operation = ConnectedOperation::accept(
+        request.clone(),
+        &f.snapshot,
+        &f.snapshot.capabilities,
+        Utc::now(),
+    )?;
+    let permit = if authorized {
+        Some(operation.authorize(
+            Uuid::now_v7(),
+            &f.snapshot,
+            &f.snapshot.capabilities,
+            Utc::now(),
+        )?)
+    } else {
+        None
+    };
+    let identity = |actor: CompanionActor| async move {
+        sqlx::query_as::<_, (Uuid, Uuid)>("SELECT s.device_session_id,(d.metadata->>'device_id')::uuid FROM auth_sessions s JOIN auth_device_sessions d ON d.id=s.device_session_id WHERE s.id=$1")
+            .bind(actor.auth_session_id).fetch_one(pool).await
+    };
+    let (controller_device, controller_client) = identity(f.controller).await?;
+    let (receiver_device, receiver_client) = identity(f.receiver).await?;
+    let payload = serde_json::to_value(request)?;
+    let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
+    f.repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$17,$10,$11,1,$12,$13,$14,$15,$16)")
+        .bind(f.owner).bind(request.operation_id).bind(f.controller.auth_session_id).bind(f.receiver.auth_session_id).bind(f.incarnation).bind(request.grant_id)
+        .bind(payload).bind(digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(Utc::now()+Duration::days(7))
+        .bind(f.corpus.server_id()).bind(controller_device).bind(controller_client).bind(receiver_device).bind(receiver_client)
+        .bind(if authorized { "authorized" } else { "pending" }).execute(pool).await?;
+    let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
+        .bind(f.owner).fetch_one(pool).await?;
+    sqlx::query("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)")
+        .bind(f.owner).bind(sequence).bind(f.incarnation).bind(request.operation_id).execute(pool).await?;
+    Ok(permit)
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn ordinary_controls_require_live_transport_without_durable_rows_or_watch_writes(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    for action in [
+        Action::Play,
+        Action::Pause,
+        Action::Seek { position_ms: 5000 },
+        Action::SetVolume { level: 500 },
+        Action::SetMuted { muted: true },
+        Action::SelectAudio {
+            track_id: "audio:2".into(),
+        },
+        Action::SelectSubtitle { track_id: None },
+    ] {
+        assert!(matches!(
+            f.repo
+                .submit_connected_command(
+                    f.controller,
+                    &f.corpus,
+                    command(&f, action)
+                )
+                .await,
+            Err(CompanionError::Conflict("live_control_required"))
+        ));
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1",
+    )
+    .bind(f.owner)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 0);
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn historical_control_receipts_remain_factual_without_fresh_execution_authority(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let request = command(&f, Action::Pause);
+    seed_historical_control(&pool, &f, &request, true).await?;
+    let before = f
+        .repo
+        .connected_command_receipt(f.controller, request.operation_id)
+        .await?;
+    assert_eq!(before.execution, Execution::Authorized);
+    assert_eq!(
+        f.repo
+            .submit_connected_command(f.controller, &f.corpus, request.clone())
+            .await?,
+        before
+    );
+    assert!(
+        authorize(&f, &request)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("live_control_required")
+    );
+    assert_eq!(
+        f.repo
+            .connected_command_receipt(f.controller, request.operation_id)
+            .await?
+            .execution,
+        Execution::Authorized
     );
     Ok(())
 }

@@ -44,6 +44,9 @@ internal class AndroidReceiverRuntimeRoot(
     private var clock: CompanionServiceClock? = null
     private var service: ConnectedServiceCapabilities? = null
     private var presence: ReceiverPresence? = null
+    private var liveIncarnation: WireUuid? = null
+    private val notifications = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    fun wake() { notifications.trySend(Unit) }
     private var confirmedFacts: ReceiverEnrollmentFacts? = null
     private var bootstrap: Job? = null
     private var updates: Job? = null
@@ -71,6 +74,15 @@ internal class AndroidReceiverRuntimeRoot(
     private class DeliveryOwners(val next: ServiceOrdinaryNextEpisodeBinding, val transfer: ServiceTransferDeliveryBinding,
         val channelSource: ChannelReceiverSourceBinding?, val replacement: ServiceChannelSourceReplacementBinding)
     private val deliveryOwners = linkedMapOf<Pair<ConnectedCompanionClient, ReceiverEndpointIdentity>, DeliveryOwners>()
+    init {
+        host.transferResolutionRequired = { deliveryOwners.values.any { it.transfer.hasTransferringSource() } }
+        host.resolveTransferForInput = {
+            var resolved = true
+            for (owner in deliveryOwners.values.toList()) if (owner.transfer.hasTransferringSource())
+                resolved = owner.transfer.resolveSourceInput() && resolved
+            resolved
+        }
+    }
     private data class OriginalNext(val client: ConnectedCompanionClient, val endpoint: ReceiverEndpointIdentity,
         val owner: ServiceOrdinaryNextEpisodeBinding, val delivery: CommandDelivery)
     private data class OriginalTransfer(val client: ConnectedCompanionClient, val endpoint: ReceiverEndpointIdentity,
@@ -265,8 +277,10 @@ internal class AndroidReceiverRuntimeRoot(
     }
 
     /** Exact publication replacement fences before IO, independently of continuing local ownership. */
-    fun bind(next: ConnectedCompanionClient?, nextContent: ChannelBinding?) {
-        if (client === next && content == nextContent) return
+    fun bind(next: ConnectedCompanionClient?, nextContent: ChannelBinding?, incarnation: WireUuid? = null) {
+        if (client === next && content == nextContent && liveIncarnation == incarnation &&
+            (next == null || bootstrap?.isActive == true || updates?.isActive == true)) return
+        liveIncarnation = incarnation
         val oldEndpoint = native?.execution?.endpoint
         val endpoint = endpointCurrent().takeIf { next != null }
         bootstrap?.cancel(); updates?.cancel(); localWork?.cancel()
@@ -278,38 +292,36 @@ internal class AndroidReceiverRuntimeRoot(
         client = next; content = nextContent
         clock = null; presence = null; confirmedFacts = null; service = null
         supervisor.publish(endpoint)
-        if (next == null || endpoint == null) return
+        if (next == null || endpoint == null || incarnation == null) return
         bootstrap = scope.launch {
+            var backoff = 1000L
+            while (isActive && current(next, endpoint) && liveIncarnation == incarnation) {
+                run bootstrapAttempt@ {
             val ready = supervisor.state.first { it !is ReceiverAuthorityState.Draining }
-            if (ready !is ReceiverAuthorityState.EnrollmentRequired || !current(next, endpoint) || actors.size >= 64) return@launch
+            if (ready !is ReceiverAuthorityState.EnrollmentRequired || !current(next, endpoint) || actors.size >= 64) return@bootstrapAttempt
             val started = now()
-            val capabilities = (next.presenceCapabilities() as? CompanionHttpResult.Success)?.value ?: return@launch
-            if (!current(next, endpoint)) return@launch
-            clock = runCatching { CompanionServiceClock.capture(capabilities.serverTime, started, now()) }.getOrNull() ?: return@launch
-            service = (next.capabilities() as? CompanionHttpResult.Success)?.value ?: return@launch
-            if (!current(next, endpoint)) return@launch
+            val capabilities = (next.presenceCapabilities() as? CompanionHttpResult.Success)?.value ?: return@bootstrapAttempt
+            if (!current(next, endpoint)) return@bootstrapAttempt
+            clock = runCatching { CompanionServiceClock.capture(capabilities.serverTime, started, now()) }.getOrNull() ?: return@bootstrapAttempt
+            service = (next.capabilities() as? CompanionHttpResult.Success)?.value ?: return@bootstrapAttempt
+            if (!current(next, endpoint)) return@bootstrapAttempt
             reconcileDrained(next, ready.retirement)
-            if (!current(next, endpoint)) return@launch
+            if (!current(next, endpoint)) return@bootstrapAttempt
             // A failed descriptor read is not evidence that the receiver is absent.
             val descriptor = next.currentReceiver()
-            if (descriptor !is CompanionHttpResult.Success || !current(next, endpoint)) return@launch
-            val issued = CompanionRequestIdentity.issue(requireNotNull(clock), now())
-            val request = RegisterReceiver(WireUuid(issued.id), issued.issuedAt, descriptor.value?.incarnation,
-                platform, 1, emptyList())
-            val posted = next.register(request)
-            val receipt = when (posted) {
-                is CompanionHttpResult.Success -> posted
-                is CompanionHttpResult.Failure -> if (posted.delivery == CompanionDelivery.Uncertain) next.registration(request.requestId) else posted
-            }
-            val receiver = (receipt as? CompanionHttpResult.Success)?.value ?: return@launch
-            if (!current(next, endpoint) || receiver.state != PresenceState.Fresh) return@launch
-            val facts = readEnrollment(next, endpoint, receiver.incarnation) ?: return@launch
+            if (descriptor !is CompanionHttpResult.Success || !current(next, endpoint)) return@bootstrapAttempt
+            val receiver = descriptor.value?.takeIf { it.incarnation == incarnation && it.state == PresenceState.Fresh } ?: return@bootstrapAttempt
+            val facts = readEnrollment(next, endpoint, receiver.incarnation) ?: return@bootstrapAttempt
             acceptEnrollment(facts.first, facts.second, facts.third)
             attempted.clear()
             updates = scope.launch { updateLoop(next, endpoint, capabilities) }
             if (localWork?.isActive != true) {
                 if (latestIntent > settledIntent) startLocalSettlement(next, facts.first)
                 else if (pendingLocal == null) supervisor.enroll(facts.first)
+            }
+                }
+                if (updates?.isActive == true) break
+                delay(backoff); backoff = (backoff * 2).coerceAtMost(30_000)
             }
         }
     }
@@ -371,6 +383,7 @@ internal class AndroidReceiverRuntimeRoot(
     }
 
     private suspend fun updateLoop(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity, capabilities: PresenceCapabilities) {
+        var deliveryWake = true
         var after = 0L
         var transferAfter = 0L
         var transferIncarnation: WireUuid? = null
@@ -395,9 +408,13 @@ internal class AndroidReceiverRuntimeRoot(
                     if (captured.publish(active.execution.incarnation, snapshot) is CompanionHttpResult.Success)
                         lastPublished = active.execution to snapshot.sequence
                 }
-                val page = (captured.receiverEvents(active.execution.incarnation, after) as? CompanionHttpResult.Success)?.value
+                val page = if (deliveryWake) (captured.receiverEvents(active.execution.incarnation, after) as? CompanionHttpResult.Success)?.value else null
                 if (page != null && current(captured, endpoint)) {
                     for (delivery in page.events) {
+                        if (delivery.receipt.action is Action.Play || delivery.receipt.action is Action.Pause ||
+                            delivery.receipt.action is Action.Seek || delivery.receipt.action is Action.SetVolume ||
+                            delivery.receipt.action is Action.SetMuted || delivery.receipt.action is Action.SelectAudio ||
+                            delivery.receipt.action is Action.SelectSubtitle) continue
                         if (delivery.receipt.action == Action.NextEpisode || delivery.channelSourceDelivery() || delivery.ordinaryChannelDelivery()) {
                             native?.takeIf { it.client === captured && it.execution.endpoint == endpoint }?.let { processDelivery(it, delivery) }
                             continue
@@ -410,7 +427,7 @@ internal class AndroidReceiverRuntimeRoot(
                     after = page.nextSequence
                 }
                 val transferNative = native?.takeIf { it.client === captured && it.execution.endpoint == endpoint }
-                if (service?.transfer == true && transferNative != null && receiverLeaseCurrent(transferNative.execution)) {
+                if (deliveryWake && service?.transfer == true && transferNative != null && receiverLeaseCurrent(transferNative.execution)) {
                     if (transferIncarnation != transferNative.execution.incarnation) {
                         transferIncarnation = transferNative.execution.incarnation; transferAfter = 0L
                     }
@@ -449,11 +466,11 @@ internal class AndroidReceiverRuntimeRoot(
                 historyAt = now() + 5000
             }
             presence?.let { receiver -> if (now() >= heartbeatAt) {
-                val beat = captured.heartbeat(receiver.incarnation, ReceiverHeartbeat(Math.addExact(receiver.sequence, 1)))
+                val beat = captured.currentReceiver()
                 if (beat is CompanionHttpResult.Success && current(captured, endpoint)) presence = beat.value
                 heartbeatAt = now() + capabilities.heartbeatSeconds * 1000
             } }
-            delay(1000)
+            deliveryWake = withTimeoutOrNull(1000) { notifications.receive(); true } ?: false
         }
     }
 

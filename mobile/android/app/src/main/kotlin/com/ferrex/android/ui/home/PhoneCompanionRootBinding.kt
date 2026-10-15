@@ -69,6 +69,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     val renderedSheet = sheet
     fun sheetCurrent() = current() && renderedSheet != null && sheet == renderedSheet &&
         gateway?.controller?.readFence() == renderedSheet.fence
+    // Choosing a device is scoped to this account and sheet visit. The old
+    // destination's incarnation can change while the directory remains open.
+    fun destinationSheetCurrent() = current() && renderedSheet?.kind == CompanionSheetKind.Destination && sheet == renderedSheet
     fun dismissSheet() {
         if (sheet != renderedSheet) return
         sheet = null
@@ -133,8 +136,8 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     val sheets: @Composable () -> Unit = {
         when (renderedSheet?.kind) {
             CompanionSheetKind.Destination -> PhoneDestinationChooser(observed, now, gatewayState.refreshing,
-                onChoose = { key -> if (sheetCurrent() && actions?.chooseDestination(key) == true) sheet = null },
-                onRefresh = { if (sheetCurrent()) scope.launch { gateway?.refresh() } }, onDismiss = ::dismissSheet)
+                onChoose = { key -> if (destinationSheetCurrent() && actions?.chooseDestination(key) == true) sheet = null },
+                onRefresh = { if (destinationSheetCurrent()) scope.launch { gateway?.refresh() } }, onDismiss = ::dismissSheet)
             CompanionSheetKind.Queue -> PhoneQueueSheet(presentation,
                 { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet)
             CompanionSheetKind.Audio, CompanionSheetKind.Subtitle -> PhoneTrackChooser(presentation,

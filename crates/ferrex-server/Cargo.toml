@@ -131,6 +131,7 @@ ferrexctl = { path = "../ferrexctl" }
 ferrex-model = { path = "../ferrex-model", features = ["serde"] }
 
 [dev-dependencies]
+tokio-tungstenite.workspace = true
 tempfile.workspace = true
 hyper = "^1.7"
 axum-test = "^18"

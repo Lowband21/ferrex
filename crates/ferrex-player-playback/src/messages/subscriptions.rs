@@ -207,8 +207,10 @@ fn handle_player_key_press(
                 Some(PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE))
             }
         }
-        Key::Named(Named::ArrowUp) => Some(PlayerMessage::SetVolume(1.1)),
-        Key::Named(Named::ArrowDown) => Some(PlayerMessage::SetVolume(0.9)),
+        Key::Named(Named::ArrowUp) => Some(PlayerMessage::AdjustVolume(0.05)),
+        Key::Named(Named::ArrowDown) => {
+            Some(PlayerMessage::AdjustVolume(-0.05))
+        }
         Key::Named(Named::Escape) => None,
         Key::Character(c) if c.as_str() == "f" || c.as_str() == "F" => {
             Some(PlayerMessage::ToggleFullscreen)

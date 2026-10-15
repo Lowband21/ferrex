@@ -66,11 +66,54 @@ class CompanionGateway(
         lateinit var transport: ConnectedOperationTransport
     }
     @Volatile private var publication: Publication? = null
+    internal var live: LiveCompanionController? = null
+    private val durableNotifications = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    private val durableUpdates = serviceScope.launch {
+        for (notification in durableNotifications) {
+            try {
+                refreshDurable()
+                val p = publication
+                if (p != null && current(p)) (p.transfer as? CompanionTransferCompletionPort)?.reconcileDestinationFollow()
+                val pending = controller.state.value.operation
+                if (pending?.status in setOf(CompanionOperationStatus.Accepted, CompanionOperationStatus.Unknown))
+                    controller.readback(requireNotNull(pending).operation.id)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Keep live authority and wait for the next factual wake. */ }
+        }
+    }
+    internal fun durableChanged() { durableNotifications.trySend(Unit) }
+    private suspend fun refreshDurable(): Boolean = reads.withLock {
+        val p = publication ?: return@withLock false
+        val fence = controller.readFence() ?: return@withLock false
+        val selected = controller.state.value.selection ?: return@withLock false
+        val started = nowMillis()
+        val caps = (p.client.presenceCapabilities() as? CompanionHttpResult.Success)?.value ?: return@withLock false
+        if (!current(p, fence)) return@withLock false
+        p.presence = caps; p.clock = CompanionServiceClock.capture(caps.serverTime, started, nowMillis())
+        p.service = (p.client.capabilities() as? CompanionHttpResult.Success)?.value
+        if (!current(p, fence) || !loadRecovery(p)) { android.util.Log.i("FerrexStartTrace", "durable recovery unavailable"); return@withLock false }
+        var grant = p.connected
+        if (grant == null || grant.targetIncarnation.value != selected.target.key.incarnation || requireNotNull(p.clock).deadline(grant.expiresAt) <= nowMillis() + 10_000) {
+            val acquired = acquire(p, fence, selected.target.key) ?: return@withLock false
+            p.selection = acquired.first; p.connected = acquired.second; grant = acquired.second
+        }
+        val selection = selection(p, requireNotNull(p.selection), grant) ?: return@withLock false
+        controller.publishLiveGrant(selection)
+        readSnapshot(p, fence, grant)
+        true
+    }
     private var updates: Job? = null
     private val router = object : CompanionOperationTransport {
         override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
             val p = publication?.takeIf { it.client.authority == operation.authority && it.client.isCurrent() && it.scope.isActive }
-            if (p == null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)) else p.transport.submit(operation, complete)
+            if (p == null || operation.command.isOrdinaryControl()) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected))
+            else if (live != null && operation.command !is CompanionCommand.Transfer) p.scope.launch {
+                if (!refreshDurable() || !current(p)) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch }
+                val grant = p.connected ?: return@launch complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected))
+                val actual = p.selection?.let { selection(p, it, grant) }
+                if (actual == null || actual.target.key != operation.selection.target.key) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected))
+                else p.transport.submit(operation.copy(selection = actual), complete)
+            } else p.transport.submit(operation, complete)
         }
         override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
             val p = publication?.takeIf { it.client.authority == operation.authority && it.client.isCurrent() && it.scope.isActive }
@@ -114,7 +157,7 @@ class CompanionGateway(
         updates = serviceScope.launch {
             while (isActive) {
                 tick()
-                if (publication != null) {
+                if (publication != null && live == null) {
                     try {
                         refresh()
                         val p = publication
@@ -134,6 +177,7 @@ class CompanionGateway(
     fun stopUpdates() = synchronized(lock) { updates?.cancel(); updates = null }
 
     suspend fun refresh(): Boolean = reads.withLock {
+        if (live != null) return@withLock true // Directory and state arrive on the subscription.
         val p = synchronized(lock) { publication } ?: return@withLock false
         val fence = controller.readFence() ?: return@withLock false
         synchronized(lock) { if (current(p, fence)) mutable.value = state.value.copy(refreshing = true) }
@@ -180,6 +224,7 @@ class CompanionGateway(
 
     /** The only normal destination-selection entry point, called from a human action. */
     fun chooseDestination(key: ReceiverKey): Boolean = synchronized(lock) {
+        live?.let { return@synchronized it.choose(key) }
         val p = publication?.takeIf { it.client.isCurrent() && it.clock != null && it.presence?.selectionGrants == true } ?: return@synchronized false
         val fence = controller.chooseDestination(key) ?: return@synchronized false
         p.selection = null; p.connected = null
@@ -271,22 +316,26 @@ class CompanionGateway(
     }.getOrNull()
     private suspend fun readSnapshot(p: Publication, fence: CompanionReadFence, grant: ConnectedGrant) {
         val result = p.client.state(grant)
+        android.util.Log.i("FerrexStartTrace", "state result=${(result as? CompanionHttpResult.Failure)} current=${current(p, fence)}")
         if (!current(p, fence)) return
         if (result is CompanionHttpResult.Failure) {
-            if (result.status in setOf(401, 403, 404, 409, 410)) controller.selectionUnavailable(fence)
+            if (live == null && result.status in setOf(401, 403, 404, 410)) controller.selectionUnavailable(fence)
             return
         }
         val snapshot = (result as CompanionHttpResult.Success).value ?: return
         val selected = controller.state.value.selection ?: return
-        val observation = admitSample(p, selected.target.key, snapshot) ?: return
+        val observation = admitSample(p, selected.target.key, snapshot) ?: run { android.util.Log.i("FerrexStartTrace", "sample rejected"); return }
         // Same-sequence metadata changes use their own factual cache publication; never manufacture an engine sequence.
-        if (!controller.publishObservation(fence, observation)) controller.publishDisplay(fence, observation.receiver,
+        if (live != null) {
+            val selection = p.selection?.let { selection(p, it, grant) }
+            if (selection != null) live?.publishDurable(selection, observation)
+        } else if (!controller.publishObservation(fence, observation)) controller.publishDisplay(fence, observation.receiver,
             observation.sessionId, observation.title, observation.subtitle)
         val queueFacts = p.queue?.read(grant, snapshot)
         if (current(p, fence) && queueFacts != null && queueFacts.expected == snapshot.expected() && queueFacts.revision >= 0 &&
             queueFacts.entries.size <= (p.service?.maxQueueEntries ?: 0) && queueFacts.entries.all { runCatching { WireUuid(it.id) }.isSuccess })
             if (controller.publishQueue(fence, observation.receiver, observation.sessionId, queueFacts.revision, queueFacts.entries, queueFacts.continuation, queueFacts.boundaryPending))
-                p.queueFrames[observation.receiver] = queueFacts
+                { p.queueFrames[observation.receiver] = queueFacts; controller.state.value.observation?.let { live?.queue(it) } }
     }
     private fun admitSample(p: Publication, key: ReceiverKey, snapshot: ReceiverSnapshot): CompanionObservation? = synchronized(p) {
         if (!current(p) || snapshot.fence.incarnation.value != key.incarnation || runCatching { snapshot.validate() }.isFailure) return@synchronized null
@@ -346,9 +395,20 @@ class CompanionGateway(
         if (seconds !in 1..300 || sample.observation.freshUntilMillis <= nowMillis()) return@run null
         val expiry = minOf(Math.addExact(nowMillis(), seconds * 1000), operation.selection.validUntilMillis, sample.observation.freshUntilMillis)
         if (expiry <= nowMillis()) return@run null
-        captureConnectedCommand(operation, sample.snapshot.expected(), issued.issuedAt,
+        // Live and durable projections have separate sequence spaces. Preserve
+        // the displayed generation/epoch/context checks, and use the factual
+        // durable snapshot sequence when capturing a consequential operation.
+        val captured = if (live == null) operation else operation.copy(expectedObservation = operation.expectedObservation?.copy(sequence = sample.snapshot.sequence))
+        captureConnectedCommand(captured, sample.snapshot.expected(), issued.issuedAt,
             java.time.Instant.parse(issued.issuedAt).plusMillis(expiry - issued.monotonicMillis).toString())
     }
+    internal fun tracePlay(displayed: CompanionActionFence) {
+        val p = publication
+        val sample = p?.samples?.get(displayed.receiver)
+        val state = controller.state.value
+        android.util.Log.i("FerrexStartTrace", "play sample=${sample != null} ageLeft=${sample?.observation?.freshUntilMillis?.minus(nowMillis())} live=${live != null} current=${p?.let { current(it, displayed.readFence) }} service=${p?.service?.commandLifecycle} durableGeneration=${sample?.snapshot?.fence?.localGeneration} displayedGeneration=${displayed.localGeneration} durableEpoch=${sample?.snapshot?.fence?.controlEpoch} displayedEpoch=${displayed.controlEpoch} durableActions=${sample?.snapshot?.capabilities?.actions} allowed=${state.observation?.capabilities} selection=${state.destinationStatus} operation=${state.operation?.status}")
+    }
+
     /** Synchronous immutable pair capture for the released adapter; called inside existing command admission. */
     fun captureTransfer(operation: CompanionOperation): SubmitTransfer? {
         val p = publication ?: return null
@@ -418,6 +478,7 @@ class CompanionGateway(
         if (c1.grantId != grant.selectionGrantId || c1.target.incarnation != grant.targetIncarnation) return@withLock false
         if (!controller.publishCompletedTransfer(operation.id, observation)) return@withLock false
         p.selection = c1; p.connected = grant
+        live?.let { if (!it.choose(command.destination.target.key)) return@withLock false }
         true
     }
     fun request(command: CompanionCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(command, expectedChoice, stillChosen) }
@@ -441,7 +502,7 @@ class CompanionGateway(
             is CompanionStartTarget.Movie, is CompanionStartTarget.Episode -> ContextKind.Ordinary
         }
         val snapshot = sample.snapshot
-        if (sample.observation.freshUntilMillis <= nowMillis() || snapshot.sequence != observation.sequence ||
+        if (sample.observation.freshUntilMillis <= nowMillis() || (live == null && snapshot.sequence != observation.sequence) ||
             snapshot.fence.incarnation.value != displayed.receiver.incarnation || snapshot.fence.controlEpoch != displayed.controlEpoch ||
             snapshot.fence.localGeneration != displayed.localGeneration || kind !in service.contexts || kind !in snapshot.capabilities.contexts ||
             ActionKind.PlaySelected !in service.actions || ActionKind.PlaySelected !in snapshot.capabilities.actions) return CompanionPlayAvailability()
@@ -588,7 +649,7 @@ class CompanionGateway(
         return CompanionQueuedPlaybackRecoveryFrame(origin, p.client.authority, displayed.receiver, sample.snapshot.expected(), queue, retiredRevision)
     }
     fun request(displayed: CompanionDisplayedCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(displayed, expectedChoice, stillChosen) }
-    fun close() { stopUpdates(); bind(null) }
+    fun close() { stopUpdates(); durableNotifications.close(); durableUpdates.cancel(); bind(null) }
     fun checkStatus(operationId: String? = null): Boolean = controller.readback(operationId)
 
     /** Explicit cold-history GET reconciliation. Retired facts never become active command/grant authority. */
@@ -668,7 +729,7 @@ private fun ReceiverPresence.neutral(clock: CompanionServiceClock, allowed: Set<
     ReceiverKey(deviceSessionId.value, incarnation.value), deviceName,
     when (platform) { ReceiverPlatform.AndroidPhone -> CompanionPlatform.AndroidPhone; ReceiverPlatform.AndroidTv -> CompanionPlatform.AndroidTv; ReceiverPlatform.Iced -> CompanionPlatform.Iced },
     clock.deadline(expiresAt), allowed)
-private fun List<ActionKind>.neutral(): Set<CompanionCapability> = flatMap { action -> when (action) {
+internal fun List<ActionKind>.neutral(): Set<CompanionCapability> = flatMap { action -> when (action) {
     ActionKind.Play -> listOf(CompanionCapability.Play); ActionKind.Pause -> listOf(CompanionCapability.Pause); ActionKind.Seek -> listOf(CompanionCapability.Seek)
     ActionKind.NextEpisode -> listOf(CompanionCapability.NextEpisode); ActionKind.NextItem -> listOf(CompanionCapability.NextItem); ActionKind.NextTurn -> listOf(CompanionCapability.NextTurn)
     ActionKind.SetVolume -> listOf(CompanionCapability.Volume); ActionKind.SetMuted -> listOf(CompanionCapability.Mute)

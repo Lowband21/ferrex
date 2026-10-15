@@ -32,6 +32,7 @@ pub struct AppContext {
     thumbnail_service: Arc<ThumbnailService>,
     image_service: Arc<ImageService>,
     websocket_manager: Arc<ConnectionManager>,
+    companion_live: Arc<crate::infra::companion_live::LiveHub>,
     auth_facade: Arc<AuthApplicationFacade>,
     auth_crypto: Arc<AuthCrypto>,
     setup_claim_service: Arc<SetupClaimService<dyn SetupClaimsRepository>>,
@@ -72,6 +73,9 @@ impl AppContext {
             thumbnail_service,
             image_service,
             websocket_manager,
+            companion_live: Arc::new(
+                crate::infra::companion_live::LiveHub::default(),
+            ),
             auth_facade,
             auth_crypto,
             setup_claim_service,
@@ -84,6 +88,10 @@ impl AppContext {
 
     pub fn config(&self) -> &Config {
         self.config.as_ref()
+    }
+
+    pub fn companion_live(&self) -> Arc<crate::infra::companion_live::LiveHub> {
+        Arc::clone(&self.companion_live)
     }
 
     pub fn config_handle(&self) -> Arc<Config> {

@@ -86,6 +86,10 @@ internal class ChannelRuntimeControllerBinding(
     suspend fun captureReceiverCheckpoint(operationId: WireUuid, executionId: WireUuid, snapshot: ReceiverSnapshot,
         purpose: ReceiverChannelCheckpointPurpose = ReceiverChannelCheckpointPurpose.Transfer): JsonObject? =
         admissions.withLock { receiverSourceOwner?.captureServiceCheckpoint(operationId, executionId, snapshot, purpose) }
+    suspend fun confirmReceiverCheckpointCancelled(original: SubmitTransfer, receipt: TransferReceipt, source: ReceiverTransferSourceClosure): Boolean =
+        (checkpointOwners[source.executionId]?.confirmCheckpointCancelled(original, receipt, source) == true).also {
+            if (it) adapter.releaseCancelledCheckpoint(source.executionId)
+        }
     suspend fun confirmReceiverCheckpointOwnership(original: SubmitTransfer, receipt: TransferReceipt, source: ReceiverTransferSourceClosure): Boolean =
         checkpointOwners[source.executionId]?.confirmCheckpointOwnership(original, receipt, source) == true
     suspend fun confirmReceiverCheckpointSuspended(record: ReceiverExecutionRecord, receipt: CommandReceipt): Boolean =
@@ -156,7 +160,7 @@ internal class ChannelRuntimeControllerBinding(
         return false
     }
 
-    suspend fun skipCurrent(): ApiResult<Unit> = if (host.remoteControlSelected) stale() else adapter.skipCurrent()
+    suspend fun skipCurrent(): ApiResult<Unit> = if (host.remoteControlSelected || !host.resolveSourceChange()) stale() else adapter.skipCurrent()
 
     /** Native fresh dispatcher only. Factual admission returns descriptive data, never a new permit. */
     suspend fun admitReceiverPrepared(prepared: ServicesPreparedPlayback, endpoint: ReceiverEndpointIdentity,
@@ -194,10 +198,12 @@ internal class ChannelRuntimeControllerBinding(
             refusedLaunchContext = refusedLaunch?.context?.takeIf(::current))
     }
     override suspend fun nextTurn(expected: ChannelPlaybackContext): ApiResult<Unit> {
+        if (!host.resolveSourceChange()) return stale()
         if (host.remoteControlSelected || !adapter.ownsPlayback(expected)) return stale()
         return adapter.skipCurrent()
     }
     override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget): ApiResult<Unit> {
+        if (!host.resolveSourceChange()) return stale()
         if (host.remoteControlSelected || !adapter.ownsPlayback(expected)) return stale()
         return adapter.switchCurrent(expected, target)
     }

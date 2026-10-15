@@ -1832,7 +1832,9 @@ impl MpvPlaybackAdapter {
             }
             other => {
                 if matches!(&other, MpvEvent::Seek) {
-                    self.invalidate_companion_start();
+                    // Loading a saved offset can emit Seek after FileLoaded.
+                    // It changes position, not the source whose load/query
+                    // handshake is still completing.
                     self.observe_companion_seek_event();
                 }
                 if matches!(
@@ -5112,6 +5114,52 @@ mod tests {
                 MpvNode::String("downscale-big".to_string()),
             )
         );
+    }
+
+    #[test]
+    #[ignore = "requires FERREX_MPV_SMOKE_MEDIA and a working desktop VO"]
+    fn linked_idle_receiver_start_confirms_zero_and_resume_loads() {
+        use std::time::Instant;
+        let source = smoke_source_from_environment("Ferrex receiver start");
+        for resume in [Duration::ZERO, Duration::from_secs(15)] {
+            let mut adapter = MpvPlaybackAdapter::open_empty_for_target(
+                SessionGeneration::INITIAL,
+                PlaybackTarget::MPV_NATIVE_WINDOW,
+                #[cfg(feature = "mpv-vulkan-composited")]
+                None,
+            )
+            .expect("allocate the production idle receiver runtime");
+            let id = uuid::Uuid::new_v4();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            adapter
+                .submit_companion_start(id, &source, resume, deadline)
+                .expect("submit the first authorized load");
+            let witness = loop {
+                if let Some(result) = adapter.take_companion_start(id) {
+                    break result.expect(
+                        "the real native load must produce a Started witness",
+                    );
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "no native Started witness: {:?}",
+                    adapter.snapshot()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(witness.correlation, id);
+            assert!(witness.snapshot.state.is_active());
+            assert!(witness.snapshot.last_sequence.is_some());
+            while adapter.snapshot().position < resume {
+                adapter.poll_events();
+                assert!(
+                    Instant::now() < deadline,
+                    "saved offset was not observed"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            adapter.apply_command(PlaybackCommand::Stop).unwrap();
+        }
     }
 
     #[test]

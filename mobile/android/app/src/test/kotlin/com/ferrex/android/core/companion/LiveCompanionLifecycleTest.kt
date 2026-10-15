@@ -1,0 +1,155 @@
+package com.ferrex.android.core.companion
+
+import android.content.Context
+import com.ferrex.android.core.companion.wire.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.*
+import kotlinx.serialization.json.*
+import okhttp3.*
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28])
+class LiveCompanionLifecycleTest {
+    private fun id() = WireUuid(UUID.randomUUID().toString())
+    @Test fun productionSocketAndControllerRetainDeviceChoiceWithoutJournalsOrGrants() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val process = CoroutineScope(SupervisorJob() + main)
+        val now = AtomicLong(1000)
+        val preferences = RuntimeEnvironment.getApplication().getSharedPreferences(UUID.randomUUID().toString(), Context.MODE_PRIVATE)
+        val serverId = id(); val account = id(); val phoneDevice = id(); val phoneSession = id()
+        fun target(device: WireUuid, session: WireUuid, platform: ReceiverPlatform) = LiveTarget(LiveTargetKey(serverId, account, device),
+            ReceiverPresence(id(), session, device, platform.name, platform, 1, Instant.now().plusSeconds(30).toString(), PresenceState.Fresh))
+        val own = target(phoneDevice, phoneSession, ReceiverPlatform.AndroidPhone)
+        val desktop = target(id(), id(), ReceiverPlatform.Iced)
+        // Shared with the Rust protocol check: the server's nested `kind` tags
+        // must survive the live `type` envelope through the production socket.
+        val fixtures = javaClass.getResource("/companion/live-server-states-v1.json")!!.readText()
+            .let { Json.parseToJsonElement(it).jsonArray }
+        val contexts = fixtures.map { it.jsonObject.getValue("state").jsonObject.getValue("context") }
+        val current = AtomicReference(connectedJson.decodeFromJsonElement<ReceiverSnapshot>(
+            buildJsonObject {
+                fixtures.first().jsonObject.getValue("state").jsonObject.forEach { (key, value) -> if (key != "generation") put(key, value) }
+                put("version", 1)
+                put("fence", buildJsonObject { put("incarnation", desktop.receiver.incarnation.value); put("control_epoch", 0); put("local_generation", 1) })
+            }).let { s -> LivePlaybackState(1, 1, s.context, s.state, s.position, s.volume, s.audioTracks, s.subtitleTracks,
+                s.selectedAudio, s.selectedSubtitle, s.capabilities) })
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        val commands = CopyOnWriteArrayList<LiveClientMessage.Control>()
+        val requests = CopyOnWriteArrayList<LiveClientMessage>()
+        fun WebSocket.push(message: LiveServerMessage) {
+            val encoded = liveJson.encodeToJsonElement(message)
+            val frame = if (message is LiveServerMessage.State) {
+                val context = contexts[(message.state.generation - 1).toInt()]
+                buildJsonObject {
+                    encoded.jsonObject.forEach { (key, value) ->
+                        put(key, if (key == "state") buildJsonObject {
+                            value.jsonObject.forEach { (field, item) -> put(field, if (field == "context") context else item) }
+                        } else value)
+                    }
+                }
+            } else encoded
+            assertTrue(send(frame.toString()))
+        }
+        fun response() = MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { sockets += webSocket }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val request = liveJson.decodeFromString<LiveClientMessage>(text)
+                requests += request
+                when (request) {
+                    is LiveClientMessage.Hello -> {
+                        webSocket.push(LiveServerMessage.Welcome(1, id(), own, Instant.now().toString()))
+                        webSocket.push(LiveServerMessage.Directory(listOf(own, desktop)))
+                    }
+                    is LiveClientMessage.Subscribe -> if (request.target == desktop.key) webSocket.push(LiveServerMessage.State(desktop, current.get()))
+                    is LiveClientMessage.Control -> {
+                        commands += request
+                        val state = current.updateAndGet { it.copy(sequence = it.sequence + 1, state = when (request.action) {
+                            LiveControl.Pause -> RuntimeState.Paused; LiveControl.Play -> RuntimeState.Playing; else -> it.state
+                        }) }
+                        webSocket.push(LiveServerMessage.State(desktop, state))
+                        webSocket.push(LiveServerMessage.Result(request.id, LiveOutcome.Observed, state.sequence))
+                    }
+                    LiveClientMessage.Ping -> webSocket.push(LiveServerMessage.Pong(Instant.now().toString()))
+                    else -> Unit
+                }
+            }
+        })
+        val server = MockWebServer()
+        val connections = mutableListOf<LiveCompanionConnection>()
+        suspend fun awaitCondition(check: () -> Boolean) { withTimeout(5000) { while (!withContext(main) { check() }) delay(10) } }
+        try {
+            server.enqueue(response()); server.enqueue(response()); server.start()
+            val origin = server.url("/").toString().trimEnd('/')
+            val authority = CompanionAuthority(origin, account.value, "login", "publication", id().value, phoneSession.value, phoneDevice.value)
+            val binding = CompanionHttpBinding(authority, origin, "fixture-only-token") { true }
+            suspend fun start(): Pair<CompanionController, LiveCompanionController> = withContext(main) {
+                val controller = CompanionController(object : CompanionOperationTransport {
+                    override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) = error("ordinary control entered durable path")
+                    override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) = error("ordinary control read a journal")
+                }, now::get)
+                controller.bindAuthority(authority)
+                val projection = LiveCompanionController(controller, preferences, now::get, CompanionDisplayCache { null })
+                val connection = LiveCompanionConnection(process, OkHttpClient(), now::get, ReceiverPlatform.AndroidPhone,
+                    projection::restore, projection::event, projection::disconnected, { _, _ -> error("unexpected receiver input") })
+                connections += connection
+                projection.connection = connection; controller.liveRequest = projection::request
+                connection.bind(binding)
+                controller to projection
+            }
+            val (controller, projection) = start()
+            awaitCondition { controller.state.value.targets.size == 2 }
+            withContext(main) { assertTrue(projection.choose(ReceiverKey(desktop.receiver.deviceSessionId.value, desktop.receiver.incarnation.value))) }
+            awaitCondition { controller.state.value.observationFresh }
+            val oldFrame = withContext(main) { requireNotNull(CompanionActionFence.capture(controller.state.value)) }
+            val pause = withContext(main) { controller.request(CompanionCommand.Pause) }
+            assertEquals(CompanionOperationStatus.Observed, withContext(Dispatchers.IO) { pause.get(5, java.util.concurrent.TimeUnit.SECONDS) }.status)
+            assertTrue(controller.state.value.operationJournal.isEmpty())
+            assertNull(controller.state.value.operation)
+            now.addAndGet(11 * 60_000)
+            withContext(main) { controller.expire() }
+            assertNotNull(controller.state.value.selection)
+            val newTitle = current.updateAndGet { it.copy(sequence = it.sequence + 1, generation = 2,
+                context = connectedJson.decodeFromJsonElement<PlaybackContext>(contexts[1])) }
+            sockets.last().push(LiveServerMessage.State(desktop, newTitle))
+            awaitCondition { controller.state.value.observation?.localGeneration == 2L }
+            // Device-wide Play survives a title change; old-title Seek does not.
+            val play = withContext(main) { controller.request(CompanionDisplayedCommand(CompanionCommand.Play, oldFrame)) }
+            assertEquals(CompanionOperationStatus.Observed, withContext(Dispatchers.IO) { play.get(5, java.util.concurrent.TimeUnit.SECONDS) }.status)
+            val before = commands.size
+            val seek = withContext(main) { controller.request(CompanionDisplayedCommand(CompanionCommand.Seek(4000), oldFrame)) }
+            assertTrue(seek.isCompletedExceptionally); assertEquals(before, commands.size)
+            val personal = current.updateAndGet { it.copy(sequence = it.sequence + 1, generation = 3,
+                context = connectedJson.decodeFromJsonElement<PlaybackContext>(contexts[2])) }
+            sockets.last().push(LiveServerMessage.State(desktop, personal))
+            awaitCondition { controller.state.value.observation?.contextKind == CompanionContextKind.PersonalChannel }
+            // Android is also a receiver: it must emit the same nested tags.
+            val published = liveJson.encodeToJsonElement<LiveClientMessage>(LiveClientMessage.Publish(personal)).jsonObject
+            assertEquals("publish", published.getValue("type").jsonPrimitive.content)
+            assertEquals(contexts[2], published.getValue("state").jsonObject.getValue("context"))
+            withContext(main) { connections.first().close() }
+            val (restored, _) = start()
+            awaitCondition { restored.state.value.observationFresh }
+            assertEquals(desktop.receiver.incarnation.value, restored.state.value.selection?.target?.key?.incarnation)
+            assertEquals("Restoring a selected device must not replay controls", before, commands.size)
+            assertEquals(2, server.requestCount)
+            repeat(2) { assertEquals("Bearer fixture-only-token", server.takeRequest().getHeader("Authorization")) }
+        } finally {
+            withContext(main) { connections.forEach { it.close() } }
+            process.cancel(); server.close(); main.close()
+        }
+    }
+}

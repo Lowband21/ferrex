@@ -103,11 +103,10 @@ class FerrexPlaybackService : MediaSessionService() {
         }.build()
     }
 
-    private fun mutateLocal(player: Player, effect: () -> Unit) {
+    private fun mutateLocal(player: Player, changesSource: Boolean = true, effect: () -> Unit) {
         val owner = host ?: return
         if (!owner.notificationControlsCurrent) return
-        if (owner.player === player) owner.beforeLocalMutation()
-        effect()
+        if (owner.player === player) owner.dispatchOrdinary(changesSource = changesSource, stillCurrent = { owner.player === player && owner.notificationControlsCurrent }, effect = effect) else effect()
     }
 
     private fun guarded(player: Player): Player {
@@ -116,9 +115,9 @@ class FerrexPlaybackService : MediaSessionService() {
             override fun getAvailableCommands() = allowedCommands(player)
             override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
             override fun play() = mutateLocal(player) { player.play() }
-            override fun pause() = mutateLocal(player) { player.pause() }
+            override fun pause() = mutateLocal(player, false) { player.pause() }
             override fun setPlayWhenReady(playWhenReady: Boolean) {
-                mutateLocal(player) { player.playWhenReady = playWhenReady }
+                mutateLocal(player, playWhenReady) { player.playWhenReady = playWhenReady }
             }
             override fun seekTo(positionMs: Long) {
                 if (player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) mutateLocal(player) { player.seekTo(positionMs) }
@@ -132,7 +131,7 @@ class FerrexPlaybackService : MediaSessionService() {
                 if (player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) mutateLocal(player) { player.trackSelectionParameters = parameters }
             }
             override fun setVolume(volume: Float) {
-                if (player.isCommandAvailable(Player.COMMAND_SET_VOLUME)) mutateLocal(player) {
+                if (player.isCommandAvailable(Player.COMMAND_SET_VOLUME)) mutateLocal(player, false) {
                     if (host?.player === player) host?.setVolume(volume) else player.volume = volume
                 }
             }
@@ -168,7 +167,7 @@ class FerrexPlaybackService : MediaSessionService() {
             intent.getStringExtra(EXTRA_NONCE) == notificationNonce && owner.notificationControlsCurrent) {
             if (intent.action == ACTION_NEXT) nextAction?.let { owner.requestRemote(it, owner.controlGeneration) }
             else owner.notificationPlayer?.takeIf { it.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) }?.let {
-                mutateLocal(it) { it.playWhenReady = intent.getBooleanExtra(EXTRA_PLAY, false) }
+                mutateLocal(it, intent.getBooleanExtra(EXTRA_PLAY, false)) { it.playWhenReady = intent.getBooleanExtra(EXTRA_PLAY, false) }
             }
         }
         return START_NOT_STICKY

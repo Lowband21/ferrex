@@ -34,7 +34,9 @@ import java.util.concurrent.atomic.AtomicReference
 class ServiceTransferDeliveryBindingTest {
     @Test fun originalPairedDeliveriesMoveTheActualServiceOwnershipOnceAndRepeatedEventsStayFactual() = exercise(false)
     @Test fun committedOwnershipWithFailedSourceWatchForceExplicitlyRetriesOriginalCleanupWithoutAnotherPostOrPause() = exercise(true)
-    private fun exercise(failSourceClosure: Boolean) = runTest {
+    @Test fun localAndRemoteInputsWaitForCancelledTransferAndOriginalHeartbeatBeforeResuming() = exercise(false, cancelForInput = true)
+    @Test fun cancelledTransferRetriesOriginalHeartbeatBeforeAnotherInputCanResume() = exercise(false, cancelForInput = true, failCancelHeartbeat = true)
+    private fun exercise(failSourceClosure: Boolean, cancelForInput: Boolean = false, failCancelHeartbeat: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "paired-driver-")
         val server = MockWebServer().also { it.start() }
@@ -51,7 +53,8 @@ class ServiceTransferDeliveryBindingTest {
         val currentReceipt = AtomicReference<TransferReceipt?>()
         val route = PlaybackRouteContract("file", rxId(10).value, BrowseMediaType.Movie, 0.0, false, "source")
         var sourceLoads = 0; var destinationLoads = 0; var sourcePauses = 0; var sdkWrites = 0
-        var sourceClosureWrites = 0
+        var sourceClosureWrites = 0; var sourcePlays = 0
+        val sdkCommands = mutableListOf<WireUuid>()
         var failOriginalClosure = failSourceClosure
         fun host(source: Boolean): PlaybackSessionHost {
             val changes = MutableStateFlow(0)
@@ -72,6 +75,7 @@ class ServiceTransferDeliveryBindingTest {
                     "getVolume" -> 0.6f
                     "getPlayWhenReady", "isPlaying" -> false
                     "getPlayerError" -> null
+                    "play" -> { if (source) sourcePlays++; null }
                     "pause" -> { if (source) sourcePauses++; events.changed(); events.paused(); null }
                     "hashCode" -> System.identityHashCode(self)
                     "equals" -> self === args?.get(0)
@@ -97,7 +101,15 @@ class ServiceTransferDeliveryBindingTest {
                 override val scope = owner
                 override fun current() = true
                 override suspend fun begin(body: String) = OrdinaryHttpResult.Success((rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding)
-                override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> { sdkWrites++; error("Transfer uses its held SDK input only") }
+                override suspend fun observe(viewingId: WireUuid, body: String): OrdinaryHttpResult<OrdinaryViewingReceipt> {
+                    sdkWrites++
+                    check(cancelForInput && currentReceipt.get()?.state == TransferState.Cancelled)
+                    val request = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(body)
+                    sdkCommands += request.commandId
+                    if (failCancelHeartbeat && sdkWrites == 1) return OrdinaryHttpResult.Failure(CompanionDelivery.Uncertain)
+                    return OrdinaryHttpResult.Success(OrdinaryViewingReceipt(request.commandId, viewingId, request.eventSequence,
+                        request.expectedViewingRevision + 1, 1, 1, false, false))
+                }
             }
             val file = OrdinaryViewingFileStore({ root.resolve(prefix).resolve("watch") }, Dispatchers.Unconfined)
             val watch = object : OrdinaryViewingStore by file {
@@ -173,6 +185,13 @@ class ServiceTransferDeliveryBindingTest {
                         val next = currentReceipt.get()!!.copy(sequence = 3, state = TransferState.SourcePausedObserved)
                         currentReceipt.set(next); response(connectedJson.encodeToJsonElement(next))
                     }
+                    path.endsWith("/cancel") -> {
+                        check(cancelForInput)
+                        val packet = connectedJson.decodeFromString<CancelCommand>(request.body.readUtf8())
+                        assertEquals(currentReceipt.get()!!.sequence, packet.expectedSequence)
+                        val cancelled = currentReceipt.get()!!.copy(sequence = packet.expectedSequence + 1, state = TransferState.Cancelled, sourceOwnershipVerifiedAtClose = true)
+                        currentReceipt.set(cancelled); response(connectedJson.encodeToJsonElement(cancelled))
+                    }
                     path.endsWith("/prepare-destination") -> {
                         assertEquals("Bearer destination", request.getHeader("Authorization"))
                         val raw = request.body.readUtf8(); val packet = connectedJson.decodeFromString<PrepareTransferDestination>(raw)
@@ -203,7 +222,10 @@ class ServiceTransferDeliveryBindingTest {
         }
         suspend fun <T> actual(block: suspend () -> T): T {
             val pending = backgroundScope.async { block() }; runCurrent()
-            return withContext(Dispatchers.Default) { withTimeout(10000) { pending.await() } }
+            val until = System.nanoTime() + 10_000_000_000L
+            while (!pending.isCompleted && System.nanoTime() < until) { runCurrent(); Thread.sleep(5) }
+            check(pending.isCompleted) { "Native/HTTP fixture did not settle" }
+            return pending.await()
         }
         try {
             val sourcePlayback = (sourceOwner.begin(route) as OrdinaryStartResult.Issued).playback
@@ -229,6 +251,35 @@ class ServiceTransferDeliveryBindingTest {
             assertEquals(1, sourcePauses); assertEquals(1, sourceLoads); assertEquals(0, destinationLoads); assertEquals(0, sdkWrites)
             assertTrue(sourceSupervisor.enroll(sourceFacts)); runCurrent()
             assertNull(sourceSession.publicationSnapshot()) // Paused predecessor is not published before ownership is settled.
+            if (cancelForInput) {
+                sourceHost.transferResolutionRequired = sourceBinding::hasTransferringSource
+                sourceHost.resolveTransferForInput = sourceBinding::resolveSourceInput
+                val remote = CompletableDeferred<Boolean>()
+                assertTrue(sourceHost.dispatchOrdinary(completed = { remote.complete(it) }) { sourceHost.player!!.play() })
+                sourceHost.screenPlayer!!.pause()
+                assertEquals(0, sourcePlays); assertEquals(1, sourcePauses)
+                val applied = actual { remote.await() }
+                if (failCancelHeartbeat) {
+                    assertFalse(applied)
+                    assertTrue(sourceBinding.hasTransferringSource())
+                    assertEquals(0, sourcePlays); assertEquals(1, sourcePauses)
+                    val retried = CompletableDeferred<Boolean>()
+                    assertTrue(sourceHost.dispatchOrdinary(completed = { retried.complete(it) }) { sourceHost.player!!.play() })
+                    sourceHost.screenPlayer!!.pause()
+                    assertTrue(actual { retried.await() })
+                    assertEquals(sdkCommands[0], sdkCommands[1])
+                }
+                else assertTrue("failure=${sourceBinding.lastFailure}; receipt=${currentReceipt.get()}; writes=$sdkWrites; watch=${sourceOwner.recoverFacts(sourcePlayback.operationId)}", applied)
+                assertEquals(1, sourcePlays); assertEquals(2, sourcePauses)
+                assertEquals(if (failCancelHeartbeat) 3 else 2, sdkWrites); assertEquals(2, sdkCommands.toSet().size); assertEquals(0, destinationLoads)
+                assertEquals(TransferState.Cancelled, currentReceipt.get()!!.state)
+                assertEquals(RuntimeState.Paused, sourceSession.publicationSnapshot()!!.state)
+                val watch = sourceOwner.recoverFacts(sourcePlayback.operationId)!!
+                assertEquals(OrdinaryJournalPhase.Installed, watch.phase)
+                assertNull(watch.pending); assertNull(watch.transferSourceExecutionId)
+                assertEquals(1, watch.cancelledTransfers.size)
+                return@runTest
+            }
             val destinationDelivery = TransferDelivery(accepted.destinationOperationId, "b".repeat(64), original, currentReceipt.get()!!)
             val destinationResult = actual { destinationBinding.onDelivery(destinationDelivery) }
             assertNull("Destination driver failure: ${destinationBinding.lastFailure}; loads=$destinationLoads; state=${destinationHost.state.value}; generation=${destinationHost.nativeGeneration}; context=${destinationHost.context}; native=${destinationHost.player?.playbackState}; accepts=${destinationHost.context?.let { destinationHost.acceptsExecution(destinationHost.launchId, it) }}; record=${destinationStore.read(destinationScope).records.singleOrNull()}", destinationBinding.lastFailure)

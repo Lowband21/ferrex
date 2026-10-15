@@ -174,6 +174,10 @@ internal class ChannelPlaybackExecutionAdapter(
     }
     fun refreshReceiverSource() { active?.let { attempt -> attempt.generation?.let { host.refreshReceiverContext(it, attempt.context) } } }
 
+    fun releaseCancelledCheckpoint(executionId: WireUuid) {
+        active?.takeIf { it.serviceCheckpoint?.executionId == executionId }?.serviceCheckpoint = null
+    }
+
     /** Actual paused native sample, using this SAME reporter generation/counter. Controller still owns staging/CAS/HTTP. */
     fun captureServiceCheckpoint(executionId: WireUuid, source: ReceiverSnapshot): ChannelRuntimeCommand? {
         val attempt = active ?: return null

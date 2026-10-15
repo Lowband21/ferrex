@@ -137,7 +137,7 @@ impl MpvPlaybackAdapter {
                 || reply.cancellation_requested
                 || reply.kind != ferrex_player_mpv::MpvRequestKind::NodeCommand;
         } else if probe.query == Some(reply.id) {
-            let matches_source = matches!(reply.result.as_ref(),Ok(Some(MpvNode::String(path))) if path==probe.source.as_str());
+            let matches_source = matches!(reply.result.as_ref(),Ok(Some(MpvNode::String(path))) if same_source(probe.source.as_str(), path));
             probe.invalid |= !matches_source
                 || reply.cancellation_requested
                 || reply.kind != ferrex_player_mpv::MpvRequestKind::GetProperty;
@@ -236,6 +236,16 @@ impl MpvPlaybackAdapter {
             self.companion_start = None;
         }
     }
+}
+
+fn same_source(expected: &str, observed: &str) -> bool {
+    expected == observed
+        // mpv exposes local file URIs as decoded filesystem paths. Network
+        // sources retain exact URI equality, including their authorization.
+        || url::Url::parse(expected)
+            .ok()
+            .and_then(|uri| uri.to_file_path().ok())
+            .is_some_and(|path| path == std::path::Path::new(observed))
 }
 
 #[cfg(test)]
@@ -341,6 +351,22 @@ mod tests {
         ));
         assert!(adapter.companion_requests_quiescent());
         assert!(adapter.take_companion_start(Uuid::from_u128(7)).is_none());
+    }
+    #[test]
+    fn resume_seek_does_not_invalidate_the_loaded_source_witness() {
+        let mut adapter = fixture();
+        adapter.handle_event(ack(10, None));
+        adapter.handle_event(MpvEvent::StartFile {
+            playlist_entry_id: 1,
+        });
+        adapter.handle_event(MpvEvent::FileLoaded);
+        adapter.handle_event(MpvEvent::Seek);
+        adapter.handle_event(ack(11, Some(MpvNode::String("/fixture".into()))));
+        assert!(matches!(
+            adapter.take_companion_start(Uuid::from_u128(7)),
+            Some(Ok(_))
+        ));
+        assert!(adapter.companion_requests_quiescent());
     }
     #[test]
     fn selected_started_refuses_foreign_source_duplicate_load_and_lost_native_events()

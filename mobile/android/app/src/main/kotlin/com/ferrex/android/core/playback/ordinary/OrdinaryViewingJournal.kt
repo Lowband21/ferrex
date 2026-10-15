@@ -48,6 +48,7 @@ import java.util.UUID
     val normalEofDecisionJson: String? = null,
     val transferSourceExecutionId: WireUuid? = null,
     val transferOwnershipFact: OrdinaryTransferOwnershipFact? = null,
+    val cancelledTransfers: List<OrdinaryTransferOwnershipFact> = emptyList(),
     val replacementSourceFact: OrdinaryReplacementSourceFact? = null,
 ) {
     fun validate() {
@@ -84,6 +85,12 @@ import java.util.UUID
         require(transferSourceExecutionId == null || (replacementSourceExecutionId == null && terminalIntent == null && (transferOwnershipFact != null || pending?.let {
             connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(it.body).terminal == OrdinaryTerminal.Heartbeat
         } == true)))
+        require(cancelledTransfers.size <= 64)
+        cancelledTransfers.forEach { fact ->
+            fact.original.validate(); fact.receipt.validateFor(fact.original)
+            require(fact.receipt.state == TransferState.Cancelled && !fact.receipt.ownershipCommitted && fact.receipt.sourceOwnershipVerifiedAtClose &&
+                (fact.original.source.expected.context as? PlaybackContext.Ordinary)?.binding == binding)
+        }
         transferOwnershipFact?.let {
             it.original.validate(); it.receipt.validateFor(it.original)
             require(phase == OrdinaryJournalPhase.Closed && pending == null && transferSourceExecutionId == it.receipt.sourceExecutionId &&
@@ -145,7 +152,9 @@ internal class OrdinaryViewingFileStore(private val directory: () -> Path, priva
                 require(old.normalEofDecisionJson == null || old.normalEofDecisionJson == record.normalEofDecisionJson)
                 require(old.replacementSourceExecutionId == null || old.replacementSourceExecutionId == record.replacementSourceExecutionId)
                 require(old.replacementSourceFact == null || old.replacementSourceFact == record.replacementSourceFact)
-                require(old.transferSourceExecutionId == null || old.transferSourceExecutionId == record.transferSourceExecutionId)
+                require(old.transferSourceExecutionId == null || old.transferSourceExecutionId == record.transferSourceExecutionId ||
+                    record.transferSourceExecutionId == null && record.cancelledTransfers.any { it.receipt.sourceExecutionId == old.transferSourceExecutionId })
+                require(record.cancelledTransfers.take(old.cancelledTransfers.size) == old.cancelledTransfers)
                 require(old.transferOwnershipFact == null || old.transferOwnershipFact == record.transferOwnershipFact)
                 require(record.eventSequence >= old.eventSequence && (old.reporterRevision == null || (record.reporterRevision ?: -1) >= old.reporterRevision))
                 val allowed = when (old.phase) {

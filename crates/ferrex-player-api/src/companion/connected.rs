@@ -468,6 +468,18 @@ impl CompanionSession {
         self.read(format!("{ROOT}/transfers/{operation}"))
             .map(|p| p.expect_id("/operation_id", operation))
     }
+    pub fn connected_cancel_transfer(
+        &self,
+        operation: Uuid,
+        request: &CancelCommand,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/cancel"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", operation))
+    }
     pub fn connected_transfer_delivered(
         &self,
         endpoint_operation: Uuid,

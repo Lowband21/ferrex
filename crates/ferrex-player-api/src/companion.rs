@@ -28,6 +28,7 @@ const REQUEST_LIMIT: usize = 16 * 1024;
 const RESPONSE_LIMIT: usize = 512 * 1024;
 /// Connected playback transport using the exact released Core DTOs.
 pub mod connected;
+pub mod live;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
     NotDispatched,

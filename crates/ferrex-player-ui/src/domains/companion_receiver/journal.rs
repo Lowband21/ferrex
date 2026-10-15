@@ -261,6 +261,11 @@ pub enum Transition {
     Registered(ferrex_core::api::types::companion::ReceiverPresence),
     Enrolled(EnrollmentSeed),
     AttachExecutor(ExecutorRecord),
+    ReopenCancelledTransfer {
+        operation: Uuid,
+        previous: Uuid,
+        next: ExecutorRecord,
+    },
     RotateExecutor {
         previous: Uuid,
         next: ExecutorRecord,
@@ -783,14 +788,15 @@ impl Store {
         mut origin: ReenrollmentOrigin,
     ) -> Result<Snapshot, JournalError> {
         if version != self.snapshot.version
-            || scope.incarnation.is_some()
+            || scope == origin.original
             || origin.original.incarnation.is_none()
             || origin.client_device_id.is_nil()
             || scope.origin != origin.original.origin
             || scope.server_id != origin.original.server_id
             || scope.account_id != origin.original.account_id
             || scope.device_session_id != origin.original.device_session_id
-            || scope.auth_session_id == origin.original.auth_session_id
+            || (scope.incarnation.is_none()
+                && scope.auth_session_id == origin.original.auth_session_id)
             || !matches!(
                 (origin.native_owner_id, origin.local_generation),
                 (None, None) | (Some(_), Some(1..))
@@ -1242,6 +1248,50 @@ fn apply(
                 return Err(JournalError::Conflict);
             }
             snapshot.executor = Some(executor);
+        }
+        Transition::ReopenCancelledTransfer {
+            operation,
+            previous,
+            next,
+        } => {
+            let transfer = snapshot
+                .transfers
+                .as_ref()
+                .and_then(|records| records.get(&operation))
+                .ok_or(JournalError::Conflict)?;
+            let old =
+                snapshot.executor.as_ref().ok_or(JournalError::Conflict)?;
+            if transfer.role != TransferEndpointRole::Source
+                || transfer.receipt.state != TransferState::Cancelled
+                || transfer.receipt.ownership_committed
+                || !transfer.receipt.source_ownership_verified_at_close
+                || transfer.source_quiesced.is_none()
+                || transfer.normal_receipt.is_none()
+                || transfer.endpoint_executor_instance_id != Some(previous)
+                || old.instance_id != previous
+                || old.closed_at != Some(old.dispatch_sequence)
+                || next.instance_id.is_nil()
+                || next.instance_id == previous
+                || next.native_owner_id != old.native_owner_id
+                || next.local_generation != old.local_generation
+                || next.run_id != old.run_id
+                || next.client_device_id != old.client_device_id
+                || next.dispatch_sequence != 0
+                || next.closed_at.is_some()
+            {
+                return Err(JournalError::Conflict);
+            }
+            let old = old.clone();
+            let closed =
+                snapshot.closed_executors.get_or_insert_with(BTreeMap::new);
+            if closed.len() >= MAX_RECORDS
+                || closed.contains_key(&old.instance_id)
+                || closed.contains_key(&next.instance_id)
+            {
+                return Err(JournalError::Conflict);
+            }
+            closed.insert(old.instance_id, old);
+            snapshot.executor = Some(next);
         }
         Transition::RotateExecutor { previous, next } => {
             let old =

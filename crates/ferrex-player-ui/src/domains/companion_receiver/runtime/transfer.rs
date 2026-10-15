@@ -67,6 +67,12 @@ pub(super) enum TransferIo {
         binding: ferrex_player_playback::companion_receiver::NativeBinding,
         result: Result<TransferReceipt, DriverError>,
     },
+    SourceReopened {
+        operation: Uuid,
+        proof: RetiredExecutor,
+        binding: ferrex_player_playback::companion_receiver::NativeBinding,
+        result: Result<(), DriverError>,
+    },
     SourceRotated {
         operation: Uuid,
         proof: RetiredExecutor,
@@ -104,6 +110,26 @@ pub(super) enum TransferIo {
     Facts(Result<TransferReceipt, DriverError>),
 }
 impl Runtime {
+    /// All inputs which resume or mutate the transferring source share this gate.
+    /// While IO owns the driver, the pending flag keeps later inputs behind it.
+    pub fn input_requires_transfer_resolution(&mut self) -> bool {
+        let active = self.transfer_admission
+            || self.transfer_work.is_some()
+            || self.transfer_join_running
+            || self
+                .driver
+                .as_ref()
+                .is_some_and(|d| d.active_transfer().is_some())
+            || (!self.transfer_queue.is_empty())
+            || (self.driver.is_none() && self.transfer_input_waiting);
+        if active {
+            self.transfer_input_waiting = true;
+            self.next_transfer_read = Instant::now();
+        } else {
+            self.transfer_input_waiting = false;
+        }
+        active
+    }
     pub fn take_transfer_source_idle(&mut self) -> Option<TransferSourceIdle> {
         self.transfer_source_idle.take()
     }
@@ -220,7 +246,10 @@ impl Runtime {
             return;
         }
         if let Some(record) = driver.transfer_record(operation).filter(|r| {
-            r.normal_receipt.is_none() && r.receipt.ownership_committed
+            r.normal_receipt.is_none()
+                && (r.receipt.ownership_committed
+                    || (r.receipt.state == TransferState::Cancelled
+                        && r.receipt.source_ownership_verified_at_close))
         }) && let (Some(request), Some(bytes)) =
             (&record.source_quiesced, &record.normal_request_bytes)
         {
@@ -243,7 +272,7 @@ impl Runtime {
         if Instant::now() >= self.next_presence {
             self.next_presence = Instant::now() + Duration::from_secs(10);
             return Ok(task(run, async move {
-                let result = driver.refresh_presence().await;
+                let result = driver.read_presence().await;
                 (driver, IoOutcome::Presence(result))
             }));
         }
@@ -400,6 +429,32 @@ impl Runtime {
                             )
                         }));
                     }
+                    let cancelled =
+                        driver.transfer_record(operation).is_some_and(|r| {
+                            r.receipt.state == TransferState::Cancelled
+                                && r.receipt.source_ownership_verified_at_close
+                                && !r.receipt.ownership_committed
+                                && r.normal_receipt.is_some()
+                        });
+                    if cancelled && !released {
+                        self.transfer_join_running = true;
+                        return Ok(task(run, async move {
+                            let result = driver
+                                .reopen_cancelled_transfer(operation, &proof)
+                                .await;
+                            (
+                                driver,
+                                IoOutcome::Transfer(Box::new(
+                                    TransferIo::SourceReopened {
+                                        operation,
+                                        proof,
+                                        binding,
+                                        result,
+                                    },
+                                )),
+                            )
+                        }));
+                    }
                     let completed =
                         driver.transfer_record(operation).is_some_and(|r| {
                             matches!(
@@ -476,9 +531,15 @@ impl Runtime {
                     if Instant::now() >= self.next_transfer_read {
                         self.next_transfer_read =
                             Instant::now() + Duration::from_secs(1);
+                        let cancel = self.transfer_input_waiting;
                         return Ok(task(run, async move {
-                            let result =
-                                driver.reconcile_transfer(operation).await;
+                            let result = if cancel {
+                                driver
+                                    .cancel_transfer_for_input(operation)
+                                    .await
+                            } else {
+                                driver.reconcile_transfer(operation).await
+                            };
                             (
                                 driver,
                                 IoOutcome::Transfer(Box::new(
@@ -751,6 +812,7 @@ impl Runtime {
             return Err(driver);
         }
         if let Some(received) = self.transfer_queue.pop_front() {
+            self.transfer_admission = true;
             return Ok(task(run, async move {
                 let result = driver.acknowledge_transfer(received).await;
                 (
@@ -787,7 +849,8 @@ impl Runtime {
                     self.transfer_join_running = false;
                     self.retired_executor = Some(proof);
                 }
-                TransferIo::SourceRotated { proof, .. }
+                TransferIo::SourceReopened { proof, .. }
+                | TransferIo::SourceRotated { proof, .. }
                 | TransferIo::DestinationPrepared { proof, .. }
                 | TransferIo::DestinationRotated { proof, .. } => {
                     if let Err(proof) = self.retain_closed_executor(proof) {
@@ -953,6 +1016,35 @@ impl Runtime {
                     Err(_) => self.status = RuntimeStatus::NeedsRecovery,
                 }
             }
+            TransferIo::SourceReopened {
+                operation,
+                proof,
+                binding,
+                result,
+            } => {
+                self.transfer_join_running = false;
+                if result.is_ok()
+                    && player.native_owner_identity()
+                        == Some(proof.native_owner())
+                {
+                    self.status = if player.reopen_companion_executor(
+                        proof.into_native_quiescence(),
+                    ) {
+                        RuntimeStatus::Ready
+                    } else {
+                        RuntimeStatus::NeedsRecovery
+                    };
+                    self.transfer_input_waiting = false;
+                } else {
+                    self.transfer_work = Some(TransferWork::SourceWatching {
+                        operation,
+                        proof,
+                        binding,
+                        released: false,
+                    });
+                    self.status = RuntimeStatus::NeedsRecovery;
+                }
+            }
             TransferIo::SourceRotated {
                 operation,
                 proof,
@@ -1110,6 +1202,8 @@ impl Runtime {
             }
             _ => self.status = RuntimeStatus::NeedsRecovery,
         }
+        self.transfer_admission =
+            self.transfer_work.is_some() || driver.active_transfer().is_some();
         self.driver = Some(driver);
         Task::none()
     }

@@ -101,6 +101,9 @@ internal interface ChannelRuntimeSourcePort {
     suspend fun forceSourceDispatched(original: ChannelSourceAction): ChannelResult<Unit>
     suspend fun delegateSourceEof(original: ChannelSourceAction, firstDecisionJson: String,
         claimNormalOwner: (String) -> Boolean, stillSourceCurrent: () -> Boolean): ChannelResult<Unit>
+    suspend fun delegateCancelledTransfer(original: ChannelSourceAction, receiptJson: String,
+        claimNormalOwner: (String) -> Boolean, stillSourceCurrent: () -> Boolean): ChannelResult<Unit> =
+        delegateSourceEof(original, receiptJson, claimNormalOwner, stillSourceCurrent)
     suspend fun acceptCanonicalSource(original: ChannelSourceAction, factJson: String,
         validateActualReceipt: (ChannelSourceAction, String) -> Boolean): ChannelResult<Unit>
 }

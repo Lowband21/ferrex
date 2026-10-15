@@ -459,9 +459,20 @@ impl PostgresCompanionRepository {
     ) -> Result<ConnectedQueue> {
         // Read opaque reference IDs without queue locks before mode/source/watch.
         // The users fence serializes Companion writers; compare again afterwards.
-        let value: Value = sqlx::query_scalar("SELECT document FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2")
-            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("queue_evidence_unavailable"))?;
-        Ok(serde_json::from_value(value)?)
+        let value: Option<Value> = sqlx::query_scalar("SELECT document FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2")
+            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?;
+        if let Some(value) = value {
+            return Ok(serde_json::from_value(value)?);
+        }
+        // A never-used queue is empty without allocating storage during
+        // capability discovery. Missing evidence after any durable operation
+        // remains an error; it must never masquerade as an empty queue.
+        let history: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2)")
+            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        if history {
+            return Err(CompanionError::Conflict("queue_evidence_unavailable"));
+        }
+        Ok(ConnectedQueue::default())
     }
     pub(super) async fn domain_context_on(
         tx: &mut Tx<'_>,

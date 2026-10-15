@@ -193,12 +193,11 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         incarnation: Uuid,
     ) -> Result<()> {
-        // Called only for the actual initial receiver registration. Existing
-        // incarnations/legacy journals are never inferred from a missing row.
+        // Queue storage is needed only by durable operations, never presence.
         sqlx::query("DELETE FROM companion_connected_queues q WHERE q.owner_id=$1 AND q.continuation_token_id IS NULL AND q.active_operation_id IS NULL AND jsonb_array_length(q.document->'entries')=0 AND (q.revision=1 OR q.updated_at<clock_timestamp()-interval '7 days') AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=q.owner_id AND o.incarnation=q.incarnation) AND NOT EXISTS(SELECT 1 FROM companion_receivers r WHERE r.owner_id=q.owner_id AND r.incarnation=q.incarnation AND r.is_current AND r.expires_at>clock_timestamp())")
             .bind(owner).execute(&mut **tx).await?;
         let queue = ConnectedQueue::default();
-        sqlx::query("INSERT INTO companion_connected_queues(owner_id,incarnation,revision,document) VALUES($1,$2,1,$3)")
+        sqlx::query("INSERT INTO companion_connected_queues(owner_id,incarnation,revision,document) SELECT $1,$2,1,$3 WHERE NOT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2) ON CONFLICT(owner_id,incarnation) DO NOTHING")
             .bind(owner).bind(incarnation).bind(serde_json::to_value(queue)?).execute(&mut **tx).await?;
         Ok(())
     }
@@ -207,6 +206,11 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         incarnation: Uuid,
     ) -> Result<ConnectedQueue> {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2)")
+            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        if !exists {
+            Self::initialize_connected_queue(tx, owner, incarnation).await?;
+        }
         let value: Value = sqlx::query_scalar("SELECT document FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2 FOR UPDATE")
             .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?.ok_or(CompanionError::Conflict("queue_evidence_unavailable"))?;
         Ok(serde_json::from_value(value)?)

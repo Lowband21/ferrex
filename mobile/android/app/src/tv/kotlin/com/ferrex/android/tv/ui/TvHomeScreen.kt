@@ -140,7 +140,7 @@ internal fun TvHomeScreen(
     val browseBackdropSize = BackdropImageSize.forWidth(maxOf(200f, (LocalConfiguration.current.screenWidthDp - 96) / 3f) * LocalDensity.current.density)
     val emptyHomeState = remember { mutableStateOf(HomeState(status = HomeStatus.Unsupported)) }
     val observedHomeState by homeController?.state?.collectAsState() ?: emptyHomeState
-    val homeFeature = remember(observedHomeState, repositoryState, state, browseBackdropSize, channelFeature) {
+    val homeFeature = remember(homeController, observedHomeState, indexAuthority.epoch, repositoryState, state, browseBackdropSize, channelFeature != null) {
         HomeFeatureState.project(homeController, state, repositoryState, browseBackdropSize, includeChannels = channelFeature != null)
     }
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }

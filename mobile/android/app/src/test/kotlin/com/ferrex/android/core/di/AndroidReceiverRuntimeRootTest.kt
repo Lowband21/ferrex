@@ -57,7 +57,7 @@ class AndroidReceiverRuntimeRootTest {
                     when {
                         request.path == "/api/v1/companion/capabilities" -> reply(presence)
                         request.path == "/api/v1/companion/connected/capabilities" -> reply(service)
-                        request.path == "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(null)
+                        request.path == "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(receiver)
                         request.path == "/api/v1/companion/receivers" -> {
                             registrations += connectedJson.decodeFromString<RegisterReceiver>(request.body.readUtf8())
                             reply(receiver)
@@ -95,7 +95,7 @@ class AndroidReceiverRuntimeRootTest {
                     observedFacts += facts.controlEpoch to facts.localSequence
                     if (facts.controlEpoch == 90L) enrolled.complete(Unit)
                 })
-            withContext(main) { root.bind(client, null) }
+            withContext(main) { root.bind(client, null, receiver.incarnation) }
             withTimeout(5000) { enrolled.await() }
             // These trusted hook inputs model two successive local intents while the first original POST is pending.
             withContext(main) { root.localMutation(1) }
@@ -108,10 +108,7 @@ class AndroidReceiverRuntimeRootTest {
             assertEquals(listOf(90L to 40L, 91L to 41L, 92L to 42L), observedFacts.toList())
             assertFalse(publishedEpochs.contains(91L))
             assertTrue(publishedEpochs.contains(92L))
-            assertEquals(1, registrations.size)
-            assertNull(registrations.single().expectedIncarnation)
-            assertEquals(ReceiverPlatform.AndroidPhone, registrations.single().platform)
-            assertTrue(registrations.single().supportedActions.isEmpty())
+            assertTrue("Live connection exclusively owns registration", registrations.isEmpty())
         } finally {
             releaseFirst.countDown(); withContext(main) { root?.close(); host.close() }; process.coroutineContext[Job]?.cancelAndJoin()
             server.shutdown(); Dispatchers.resetMain(); main.close(); directory.toFile().deleteRecursively()
@@ -152,7 +149,7 @@ class AndroidReceiverRuntimeRootTest {
                     return when {
                         request.path == "/api/v1/companion/capabilities" -> reply(capability)
                         request.path == "/api/v1/companion/connected/capabilities" -> reply(service)
-                        request.path == "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(originalReceiver.takeIf { registrations.isNotEmpty() })
+                        request.path == "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(if (endpoint == originalEndpoint) originalReceiver else replacementReceiver)
                         request.path == "/api/v1/companion/receivers" -> {
                             registrations += connectedJson.decodeFromString<RegisterReceiver>(request.body.readUtf8())
                             reply(if (registrations.size == 1) originalReceiver else replacementReceiver)
@@ -192,17 +189,16 @@ class AndroidReceiverRuntimeRootTest {
                 { endpoint }, { false }, ReceiverPlatform.AndroidPhone, { System.nanoTime() / 1_000_000 },
                 ordinaryOwner = { _, _ -> null }, resolvePreparedRoute = { null }, prepareTarget = { false }, installed = {},
                 retainEnrollment = { facts, _ -> if (facts.receiver.incarnation == originalReceiver.incarnation) firstEnrollment.complete(Unit) })
-            withContext(main) { root.bind(originalClient, null) }
+            withContext(main) { root.bind(originalClient, null, originalReceiver.incarnation) }
             withTimeout(5000) { firstEnrollment.await() }
             withContext(main) { root.localMutation(1) }
             assertTrue(withContext(Dispatchers.IO) { firstLocal.await(5, TimeUnit.SECONDS) })
             withContext(main) {
                 endpoint = originalEndpoint.copy(serverAuthSessionId = rxId(66))
-                root.bind(client(endpoint), null)
+                root.bind(client(endpoint), null, replacementReceiver.incarnation)
             }
             withTimeout(5000) { replacementPublished.await() }
-            assertEquals(2, registrations.size)
-            assertEquals(originalReceiver.incarnation, registrations.last().expectedIncarnation)
+            assertTrue("Durable runtime adopts each live incarnation", registrations.isEmpty())
             assertEquals(listOf(LocalSupersession(90, 41), LocalSupersession(50, 401)), events.map { it.second })
             assertTrue(events[0].first.contains(originalReceiver.incarnation.value))
             assertTrue(events[1].first.contains(replacementReceiver.incarnation.value))

@@ -35,6 +35,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// App-shell playback route used when playback asks the shell to start another item.
@@ -231,8 +232,9 @@ fn take_native_presenter_window_event(
 pub async fn resolve_playback_stream_source(
     api: Arc<dyn ApiService>,
     server_url: String,
-    media_id_string: String,
+    file_id: Uuid,
 ) -> Result<PlaybackSource, String> {
+    let media_id_string = file_id.to_string();
     let base = build_protected_stream_url(&server_url, &media_id_string);
     let uri = url::Url::parse(&base).map_err(|_| {
         warn!("Could not construct a valid protected playback URL");
@@ -685,37 +687,17 @@ where
             | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
             | PlayerMessage::NavigateBack
             | PlayerMessage::NavigateHome
-            | PlayerMessage::Play
-            | PlayerMessage::Pause
-            | PlayerMessage::PlayPause
             | PlayerMessage::Stop
             | PlayerMessage::StopForNavigation
-            | PlayerMessage::Seek(_)
-            | PlayerMessage::SeekTo(_)
-            | PlayerMessage::SeekRelative(_)
-            | PlayerMessage::SeekRelease
-            | PlayerMessage::SeekDragCancelled
-            | PlayerMessage::SeekBarPressed
             | PlayerMessage::NextEpisode
             | PlayerMessage::PreviousEpisode
             | PlayerMessage::Reload
             | PlayerMessage::PlayExternal
             | PlayerMessage::PlayExternalIfCurrent(_)
             | PlayerMessage::SetStreamSource(_)
-            | PlayerMessage::SetVolume(_)
-            | PlayerMessage::ToggleMute
-            | PlayerMessage::SetPlaybackSpeed(_)
             | PlayerMessage::QualityProfileSelected(_)
-            | PlayerMessage::AudioTrackSelected(_)
-            | PlayerMessage::SubtitleTrackSelected(_)
-            | PlayerMessage::ChapterSelected(_)
             | PlayerMessage::EditionSelected(_)
-            | PlayerMessage::ToggleSubtitles
             | PlayerMessage::ToggleAppsinkBackend
-            | PlayerMessage::CycleAudioTrack
-            | PlayerMessage::CycleSubtitleTrack
-            | PlayerMessage::CycleSubtitleSimple
-            | PlayerMessage::VideoClicked
     ) {
         state.invalidate_companion_execution();
     }
@@ -774,29 +756,6 @@ where
                 ticket: ticket.clone(),
                 observation: None,
             }),
-            PlayerMessage::Pause => Some(ChannelCommand::Pause {
-                ticket: ticket.clone(),
-                observation: None,
-            }),
-            PlayerMessage::Play => Some(ChannelCommand::Resume {
-                ticket: ticket.clone(),
-            }),
-            PlayerMessage::PlayPause => Some(
-                if state
-                    .video_opt
-                    .as_ref()
-                    .is_some_and(|video| !video.paused())
-                {
-                    ChannelCommand::Pause {
-                        ticket: ticket.clone(),
-                        observation: None,
-                    }
-                } else {
-                    ChannelCommand::Resume {
-                        ticket: ticket.clone(),
-                    }
-                },
-            ),
             PlayerMessage::Stop
             | PlayerMessage::StopForNavigation
             | PlayerMessage::NavigateBack
@@ -859,6 +818,21 @@ where
                 .as_ref()
                 .and_then(|v| v.snapshot().last_sequence);
         }
+    }
+
+    // Routine playback controls keep the issued channel ticket and native
+    // generation. Their confirmed checkpoint follows the existing channel
+    // reporter below, exactly like a native pause on Android. Domain Exit,
+    // Next and explicit Resume retain their consequential ownership paths.
+    if state.channel_suspended
+        && matches!(
+            &message,
+            PlayerMessage::Play
+                | PlayerMessage::PlayPause
+                | PlayerMessage::VideoClicked
+        )
+    {
+        return DomainUpdateResult::task(Task::none());
     }
 
     match message {
@@ -1390,16 +1364,22 @@ where
 
         PlayerMessage::SetVolume(volume) => {
             if let Some(video) = &mut state.video_opt {
-                // Handle relative volume changes from keyboard
-                let new_volume = if volume == 1.1 {
-                    (state.volume + 0.05).clamp(0.0, 1.0)
-                } else if volume == 0.9 {
-                    (state.volume - 0.05).clamp(0.0, 1.0)
-                } else {
-                    volume.clamp(0.0, 1.0)
-                };
+                let new_volume = volume.clamp(0.0, 1.0);
                 state.volume = new_volume;
                 video.set_volume(new_volume);
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+
+        PlayerMessage::AdjustVolume(delta) => {
+            let volume = (state.volume + delta).clamp(0.0, 1.0);
+            update_player::<P>(context, PlayerMessage::SetVolume(volume))
+        }
+
+        PlayerMessage::SetMuted(muted) => {
+            if let Some(video) = &mut state.video_opt {
+                state.is_muted = muted;
+                video.set_muted(muted);
             }
             DomainUpdateResult::task(Task::none())
         }
@@ -2389,16 +2369,12 @@ where
             state.stream_url_resolution_failed = false;
 
             let server_url = context.server_url.to_string();
-            let media_id_string = media.id.to_string();
+            let file_id = media.id;
             let api = Arc::clone(&context.api_service);
             DomainUpdateResult::task(Task::batch([
                 outgoing,
                 Task::perform(
-                    resolve_playback_stream_source(
-                        api,
-                        server_url,
-                        media_id_string,
-                    ),
+                    resolve_playback_stream_source(api, server_url, file_id),
                     move |result| {
                         P::playback_message(
                             PlayerMessage::StreamSourceResolved {
@@ -5150,14 +5126,14 @@ mod tests {
         let source = resolve_playback_stream_source(
             Arc::new(api),
             "https://ferrex.example/".to_string(),
-            "media file".to_string(),
+            Uuid::from_u128(42),
         )
         .await
         .expect("ticket resolution succeeds");
 
         assert_eq!(
             source.uri().as_str(),
-            "https://ferrex.example/api/v1/stream/media%20file"
+            "https://ferrex.example/api/v1/stream/00000000-0000-0000-0000-00000000002a"
         );
         assert!(source.uri().query().is_none());
         assert_eq!(source.headers().len(), 1);
@@ -5189,7 +5165,7 @@ mod tests {
         let error = resolve_playback_stream_source(
             Arc::new(api),
             "https://ferrex.example".to_string(),
-            "media-file".to_string(),
+            Uuid::from_u128(42),
         )
         .await
         .expect_err("ticket failure must not return a bare stream source");
@@ -5206,7 +5182,7 @@ mod tests {
         let error = resolve_playback_stream_source(
             Arc::new(api),
             "https://ferrex.example".to_string(),
-            "media-file".to_string(),
+            Uuid::from_u128(42),
         )
         .await
         .expect_err("control characters must not enter a playback header");
@@ -5506,6 +5482,140 @@ mod tests {
             OrdinaryObservationQueue::new(binding),
         );
         state
+    }
+
+    #[cfg(feature = "mpv")]
+    #[test]
+    #[ignore = "requires FERREX_MPV_SMOKE_MEDIA and a working desktop VO"]
+    fn shared_native_controls_preserve_ordinary_finite_and_personal_owners() {
+        use crate::{
+            contract::BackendRequest, mpv_adapter::MpvPlaybackAdapter,
+            session::PlaybackSession,
+        };
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let path = std::fs::canonicalize(
+            std::env::var_os("FERREX_MPV_SMOKE_MEDIA")
+                .expect("native fixture path"),
+        )
+        .unwrap();
+        let source = crate::contract::PlaybackSource::new(
+            url::Url::from_file_path(path).unwrap(),
+        );
+        fn observed(
+            state: &mut PlayerDomainState,
+            predicate: impl Fn(&PlaybackSnapshot) -> bool,
+        ) {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                let session = state.video_opt.as_mut().unwrap();
+                session.synchronize_snapshot();
+                let snapshot = session.snapshot().clone();
+                apply_snapshot_to_domain(
+                    state,
+                    &snapshot,
+                    SnapshotDelivery::EventDriven,
+                );
+                if predicate(&snapshot) {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "native state did not settle: {snapshot:?}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        for policy in 0..3 {
+            let generation = crate::contract::SessionGeneration::new(7);
+            let adapter =
+                MpvPlaybackAdapter::open(&source, Duration::ZERO, generation)
+                    .unwrap();
+            let snapshot = adapter.snapshot().clone();
+            let mut state = if policy == 2 {
+                m1_personal_state(snapshot.clone())
+            } else {
+                m1_ordinary_state(snapshot.clone())
+            };
+            if policy == 1 {
+                state.identified_playback = None;
+                state.playback_context = PlaybackContext::Channel(
+                    channel_ticket(state.current_media_id.unwrap()),
+                );
+            }
+            state.external_mpv_snapshot = None;
+            state.video_opt = Some(PlaybackSession::from_mpv(
+                adapter,
+                BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW),
+                PlaybackSession::preflight_mpv_presentation(
+                    PlaybackTarget::MPV_NATIVE_WINDOW,
+                    generation,
+                ),
+            ));
+            observed(&mut state, |s| {
+                s.state == PlaybackState::Playing
+                    && s.last_position_sequence.is_some()
+            });
+            let identity =
+                state.video_opt.as_ref().unwrap().native_owner_identity();
+            let binding = state.identified_playback.clone();
+            let context = state.playback_context.clone();
+            let attempt = state.playback_attempt;
+            let epoch = state.companion_epoch;
+            let mut ui = TestUi::default();
+            let paused =
+                record_update(&mut state, &mut ui, PlayerMessage::Pause);
+            observed(&mut state, |s| s.state == PlaybackState::Paused);
+            record_update(&mut state, &mut ui, PlayerMessage::SetVolume(0.9));
+            observed(&mut state, |s| (s.volume - 0.9).abs() < 0.001);
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::AdjustVolume(-0.05),
+            );
+            observed(&mut state, |s| (s.volume - 0.85).abs() < 0.001);
+            record_update(&mut state, &mut ui, PlayerMessage::SetMuted(true));
+            observed(&mut state, |s| s.muted);
+            record_update(&mut state, &mut ui, PlayerMessage::SetMuted(false));
+            observed(&mut state, |s| !s.muted);
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::SeekTo(Duration::from_secs(2)),
+            );
+            observed(&mut state, |s| {
+                s.last_seek_completion_sequence.is_some()
+                    && s.position.abs_diff(Duration::from_secs(2))
+                        < Duration::from_millis(500)
+            });
+            let resumed =
+                record_update(&mut state, &mut ui, PlayerMessage::Play);
+            observed(&mut state, |s| s.state == PlaybackState::Playing);
+            assert!(!state.channel_suspended);
+            assert_eq!(state.playback_attempt, attempt);
+            assert_eq!(state.companion_epoch, epoch);
+            assert_eq!(state.playback_generation, generation);
+            assert_eq!(state.playback_context, context);
+            assert_eq!(state.identified_playback, binding);
+            assert_eq!(
+                state.video_opt.as_ref().unwrap().native_owner_identity(),
+                identity
+            );
+            for record in paused.iter().chain(&resumed) {
+                assert!(
+                    matches!(
+                        record,
+                        RecordedMessage::Ordinary(_)
+                            | RecordedMessage::Channel(
+                                ChannelCommand::Observation(_)
+                            )
+                            | RecordedMessage::Personal(
+                                PersonalChannelCommand::Checkpoint { .. }
+                            )
+                    ),
+                    "ordinary control created a consequential operation: {record:?}"
+                );
+            }
+        }
     }
 
     #[test]

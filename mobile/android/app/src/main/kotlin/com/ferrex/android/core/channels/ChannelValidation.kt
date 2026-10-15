@@ -52,11 +52,11 @@ internal fun validSourceAdmission(record: ChannelPendingRecord): Boolean = runCa
         }
         else -> error("Command is not source EOF/checkpoint/personal SkipTurn")
     }
-    source.normalDecisionJson?.let { require(source.purpose == ChannelSourcePurpose.Eof && validNormalSourceDecision(source, it)) }
+    source.normalDecisionJson?.let { require(validNormalSourceDecision(source, it)) }
     source.canonicalFactJson?.let { require(validSourceFact(source, it)) }
     when (source.phase) {
         ChannelSourcePhase.Captured, ChannelSourcePhase.External -> require(source.normalDecisionJson == null && source.canonicalFactJson == null)
-        ChannelSourcePhase.NormalDelegated -> require(source.purpose == ChannelSourcePurpose.Eof && source.normalDecisionJson != null && source.canonicalFactJson == null)
+        ChannelSourcePhase.NormalDelegated -> require(source.purpose in setOf(ChannelSourcePurpose.Eof, ChannelSourcePurpose.Checkpoint) && source.normalDecisionJson != null && source.canonicalFactJson == null)
         ChannelSourcePhase.Canonical -> require(source.canonicalFactJson != null)
     }
     require(source.phase == ChannelSourcePhase.Captured || record.hadUncertainDelivery)
@@ -72,6 +72,10 @@ internal fun validNormalSourceDecision(source: ChannelSourceAdmission, body: Str
     require(body.toByteArray().size in 1..131072)
     val node = channelRequestJson.parseToJsonElement(body).jsonObject
     require(node["version"]?.jsonPrimitive?.int == 1 && node["operation_id"]?.jsonPrimitive?.content == source.operationId)
+    if (source.purpose == ChannelSourcePurpose.Checkpoint) {
+        val receipt = com.ferrex.android.core.companion.wire.connectedJson.decodeFromString<com.ferrex.android.core.companion.wire.TransferReceipt>(body)
+        require(receipt.state == com.ferrex.android.core.companion.wire.TransferState.Cancelled && !receipt.ownershipCommitted && receipt.sourceOwnershipVerifiedAtClose && receipt.sourceExecutionId != null)
+    } else require(source.purpose == ChannelSourcePurpose.Eof)
 }.isSuccess
 internal fun sameSourceIdentity(a: ChannelSourceAdmission?, b: ChannelSourceAdmission?): Boolean = when {
     a == null || b == null -> a == b

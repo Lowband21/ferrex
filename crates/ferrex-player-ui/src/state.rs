@@ -91,6 +91,7 @@ impl InterfaceMode {
 pub struct State {
     pub endpoint: crate::endpoint::Lifetime,
     pub(crate) companion_api: ApiClient,
+    pub(crate) live_target: crate::live_target::Owner,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
     pub background:
         crate::domains::settings::sections::theme::background::Background,
@@ -407,6 +408,7 @@ impl State {
         Self {
             endpoint: Default::default(),
             companion_api: api_client.clone(),
+            live_target: crate::live_target::Owner::new(api_client.clone()),
             background: Default::default(),
             domains,
             focus: FocusManager::default(),

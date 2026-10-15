@@ -20,7 +20,8 @@ import kotlinx.serialization.Serializable
     @SerialName("presence_seconds") val presenceSeconds: Long, @SerialName("grant_seconds") val grantSeconds: Long,
     @SerialName("max_receivers") val maxReceivers: Long, @SerialName("max_grants") val maxGrants: Long,
     @SerialName("request_window_seconds") val requestWindowSeconds: Long, @SerialName("max_receipts") val maxReceipts: Long,
-    @SerialName("server_time") val serverTime: String)
+    @SerialName("server_time") val serverTime: String,
+    @SerialName("live_control_version") val liveControlVersion: Int? = null)
 @Serializable data class RegisterReceiver(@SerialName("request_id") val requestId: WireUuid, @SerialName("issued_at") val issuedAt: String,
     @SerialName("expected_incarnation") val expectedIncarnation: WireUuid?, val platform: ReceiverPlatform,
     @SerialName("protocol_version") val protocolVersion: Int, @SerialName("supported_actions") val supportedActions: List<String>)

@@ -23,43 +23,28 @@ async fn connected_idle_volume_and_queue_edits_need_no_fake_context_and_never_st
         .read_connected_state(f.controller, f.grant.grant_id)
         .await?
         .unwrap();
-    for action in [
-        ActionKind::SetVolume,
-        ActionKind::SetMuted,
-        ActionKind::QueueMove,
-        ActionKind::QueueRemove,
-    ] {
+    for action in [ActionKind::QueueMove, ActionKind::QueueRemove] {
         assert!(state.capabilities.actions.contains(&action));
     }
-    assert!(!state.capabilities.actions.contains(&ActionKind::Pause));
+    for action in [
+        ActionKind::Play,
+        ActionKind::Pause,
+        ActionKind::SetVolume,
+        ActionKind::SetMuted,
+    ] {
+        assert!(!state.capabilities.actions.contains(&action));
+    }
     for action in [
         Action::SetVolume { level: 700 },
         Action::SetMuted { muted: true },
     ] {
         let request = command(&f, action);
-        f.repo
-            .submit_connected_command(f.controller, &f.corpus, request.clone())
-            .await?;
-        let permit = authorize(&f, &request).await?;
-        assert!(permit.prepared.is_none() && permit.expected.context.is_none());
-        let report = observed(&f, &permit);
-        let receipt = f
-            .repo
-            .observe_connected_command(
-                f.receiver,
-                &f.corpus,
-                request.operation_id,
-                report.clone(),
-            )
-            .await?;
-        assert_eq!(receipt.execution, Execution::Observed);
-        assert_eq!(
+        assert!(matches!(
             f.repo
-                .connected_command_receipt(f.controller, request.operation_id)
-                .await?,
-            receipt
-        );
-        f.snapshot = report.snapshot;
+                .submit_connected_command(f.controller, &f.corpus, request)
+                .await,
+            Err(CompanionError::Conflict("live_control_required"))
+        ));
     }
     assert!(
         f.repo

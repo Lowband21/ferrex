@@ -1,9 +1,7 @@
-//! Same-owner Full-session C1 CAS. Original scopes and uncertain facts remain in
+//! Same-owner adoption of the live connection's current presence. Original scopes and uncertain facts remain in
 //! the same locked store; a native boundary is linear and never cold-restored.
 use super::super::{
-    ReceiverIdentity,
-    driver::RetiredExecutor,
-    journal::{ReenrollmentCas, ReenrollmentOrigin},
+    ReceiverIdentity, driver::RetiredExecutor, journal::ReenrollmentOrigin,
     projection::SnapshotProjector,
 };
 use super::*;
@@ -124,7 +122,6 @@ impl Attempt {
         if actual.origin != old.origin
             || actual.account_id != old.account_id
             || actual.device_session_id != old.device_session_id
-            || actual.auth_session_id == old.auth_session_id
         {
             return Err(DriverError::Fenced);
         }
@@ -162,6 +159,9 @@ impl Attempt {
         }) {
             return Err(DriverError::Fenced);
         }
+        let presence = current
+            .filter(|p| p.state == PresenceState::Fresh)
+            .ok_or(DriverError::Unavailable)?;
         let journal = self
             .original
             .as_ref()
@@ -179,27 +179,15 @@ impl Attempt {
                         account_id: actual.account_id,
                         auth_session_id: actual.auth_session_id,
                         device_session_id: actual.device_session_id,
-                        incarnation: None,
+                        incarnation: Some(presence.incarnation),
                     },
                     self.source.clone(),
                 )
                 .await?;
         }
-        let presence = if let Some(bound) = self.durable.scope.incarnation {
-            current
-                .filter(|presence| {
-                    presence.incarnation == bound
-                        && presence.state == PresenceState::Fresh
-                })
-                .ok_or(DriverError::RecoveryRequired)?
-        } else {
-            self.prepare_replacement(
-                &session,
-                current,
-                capabilities.server_time,
-            )
-            .await?
-        };
+        if self.durable.scope.incarnation != Some(presence.incarnation) {
+            return Err(DriverError::Fenced);
+        }
         session.check_current().map_err(DriverError::Transport)?;
         let mut receiver = Receiver::from_presence(
             session,
@@ -224,126 +212,6 @@ impl Attempt {
             receiver,
             projector,
         })
-    }
-    async fn prepare_replacement(
-        &mut self,
-        session: &CompanionSession,
-        current: Option<ferrex_core::api::types::companion::ReceiverPresence>,
-        issued_at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<ferrex_core::api::types::companion::ReceiverPresence, DriverError>
-    {
-        let journal = self
-            .original
-            .as_ref()
-            .ok_or(DriverError::Unavailable)?
-            .enrollment_journal();
-        if let Some(saved) = self
-            .durable
-            .registration
-            .as_ref()
-            .filter(|saved| saved.no_effect.is_none())
-        {
-            let request_id = saved.request_id;
-            if saved.dispatched {
-                let presence = session
-                    .registration(request_id)
-                    .map_err(DriverError::Transport)?
-                    .send()
-                    .await
-                    .map_err(DriverError::Transport)?;
-                write(
-                    journal,
-                    &mut self.durable,
-                    Transition::Registered(presence.clone()),
-                )
-                .await?;
-                return Ok(presence);
-            }
-            let request: RegisterReceiver =
-                serde_json::from_slice(&saved.bytes)
-                    .map_err(|_| DriverError::Invalid)?;
-            let prepared =
-                session.register(&request).map_err(DriverError::Transport)?;
-            if prepared.body() != Some(saved.bytes.as_slice()) {
-                return Err(DriverError::Invalid);
-            }
-            write(
-                journal,
-                &mut self.durable,
-                Transition::RegistrationDispatched(request_id),
-            )
-            .await?;
-            let presence = send_registration(
-                journal,
-                &mut self.durable,
-                request_id,
-                prepared,
-            )
-            .await?;
-            write(
-                journal,
-                &mut self.durable,
-                Transition::Registered(presence.clone()),
-            )
-            .await?;
-            return Ok(presence);
-        }
-        // An uncorrelated fresh incarnation belongs to another current runtime;
-        // a replacement nonce must not take it over to escape uncertainty.
-        if current
-            .as_ref()
-            .is_some_and(|presence| presence.state == PresenceState::Fresh)
-        {
-            return Err(DriverError::RecoveryRequired);
-        }
-        let expected = current.as_ref().map(|presence| presence.incarnation);
-        write(
-            journal,
-            &mut self.durable,
-            Transition::ReenrollmentCas(ReenrollmentCas {
-                incarnation: expected,
-            }),
-        )
-        .await?;
-        let request = RegisterReceiver {
-            request_id: Uuid::now_v7(),
-            issued_at,
-            expected_incarnation: expected,
-            platform: ReceiverPlatform::Iced,
-            protocol_version: 1,
-            supported_actions: vec![],
-        };
-        let prepared =
-            session.register(&request).map_err(DriverError::Transport)?;
-        write(
-            journal,
-            &mut self.durable,
-            Transition::RegistrationPrepared {
-                request_id: request.request_id,
-                bytes: prepared.body().ok_or(DriverError::Invalid)?.to_vec(),
-            },
-        )
-        .await?;
-        write(
-            journal,
-            &mut self.durable,
-            Transition::RegistrationDispatched(request.request_id),
-        )
-        .await?;
-        let presence = send_registration(
-            journal,
-            &mut self.durable,
-            request.request_id,
-            prepared,
-        )
-        .await?;
-        write(
-            journal,
-            &mut self.durable,
-            Transition::Registered(presence.clone()),
-        )
-        .await?;
-        Ok(presence)
     }
     pub(crate) fn finish(
         mut self,

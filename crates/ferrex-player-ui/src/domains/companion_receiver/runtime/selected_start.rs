@@ -321,14 +321,23 @@ impl Runtime {
             self.status = RuntimeStatus::NeedsRecovery;
         }
         if Instant::now() >= self.next_poll {
+            let delivery_wakeup = std::mem::take(&mut self.delivery_wakeup);
             self.next_poll = Instant::now() + Duration::from_secs(1);
             let run = self.identity().run_id;
             return task(run, async move {
                 let result = driver.publish(projected.snapshot()).await;
                 let outcome = match result {
                     Ok(()) => {
-                        let commands = driver.poll().await;
-                        let transfers = driver.poll_transfers().await;
+                        let commands = if delivery_wakeup {
+                            driver.poll().await
+                        } else {
+                            Ok(vec![])
+                        };
+                        let transfers = if delivery_wakeup {
+                            driver.poll_transfers().await
+                        } else {
+                            Ok(vec![])
+                        };
                         IoOutcome::Polled {
                             commands,
                             transfers,

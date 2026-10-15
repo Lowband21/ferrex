@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
 class CompanionRootPublicationTest {
     @get:Rule val temporary = TemporaryFolder()
 
-    @Test fun sameCredentialsGrantReplacementFencesDelayedFactsAndSelectionButRetainsRecoveryScope() = runBlocking {
+    @Test fun contentLeaseReplacementRetainsAuthenticatedDeviceSelectionAndInflightDiscovery() = runBlocking {
         MockWebServer().use { server ->
             server.start()
             val origin = server.url("/").toString().trimEnd('/')
@@ -65,16 +65,14 @@ class CompanionRootPublicationTest {
                 val replacement = capture()
                 assertEquals(first.http.authority, replacement.http.authority)
                 assertEquals(first.http.authority.recoveryScope, replacement.http.authority.recoveryScope)
-                assertNotEquals(first.key, replacement.key)
-                assertTrue(publications.publish(replacement))
-                assertNull(controller.state.value.selection)
-                assertFalse(controller.publishTargets(oldFence, listOf(target)))
-                assertFalse(first.http.current())
+                assertEquals(first.key, replacement.key)
+                assertFalse(publications.publish(replacement))
+                assertNotNull(controller.state.value.selection)
+                assertTrue(controller.publishTargets(oldFence, listOf(target)))
+                assertTrue(first.http.current())
                 assertTrue(replacement.http.current())
                 release.countDown()
-                val stale = delayed.await() as CompanionHttpResult.Failure
-                assertEquals(CompanionHttpFailure.BindingChanged, stale.reason)
-                assertEquals(CompanionDelivery.ReadOnly, stale.delivery)
+                assertTrue(delayed.await() is CompanionHttpResult.Success)
                 val latest = ConnectedCompanionClient(replacement.http, OkHttpClient(), journal)
                 gateway.bind(latest)
                 assertTrue(latest.targets() is CompanionHttpResult.Success)

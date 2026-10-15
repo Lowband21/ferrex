@@ -202,8 +202,13 @@ internal class ReceiverAuthoritySupervisor(
 
     /** Registration response alone is insufficient; install only the explicit own-enrollment facts. */
     suspend fun enroll(facts: ReceiverEnrollmentFacts): Boolean {
-        if (pendingEnrollment != null || retiring?.isActive == true) return false
+        if (pendingEnrollment != null) return false
         val ready = state.value as? ReceiverAuthorityState.EnrollmentRequired ?: return false
+        // StateFlow can resume the enrollment actor immediately, before the
+        // retiring coroutine returns from publishing its completed drain.
+        // Join that final handoff; callers during an actual drain still fail above.
+        retiring?.join()
+        if (state.value !== ready || pendingEnrollment != null) return false
         if (endpoint != facts.endpoint || ready.endpoint != facts.endpoint || facts.receiver.state != PresenceState.Fresh ||
             facts.receiver.deviceSessionId != facts.endpoint.deviceSessionId || facts.receiver.clientDeviceId != facts.endpoint.clientDeviceId ||
             facts.controlEpoch < 0 || facts.localSequence < 0 || facts.snapshotSequence?.let { it <= 0 } == true) return false

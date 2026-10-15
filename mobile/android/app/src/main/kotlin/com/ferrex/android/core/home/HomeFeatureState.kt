@@ -150,13 +150,7 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
             val grant = ContentAccessAuthority.snapshot(scope) ?: return null
             if (scope.canonicalServerUrl != ServerCacheScope.canonicalizeServerUrl(session.serverUrl) || scope.userId != session.user.id ||
                 grant.serverId != home.server_id || grant.policyRevision != home.authority.policy_revision || grant.corpusRevision != home.authority.corpus_revision) return null
-            val library = when (val detail = DetailCache.resolve(repository, route)) {
-                is DetailLoadResult.Movie -> detail.detail.libraryId
-                is DetailLoadResult.Series -> detail.detail.series.libraryId
-                is DetailLoadResult.Episode -> detail.detail.libraryId
-                is DetailLoadResult.Season -> detail.series?.libraryId
-                is DetailLoadResult.Missing -> null
-            } ?: return null
+            val library = DetailCache.libraryId(repository, route) ?: return null
             return route.copy(libraryId = library).takeIf { ContentAccessAuthority.permits(scope, library) }
         }
     }

@@ -174,6 +174,10 @@ impl AppState {
         self.context.websocket_manager()
     }
 
+    pub fn companion_live(&self) -> Arc<crate::infra::companion_live::LiveHub> {
+        self.context.companion_live()
+    }
+
     pub fn auth_facade(&self) -> Arc<AuthApplicationFacade> {
         self.context.auth_facade()
     }

@@ -252,6 +252,19 @@ internal class ServiceReceiverSession(
         val settled = executor.confirmTransferSourceOwnership(record.executionId, receipt) ?: return false
         return native.confirmSourceOwnershipMoved(settled)
     }
+    suspend fun confirmSourceTransferCancelled(record: ReceiverExecutionRecord, receipt: TransferReceipt): Boolean {
+        if (record.scope != scope || record.authorizationKind != ReceiverAuthorizationKind.TransferSource ||
+            receipt.ownershipCommitted || receipt.state != TransferState.Cancelled) return false
+        val settled = executor.mergeFactualTransferReceipt(record.executionId, receipt) ?: return false
+        return native.confirmSourceTransferCancelled(settled)
+    }
+    fun confirmCancelledSource(record: ReceiverExecutionRecord): Boolean {
+        val original = quiescedPredecessor ?: return false
+        if (!accepting() || record.scope != original.closed.scope || record.executionId != original.record.executionId ||
+            !record.sameImmutableRequest(original.record) || record.sourceClosureJson != original.record.sourceClosureJson ||
+            record.transferFacts?.let { it.state == TransferState.Cancelled && !it.ownershipCommitted && it.sourceOwnershipVerifiedAtClose } != true) return false
+        return snapshots.confirmCancelledSource(original.source.snapshot)
+    }
     fun confirmTransferredSourceIdle(record: ReceiverExecutionRecord): Boolean {
         val original = quiescedPredecessor ?: return false
         if (!accepting() || record.scope != original.closed.scope || record.executionId != original.record.executionId ||

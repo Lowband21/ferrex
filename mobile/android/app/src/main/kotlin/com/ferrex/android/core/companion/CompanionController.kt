@@ -25,6 +25,37 @@ class CompanionController(
     val state: StateFlow<CompanionState> = mutable.asStateFlow()
     private var selectionSequence = 0L
     private var pendingCompletion: CompletableFuture<CompanionReceipt>? = null
+    internal var liveRequest: ((CompanionCommand, Long) -> CompletableFuture<CompanionReceipt>)? = null
+    internal fun publishLiveGrant(grant: CompanionSelection) = synchronized(lock) {
+        val selection = state.value.selection ?: return@synchronized
+        if (selection.authority == grant.authority && selection.target.key == grant.target.key && selection.liveConnectionId != null)
+            mutable.value = state.value.copy(selection = selection.copy(grantId = grant.grantId, grantRevision = grant.grantRevision))
+    }
+
+    /** Atomic projection from the authenticated subscription. No grant or journal
+     * is synthesized and changing a title does not change the destination fence. */
+    internal fun publishLive(targets: List<CompanionTarget>, selected: CompanionTarget?, connectionId: String?,
+        observation: CompanionObservation?) = synchronized(lock) {
+        val authority = state.value.authority ?: return@synchronized
+        val changed = selected != null && state.value.destination?.key != selected.key
+        if (changed) {
+            // A new running target cannot inherit the old invocation's UI or
+            // completion callback. Keep its factual history for readback.
+            detachPending()
+            selectionSequence++
+        }
+        val s = state.value
+        val previous = s.selection?.takeIf { it.target.key == selected?.key }
+        val selection = selected?.takeIf { connectionId != null }?.let {
+            CompanionSelection(authority, it, previous?.grantId.orEmpty(), previous?.grantRevision ?: 0,
+                Long.MAX_VALUE, it.capabilities, connectionId)
+        }
+        mutable.value = s.copy(targets = targets, destination = selected?.let { DestinationIntent(it.key, it.label) } ?: s.destination,
+            selectionSequence = selectionSequence, selection = selection,
+            destinationStatus = if (selection != null) DestinationStatus.Selected else if (s.destination != null) DestinationStatus.Unavailable else DestinationStatus.None,
+            observation = observation ?: s.observation, observationFresh = selection != null && observation != null,
+            operation = if (changed) null else s.operation, problem = null)
+    }
 
     fun bindAuthority(authority: CompanionAuthority?) = synchronized(lock) {
         if (state.value.authority == authority) return@synchronized
@@ -138,6 +169,11 @@ class CompanionController(
         if ((displayed != null && (!current(displayed.readFence) || !displayed.matches(s, command))) ||
             (expectedChoice != null && !current(expectedChoice)) || !runCatching(stillChosen).getOrDefault(false))
             return@synchronized failedFuture(IllegalStateException("Displayed companion context changed"))
+        if (command.isOrdinaryControl() && s.selection?.liveConnectionId != null) {
+            if (!canRequest(s, command, nowMillis())) return@synchronized failedFuture(IllegalStateException("Live control unavailable"))
+            return@synchronized liveRequest?.invoke(command, displayed?.localGeneration ?: s.observation?.localGeneration ?: 0)
+                ?: failedFuture(IllegalStateException("Live connection unavailable"))
+        }
         val selected = (command as? CompanionCommand.Transfer)?.source ?: s.selection
         if (selected == null || s.operationJournal.count { it.status in unsettled && it.operation.id !in s.consumedRepairOrigins } >= 64 || !canRequest(s, command, nowMillis())) {
             return@synchronized failedFuture(IllegalStateException("Companion command unavailable"))
@@ -279,6 +315,29 @@ class CompanionController(
         private fun <T> failedFuture(error: Throwable) = CompletableFuture<T>().also { it.completeExceptionally(error) }
 
         fun canRequest(s: CompanionState, command: CompanionCommand, now: Long): Boolean {
+            if (command.isOrdinaryControl() && s.selection?.liveConnectionId != null) {
+                val observation = s.observation ?: return false
+                val selection = s.selection
+                if (s.authority != selection.authority || !s.observationFresh || observation.receiver != selection.target.key ||
+                    s.targets.none { it.key == selection.target.key && it.eligibleUntilMillis > now }) return false
+                val capability = when (command) {
+                    CompanionCommand.Play -> CompanionCapability.Play
+                    CompanionCommand.Pause -> CompanionCapability.Pause
+                    is CompanionCommand.Seek -> CompanionCapability.Seek
+                    is CompanionCommand.Volume -> CompanionCapability.Volume
+                    is CompanionCommand.Mute -> CompanionCapability.Mute
+                    is CompanionCommand.AudioTrack -> CompanionCapability.AudioTrack
+                    is CompanionCommand.SubtitleTrack -> CompanionCapability.SubtitleTrack
+                    else -> return false
+                }
+                return capability in observation.capabilities && when (command) {
+                    is CompanionCommand.Seek -> command.positionMillis >= 0 && observation.durationMillis?.let { command.positionMillis <= it } != false
+                    is CompanionCommand.Volume -> command.value.isFinite() && command.value in 0f..1f
+                    is CompanionCommand.AudioTrack -> observation.audioTracks.any { it.id == command.id }
+                    is CompanionCommand.SubtitleTrack -> command.id == null || observation.subtitleTracks.any { it.id == command.id }
+                    else -> true
+                }
+            }
             val selection = (command as? CompanionCommand.Transfer)?.source ?: s.selection ?: return false
             val recovery = (command as? CompanionCommand.PlayItem)?.recovery
             val transferRepair = (command as? CompanionCommand.PlayItem)?.transferRecovery

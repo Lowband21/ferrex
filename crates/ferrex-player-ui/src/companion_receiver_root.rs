@@ -8,7 +8,7 @@ use ferrex_core::api::types::{
     channels::*, companion::connected::PlaybackContext,
 };
 use normal::{Accepted, Ack, AckKind, Owner, Purpose};
-fn inputs(
+pub(crate) fn inputs(
     state: &State,
 ) -> (
     Option<ferrex_core::api::types::companion::connected::PlaybackContext>,
@@ -24,6 +24,13 @@ pub(crate) fn tick(state: &mut State) -> Task<DomainMessage> {
     else {
         return Task::none();
     };
+    receiver.live_presence(
+        state
+            .live_target
+            .target
+            .as_ref()
+            .map(|t| t.receiver.incarnation),
+    );
     let task = receiver
         .tick(
             state.is_authenticated,

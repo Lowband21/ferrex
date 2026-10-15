@@ -25,99 +25,25 @@ async fn current_api(url: String) -> ferrex_player_api::ApiClient {
     api
 }
 #[tokio::test]
-async fn c1_reenrollment_uses_actual_cas_and_counters_and_lost_ack_is_get_only()
-{
-    for (lost, absent, late) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-    ] {
+async fn durable_reenrollment_adopts_live_presence_without_registering_or_replaying()
+ {
+    for late in [false, true] {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("receiver");
-        let disk = root.clone();
-        let requests =
-            Arc::new(Mutex::new(Vec::<(String, String, Vec<u8>)>::new()));
+        let requests = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = requests.clone();
-        let mut registered = false;
-        let mut original_request = None;
-        let (url, server) = serve(if lost { 9 } else { 5 }, move |request| {
-            seen.lock().unwrap().push((
-                request.method.clone(),
-                request.path.clone(),
-                request.body.clone(),
-            ));
-            if request.method == "POST" {
-                assert_eq!(request.path, "/api/v1/companion/receivers");
-                let wire: ferrex_core::api::types::companion::RegisterReceiver =
-                    serde_json::from_slice(&request.body).unwrap();
-                assert_eq!(
-                    wire.expected_incarnation,
-                    (!absent).then_some(Uuid::from_u128(5))
-                );
-                assert!(wire.supported_actions.is_empty());
-                original_request = Some(wire.request_id);
-                let index: Vec<String> = serde_json::from_slice(
-                    &std::fs::read(disk.join("index.json")).unwrap(),
-                )
-                .unwrap();
-                let state: Value = serde_json::from_slice(
-                    &std::fs::read(disk.join(&index[1]).join("state.json"))
-                        .unwrap(),
-                )
-                .unwrap();
-                assert!(
-                    state["payload"]["registration"]["dispatched"]
-                        .as_bool()
-                        .unwrap()
-                );
-                let bytes: Vec<u8> = serde_json::from_value(
-                    state["payload"]["registration"]["bytes"].clone(),
-                )
-                .unwrap();
-                assert_eq!(bytes, request.body);
-                assert_eq!(
-                    state["payload"]["reenrollment"]["cas"]["incarnation"],
-                    json!((!absent).then_some(Uuid::from_u128(5)))
-                );
-                assert!(state["payload"]["reenrollment"]["cas"].is_object());
-                assert!(
-                    state["payload"]["reenrollment"]["native_owner_id"]
-                        .is_null()
-                );
-                registered = true;
-                return Reply {
-                    data: presence_at(6, "fresh"),
-                    truncate: lost,
-                    status: 200,
-                };
-            }
-            assert_eq!(request.method, "GET");
+        let (url, server) = serve(4, move |request| {
+            assert_eq!(
+                request.method, "GET",
+                "Only the live connection may register a receiver"
+            );
+            seen.lock().unwrap().push(request.path.clone());
             let data = if request.path == "/api/v1/companion/receivers/current"
             {
-                if absent && !registered {
-                    Value::Null
-                } else {
-                    presence_at(
-                        if registered { 6 } else { 5 },
-                        if registered { "fresh" } else { "revoked" },
-                    )
-                }
-            } else if request
-                .path
-                .starts_with("/api/v1/companion/registrations/")
-            {
-                assert_eq!(
-                    request.path,
-                    format!(
-                        "/api/v1/companion/registrations/{}",
-                        original_request.unwrap()
-                    )
-                );
                 presence_at(6, "fresh")
             } else if request.path.ends_with("/enrollment") {
                 assert!(request.path.contains(&Uuid::from_u128(6).to_string()));
-                json!({"version":1,"receiver":presence_at(6,"fresh"),"control_epoch":4,"local_sequence":7,"snapshot_sequence":Some(21u64),"server_time":chrono::Utc::now()})
+                json!({"version":1,"receiver":presence_at(6,"fresh"),"control_epoch":4,"local_sequence":7,"snapshot_sequence":21,"server_time":chrono::Utc::now()})
             } else {
                 read(&request.path, false)
             };
@@ -134,70 +60,43 @@ async fn c1_reenrollment_uses_actual_cas_and_counters_and_lost_ack_is_get_only()
         let mut player = PlayerDomainState::default();
         let generation = player.playback_generation;
         runtime.revoke(&mut player);
-        assert!(runtime.retired_executor.is_none());
         let api = current_api(url).await;
-        let current = api.companion_session().await.unwrap();
-        let completion =
-            output(runtime.re_enroll(current.clone(), &mut player)).await;
-        assert_eq!(
-            runtime.endpoint_drain_classification(),
-            DrainClassification::Pending
-        );
+        let completion = output(
+            runtime
+                .re_enroll(api.companion_session().await.unwrap(), &mut player),
+        )
+        .await;
         if late {
             drop(runtime.update_retired(completion.clone(), &mut player));
             assert_eq!(runtime.status(), RuntimeStatus::Revoked);
             assert_eq!(runtime.identity(), &old);
-            assert_eq!(
-                runtime.endpoint_drain_classification(),
-                DrainClassification::NoExecutorJoined
-            );
-            assert!(runtime.take_retired_executor().is_none());
-            assert!(player.video_opt.is_none());
-            assert!(player.quiesce_idle_companion_admission().is_err());
             drop(runtime.update_retired(completion, &mut player));
-            server.join().unwrap();
-            continue;
-        }
-        drop(runtime.update(completion.clone(), &mut player, None));
-        if lost {
-            assert_eq!(runtime.status(), RuntimeStatus::Revoked);
-            assert!(runtime.reenrollment.is_some());
-            let completion =
-                output(runtime.re_enroll(current, &mut player)).await;
+        } else {
+            drop(runtime.update(completion.clone(), &mut player, None));
+            assert_eq!(runtime.status(), RuntimeStatus::Ready);
+            assert_eq!(runtime.identity().incarnation, Uuid::from_u128(6));
+            assert_ne!(runtime.identity().run_id, old.run_id);
+            assert_eq!(
+                runtime
+                    .driver
+                    .as_ref()
+                    .unwrap()
+                    .snapshot()
+                    .enrollment
+                    .as_ref()
+                    .unwrap()
+                    .control_epoch,
+                4
+            );
+            let installed = runtime.identity().clone();
             drop(runtime.update(completion, &mut player, None));
+            assert_eq!(runtime.identity(), &installed);
         }
-        assert_eq!(runtime.status(), RuntimeStatus::Ready);
-        assert_eq!(runtime.identity().incarnation, Uuid::from_u128(6));
-        assert_ne!(runtime.identity().run_id, old.run_id);
-        assert_eq!(
-            runtime
-                .driver
-                .as_ref()
-                .unwrap()
-                .snapshot()
-                .enrollment
-                .as_ref()
-                .unwrap()
-                .control_epoch,
-            4
-        );
-        assert!(runtime.projector.is_some());
-        let installed = runtime.identity().clone();
-        drop(runtime.update(completion, &mut player, None));
-        assert_eq!(runtime.identity(), &installed);
         assert!(player.video_opt.is_none());
-        assert_eq!(player.playback_generation, generation);
         assert!(player.current_media_id.is_none());
+        assert_eq!(player.playback_generation, generation);
         server.join().unwrap();
-        assert_eq!(
-            requests
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(method, _, _)| method == "POST")
-                .count(),
-            1
-        );
+        assert_eq!(requests.lock().unwrap().len(), 4);
         let index: Vec<String> = serde_json::from_slice(
             &std::fs::read(root.join("index.json")).unwrap(),
         )
@@ -209,7 +108,6 @@ async fn c1_reenrollment_uses_actual_cas_and_counters_and_lost_ack_is_get_only()
         let retained: super::super::journal::Snapshot =
             serde_json::from_value(value["payload"].clone()).unwrap();
         assert_eq!(retained, before);
-        runtime.driver.take().unwrap().close().await.unwrap();
     }
 }
 #[tokio::test]

@@ -30,6 +30,9 @@ pub struct Coordinator {
     renewal_capture: bool,
     renewal_current: Option<ferrex_player_api::companion::CompanionSession>,
     next_renewal: Instant,
+    live_incarnation: Option<Uuid>,
+    next_bootstrap: Instant,
+    durable_requested: bool,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -62,7 +65,7 @@ impl Coordinator {
     /// Missing storage is unavailable; no cwd/temp fallback or preference gate.
     pub fn from_standard_storage(api: ApiClient) -> Option<Self> {
         dirs::data_local_dir().map(|root| {
-            Self::new(api, root.join("ferrex/companion-receiver/v1"))
+            Self::new(api, root.join("ferrex-player/companion-receiver/v1"))
         })
     }
     /// The root constructs one coordinator with its actual API and storage.
@@ -80,6 +83,9 @@ impl Coordinator {
             renewal_capture: false,
             renewal_current: None,
             next_renewal: Instant::now(),
+            live_incarnation: None,
+            next_bootstrap: Instant::now(),
+            durable_requested: false,
         }
     }
     pub fn status(&self) -> RuntimeStatus {
@@ -91,6 +97,20 @@ impl Coordinator {
             self.runtime
                 .as_ref()
                 .map_or(RuntimeStatus::Unavailable, Runtime::status)
+        }
+    }
+    pub fn live_presence(&mut self, incarnation: Option<Uuid>) {
+        self.live_incarnation = incarnation;
+    }
+    pub fn input_requires_transfer_resolution(&mut self) -> bool {
+        self.runtime
+            .as_mut()
+            .is_some_and(Runtime::input_requires_transfer_resolution)
+    }
+    pub fn wake(&mut self) {
+        self.durable_requested = true;
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.wake();
         }
     }
     pub fn endpoint_drain_classification(&self) -> DrainClassification {
@@ -350,6 +370,12 @@ impl Coordinator {
             self.revoke(player);
         }
         if let Some(runtime) = self.runtime.as_mut() {
+            if self.live_incarnation.is_some_and(|incarnation| {
+                incarnation != runtime.identity().incarnation
+            }) && runtime.status() != RuntimeStatus::Revoked
+            {
+                runtime.revoke(player);
+            }
             runtime.set_source_api(self.source_api.clone());
             let work = runtime
                 .tick(player, context, progress)
@@ -364,6 +390,9 @@ impl Coordinator {
                         self.renewal_current = None;
                     } else if current.identity().auth_session_id
                         != runtime.identity().credentials.auth_session_id
+                        || self.live_incarnation.is_some_and(|id| {
+                            id != runtime.identity().incarnation
+                        })
                     {
                         if matches!(runtime.reenrollment_error(),Some(DriverError::Transport(error)) if error.delivery==ferrex_player_api::companion::Delivery::Rejected)
                             || matches!(
@@ -411,8 +440,10 @@ impl Coordinator {
         }
         if !authenticated
             || self.revoked
-            || self.unavailable
             || self.bootstrap.is_some()
+            || self.live_incarnation.is_none()
+            || !self.durable_requested
+            || Instant::now() < self.next_bootstrap
         {
             return Task::none();
         }
@@ -420,10 +451,14 @@ impl Coordinator {
         self.bootstrap = Some(ticket);
         let api = self.api.clone();
         let root = self.root.clone();
+        let incarnation = self.live_incarnation.unwrap();
+        self.next_bootstrap = Instant::now() + Duration::from_secs(5);
         Task::perform(
             async move {
                 match api.companion_session().await {
-                    Ok(session) => Runtime::enroll(session, root).await,
+                    Ok(session) => {
+                        Runtime::attach_live(session, root, incarnation).await
+                    }
                     Err(error) => Err(DriverError::Transport(error)),
                 }
             },
@@ -506,8 +541,11 @@ impl Coordinator {
                 match result {
                     Ok(runtime)
                         if runtime.scope_is_current()
-                            && self.runtime.is_none() =>
+                            && self.runtime.is_none()
+                            && Some(runtime.identity().incarnation)
+                                == self.live_incarnation =>
                     {
+                        self.unavailable = false;
                         self.runtime = Some(runtime)
                     }
                     _ => self.unavailable = true,
@@ -544,6 +582,7 @@ mod tests {
                 "an unbound configured shell can wait for its first sign-in"
             );
             let ticket = Uuid::new_v4();
+            shell.live_incarnation = Some(runtime.identity().incarnation);
             shell.bootstrap = Some(ticket);
             let completion = BootstrapCompletion {
                 ticket,
@@ -589,128 +628,46 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn c1_shell_refresh_uses_existing_runtime_and_explicit_retry_after_rejection()
+    async fn durable_bootstrap_retries_without_registering_or_requiring_a_manual_reset()
      {
-        use super::super::enrollment::tests::{
-            Reply, api, presence, read, serve,
-        };
+        use super::super::enrollment::tests::{Reply, api, read, serve};
         use futures::StreamExt;
-        use serde_json::json;
         async fn output(task: Task<Message>) -> Message {
-            let mut stream =
-                iced_runtime::task::into_stream(task).expect("C1 task");
-            match stream.next().await.unwrap() {
+            match iced_runtime::task::into_stream(task)
+                .unwrap()
+                .next()
+                .await
+                .unwrap()
+            {
                 iced_runtime::Action::Output(message) => message,
-                _ => panic!("C1 never requests a native action"),
+                _ => panic!("bootstrap cannot request a native action"),
             }
         }
-        let posts = Arc::new(Mutex::new(Vec::new()));
-        let seen = posts.clone();
-        let mut initial = true;
-        let mut installed = false;
-        let (url, server) = serve(13, move |request| {
-            let mut receiver = presence();
-            if installed {
-                receiver["incarnation"] = json!(Uuid::from_u128(6));
-            }
-            if !initial && !installed {
-                receiver["state"] = json!("revoked");
-            }
-            let mut status = 200;
-            let data = if request.method == "POST" {
-                assert_eq!(request.path, "/api/v1/companion/receivers");
-                let body: ferrex_core::api::types::companion::RegisterReceiver =
-                    serde_json::from_slice(&request.body).unwrap();
-                assert_eq!(body.expected_incarnation, Some(Uuid::from_u128(5)));
-                let mut seen = seen.lock().unwrap();
-                seen.push(body.request_id);
-                if seen.len() == 1 {
-                    status = 409;
-                    receiver
-                } else {
-                    installed = true;
-                    receiver["incarnation"] = json!(Uuid::from_u128(6));
-                    receiver["state"] = json!("fresh");
-                    receiver
-                }
-            } else if request.path.ends_with("/enrollment") {
-                initial = false;
-                json!({"version":1,"receiver":receiver,"control_epoch":4,"local_sequence":7,"snapshot_sequence":21,"server_time":chrono::Utc::now()})
-            } else if request.path == "/api/v1/companion/receivers/current" {
-                receiver
-            } else {
-                read(&request.path, false)
-            };
+        let (url, server) = serve(7, |request| {
+            assert_eq!(request.method, "GET");
             Reply {
-                data,
-                status,
+                data: read(&request.path, true),
+                status: 200,
                 truncate: false,
             }
         });
         let api = api(url).await;
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("receiver");
-        let runtime = Runtime::enroll(
-            api.companion_session().await.unwrap(),
-            root.clone(),
-        )
-        .await
-        .unwrap();
-        let old = runtime.identity().clone();
-        let mut shell = Coordinator::new(api.clone(), root);
-        shell.runtime = Some(runtime);
+        std::fs::write(&root, b"blocked directory").unwrap();
+        let mut shell = Coordinator::new(api, root.clone());
+        shell.live_presence(Some(Uuid::from_u128(5)));
+        shell.wake();
         let mut player = PlayerDomainState::default();
-        let generation = player.playback_generation;
-        let mut token = api.get_token().await.unwrap();
-        token.session_id = Some(Uuid::from_u128(30));
-        api.set_refreshed_token(token).await;
-        let publication =
-            output(shell.tick(true, &mut player, None, None)).await;
-        drop(shell.update(publication, &mut player, None));
-        shell.next_renewal = Instant::now();
-        let rejected = output(shell.tick(true, &mut player, None, None)).await;
-        drop(shell.update(rejected, &mut player, None));
-        assert!(
-            matches!(shell.runtime.as_ref().unwrap().reenrollment_error(),Some(DriverError::Transport(error)) if error.delivery==ferrex_player_api::companion::Delivery::Rejected)
-        );
-        shell.next_renewal = Instant::now();
-        assert!(
-            iced_runtime::task::into_stream(shell.tick(
-                true,
-                &mut player,
-                None,
-                None
-            ))
-            .is_none(),
-            "a definite refusal cannot spin new C1 nonces"
-        );
-        drop(shell.update(Message::RetryReenrollment, &mut player, None));
-        let publication =
-            output(shell.tick(true, &mut player, None, None)).await;
-        drop(shell.update(publication, &mut player, None));
-        shell.next_renewal = Instant::now();
+        let failed = output(shell.tick(true, &mut player, None, None)).await;
+        drop(shell.update(failed, &mut player, None));
+        assert_eq!(shell.status(), RuntimeStatus::Unavailable);
+        std::fs::remove_file(root).unwrap();
+        shell.next_bootstrap = Instant::now();
         let ready = output(shell.tick(true, &mut player, None, None)).await;
         drop(shell.update(ready, &mut player, None));
         assert_eq!(shell.status(), RuntimeStatus::Ready);
-        assert_eq!(
-            shell.runtime.as_ref().unwrap().identity().incarnation,
-            Uuid::from_u128(6)
-        );
-        assert_ne!(
-            shell.runtime.as_ref().unwrap().identity().run_id,
-            old.run_id
-        );
-        assert_eq!(player.playback_generation, generation);
         assert!(player.video_opt.is_none());
         server.join().unwrap();
-        let seen = posts.lock().unwrap();
-        assert_eq!(seen.len(), 2);
-        assert_ne!(seen[0], seen[1]);
-        shell.revoke(&mut player);
-        drop(shell.update(Message::RetryReenrollment, &mut player, None));
-        assert!(
-            shell.revoked,
-            "explicit retry never clears endpoint/logout revocation"
-        );
     }
 }

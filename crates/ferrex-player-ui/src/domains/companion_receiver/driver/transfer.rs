@@ -479,6 +479,73 @@ impl Driver {
         self.write(Transition::Transfer(T::Unknown(operation)))
             .await
     }
+    /// Cancellation never grants playback permission by itself. The runtime waits
+    /// for the factual cancelled receipt and its retained native closure witness.
+    pub async fn cancel_transfer_for_input(
+        &mut self,
+        operation: Uuid,
+    ) -> Result<TransferReceipt, DriverError> {
+        let prior = self.reconcile_transfer(operation).await?;
+        if prior.ownership_committed
+            || prior.state != TransferState::SourcePausedObserved
+        {
+            return Ok(prior);
+        }
+        let result = self
+            .session
+            .connected_cancel_transfer(
+                operation,
+                &CancelCommand {
+                    expected_sequence: prior.sequence,
+                },
+            )
+            .map_err(DriverError::Transport)?
+            .send()
+            .await;
+        match result {
+            Ok(receipt) => {
+                self.write(Transition::Transfer(T::Receipt(receipt.clone())))
+                    .await?;
+                if transfer_terminal(receipt.state) {
+                    self.active_transfer = None;
+                    self.recovered_transfers.remove(&operation);
+                }
+                Ok(receipt)
+            }
+            Err(_) => self.reconcile_transfer(operation).await,
+        }
+    }
+    pub async fn reopen_cancelled_transfer(
+        &mut self,
+        operation: Uuid,
+        proof: &RetiredExecutor,
+    ) -> Result<(), DriverError> {
+        self.current()?;
+        let old = self
+            .durable
+            .executor
+            .as_ref()
+            .ok_or(DriverError::RecoveryRequired)?;
+        if self.live_owner != Some(proof.native_owner())
+            || proof.scope() != &self.durable.scope
+            || old.instance_id != proof.executor_instance_id()
+            || old.closed_at != Some(proof.dispatch_barrier())
+        {
+            return Err(DriverError::Fenced);
+        }
+        let mut next = old.clone();
+        next.instance_id = Uuid::new_v4();
+        next.dispatch_sequence = 0;
+        next.closed_at = None;
+        self.write(Transition::ReopenCancelledTransfer {
+            operation,
+            previous: proof.executor_instance_id(),
+            next,
+        })
+        .await?;
+        self.closing_owner = None;
+        Ok(())
+    }
     pub async fn reconcile_transfer(
         &mut self,
         operation: Uuid,

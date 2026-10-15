@@ -204,6 +204,7 @@ pub(super) fn apply_transfer(
             if !matches!(
                 r.receipt.state,
                 TransferState::SourcePausedObserved
+                    | TransferState::Cancelled
                     | TransferState::DestinationStartAuthorized
                     | TransferState::DestinationStartUnknown
                     | TransferState::DestinationStarted

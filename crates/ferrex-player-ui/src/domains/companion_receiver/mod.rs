@@ -15,6 +15,7 @@ pub mod journal;
 pub mod projection;
 pub mod runtime;
 pub mod shell;
+mod storage;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceiverIdentity {

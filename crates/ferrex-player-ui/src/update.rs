@@ -103,6 +103,9 @@ pub fn update(
     {
         return Task::none();
     }
+    if crate::live_target::defer_input(state, &message) {
+        return Task::none();
+    }
     let collection_before = match &state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::CollectionDetail {
             collection_id,
@@ -165,6 +168,7 @@ pub fn update(
             crate::domains::auth::messages::AuthMessage::Logout
         )
     ) {
+        crate::live_target::revoke(state);
         crate::companion_receiver_root::revoke(state);
     }
     if let DomainMessage::Player(player) = &message {
@@ -180,44 +184,28 @@ pub fn update(
                 | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
                 | PlayerMessage::NavigateBack
                 | PlayerMessage::NavigateHome
-                | PlayerMessage::Play
-                | PlayerMessage::Pause
-                | PlayerMessage::PlayPause
                 | PlayerMessage::Stop
                 | PlayerMessage::StopForNavigation
-                | PlayerMessage::Seek(_)
-                | PlayerMessage::SeekTo(_)
-                | PlayerMessage::SeekRelative(_)
-                | PlayerMessage::SeekRelease
-                | PlayerMessage::SeekDragCancelled
-                | PlayerMessage::SeekBarPressed
                 | PlayerMessage::NextEpisode
                 | PlayerMessage::PreviousEpisode
                 | PlayerMessage::Reload
                 | PlayerMessage::PlayExternal
                 | PlayerMessage::PlayExternalIfCurrent(_)
                 | PlayerMessage::SetStreamSource(_)
-                | PlayerMessage::SetVolume(_)
-                | PlayerMessage::ToggleMute
-                | PlayerMessage::SetPlaybackSpeed(_)
                 | PlayerMessage::QualityProfileSelected(_)
-                | PlayerMessage::AudioTrackSelected(_)
-                | PlayerMessage::SubtitleTrackSelected(_)
-                | PlayerMessage::ChapterSelected(_)
                 | PlayerMessage::EditionSelected(_)
-                | PlayerMessage::ToggleSubtitles
                 | PlayerMessage::ToggleAppsinkBackend
-                | PlayerMessage::CycleAudioTrack
-                | PlayerMessage::CycleSubtitleTrack
-                | PlayerMessage::CycleSubtitleSimple
-                | PlayerMessage::VideoClicked
         ) {
             crate::companion_receiver_root::local_intent(state);
         }
     }
 
     // Process the message and collect any events
+    let was_authenticated = state.is_authenticated;
     let update_result = match message {
+        DomainMessage::LiveTarget(message) => {
+            DomainUpdateResult::task(crate::live_target::update(state, message))
+        }
         DomainMessage::CompanionBoundary(message) => DomainUpdateResult::task(
             crate::companion_receiver_root::normal::update(state, message),
         ),
@@ -492,6 +480,12 @@ pub fn update(
         ));
     }
     crate::domains::ui::views::browse_controls::synchronize(state);
+    if was_authenticated && !state.is_authenticated {
+        // Session expiry/revocation has the same callback boundary as logout.
+        crate::live_target::revoke(state);
+    }
+    tasks.push(crate::live_target::drain_inputs(state));
+    crate::live_target::publish(state);
     tasks.push(
         crate::domains::ui::views::library_surface::card_summaries::reconcile(
             state,

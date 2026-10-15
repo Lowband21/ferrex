@@ -19,10 +19,15 @@ use ferrex_core::{
 use uuid::Uuid;
 
 mod connected;
+mod live;
 
-pub fn routes() -> Router<AppState> {
+pub fn routes(state: AppState) -> Router<AppState> {
     Router::new()
         .merge(connected::routes())
+        .route(
+            ferrex_core::api::types::companion::live::PATH,
+            get(live::upgrade),
+        )
         .route("/api/v1/companion/capabilities", get(capabilities))
         .route("/api/v1/companion/receivers", post(register))
         .route("/api/v1/companion/receivers/current", get(current_receiver))
@@ -50,14 +55,14 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/companion/receivers/{incarnation}/protocol",
-            post(protocol),
+            post(retired_control),
         )
-        .route("/api/v1/companion/grants/pause", post(pause_grant))
+        .route("/api/v1/companion/grants/pause", post(retired_control))
         .route(
             "/api/v1/companion/grants/{grant_id}/channel-context",
             get(channel_context),
         )
-        .route("/api/v1/companion/operations", post(submit_pause))
+        .route("/api/v1/companion/operations", post(retired_control))
         .route("/api/v1/companion/operations/{id}", get(pause_receipt))
         .route(
             "/api/v1/companion/receivers/{incarnation}/operations",
@@ -69,7 +74,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/companion/operations/{id}/authorize",
-            post(authorize),
+            post(retired_control),
         )
         .route(
             "/api/v1/companion/operations/{id}/observations",
@@ -82,6 +87,10 @@ pub fn routes() -> Router<AppState> {
             post(local_event),
         )
         .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            live::notify_changed,
+        ))
 }
 fn repo(state: &AppState) -> PostgresCompanionRepository {
     use ferrex_core::api::types::companion::connected::ActionKind;
@@ -226,32 +235,10 @@ async fn current_receiver(
     response(repo(&s).current_receiver(actor(u, c)).await)
 }
 
-async fn protocol(
-    State(s): State<AppState>,
-    Extension(u): Extension<User>,
-    Extension(c): Extension<ValidatedAuthSessionContext>,
-    Path(id): Path<Uuid>,
-    Json(r): Json<ReceiverProtocol>,
-) -> Response<PauseServiceCapabilities> {
-    response(repo(&s).negotiate_pause(actor(u, c), id, r).await)
-}
-
-async fn pause_grant(
-    State(s): State<AppState>,
-    Extension(u): Extension<User>,
-    Extension(c): Extension<ValidatedAuthSessionContext>,
-    Json(r): Json<PauseGrantRequest>,
-) -> Response<SelectionGrant> {
-    response(repo(&s).pause_grant(actor(u, c), r).await)
-}
-
-async fn submit_pause(
-    State(s): State<AppState>,
-    Extension(u): Extension<User>,
-    Extension(c): Extension<ValidatedAuthSessionContext>,
-    Json(r): Json<SubmitPause>,
-) -> Response<PauseReceipt> {
-    response(repo(&s).submit_pause(actor(u, c), r).await)
+// Historical receipts and reports stay readable, but no second ordinary-control
+// executor can be admitted through the retired pause transaction protocol.
+async fn retired_control() -> Response<()> {
+    response(Err(CompanionError::Conflict("live_control_required")))
 }
 
 async fn delivered(
@@ -262,16 +249,6 @@ async fn delivered(
     Json(r): Json<DeliveryAck>,
 ) -> Response<PauseReceipt> {
     response(repo(&s).pause_delivered(actor(u, c), id, r).await)
-}
-
-async fn authorize(
-    State(s): State<AppState>,
-    Extension(u): Extension<User>,
-    Extension(c): Extension<ValidatedAuthSessionContext>,
-    Path(id): Path<Uuid>,
-    Json(r): Json<AuthorizePause>,
-) -> Response<PauseAuthorization> {
-    response(repo(&s).authorize_pause(actor(u, c), id, r).await)
 }
 
 async fn observed(
@@ -341,7 +318,10 @@ async fn operation_capabilities(
     Extension(c): Extension<ValidatedAuthSessionContext>,
 ) -> Response<PauseServiceCapabilities> {
     repo(&s).capabilities(actor(u, c)).await.map_err(error)?;
-    response(Ok(PostgresCompanionRepository::pause_service_capabilities()))
+    let mut capabilities =
+        PostgresCompanionRepository::pause_service_capabilities();
+    capabilities.pause_lifecycle = false;
+    response(Ok(capabilities))
 }
 #[derive(serde::Deserialize)]
 struct EventCursor {

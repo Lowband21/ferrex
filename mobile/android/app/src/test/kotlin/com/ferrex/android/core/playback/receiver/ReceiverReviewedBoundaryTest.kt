@@ -3,6 +3,7 @@ package com.ferrex.android.core.playback.receiver
 
 import com.ferrex.android.core.companion.wire.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
@@ -30,6 +31,24 @@ private fun facts(endpoint: ReceiverEndpointIdentity = rxEndpoint()) = ReceiverE
         2, "2026-10-14T08:01:00Z", PresenceState.Fresh), 4, 3, null, "2026-10-14T08:00:00Z")
 
 class ReceiverReviewedBoundaryTest {
+    @Test fun immediateEnrollmentCollectorJoinsTheCompletedDrainHandoff() = runTest {
+        val store = ReviewStore(); val native = GateNativePort()
+        val supervisor = ReceiverAuthoritySupervisor(backgroundScope, {}, { true }, {}, { scope, _ ->
+            ReceiverNativeExecutor(scope, store, native, backgroundScope, { true }, { 100 })
+        })
+        supervisor.publish(rxEndpoint()); assertTrue(supervisor.enroll(facts()))
+        supervisor.localMutation(1); runCurrent()
+        assertTrue(supervisor.state.value is ReceiverAuthorityState.Draining)
+        val reenrolled = backgroundScope.async(UnconfinedTestDispatcher(testScheduler)) {
+            supervisor.state.first { it is ReceiverAuthorityState.EnrollmentRequired }
+            supervisor.enroll(facts().copy(controlEpoch = 5, localSequence = 4, settledLocalIntentSequence = 1))
+        }
+        assertFalse(reenrolled.isCompleted)
+        native.barrier.complete(Unit); runCurrent()
+        assertTrue(reenrolled.await())
+        assertEquals(5L, (supervisor.state.value as ReceiverAuthorityState.Enrolled).facts.controlEpoch)
+    }
+
     @Test fun delayedFailedEnrollmentCannotOverwriteReplacementEndpointState() = runTest {
         val store = ReviewStore()
         val original = rxEnvelope()

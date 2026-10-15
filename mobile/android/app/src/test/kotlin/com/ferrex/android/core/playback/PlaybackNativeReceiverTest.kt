@@ -172,19 +172,26 @@ class PlaybackNativeReceiverTest {
         assertEquals(1, setters)
     }
 
-    @Test fun localMutationFencesBeforeThePublicSetterTouchesNativeState() = runtimeTest {
+    @Test fun ordinaryInputsShareOwnershipUntilAnActualSourceChange() = runtimeTest {
         launch(); runCurrent()
+        val generation = host.nativeGeneration
         var fenced = false
         host.onLocalMutation = { generation, sequence ->
             assertEquals(host.nativeGeneration, generation)
             assertEquals(1L, sequence)
-            assertEquals(0, setters)
+            assertEquals(2, setters)
             fenced = true
         }
         host.screenPlayer!!.volume = 0.9f
+        host.screenPlayer!!.pause()
+        assertFalse(fenced)
+        assertEquals(2, setters)
+        assertEquals(0L, host.localMutationSequence)
+        assertEquals(generation, host.nativeGeneration)
+        host.finish()
         assertTrue(fenced)
-        assertEquals(1, setters)
         assertEquals(1L, host.localMutationSequence)
+        assertTrue(host.nativeGeneration > generation)
     }
 
     @Test fun nativeObservationBlocksPublicSettersUntilItsExactQueueWitnessIsCaptured() = runtimeTest {
@@ -201,12 +208,16 @@ class PlaybackNativeReceiverTest {
         assertTrue(host.notificationControlsCurrent)
     }
 
-    @Test fun nativeObservationRetryRotatesPreparationWithoutChangingIssuedContext() = runtimeTest {
+    @Test fun retryWaitsForNativeObservationThenRotatesPreparationWithoutChangingIssuedContext() = runtimeTest {
         launch(); runCurrent()
         val issuedContext = host.context
         val previousGeneration = host.nativeGeneration
         host.receiverActualPositions.sampled(previousGeneration, 12000, 100000)
         val oldToken = host.beginNativeObservation(host.launchId, context)!!
+        host.retry(host.launchId); runCurrent()
+        assertEquals(previousGeneration, host.nativeGeneration)
+        assertFalse(host.notificationControlsCurrent)
+        host.endNativeObservation(oldToken)
         host.retry(host.launchId); runCurrent()
         assertTrue(host.nativeGeneration > previousGeneration)
         assertSame(issuedContext, host.context)

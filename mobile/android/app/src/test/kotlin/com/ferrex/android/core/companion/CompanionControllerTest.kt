@@ -42,6 +42,26 @@ class CompanionControllerTest {
         assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
     }
 
+    @Test fun liveTargetRestartRetainsUnknownHistoryWithoutBlockingTheNewInstanceOrAdoptingItsCallbacks() {
+        ready()
+        controller.publishLive(listOf(tv), tv, "connection", observation())
+        controller.request(CompanionCommand.Next(CompanionNext.Episode))
+        receipt(0, CompanionOperationStatus.Unknown)
+        val original = submitted.single().first
+        val restarted = tv.copy(key = tv.key.copy(incarnation = "restarted"))
+        controller.publishLive(listOf(restarted), restarted, "connection", observation(restarted))
+        assertNull(controller.state.value.operation)
+        assertEquals(CompanionOperationStatus.Unknown, controller.state.value.operationJournal.single().status)
+        assertEquals(restarted.key, controller.state.value.selection!!.target.key)
+        controller.request(CompanionCommand.Next(CompanionNext.Episode))
+        assertEquals(2, submitted.size)
+        receipt(0, CompanionOperationStatus.Observed)
+        assertEquals(submitted[1].first.id, controller.state.value.operation!!.operation.id)
+        assertEquals(CompanionOperationStatus.Sending, controller.state.value.operation!!.status)
+        assertEquals(CompanionOperationStatus.Observed,
+            controller.state.value.operationJournal.single { it.operation.id == original.id }.status)
+    }
+
     @Test fun displayedActionsNeverRetargetAfterDeviceContextOrQueueChangesButPassiveSamplesRemainUsable() {
         ready()
         val displayedA = CompanionActionFence.capture(controller.state.value)!!

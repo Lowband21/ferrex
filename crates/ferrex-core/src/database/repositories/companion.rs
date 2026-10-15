@@ -146,30 +146,15 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::Unauthorized);
         }
         if row.scope != "full"
-            || row.status != "trusted"
+            || !matches!(row.status.as_str(), "pending" | "trusted")
             || row.device_revoked.is_some()
             || row.locked_until.is_some_and(|t| t > now)
         {
             return Err(CompanionError::Ineligible);
         }
-        // Legacy trust without a deadline uses the configured inactivity window.
-        let policy = sqlx::query_scalar!(
-            "SELECT device_trust_policy FROM auth_security_settings ORDER BY updated_at DESC LIMIT 1 FOR SHARE"
-        )
-        .fetch_optional(&mut **tx)
-        .await?;
-        let days = policy
-            .as_ref()
-            .and_then(|v| v.get("trust_duration_days"))
-            .and_then(Value::as_i64)
-            .unwrap_or(30)
-            .clamp(0, 65535);
-        let trust_end = row
-            .trusted_until
-            .unwrap_or(row.last_activity + Duration::days(days));
-        if trust_end <= now {
-            return Err(CompanionError::Ineligible);
-        }
+        // Remembered-device trust authorizes a later login, not the current
+        // full session. Password logins without "remember device" remain
+        // pending, and trust expiry must not shorten their session authority.
         let client = row
             .metadata
             .get("device_id")
@@ -181,7 +166,7 @@ impl PostgresCompanionRepository {
             device: row.device,
             client,
             name: row.device_name.chars().take(128).collect(),
-            expires: row.expires_at.min(trust_end),
+            expires: row.expires_at,
         })
     }
 
@@ -194,6 +179,7 @@ impl PostgresCompanionRepository {
         Self::finish(tx, actor).await?;
         Ok(CompanionCapabilities {
             version: PROTOCOL_VERSION,
+            live_control_version: Some(live::VERSION),
             target_presence: true,
             selection_grants: true,
             command_actions: vec![],
@@ -413,7 +399,6 @@ impl PostgresCompanionRepository {
             .ok_or(CompanionError::Invalid("platform"))?
             .to_owned();
         sqlx::query!("INSERT INTO companion_receivers(incarnation,owner_id,device_session_id,auth_session_id,client_device_id,device_name,platform,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",id,actor.owner_id,a.device,actor.auth_session_id,a.client,a.name,platform,expires).execute(&mut *tx).await?;
-        Self::initialize_connected_queue(&mut tx, actor.owner_id, id).await?;
         let row = Self::receiver(&mut tx, actor.owner_id, id).await?;
         let result = Self::presence(&mut tx, actor.owner_id, &row).await?;
         Self::save_receipt(

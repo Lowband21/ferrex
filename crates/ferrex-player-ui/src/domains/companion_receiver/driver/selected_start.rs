@@ -444,11 +444,62 @@ impl Driver {
         {
             return Err(DriverError::Fenced);
         }
+        // The command identifies a logical movie/episode. Stream tickets are
+        // scoped to its media file, which can have a different UUID.
+        let authority = api
+            .fetch_content_access_snapshot()
+            .await
+            .map_err(|_| DriverError::Unavailable)?;
+        if authority.account_id != self.identity.credentials.account_id
+            || authority.server_id != self.identity.server_id
+        {
+            return Err(DriverError::Fenced);
+        }
+        let request =
+            ferrex_player_api::media_references::ReferenceHydrationRequest {
+                request_id: Uuid::new_v4(),
+                authority,
+                media_ids: vec![media_id],
+            };
+        let references = api
+            .hydrate_media_references(request.clone())
+            .await
+            .map_err(|_| DriverError::Unavailable)?;
+        request
+            .validate_response(&references)
+            .map_err(|_| DriverError::Fenced)?;
+        let file = match references
+            .items
+            .into_iter()
+            .next()
+            .and_then(|item| item.media)
+        {
+            Some(ferrex_core::player_prelude::Media::Movie(movie)) => {
+                movie.file
+            }
+            Some(ferrex_core::player_prelude::Media::Episode(episode)) => {
+                episode.file
+            }
+            _ => return Err(DriverError::Unavailable),
+        };
+        self.current()?;
+        self.fence.check(run, epoch)?;
+        if Instant::now() >= deadline {
+            return Err(DriverError::Expired);
+        }
+        let token = api.get_token().await.ok_or(DriverError::Fenced)?;
+        if token.session_id != Some(self.identity.credentials.auth_session_id)
+            || token.user_id != Some(self.identity.credentials.account_id)
+            || token.device_session_id
+                != Some(self.identity.credentials.device_session_id)
+        {
+            return Err(DriverError::Fenced);
+        }
         let source =
             ferrex_player_playback::update::resolve_playback_stream_source(
                 api.clone(),
                 server_url,
-                media_id.to_string(),
+                file.id,
             )
             .await
             .map_err(|_| DriverError::Unavailable)?;
@@ -467,7 +518,7 @@ impl Driver {
         }
         self.current()?;
         self.fence.check(run, epoch)?;
-        Ok(source.with_title("Ferrex playback"))
+        Ok(source.with_title(file.filename))
     }
     pub fn dispatch_selected(
         &self,

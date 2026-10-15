@@ -1,0 +1,182 @@
+use super::{ValidatedAuthSessionContext, actor, repo};
+use crate::infra::app_state::AppState;
+use axum::{
+    Extension,
+    extract::{
+        State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
+    },
+    response::Response,
+};
+use ferrex_core::{
+    api::types::companion::{live::*, *},
+    domain::{
+        companion::CompanionActor, content_access::AuthorizedCorpus,
+        users::user::User,
+    },
+};
+use futures_util::{SinkExt, StreamExt};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub async fn upgrade(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(session): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+) -> Response {
+    ws.max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| {
+            serve(socket, state, actor(user, session), corpus.server_id())
+        })
+}
+
+async fn serve(
+    mut socket: WebSocket,
+    state: AppState,
+    actor: CompanionActor,
+    server_id: Uuid,
+) {
+    let first =
+        tokio::time::timeout(Duration::from_secs(10), socket.next()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = first else {
+        return;
+    };
+    let Ok(ClientMessage::Hello {
+        version: VERSION,
+        platform,
+        run_id,
+    }) = serde_json::from_str(&text)
+    else {
+        return;
+    };
+    if run_id.is_nil() {
+        return;
+    }
+    let repository = repo(&state);
+    let Ok(current) = repository.current_receiver(actor).await else {
+        return;
+    };
+    let hub = state.companion_live();
+    let resumed = if let Some(current) = &current {
+        let key = TargetKey {
+            server_id,
+            account_id: actor.owner_id,
+            client_device_id: current.client_device_id,
+        };
+        if current.state == PresenceState::Fresh
+            && hub.remembered(&key, run_id, current.incarnation)
+        {
+            repository
+                .heartbeat(
+                    actor,
+                    current.incarnation,
+                    current.sequence.saturating_add(1),
+                )
+                .await
+                .ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let presence = match resumed {
+        Some(presence) => presence,
+        None => match repository
+            .register(
+                actor,
+                RegisterReceiver {
+                    request_id: Uuid::now_v7(),
+                    issued_at: chrono::Utc::now(),
+                    expected_incarnation: current.map(|c| c.incarnation),
+                    platform,
+                    protocol_version: 1,
+                    supported_actions: vec![],
+                },
+            )
+            .await
+        {
+            Ok(presence) => presence,
+            Err(_) => return,
+        },
+    };
+    let target = Target {
+        key: TargetKey {
+            server_id,
+            account_id: actor.owner_id,
+            client_device_id: presence.client_device_id,
+        },
+        receiver: presence.clone(),
+    };
+    let connection = Uuid::new_v4();
+    let (mut outgoing, mut closed) = hub.attach(connection, run_id, target);
+    let (mut sink, mut input) = socket.split();
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    let mut last_input = Instant::now();
+    let mut heartbeat = Instant::now();
+    let mut sequence = presence.sequence;
+    loop {
+        tokio::select! {
+            _ = closed.changed() => {
+                let replaced = *closed.borrow() == Some(crate::infra::companion_live::Disconnect::Replaced);
+                if replaced {
+                    let text = serde_json::to_string(&ServerMessage::Replaced).unwrap();
+                    let _ = tokio::time::timeout(Duration::from_secs(5), sink.send(Message::Text(text.into()))).await;
+                }
+                break;
+            },
+            message = input.next() => {
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        if repository.capabilities(actor).await.is_err() { break; }
+                        let Ok(message) = serde_json::from_str::<ClientMessage>(&text) else { break };
+                        last_input = Instant::now();
+                        if !hub.receive(connection, message) { break; }
+                    }
+                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => last_input = Instant::now(),
+                    _ => break,
+                }
+            }
+            message = outgoing.recv() => {
+                let Some(message) = message else { break };
+                // Revocation applies to observation delivery as well as control submission.
+                if repository.capabilities(actor).await.is_err() { break; }
+                let Ok(text) = serde_json::to_string(&message) else { break };
+                if !tokio::time::timeout(Duration::from_secs(5), sink.send(Message::Text(text.into()))).await.is_ok_and(|r| r.is_ok()) { break; }
+            }
+            _ = timer.tick() => {
+                if last_input.elapsed() >= Duration::from_secs(30) { break; }
+                hub.expire();
+                if heartbeat.elapsed() >= Duration::from_secs(10) {
+                    sequence = sequence.saturating_add(1);
+                    let Ok(presence) = repository.heartbeat(actor, presence.incarnation, sequence).await else { break };
+                    hub.heartbeat(connection, presence);
+                    heartbeat = Instant::now();
+                }
+            }
+        }
+    }
+    hub.detach(connection);
+    let _ = tokio::time::timeout(Duration::from_secs(5), sink.close()).await;
+}
+
+pub async fn notify_changed(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let owner = request.extensions().get::<User>().map(|u| u.id);
+    let changed = request.method() != axum::http::Method::GET
+        && request.uri().path().contains("/connected/")
+        && !request.uri().path().ends_with("/state");
+    let response = next.run(request).await;
+    if changed && response.status().is_success() {
+        if let Some(owner) = owner {
+            state.companion_live().notify_durable(owner);
+        }
+    }
+    response
+}

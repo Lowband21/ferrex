@@ -192,7 +192,7 @@ internal class ChannelController(
         val triple = synchronized(lock) {
             val (admission, previous) = sourceEntry(original) ?: return@withLock channelLocalFailure("channel_source_original_unavailable")
             val source = previous.source!!; val binding = admittedState().binding ?: return@withLock channelLocalFailure("channel_source_authority_changed")
-            if (liveSource !== original || source.purpose != ChannelSourcePurpose.Eof || source.phase != ChannelSourcePhase.External || sBindingChanged(original, previous) ||
+            if (liveSource !== original || source.purpose !in setOf(ChannelSourcePurpose.Eof, ChannelSourcePurpose.Checkpoint) || source.phase != ChannelSourcePhase.External || sBindingChanged(original, previous) ||
                 !validNormalSourceDecision(source, firstDecisionJson) || !runCatching(stillSourceCurrent).getOrDefault(false) ||
                 !runCatching { claimNormalOwner(original.identifiedObservationJson) }.getOrDefault(false))
                 return@withLock channelLocalFailure("channel_source_first_decision_unavailable")

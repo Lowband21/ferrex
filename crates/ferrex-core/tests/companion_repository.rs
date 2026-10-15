@@ -224,7 +224,27 @@ async fn live_auth_revocation_and_expiry_fence_both_endpoints(
     let tv2 = actor(&pool, own).await?;
     let target2 = repo.register(tv2, request()).await?;
     sqlx::query("UPDATE auth_device_sessions SET first_authenticated_at=now()-interval '2 days',trusted_until=now()-interval '1 day' WHERE id=$1").bind(target2.device_session_id).execute(&pool).await?;
-    assert!(repo.targets(tv2).await.is_err());
+    assert_eq!(
+        repo.targets(tv2).await?.len(),
+        1,
+        "remembered-login trust does not expire an active full session"
+    );
+    sqlx::query("UPDATE auth_device_sessions SET status='pending',trusted_until=NULL,metadata=metadata || '{\"remember_device\":false}'::jsonb WHERE id=$1").bind(target2.device_session_id).execute(&pool).await?;
+    assert_eq!(
+        repo.targets(tv2).await?.len(),
+        1,
+        "a signed-in device need not be remembered"
+    );
+    sqlx::query("UPDATE auth_device_sessions SET locked_until=now()+interval '1 hour' WHERE id=$1").bind(target2.device_session_id).execute(&pool).await?;
+    assert!(matches!(
+        repo.targets(tv2).await,
+        Err(CompanionError::Ineligible)
+    ));
+    sqlx::query("UPDATE auth_device_sessions SET locked_until=NULL,status='revoked' WHERE id=$1").bind(target2.device_session_id).execute(&pool).await?;
+    assert!(matches!(
+        repo.targets(tv2).await,
+        Err(CompanionError::Ineligible)
+    ));
     let expired = actor(&pool, own).await?;
     sqlx::query("UPDATE auth_sessions SET created_at=now()-interval '2 days',expires_at=now()-interval '1 day' WHERE id=$1").bind(expired.auth_session_id).execute(&pool).await?;
     assert!(matches!(

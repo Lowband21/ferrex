@@ -34,6 +34,8 @@ internal class ChannelReceiverSourceBinding(
         val snapshot: ReceiverSnapshot, val sample: ChannelSourceSample) {
         var original: ChannelSourceAction? = null
         var canonical: TransferReceipt? = null
+        var cancelled: TransferReceipt? = null
+        val cancellationAcknowledged = kotlinx.coroutines.CompletableDeferred<Unit>()
         var suspended: CommandReceipt? = null
         var pendingSuspension: CommandReceipt? = null
     }
@@ -124,6 +126,13 @@ internal class ChannelReceiverSourceBinding(
         }
     }
     suspend fun onOutcome(outcome: ChannelSourceOutcome) {
+        if (outcome is ChannelSourceOutcome.NormalAcknowledged) {
+            checkpoints.values.singleOrNull { it.cancelled != null && it.original?.key == outcome.original.key &&
+                it.original?.mutation?.body == outcome.original.mutation.body }?.let { checkpoint ->
+                checkpoint.cancellationAcknowledged.complete(Unit)
+                return
+            }
+        }
         when (outcome) {
             is ChannelSourceOutcome.CanonicalCommitted -> {
                 checkpoints.values.singleOrNull { it.purpose in setOf(ReceiverChannelCheckpointPurpose.SelectedNow, ReceiverChannelCheckpointPurpose.ManualNext) &&
@@ -198,6 +207,22 @@ internal class ChannelReceiverSourceBinding(
         val original = requireNotNull(live.original)
         if (channels.sourcePort.forceSourceDispatched(original) is ChannelResult.Failure) return null
         return connectedJson.parseToJsonElement(original.identifiedObservationJson).jsonObject
+    }
+    suspend fun confirmCheckpointCancelled(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
+        val live = checkpoints[closure.executionId] ?: return false
+        val source = live.original ?: return false
+        if (live.purpose != ReceiverChannelCheckpointPurpose.Transfer || runCatching { receipt.validateFor(original) }.isFailure ||
+            receipt.ownershipCommitted || receipt.state != TransferState.Cancelled || !receipt.sourceOwnershipVerifiedAtClose || receipt.operationId != live.operationId ||
+            receipt.sourceExecutionId != live.executionId || closure.snapshot != live.snapshot ||
+            connectedJson.parseToJsonElement(source.identifiedObservationJson) != closure.heartbeat) return false
+        if (live.cancelled == null) {
+            live.cancelled = receipt
+            val result = channels.sourcePort.delegateCancelledTransfer(source, connectedJson.encodeToString(receipt),
+                claimNormalOwner = { it == source.identifiedObservationJson }, stillSourceCurrent = { sourceCurrent(live.context) })
+            if (result is ChannelResult.Failure) { live.cancelled = null; return false }
+        } else if (live.cancelled != receipt) return false
+        else if (!live.cancellationAcknowledged.isCompleted && !channels.controller.retryPending()) return false
+        return kotlinx.coroutines.withTimeoutOrNull(5000) { live.cancellationAcknowledged.await(); true } == true
     }
     suspend fun confirmCheckpointOwnership(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
         val live = checkpoints[closure.executionId] ?: return false

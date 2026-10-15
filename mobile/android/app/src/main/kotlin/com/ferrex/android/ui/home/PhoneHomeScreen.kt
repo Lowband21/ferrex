@@ -240,7 +240,7 @@ internal fun PhoneHomeScreen(
     val browseBackdropSize = BackdropImageSize.forWidth((LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(1) * LocalDensity.current.density)
     val emptyHomeState = remember { mutableStateOf(HomeState(status = HomeStatus.Unsupported)) }
     val observedHomeState by homeController?.state?.collectAsState() ?: emptyHomeState
-    val homeFeature = remember(homeController, observedHomeState, indexAuthority.epoch, repositoryState, state, browseBackdropSize) {
+    val homeFeature = remember(homeController, observedHomeState, indexAuthority.epoch, repositoryState, state, browseBackdropSize, channelFeature != null) {
         HomeFeatureState.project(homeController, state, repositoryState, browseBackdropSize, allowColdDetails = true,
             includeChannels = channelFeature != null)
     }

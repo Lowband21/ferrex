@@ -97,6 +97,8 @@ pub enum PlayerMessage {
 
     // Volume
     SetVolume(f64),
+    AdjustVolume(f64),
+    SetMuted(bool),
     ToggleMute,
 
     // Playlist control (NEW - for Phase 2 direct commands)
@@ -258,6 +260,10 @@ impl fmt::Debug for PlayerMessage {
 
             // Volume
             PlayerMessage::SetVolume(vol) => write!(f, "SetVolume({})", vol),
+            PlayerMessage::AdjustVolume(delta) => {
+                write!(f, "AdjustVolume({})", delta)
+            }
+            PlayerMessage::SetMuted(muted) => write!(f, "SetMuted({})", muted),
             PlayerMessage::ToggleMute => write!(f, "ToggleMute"),
 
             // Playlist control
