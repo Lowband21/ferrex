@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 pub const CONTINUE_WATCHING: &str = "continue_watching";
+pub const CHANNELS_ROW: &str = "channels";
+pub const MAX_SOURCE_HOME_ROWS: usize = MAX_HOME_ROWS + 1;
 pub const MAX_HOME_ROWS: usize = 33;
 pub const MAX_ATTACHED_COLLECTIONS: usize = 16;
 pub fn collection_row_key(id: CollectionId) -> String {
@@ -85,6 +87,7 @@ impl HomeCatalog {
             || definitions.iter().any(|d| {
                 d.row_key.is_empty()
                     || d.row_key.len() > 80
+                    || d.row_key == CHANNELS_ROW
                     || d.row_key == CONTINUE_WATCHING
                     || d.row_key.starts_with("collection_")
                     || !d.row_key.bytes().all(|b| {
@@ -150,9 +153,28 @@ impl HomeCatalog {
                 .expect("serializable catalog identities")
         }
     }
+    pub fn revision_for_sources(
+        &self,
+        stored: &[HomePreference],
+        channels: Option<&HomeChannelsConfigV1>,
+    ) -> String {
+        let legacy = self.revision_for(stored);
+        channels.map_or(legacy.clone(), |config| {
+            canonical_hash(&("home_channels_v1", &legacy, config))
+                .expect("serializable Home source configuration")
+        })
+    }
+
     pub fn preferences(
         &self,
         stored: &[HomePreference],
+    ) -> Vec<HomePreference> {
+        self.preferences_with_channels(stored, false)
+    }
+    pub fn preferences_with_channels(
+        &self,
+        stored: &[HomePreference],
+        channels: bool,
     ) -> Vec<HomePreference> {
         let by_key: BTreeMap<_, _> =
             stored.iter().map(|p| (p.row_key.as_str(), p)).collect();
@@ -163,7 +185,8 @@ impl HomeCatalog {
                     .iter()
                     .filter(|p| attached_collection(&p.row_key).is_some())
                     .map(|p| p.row_key.as_str()),
-            );
+            )
+            .chain(channels.then_some(CHANNELS_ROW));
         let mut rows: Vec<_> = keys
             .enumerate()
             .map(|(position, key)| {
@@ -188,8 +211,16 @@ impl HomeCatalog {
         rows: &[HomePreference],
         stored: &[HomePreference],
     ) -> Result<()> {
+        self.validate_layout_with_channels(rows, stored, false)
+    }
+    pub fn validate_layout_with_channels(
+        &self,
+        rows: &[HomePreference],
+        stored: &[HomePreference],
+        channels: bool,
+    ) -> Result<()> {
         let expected: HashSet<_> = self
-            .preferences(stored)
+            .preferences_with_channels(stored, channels)
             .into_iter()
             .map(|p| p.row_key)
             .collect();

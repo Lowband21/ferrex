@@ -8,6 +8,8 @@ use uuid::Uuid;
 pub enum HomeRowKind {
     ContinueWatching,
     Collection,
+    /// Only emitted by explicitly negotiated source-aware Home reads.
+    Channels,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,6 +75,8 @@ pub struct HomeQuery {
     #[serde(default)]
     pub include_hidden: bool,
     pub limit: Option<u32>,
+    /// Absent is legacy v1. Only Some(2) admits Channels source rows.
+    pub sources_version: Option<u32>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -216,6 +220,11 @@ impl<'de> Deserialize<'de> for HomeSuggestions {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HomeRowSource {
     Operational,
+    Channels {
+        version: u32,
+        /// Ordered currently authorized selection; never a playback permit.
+        channel_ids: Vec<Uuid>,
+    },
     Catalog {
         definition_revision: String,
     },
@@ -237,6 +246,8 @@ pub struct HomeRowSourceSupport {
     pub max_rows: u32,
     #[serde(default)]
     pub max_attached_collections: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<HomeChannelsCapabilityV1>,
 }
 impl<'de> Deserialize<'de> for HomeRowSourceSupport {
     fn deserialize<D: serde::Deserializer<'de>>(
@@ -257,12 +268,15 @@ impl<'de> Deserialize<'de> for HomeRowSourceSupport {
                 version,
                 max_rows: 0,
                 max_attached_collections: 0,
+                channels: None,
             });
         }
         #[derive(Deserialize)]
         struct V1 {
             max_rows: u32,
             max_attached_collections: u32,
+            #[serde(default)]
+            channels: Option<serde_json::Value>,
         }
         let supported: V1 =
             serde_json::from_value(value).map_err(serde::de::Error::custom)?;
@@ -270,6 +284,18 @@ impl<'de> Deserialize<'de> for HomeRowSourceSupport {
             version,
             max_rows: supported.max_rows,
             max_attached_collections: supported.max_attached_collections,
+            channels: supported
+                .channels
+                .and_then(|value| {
+                    serde_json::from_value::<HomeChannelsCapabilityV1>(value)
+                        .ok()
+                })
+                .filter(|c| {
+                    c.version == 1
+                        && c.read_version == 2
+                        && c.layout_version == 2
+                        && c.summary_window_limit == 20
+                }),
         })
     }
 }
@@ -303,4 +329,54 @@ pub struct HomeSourceMutationResponse {
     pub collection_id: CollectionId,
     pub source_present: bool,
     pub layout: HomeLayoutResponse,
+}
+
+/// Additive capability; absence/unknown versions never authorize v2 requests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeChannelsCapabilityV1 {
+    pub version: u32,
+    pub read_version: u32,
+    pub layout_version: u32,
+    pub summary_window_limit: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HomeChannelsConfigV1 {
+    pub version: u32,
+    /// Complete saved selection/order. The summary batch size is not a selection cap.
+    pub channel_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HomeChannelsChangeV1 {
+    /// Preserve all saved IDs, including currently unavailable ones.
+    Keep,
+    /// Explicit complete replacement; only newly added IDs require admission.
+    Set { channel_ids: Vec<Uuid> },
+    /// Remove Home presentation only; never modify channels or progress.
+    Remove,
+}
+
+/// The same account transaction/revision/receipt, with explicit v2 source awareness.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeLayoutRequestV2 {
+    pub schema_version: u32,
+    pub mutation_id: Uuid,
+    pub expected_revision: i64,
+    pub expected_catalog_revision: String,
+    pub rows: Vec<HomePreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion_action: Option<HomeSuggestionAction>,
+    pub channels: HomeChannelsChangeV1,
+}
+
+/// Preserve the exact legacy DTO and canonical body/hash; no optional v2 fields in it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum HomeLayoutCommand {
+    Legacy(HomeLayoutRequest),
+    Sources(HomeLayoutRequestV2),
 }

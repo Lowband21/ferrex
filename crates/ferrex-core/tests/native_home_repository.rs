@@ -1342,3 +1342,362 @@ async fn basic_series_presets_and_episode_resume_use_current_account_watch_state
     );
     Ok(())
 }
+
+// These documents model already-retained empty channels. No creation/session
+// command is used by Home; the actual channel helper must authorize the owner.
+async fn home_channels_empty(
+    pool: &PgPool,
+    owner: Uuid,
+    count: usize,
+) -> Result<Vec<Uuid>> {
+    use ferrex_core::api::types::channels::*;
+    let mut ids = Vec::new();
+    for _ in 0..count {
+        let id = Uuid::now_v7();
+        let definition = PersonalChannelDefinitionV2 {
+            id,
+            schema_version: PERSONAL_CHANNEL_SCHEMA_VERSION,
+            revision: 1,
+            title: "PRIVATE RETAINED EMPTY CHANNEL".into(),
+            archived: false,
+            source_order: SourceOrder::Ordered,
+            turn_length: TurnLength::OneItem,
+            sources: vec![],
+            follow_role: None,
+        };
+        let session = PersonalChannelSessionV2 {
+            id: Uuid::now_v7(),
+            channel_id: id,
+            schema_version: PERSONAL_CHANNEL_SCHEMA_VERSION,
+            revision: 0,
+            definition_revision: 1,
+            scheduler_revision: 0,
+            status: PersonalSessionStatus::Paused,
+            round: RoundState {
+                round_id: Uuid::now_v7(),
+                number: 0,
+                source_ids: vec![],
+                next_index: 0,
+                visited_source_ids: vec![],
+            },
+            current_turn: None,
+            item_index: 0,
+            position_ms: 0,
+            duration_ms: None,
+            ticket: None,
+            source_states: vec![],
+            future: ChannelForecastV2::default(),
+        };
+        sqlx::query("INSERT INTO channels(id,owner_id,document) VALUES($1,$2,$3)")
+            .bind(id).bind(owner).bind(serde_json::json!({"kind":"personal","definition":definition,"session":session})).execute(pool).await?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+async fn home_channels_config(
+    pool: &PgPool,
+    c: &AuthorizedCorpus,
+) -> Result<serde_json::Value> {
+    Ok(sqlx::query_scalar("SELECT source_config FROM native_home_preferences WHERE server_id=$1 AND account_id=$2")
+        .bind(c.server_id()).bind(c.account_id()).fetch_one(pool).await?)
+}
+async fn home_channels_command(
+    repo: &HomeRepository,
+    c: &AuthorizedCorpus,
+    change: HomeChannelsChangeV1,
+) -> Result<HomeLayoutRequestV2> {
+    use ferrex_core::domain::home::CHANNELS_ROW;
+    let (revision, mut rows, _, catalog_revision, config, _) =
+        repo.snapshot_sources(c).await?;
+    match &change {
+        HomeChannelsChangeV1::Set { .. } if config.is_none() => {
+            rows.push(HomePreference {
+                row_key: CHANNELS_ROW.into(),
+                hidden: true,
+                pinned: false,
+                position: rows.len() as u32,
+            })
+        }
+        HomeChannelsChangeV1::Remove => {
+            rows.retain(|p| p.row_key != CHANNELS_ROW)
+        }
+        _ => {}
+    }
+    for (position, row) in rows.iter_mut().enumerate() {
+        row.position = position as u32;
+    }
+    Ok(HomeLayoutRequestV2 {
+        schema_version: 2,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: revision,
+        expected_catalog_revision: catalog_revision,
+        rows,
+        suggestion_action: None,
+        channels: change,
+    })
+}
+
+#[test]
+fn home_channels_legacy_bytes_and_unknown_capability_remain_compatible()
+-> Result<()> {
+    use ferrex_core::application::lab_selection::canonical_hash;
+    let raw = serde_json::json!({"schema_version":1,"mutation_id":Uuid::from_u128(1),
+        "expected_revision":0,"expected_catalog_revision":"legacy","rows":[]});
+    let command: HomeLayoutRequest = serde_json::from_value(raw.clone())?;
+    assert_eq!(serde_json::to_value(&command)?, raw);
+    assert_eq!(canonical_hash(&command)?, canonical_hash(&raw)?);
+    assert!(matches!(
+        serde_json::from_value::<HomeLayoutCommand>(raw)?,
+        HomeLayoutCommand::Legacy(_)
+    ));
+    let support: HomeRowSourceSupport = serde_json::from_value(
+        serde_json::json!({
+            "version":1,"max_rows":33,"max_attached_collections":16,
+            "channels":{"version":9,"read_version":2,"layout_version":2,"summary_window_limit":20}
+        }),
+    )?;
+    assert!(support.supports_v1() && support.channels.is_none());
+    let future: HomeRowSourceSupport = serde_json::from_value(
+        serde_json::json!({
+            "version":1,"max_rows":33,"max_attached_collections":16,"channels":{"version":99}
+        }),
+    )?;
+    assert!(
+        future.supports_v1() && future.channels.is_none(),
+        "unknown future capability must not decode its payload or authorize v2"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_channels_batches_persist_replay_before_admission_and_keep_v1_isolated(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        application::lab_selection::canonical_hash, domain::home::CHANNELS_ROW,
+    };
+    let c = account(&pool).await?;
+    let other = account(&pool).await?;
+    let cat = catalog(false);
+    let repo = HomeRepository::new(pool.clone(), cat.clone());
+    let (_, prefs) = repo.preferences(&c).await?;
+    let legacy = HomeLayoutRequest {
+        schema_version: 1,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: 0,
+        expected_catalog_revision: cat.revision().into(),
+        rows: prefs.clone(),
+        suggestion_action: Some(HomeSuggestionAction::Skip),
+    };
+    let old = repo.layout(&c, legacy.clone()).await?;
+    let mut ids = home_channels_empty(&pool, c.account_id(), 25).await?;
+    ids.reverse();
+    let channels_before: serde_json::Value = sqlx::query_scalar(
+        "SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM channels c",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let command = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: ids.clone(),
+        },
+    )
+    .await?;
+    let first = repo.layout_sources(&c, command.clone()).await?;
+    assert_eq!(first.schema_version, 2);
+    let saved = home_channels_config(&pool, &c).await?;
+    assert_eq!(saved["channels"]["channel_ids"], serde_json::json!(ids));
+    let restarted = HomeRepository::new(pool.clone(), cat.clone());
+    let snapshot = restarted.snapshot_sources(&c).await?;
+    assert_eq!(
+        snapshot.4.unwrap().channel_ids,
+        ids,
+        "25 empty channels exceed one helper batch and remain ordered"
+    );
+    assert!(snapshot.1.iter().any(|p| p.row_key == CHANNELS_ROW));
+    let copied = repo
+        .copy(
+            &c,
+            "fixture_movies",
+            HomeCopyRequest {
+                schema_version: 1,
+                request_id: Uuid::now_v7(),
+                expected_catalog_revision: snapshot.3,
+                title: "Copy from the current source-aware catalog".into(),
+            },
+        )
+        .await?;
+    assert_eq!(copied.outcome, HomeCopyOutcome::Created);
+
+    assert!(
+        !repo
+            .preferences(&c)
+            .await?
+            .1
+            .iter()
+            .any(|p| p.row_key == CHANNELS_ROW)
+    );
+    assert!(repo.snapshot_sources(&other).await?.4.is_none());
+    let replay = repo.layout(&c, legacy.clone()).await?;
+    assert!(replay.replayed);
+    assert_eq!(replay.receipt.revision, old.receipt.revision);
+    assert!(!replay.rows.iter().any(|p| p.row_key == CHANNELS_ROW));
+    let persisted_hash: String = sqlx::query_scalar("SELECT payload_hash FROM native_home_layout_mutations WHERE server_id=$1 AND account_id=$2 AND mutation_id=$3")
+        .bind(c.server_id()).bind(c.account_id()).bind(legacy.mutation_id).fetch_one(&pool).await?;
+    assert_eq!(persisted_hash, canonical_hash(&legacy)?);
+    let mut fresh_legacy = legacy;
+    fresh_legacy.mutation_id = Uuid::now_v7();
+    assert!(matches!(
+        repo.layout(&c, fresh_legacy).await,
+        Err(HomeError::Conflict("home_source_version_required"))
+    ));
+    // A later lost channel and stale CAS cannot invalidate original accepted replay.
+    sqlx::query("UPDATE channels SET owner_id=$2 WHERE id=$1")
+        .bind(ids[0])
+        .bind(other.account_id())
+        .execute(&pool)
+        .await?;
+    let replay = repo.layout_sources(&c, command.clone()).await?;
+    assert!(
+        replay.replayed && replay.receipt.revision == first.receipt.revision
+    );
+    let mut changed = command.clone();
+    changed.channels = HomeChannelsChangeV1::Set {
+        channel_ids: vec![ids[1]],
+    };
+    assert!(matches!(
+        repo.layout_sources(&c, changed).await,
+        Err(HomeError::Conflict("home_mutation_conflict"))
+    ));
+    let mut a =
+        home_channels_command(&repo, &c, HomeChannelsChangeV1::Keep).await?;
+    a.rows
+        .iter_mut()
+        .find(|p| p.row_key == CHANNELS_ROW)
+        .unwrap()
+        .pinned = true;
+    let mut b = a.clone();
+    b.mutation_id = Uuid::now_v7();
+    let (a, b) =
+        tokio::join!(repo.layout_sources(&c, a), repo.layout_sources(&c, b));
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    assert_eq!(home_channels_config(&pool, &c).await?, saved);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM channel_modes")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    let mut channels_after: serde_json::Value = sqlx::query_scalar(
+        "SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM channels c",
+    )
+    .fetch_one(&pool)
+    .await?;
+    // Only the deliberate fixture revocation above changed a channel document.
+    let before = channels_before.as_array().unwrap();
+    for row in channels_after.as_array_mut().unwrap() {
+        let original = before.iter().find(|r| r["id"] == row["id"]).unwrap();
+        if row["id"] == serde_json::json!(ids[0]) {
+            row["owner_id"] = serde_json::json!(c.account_id());
+        }
+        assert_eq!(row, original);
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_channels_unavailable_selection_survives_keep_skip_and_explicit_edits(
+    pool: PgPool,
+) -> Result<()> {
+    let c = account(&pool).await?;
+    let foreign = account(&pool).await?;
+    let ids = home_channels_empty(&pool, c.account_id(), 3).await?;
+    let denied = home_channels_empty(&pool, foreign.account_id(), 1).await?[0];
+    let repo = HomeRepository::new(pool.clone(), catalog(false));
+    let command = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: ids[..2].to_vec(),
+        },
+    )
+    .await?;
+    repo.layout_sources(&c, command.clone()).await?;
+    sqlx::query("UPDATE channels SET owner_id=$2 WHERE id=$1")
+        .bind(ids[1])
+        .bind(foreign.account_id())
+        .execute(&pool)
+        .await?;
+    let saved = home_channels_config(&pool, &c).await?;
+    let read = repo.snapshot_sources(&c).await?;
+    assert_eq!(read.4.unwrap().channel_ids, vec![ids[0]]);
+    assert_eq!(
+        home_channels_config(&pool, &c).await?,
+        saved,
+        "read filtering must not prune saved selection"
+    );
+    let mut keep =
+        home_channels_command(&repo, &c, HomeChannelsChangeV1::Keep).await?;
+    keep.suggestion_action = Some(HomeSuggestionAction::Skip);
+    repo.layout_sources(&c, keep).await?;
+    assert_eq!(home_channels_config(&pool, &c).await?, saved);
+    let set = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: vec![ids[1], ids[0], ids[2]],
+        },
+    )
+    .await?;
+    repo.layout_sources(&c, set).await?; // Retained unavailable ID is not re-admitted.
+    let before = home_channels_config(&pool, &c).await?;
+    let rejected = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: vec![ids[0], denied],
+        },
+    )
+    .await?;
+    assert!(matches!(
+        repo.layout_sources(&c, rejected).await,
+        Err(HomeError::NotFound)
+    ));
+    assert_eq!(home_channels_config(&pool, &c).await?, before);
+    let mut malformed = home_channels_command(
+        &repo,
+        &c,
+        HomeChannelsChangeV1::Set {
+            channel_ids: vec![ids[0], ids[0]],
+        },
+    )
+    .await?;
+    assert!(repo.layout_sources(&c, malformed.clone()).await.is_err());
+    malformed.channels = HomeChannelsChangeV1::Set {
+        channel_ids: vec![Uuid::nil()],
+    };
+    assert!(repo.layout_sources(&c, malformed).await.is_err());
+    let state: serde_json::Value = sqlx::query_scalar(
+        "SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM channels c",
+    )
+    .fetch_one(&pool)
+    .await?;
+    let remove =
+        home_channels_command(&repo, &c, HomeChannelsChangeV1::Remove).await?;
+    repo.layout_sources(&c, remove).await?;
+    assert_eq!(
+        home_channels_config(&pool, &c).await?,
+        serde_json::json!({})
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM channels c"
+        )
+        .fetch_one(&pool)
+        .await?,
+        state
+    );
+    Ok(())
+}

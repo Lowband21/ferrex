@@ -1,5 +1,6 @@
 //! Home overlays, scoped rule evaluation and atomic detached-copy persistence.
 use super::{
+    channels::PostgresChannelRepository,
     collection_rule_evaluator::DynamicCollectionEvaluator,
     collections::PostgresCollectionRepository,
 };
@@ -12,14 +13,16 @@ use crate::{
     domain::{
         content_access::AuthorizedCorpus,
         home::{
-            CONTINUE_WATCHING, HomeCatalog, MAX_ATTACHED_COLLECTIONS,
-            MAX_HOME_ROWS, attached_collection, collection_row_key,
+            CHANNELS_ROW, CONTINUE_WATCHING, HomeCatalog,
+            MAX_ATTACHED_COLLECTIONS, MAX_HOME_ROWS, MAX_SOURCE_HOME_ROWS,
+            attached_collection, collection_row_key,
         },
     },
     error::MediaError,
 };
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::sync::Arc;
+use uuid::Uuid;
 #[derive(Debug, thiserror::Error)]
 pub enum HomeError {
     #[error("{0}")]
@@ -116,13 +119,106 @@ impl HomeRepository {
         tx.commit().await?;
         Ok((revision, self.catalog.preferences(&rows), enrollment))
     }
+    async fn channels_on(
+        tx: &mut PgConnection,
+        c: &AuthorizedCorpus,
+    ) -> Result<Option<HomeChannelsConfigV1>> {
+        let value: serde_json::Value = sqlx::query_scalar(
+            "SELECT source_config FROM native_home_preferences WHERE server_id=$1 AND account_id=$2",
+        ).bind(c.server_id()).bind(c.account_id()).fetch_one(tx).await?;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Sources {
+            channels: Option<HomeChannelsConfigV1>,
+        }
+        let sources: Sources = serde_json::from_value(value)?;
+        if let Some(config) = &sources.channels {
+            if config.version != 1 || !valid_channel_ids(&config.channel_ids) {
+                return Err(HomeError::Invalid("home_invalid_source_config"));
+            }
+        }
+        Ok(sources.channels)
+    }
+
+    /// Source-aware snapshot; filtering never rewrites the retained configuration.
+    pub async fn snapshot_sources(
+        &self,
+        c: &AuthorizedCorpus,
+    ) -> Result<(
+        i64,
+        Vec<HomePreference>,
+        HomeSuggestionEnrollment,
+        String,
+        Option<HomeChannelsConfigV1>,
+        bool,
+    )> {
+        let mut tx = self.begin(c).await?;
+        let (revision, rows, enrollment) = Self::scope(&mut tx, c).await?;
+        let mut channels = Self::channels_on(&mut tx, c).await?;
+        let catalog_revision =
+            self.catalog.revision_for_sources(&rows, channels.as_ref());
+        let configured = channels.is_some();
+        let retained_nonempty =
+            channels.as_ref().is_some_and(|c| !c.channel_ids.is_empty());
+        if let Some(config) = &mut channels {
+            config.channel_ids = self
+                .authorized_channels_on(&mut tx, c, &config.channel_ids)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok((
+            revision,
+            self.catalog.preferences_with_channels(&rows, configured),
+            enrollment,
+            catalog_revision,
+            channels,
+            retained_nonempty,
+        ))
+    }
+
+    async fn authorized_channels_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        c: &AuthorizedCorpus,
+        ids: &[Uuid],
+    ) -> Result<Vec<Uuid>> {
+        let repository = PostgresChannelRepository::new(self.pool.clone());
+        let mut authorized = Vec::new();
+        for batch in ids.chunks(20) {
+            authorized.extend(
+                repository
+                    .authorized_channel_ids_in_transaction(tx, c, batch)
+                    .await?,
+            );
+        }
+        Ok(authorized)
+    }
+
+    pub async fn layout_sources(
+        &self,
+        c: &AuthorizedCorpus,
+        request: HomeLayoutRequestV2,
+    ) -> Result<HomeLayoutResponse> {
+        let hash = canonical_hash(&("home_layout_sources_v2", &request))?;
+        let command = HomeLayoutRequest {
+            schema_version: request.schema_version,
+            mutation_id: request.mutation_id,
+            expected_revision: request.expected_revision,
+            expected_catalog_revision: request.expected_catalog_revision,
+            rows: request.rows,
+            suggestion_action: request.suggestion_action,
+        };
+        self.mutate(c, command, hash, None, Some(request.channels))
+            .await
+    }
+
     pub async fn layout(
         &self,
         c: &AuthorizedCorpus,
         r: HomeLayoutRequest,
     ) -> Result<HomeLayoutResponse> {
         let hash = canonical_hash(&r)?;
-        self.mutate(c, r, hash, None).await
+        self.mutate(c, r, hash, None, None).await
     }
     pub async fn attach(
         &self,
@@ -131,6 +227,8 @@ impl HomeRepository {
     ) -> Result<HomeSourceMutationResponse> {
         let hash = canonical_hash(&("home_attach_v1", &r))?;
         let id = r.collection_id;
+        let channels =
+            (r.schema_version == 2).then_some(HomeChannelsChangeV1::Keep);
         let layout = self
             .mutate(
                 c,
@@ -144,6 +242,7 @@ impl HomeRepository {
                 },
                 hash,
                 Some((id, true)),
+                channels,
             )
             .await?;
         Ok(HomeSourceMutationResponse {
@@ -163,6 +262,8 @@ impl HomeRepository {
     ) -> Result<HomeSourceMutationResponse> {
         let hash = canonical_hash(&("home_detach_v1", &r))?;
         let id = r.collection_id;
+        let channels =
+            (r.schema_version == 2).then_some(HomeChannelsChangeV1::Keep);
         let layout = self
             .mutate(
                 c,
@@ -176,6 +277,7 @@ impl HomeRepository {
                 },
                 hash,
                 Some((id, false)),
+                channels,
             )
             .await?;
         Ok(HomeSourceMutationResponse {
@@ -194,11 +296,8 @@ impl HomeRepository {
         mut r: HomeLayoutRequest,
         hash: String,
         change: Option<(CollectionId, bool)>,
+        channels_change: Option<HomeChannelsChangeV1>,
     ) -> Result<HomeLayoutResponse> {
-        version(r.schema_version)?;
-        if r.rows.len() > MAX_HOME_ROWS {
-            return Err(HomeError::Invalid("home_invalid_layout"));
-        }
         let mut tx = self.begin(c).await?;
         let (revision, mut stored, enrollment) =
             Self::scope(&mut tx, c).await?;
@@ -214,21 +313,83 @@ impl HomeRepository {
             if old.payload_hash != hash {
                 return Err(HomeError::Conflict("home_mutation_conflict"));
             }
+            let sources = Self::channels_on(&mut tx, c).await?;
+            let source_aware = r.schema_version == 2 && channels_change.is_some();
             return Ok(HomeLayoutResponse {
-                schema_version: 1,
+                schema_version: if source_aware { 2 } else { 1 },
                 layout_revision: revision,
-                catalog_revision: self.catalog.revision_for(&stored),
-                rows: self.catalog.preferences(&stored),
+                catalog_revision: if source_aware { self.catalog.revision_for_sources(&stored, sources.as_ref()) } else { self.catalog.revision_for(&stored) },
+                rows: self.catalog.preferences_with_channels(&stored, source_aware && sources.is_some()),
                 receipt: serde_json::from_value(old.receipt)?,
                 replayed: true,
                 suggestion_enrollment: Some(enrollment),
             });
         }
-        if r.expected_catalog_revision != self.catalog.revision_for(&stored) {
+        let source_aware = r.schema_version == 2 && channels_change.is_some();
+        if channels_change.is_some() {
+            if r.schema_version != 2 {
+                return Err(HomeError::Invalid("home_unsupported_version"));
+            }
+        } else {
+            version(r.schema_version)?;
+        }
+        let mut sources = Self::channels_on(&mut tx, c).await?;
+        if sources.is_some() && !source_aware {
+            return Err(HomeError::Conflict("home_source_version_required"));
+        }
+        if r.rows.len()
+            > if source_aware {
+                MAX_SOURCE_HOME_ROWS
+            } else {
+                MAX_HOME_ROWS
+            }
+        {
+            return Err(HomeError::Invalid("home_invalid_layout"));
+        }
+        let expected_catalog = if source_aware {
+            self.catalog.revision_for_sources(&stored, sources.as_ref())
+        } else {
+            self.catalog.revision_for(&stored)
+        };
+        if r.expected_catalog_revision != expected_catalog {
             return Err(HomeError::Conflict("home_catalog_conflict"));
         }
         if r.expected_revision != revision {
             return Err(HomeError::Conflict("home_layout_conflict"));
+        }
+        match channels_change {
+            Some(HomeChannelsChangeV1::Set { channel_ids }) => {
+                if !valid_channel_ids(&channel_ids)
+                    || (sources.is_none() && channel_ids.is_empty())
+                {
+                    return Err(HomeError::Invalid(
+                        "home_invalid_channel_selection",
+                    ));
+                }
+                let new_ids: Vec<_> = channel_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        sources
+                            .as_ref()
+                            .is_none_or(|old| !old.channel_ids.contains(id))
+                    })
+                    .collect();
+                if self.authorized_channels_on(&mut tx, c, &new_ids).await?
+                    != new_ids
+                {
+                    return Err(HomeError::NotFound);
+                }
+                sources = Some(HomeChannelsConfigV1 {
+                    version: 1,
+                    channel_ids,
+                });
+            }
+            Some(HomeChannelsChangeV1::Remove) => {
+                sources = None;
+                stored.retain(|row| row.row_key != CHANNELS_ROW);
+            }
+            _ => {}
         }
         if let Some((id, attach)) = change {
             let key = collection_row_key(id);
@@ -255,7 +416,11 @@ impl HomeRepository {
                         row_key: key,
                         hidden: false,
                         pinned: false,
-                        position: MAX_HOME_ROWS as u32 - 1,
+                        position: if source_aware {
+                            MAX_SOURCE_HOME_ROWS as u32 - 1
+                        } else {
+                            MAX_HOME_ROWS as u32 - 1
+                        },
                     });
                 }
             } else {
@@ -263,11 +428,18 @@ impl HomeRepository {
                     return Err(HomeError::NotFound);
                 }
                 stored.retain(|p| p.row_key != key);
-                r.rows = self.catalog.preferences(&stored);
+                r.rows = self.catalog.preferences_with_channels(
+                    &stored,
+                    source_aware && sources.is_some(),
+                );
             }
         }
         self.catalog
-            .validate_layout(&r.rows, &stored)
+            .validate_layout_with_channels(
+                &r.rows,
+                &stored,
+                source_aware && sources.is_some(),
+            )
             .map_err(|_| HomeError::Invalid("home_invalid_layout"))?;
         let any_selected = r
             .rows
@@ -289,7 +461,10 @@ impl HomeRepository {
                     ));
                 }
                 // Skip cannot overwrite the independently configured operational row.
-                let current = self.catalog.preferences(&stored);
+                let current = self.catalog.preferences_with_channels(
+                    &stored,
+                    source_aware && sources.is_some(),
+                );
                 let operational = |rows: &[HomePreference]| {
                     rows.iter()
                         .find(|p| p.row_key == CONTINUE_WATCHING)
@@ -338,10 +513,23 @@ impl HomeRepository {
         )
         .execute(&mut *tx)
         .await?;
+        if source_aware {
+            let config = sources
+                .as_ref()
+                .map(|channels| serde_json::json!({"channels": channels}))
+                .unwrap_or_else(|| serde_json::json!({}));
+            sqlx::query("UPDATE native_home_preferences SET source_config=$3 WHERE server_id=$1 AND account_id=$2")
+                .bind(c.server_id()).bind(c.account_id()).bind(config).execute(&mut *tx).await?;
+        }
+        let catalog_revision = if source_aware {
+            self.catalog.revision_for_sources(&merged, sources.as_ref())
+        } else {
+            self.catalog.revision_for(&merged)
+        };
         let receipt = HomeLayoutReceipt {
             mutation_id: r.mutation_id,
             revision: next,
-            catalog_revision: self.catalog.revision_for(&merged),
+            catalog_revision: catalog_revision.clone(),
         };
         let value = serde_json::to_value(&receipt)?;
         sqlx::query!(
@@ -356,10 +544,13 @@ impl HomeRepository {
         .await?;
         tx.commit().await?;
         Ok(HomeLayoutResponse {
-            schema_version: 1,
+            schema_version: if source_aware { 2 } else { 1 },
             layout_revision: next,
-            catalog_revision: self.catalog.revision_for(&merged),
-            rows: self.catalog.preferences(&merged),
+            catalog_revision,
+            rows: self.catalog.preferences_with_channels(
+                &merged,
+                source_aware && sources.is_some(),
+            ),
             receipt,
             replayed: false,
             suggestion_enrollment: Some(next_enrollment),
@@ -476,7 +667,14 @@ impl HomeRepository {
             });
         }
         if r.expected_catalog_revision != self.catalog.revision_for(&stored) {
-            return Err(HomeError::Conflict("home_catalog_conflict"));
+            let channels = Self::channels_on(&mut tx, c).await?;
+            if r.expected_catalog_revision
+                != self
+                    .catalog
+                    .revision_for_sources(&stored, channels.as_ref())
+            {
+                return Err(HomeError::Conflict("home_catalog_conflict"));
+            }
         }
         let def = self.catalog.definition(key).ok_or(HomeError::NotFound)?;
         let request =
@@ -526,4 +724,9 @@ impl HomeRepository {
             collection_revision: Some(revision),
         })
     }
+}
+
+fn valid_channel_ids(ids: &[Uuid]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter().all(|id| !id.is_nil() && seen.insert(*id))
 }

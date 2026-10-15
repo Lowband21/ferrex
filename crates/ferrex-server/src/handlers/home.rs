@@ -31,8 +31,9 @@ use ferrex_core::{
     domain::{
         content_access::AuthorizedCorpus,
         home::{
-            CONTINUE_WATCHING, HomeCatalog, MAX_ATTACHED_COLLECTIONS,
-            MAX_HOME_ROWS, attached_collection,
+            CHANNELS_ROW, CONTINUE_WATCHING, HomeCatalog,
+            MAX_ATTACHED_COLLECTIONS, MAX_HOME_ROWS, MAX_SOURCE_HOME_ROWS,
+            attached_collection,
         },
     },
     error::MediaError,
@@ -230,14 +231,81 @@ pub async fn read(
     }
     let repo =
         HomeRepository::new(state.postgres().pool().clone(), catalog.clone());
-    let (layout_revision, prefs, enrollment) =
-        repo.snapshot(&c).await.map_err(error)?;
-    let catalog_revision = catalog.revision_for(&prefs);
+    let source_aware = match q.sources_version {
+        None => false,
+        Some(2) => true,
+        _ => {
+            return Err(AppError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "home_unsupported_sources_version",
+            ));
+        }
+    };
+    let (
+        layout_revision,
+        prefs,
+        enrollment,
+        catalog_revision,
+        channels,
+        retained_nonempty,
+    ) = if source_aware {
+        tokio::time::timeout(Duration::from_secs(5), repo.snapshot_sources(&c))
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "home_source_timeout",
+                )
+            })?
+            .map_err(error)?
+    } else {
+        let (revision, prefs, enrollment) =
+            repo.snapshot(&c).await.map_err(error)?;
+        let revision_key = catalog.revision_for(&prefs);
+        (revision, prefs, enrollment, revision_key, None, false)
+    };
     // One budget across all rows; never reset a per-row timer into an unbounded GET.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut rows = vec![];
     for pref in prefs {
         if pref.hidden && !q.include_hidden {
+            continue;
+        }
+        if source_aware && pref.row_key == CHANNELS_ROW {
+            let channel_ids = channels
+                .as_ref()
+                .map(|c| c.channel_ids.clone())
+                .unwrap_or_default();
+            let unavailable = retained_nonempty && channel_ids.is_empty();
+            rows.push(HomeRow {
+                row_key: pref.row_key,
+                kind: HomeRowKind::Channels,
+                title: "Channels".into(),
+                reason: None,
+                collection_id: None,
+                definition_revision: None,
+                position: pref.position,
+                pinned: pref.pinned,
+                hidden: pref.hidden,
+                state: if pref.hidden {
+                    HomeRowState::Hidden
+                } else if unavailable {
+                    HomeRowState::Unavailable
+                } else if channel_ids.is_empty() {
+                    HomeRowState::Empty
+                } else {
+                    HomeRowState::Ready
+                },
+                items: vec![],
+                evaluated_at: None,
+                can_copy: false,
+                unavailable_reason: unavailable
+                    .then(|| "home_channels_unavailable".into()),
+                source: Some(HomeRowSource::Channels {
+                    version: 1,
+                    channel_ids,
+                }),
+            });
             continue;
         }
         let resume = pref.row_key == CONTINUE_WATCHING;
@@ -387,7 +455,7 @@ pub async fn read(
         return Err(AppError::conflict("home_authority_changed"));
     }
     Ok(Json(ApiResponse::success(HomeResponse {
-        schema_version: 1,
+        schema_version: if source_aware { 2 } else { 1 },
         server_id: c.server_id(),
         authority: HomeAuthority {
             policy_revision: c.policy_revision(),
@@ -407,8 +475,18 @@ pub async fn read(
         rows,
         row_sources: Some(HomeRowSourceSupport {
             version: 1,
-            max_rows: MAX_HOME_ROWS as u32,
+            max_rows: if source_aware {
+                MAX_SOURCE_HOME_ROWS as u32
+            } else {
+                MAX_HOME_ROWS as u32
+            },
             max_attached_collections: MAX_ATTACHED_COLLECTIONS as u32,
+            channels: Some(HomeChannelsCapabilityV1 {
+                version: 1,
+                read_version: 2,
+                layout_version: 2,
+                summary_window_limit: 20,
+            }),
         }),
         suggestions: Some(HomeSuggestions::new(
             enrollment,
@@ -420,14 +498,20 @@ pub async fn layout(
     State(state): State<AppState>,
     Extension(c): Extension<AuthorizedCorpus>,
     Extension(catalog): Extension<Arc<HomeCatalog>>,
-    Json(r): Json<HomeLayoutRequest>,
+    Json(r): Json<HomeLayoutCommand>,
 ) -> AppResult<Json<ApiResponse<HomeLayoutResponse>>> {
-    Ok(Json(ApiResponse::success(
-        HomeRepository::new(state.postgres().pool().clone(), catalog)
-            .layout(&c, r)
-            .await
-            .map_err(error)?,
-    )))
+    let repository =
+        HomeRepository::new(state.postgres().pool().clone(), catalog);
+    let response = match r {
+        HomeLayoutCommand::Legacy(request) => {
+            repository.layout(&c, request).await
+        }
+        HomeLayoutCommand::Sources(request) => {
+            repository.layout_sources(&c, request).await
+        }
+    }
+    .map_err(error)?;
+    Ok(Json(ApiResponse::success(response)))
 }
 pub async fn copy(
     State(state): State<AppState>,
