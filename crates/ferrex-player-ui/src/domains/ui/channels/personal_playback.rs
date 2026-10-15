@@ -64,6 +64,12 @@ pub(crate) struct Controller {
     preparing: Option<Queued>,
     pending: Option<bridge::Pending>,
     pending_target: Option<Uuid>,
+    /// Same initial candidate follows preparing/Pending/transition and Retry.
+    home_playback: Option<(
+        Option<Uuid>,
+        super::super::playback_ui::origin::HomeChannelCaller,
+        super::super::playback_ui::origin::PlaybackOrigin,
+    )>,
     mode: ChannelMode,
     device_id: Uuid,
     context_valid: bool,
@@ -87,6 +93,15 @@ pub(crate) struct Controller {
     )>,
 }
 impl Controller {
+    fn retire_home(&mut self, id: Uuid) {
+        if self
+            .home_playback
+            .as_ref()
+            .is_some_and(|(operation, _, _)| *operation == Some(id))
+        {
+            self.home_playback = None;
+        }
+    }
     pub fn new(api: PersonalChannelApi) -> Self {
         Self {
             api: Some(api),
@@ -113,7 +128,9 @@ fn invalid() -> PersonalChannelError {
 pub(crate) fn home_action_available(state: &State) -> bool {
     let channels = &state.domains.ui.state.channels;
     let c = &channels.personal_playback;
-    channels.commands.pending.is_none()
+    channels.home_playback.is_none()
+        && c.home_playback.is_none()
+        && channels.commands.pending.is_none()
         && channels.queued_commands.is_empty()
         && channels.personal.playback_pending.is_none()
         && channels
@@ -139,6 +156,7 @@ pub(crate) fn home_play_or_resume(
     mode: NegotiatedChannelModeResponse,
     session: PersonalChannelSessionV2,
     device: Uuid,
+    caller: super::super::playback_ui::origin::HomeChannelCaller,
 ) -> Task<DomainMessage> {
     if !home_action_available(state)
         || device.is_nil()
@@ -148,6 +166,20 @@ pub(crate) fn home_play_or_resume(
     {
         return Task::none();
     }
+    let key = super::super::home_rows::ChannelKey {
+        channel_id: session.channel_id,
+        kind: super::super::home_rows::ChannelKind::Personal,
+    };
+    let Some(origin) = caller.for_admission(state, key) else {
+        return Task::none();
+    };
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .home_playback = Some((None, caller, origin));
     let message = if session.current_turn.is_some() {
         personal::Message::Resume(session.channel_id)
     } else {
@@ -167,7 +199,16 @@ pub(crate) fn home_play_or_resume(
     };
     channels.device_id = device;
     channels.personal_playback.context_valid = false;
-    super::personal_root::update(state, message)
+    let task = super::personal_root::update(state, message);
+    let c = &mut state.domains.ui.state.channels.personal_playback;
+    // A model refusal never reached the original control operation.
+    if c.home_playback
+        .as_ref()
+        .is_some_and(|(operation, _, _)| operation.is_none())
+    {
+        c.home_playback = None;
+    }
+    task
 }
 fn target(intent: personal::PlaybackIntent) -> Uuid {
     match intent {
@@ -208,12 +249,41 @@ pub(crate) fn control(
     {
         return Task::none();
     }
-    if let Some(task) = super::super::playback_ui::ordinary::before_personal(
-        state,
-        authority.clone(),
-        id,
-        intent,
-    ) {
+    let home = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .home_playback
+        .as_ref()
+        .is_some_and(|(operation, caller, _)| {
+            matches!(
+                intent,
+                personal::PlaybackIntent::Play(_)
+                    | personal::PlaybackIntent::Resume(_)
+            ) && caller.key().channel_id == target(intent)
+                && operation.is_none_or(|operation| operation == id)
+        });
+    if home {
+        match super::super::playback_ui::ordinary::before_personal_admitted(state,authority.clone(),id,intent){
+            super::super::playback_ui::ordinary::TransitionAdmission::Refused(work)=>{
+                let c=&mut state.domains.ui.state.channels.personal_playback;
+                let fresh=c.home_playback.as_ref().is_some_and(|(operation,_,_)|operation.is_none());
+                if fresh{c.home_playback=None;return Task::batch([work.unwrap_or_else(Task::none),result(state,id,Err(invalid()))]);}
+                return work.unwrap_or_else(Task::none);
+            }
+            super::super::playback_ui::ordinary::TransitionAdmission::Deferred(work)=>{install_home_operation(state,id);return work;}
+            super::super::playback_ui::ordinary::TransitionAdmission::Continue=>{}
+        }
+    } else if let Some(task) =
+        super::super::playback_ui::ordinary::before_personal(
+            state,
+            authority.clone(),
+            id,
+            intent,
+        )
+    {
         return task;
     }
     if state
@@ -273,12 +343,28 @@ pub(crate) fn control(
     {
         return update(state, Message::Retry);
     }
-    super::super::playback_ui::origin::capture(state);
+    if !home {
+        super::super::playback_ui::origin::capture(state);
+    }
     let ticket = bridge::retained_ticket(state).cloned();
     let capture = match bridge::Capture::intent(state, id, intent) {
         Ok(capture) => capture,
-        Err(error) => return result(state, id, Err(error)),
+        Err(error) => {
+            let c = &mut state.domains.ui.state.channels.personal_playback;
+            c.retire_home(id);
+            if home
+                && c.home_playback
+                    .as_ref()
+                    .is_some_and(|(operation, _, _)| operation.is_none())
+            {
+                c.home_playback = None;
+            }
+            return result(state, id, Err(error));
+        }
     };
+    if home {
+        install_home_operation(state, id);
+    }
     // Old finite command responses cannot deliver behind a personal transition.
     let channels = &mut state.domains.ui.state.channels;
     channels.commands = Default::default();
@@ -303,13 +389,14 @@ fn exit_finite(
     id: Uuid,
     intent: personal::PlaybackIntent,
 ) -> Task<DomainMessage> {
-    super::super::playback_ui::origin::capture(state);
     state.domains.ui.state.channels.personal_playback.transition =
         Some(Transition::Personal {
             authority,
             id,
             intent,
         });
+    install_home_operation(state, id);
+    super::super::playback_ui::origin::capture(state);
     state.domains.ui.state.channels.ordinary_selected = false;
     let observation = super::playback_bridge::outgoing_observation(state);
     super::playback_bridge::pause_engine(state);
@@ -341,6 +428,13 @@ pub(super) fn before_finite_retire(state: &mut State) -> Task<DomainMessage> {
         else {
             return Task::none();
         };
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .retire_home(id);
         return result(state, id, Err(invalid()));
     }
     Task::none()
@@ -416,11 +510,13 @@ pub(super) fn start_finite(
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
     let Some(ticket) = bridge::retained_ticket(state).cloned() else {
+        super::retire_home_transition(state, &command);
         return Task::none();
     };
     let Some(authority) =
         state.domains.ui.state.channels.personal.authority.clone()
     else {
+        super::retire_home_transition(state, &command);
         return Task::none();
     };
     if state
@@ -435,7 +531,8 @@ pub(super) fn start_finite(
         return update(state, Message::Retry);
     }
     state.domains.ui.state.channels.personal_playback.transition =
-        Some(Transition::Finite(command));
+        Some(Transition::Finite(command.clone()));
+    super::install_home_transition(state, &command);
     let task = control(
         state,
         authority,
@@ -462,6 +559,7 @@ fn enqueue(state: &mut State, queued: Queued) -> Task<DomainMessage> {
         controller.queue.pop_back();
     }
     if controller.queue.len() >= 32 {
+        controller.retire_home(queued.capture.command_id);
         return result(state, queued.capture.command_id, Err(invalid()));
     }
     controller.queue.push_back(queued);
@@ -518,6 +616,13 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
     };
     let id = queued.capture.command_id;
     if !queued.capture.is_current(state) {
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .retire_home(id);
         let done = if queued.capture.is_user_intent() {
             result(state, id, Err(invalid()))
         } else {
@@ -663,6 +768,7 @@ pub(crate) fn update(
             let queued = c.preparing.take().unwrap();
             c.sending = false;
             if !current_capture {
+                c.retire_home(id);
                 let done = result(state, id, Err(invalid()));
                 return Task::batch([done, drain(state)]);
             }
@@ -687,6 +793,7 @@ pub(crate) fn update(
                     | personal::PlaybackIntent::Resume(_)),
                 ) = queued.intent
                 else {
+                    c.retire_home(id);
                     return result(state, id, Err(invalid()));
                 };
                 let channels = &mut state.domains.ui.state.channels;
@@ -705,11 +812,13 @@ pub(crate) fn update(
                 channels.device_id = context.device_id;
                 let Some(authority) = channels.personal.authority.clone()
                 else {
+                    channels.personal_playback.retire_home(id);
                     return Task::none();
                 };
                 return exit_finite(state, authority, id, intent);
             }
             if context.mode.mode.revision < c.mode.revision {
+                c.retire_home(id);
                 return result(state, id, Err(invalid()));
             }
             c.mode = context.mode.mode;
@@ -740,6 +849,7 @@ pub(crate) fn update(
             let definition_revision = Some(context.definition.revision);
             c.definitions.insert(queued.target, context.definition);
             let Some(runtime) = &mut channels.personal_runtime else {
+                c.retire_home(id);
                 return result(state, id, Err(invalid()));
             };
             let pending = match queued.capture.prepare(
@@ -755,6 +865,7 @@ pub(crate) fn update(
                 Ok(pending) => pending,
                 Err(error) => {
                     c.error = Some(error.clone());
+                    c.retire_home(id);
                     return result(state, id, Err(error));
                 }
             };
@@ -870,6 +981,13 @@ fn complete(
     let still_pending = runtime.commands.pending.is_some();
     state.domains.ui.state.channels.personal_runtime = Some(runtime);
     let c = &mut state.domains.ui.state.channels.personal_playback;
+    if !still_pending
+        && c.home_playback.as_ref().is_some_and(|(operation, _, _)| {
+            *operation == Some(completion.command_id)
+        })
+    {
+        c.home_playback = None;
+    }
     match acknowledged {
         Err(error) => {
             c.error = Some(error.clone());
@@ -1010,8 +1128,17 @@ fn complete(
             }
             tasks.push(drain(state));
             if !continue_kind && mode.active_channel_id.is_none() {
-                state.domains.ui.state.channels.personal_playback.transition =
-                    None;
+                let cancelled = state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal_playback
+                    .transition
+                    .take();
+                if let Some(Transition::Finite(command)) = cancelled {
+                    super::retire_home_transition(state, &command);
+                }
                 state
                     .domains
                     .ui
@@ -1761,4 +1888,34 @@ pub(crate) fn adopt_connected_start(
         .collect();
     c.definitions.insert(definition.id, definition);
     true
+}
+
+fn install_home_operation(state: &mut State, id: Uuid) {
+    let origin = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .home_playback
+        .as_mut()
+        .filter(|(operation, _, _)| {
+            operation.is_none_or(|operation| operation == id)
+        })
+        .map(|(operation, _, origin)| {
+            *operation = Some(id);
+            origin.clone()
+        });
+    if let Some(origin) = origin {
+        state.domains.ui.state.playback_origin = Some(origin);
+    }
+}
+pub(crate) fn retire_home_operation(state: &mut State, id: Uuid) {
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .retire_home(id);
 }

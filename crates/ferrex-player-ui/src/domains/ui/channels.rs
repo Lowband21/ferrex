@@ -38,6 +38,12 @@ pub struct ChannelsState {
     pub definitions: Vec<ChannelDefinition>,
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
+    /// Initial qualified Home caller, associated with this operation's request.
+    pub(crate) home_playback: Option<(
+        Option<Uuid>,
+        super::playback_ui::origin::HomeChannelCaller,
+        super::playback_ui::origin::PlaybackOrigin,
+    )>,
     pub(crate) connected_eof:
         Option<crate::companion_receiver_root::normal::DeferredEof>,
     pub(crate) connected_capability:
@@ -355,6 +361,7 @@ pub(crate) fn home_play_or_resume(
     definition: ChannelDefinition,
     session: ChannelSession,
     device: Uuid,
+    caller: super::playback_ui::origin::HomeChannelCaller,
 ) -> Task<DomainMessage> {
     if state.domains.ui.state.channels.connected_finite.is_some()
         || !personal_playback::home_action_available(state)
@@ -366,6 +373,13 @@ pub(crate) fn home_play_or_resume(
     {
         return Task::none();
     }
+    let key = super::home_rows::ChannelKey {
+        channel_id: definition.id,
+        kind: super::home_rows::ChannelKind::Finite,
+    };
+    let Some(origin) = caller.for_admission(state, key) else {
+        return Task::none();
+    };
     let channel_id = definition.id;
     let active_personal = mode.mode.active_channel_id.is_some_and(|id| {
         mode.sessions.iter().any(|s|
@@ -373,6 +387,34 @@ pub(crate) fn home_play_or_resume(
     });
     let active = mode.mode.active_channel_id;
     let has_started = session.has_started;
+    let command = match active {
+        Some(active) if active != channel_id && !active_personal => {
+            ChannelCommand::Switch {
+                channel_id,
+                observation: playback_bridge::outgoing_observation(state),
+            }
+        }
+        _ if has_started => ChannelCommand::Resume { channel_id },
+        _ => ChannelCommand::Start { channel_id },
+    };
+    let admission = super::playback_ui::ordinary::before_finite_admitted(
+        state,
+        command.clone(),
+    );
+    let deferred = match admission {
+        super::playback_ui::ordinary::TransitionAdmission::Refused(work) => {
+            return work.unwrap_or_else(Task::none);
+        }
+        super::playback_ui::ordinary::TransitionAdmission::Deferred(work) => {
+            Some(work)
+        }
+        super::playback_ui::ordinary::TransitionAdmission::Continue => None,
+    };
+    state.domains.ui.state.channels.home_playback =
+        Some((None, caller, origin.clone()));
+    if deferred.is_some() {
+        state.domains.ui.state.playback_origin = Some(origin);
+    }
     let channels = &mut state.domains.ui.state.channels;
     channels.mode = ChannelModeResponse {
         mode: mode.mode,
@@ -393,16 +435,9 @@ pub(crate) fn home_play_or_resume(
     channels.device_id = device;
     channels.definitions.retain(|d| d.id != channel_id);
     channels.definitions.push(definition);
-    let command = match active {
-        Some(active) if active != channel_id && !active_personal => {
-            ChannelCommand::Switch {
-                channel_id,
-                observation: playback_bridge::outgoing_observation(state),
-            }
-        }
-        _ if has_started => ChannelCommand::Resume { channel_id },
-        _ => ChannelCommand::Start { channel_id },
-    };
+    if let Some(work) = deferred {
+        return work;
+    }
     if matches!(command, ChannelCommand::Switch { .. }) {
         playback_bridge::pause_engine(state);
     }
@@ -563,9 +598,18 @@ fn send_command(
         s.error = Some(error.into());
         return Task::none();
     }
+    let mut admitted_home = None;
+    if let Some((operation, caller, origin)) = s.home_playback.as_mut() {
+        if operation.is_none()&&s.commands.pending.as_ref().is_some_and(|request|matches!(&request.command,ChannelCommand::Start{channel_id}|ChannelCommand::Resume{channel_id}|ChannelCommand::Switch{channel_id,..} if *channel_id==caller.key().channel_id)){
+            *operation=Some(command_id);admitted_home=Some(origin.clone());
+        }
+    }
     personal_playback::finite_submitted(s, command_id, exiting);
     s.terminal_binding = terminal_binding;
     s.upcoming_apply = upcoming_apply;
+    if let Some(origin) = admitted_home {
+        state.domains.ui.state.playback_origin = Some(origin);
+    }
     retry_command(state)
 }
 fn retry_command(state: &mut State) -> Task<DomainMessage> {
@@ -1422,7 +1466,15 @@ pub fn update(
             if s.busy {
                 return DomainUpdateResult::task(Task::none());
             }
-            s.commands.pending = None;
+            let abandoned =
+                s.commands.pending.take().map(|request| request.command_id);
+            if abandoned.is_some()
+                && s.home_playback
+                    .as_ref()
+                    .is_some_and(|(operation, _, _)| *operation == abandoned)
+            {
+                s.home_playback = None;
+            }
             s.terminal_binding = None;
             s.queued_commands.clear();
             s.upcoming = None;
@@ -1504,6 +1556,13 @@ pub fn update(
                         },
                     )
                 }
+            }
+            if s.commands.pending.is_none()
+                && s.home_playback
+                    .as_ref()
+                    .is_some_and(|(operation, _, _)| *operation == Some(id))
+            {
+                s.home_playback = None;
             }
         }
         ChannelsMessage::BeginTailEdit => {
@@ -3515,4 +3574,50 @@ pub(crate) fn connected_ack_returned(
         }
     }
     Task::none()
+}
+
+pub(crate) fn retire_home_transition(
+    state: &mut State,
+    command: &ChannelCommand,
+) {
+    let target = match command {
+        ChannelCommand::Start { channel_id }
+        | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
+        _ => None,
+    };
+    let c = &mut state.domains.ui.state.channels;
+    if c.home_playback
+        .as_ref()
+        .is_some_and(|(operation, caller, _)| {
+            operation.is_none() && Some(caller.key().channel_id) == target
+        })
+    {
+        c.home_playback = None;
+    }
+}
+pub(super) fn install_home_transition(
+    state: &mut State,
+    command: &ChannelCommand,
+) {
+    let target = match command {
+        ChannelCommand::Start { channel_id }
+        | ChannelCommand::Resume { channel_id }
+        | ChannelCommand::Switch { channel_id, .. } => Some(*channel_id),
+        _ => None,
+    };
+    if let Some(origin) = state
+        .domains
+        .ui
+        .state
+        .channels
+        .home_playback
+        .as_ref()
+        .filter(|(operation, caller, _)| {
+            operation.is_none() && Some(caller.key().channel_id) == target
+        })
+        .map(|(_, _, origin)| origin.clone())
+    {
+        state.domains.ui.state.playback_origin = Some(origin);
+    }
 }

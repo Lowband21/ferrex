@@ -372,6 +372,16 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
             return Task::none();
         };
         if !fence.is_current(state) {
+            match &next {
+                Deferred::Personal { id, .. } => {
+                    channels::personal_playback::retire_home_operation(
+                        state, *id,
+                    )
+                }
+                Deferred::Finite(command) => {
+                    channels::retire_home_transition(state, command)
+                }
+            }
             return Task::none();
         }
         return match next {
@@ -794,15 +804,29 @@ fn valid_binding(begin: &Begin, binding: &OrdinaryViewingBinding) -> bool {
         })
 }
 
-fn stage(state: &mut State, next: Deferred) -> Option<Task<DomainMessage>> {
+pub(crate) enum TransitionAdmission {
+    Continue,
+    Deferred(Task<DomainMessage>),
+    Refused(Option<Task<DomainMessage>>),
+}
+impl TransitionAdmission {
+    fn legacy(self) -> Option<Task<DomainMessage>> {
+        match self {
+            Self::Continue => None,
+            Self::Deferred(work) => Some(work),
+            Self::Refused(work) => work,
+        }
+    }
+}
+fn stage_admitted(state: &mut State, next: Deferred) -> TransitionAdmission {
     if !active(state)
         && !pending_samples(state)
         && state.ordinary_playback.begin.is_none()
     {
-        return None;
+        return TransitionAdmission::Continue;
     }
     if state.ordinary_playback.deferred.is_some() {
-        return Some(Task::none());
+        return TransitionAdmission::Refused(Some(Task::none()));
     }
     let mut tasks = Vec::new();
     if active(state) {
@@ -821,10 +845,12 @@ fn stage(state: &mut State, next: Deferred) -> Option<Task<DomainMessage>> {
     } else if let Some(begin) = &mut state.ordinary_playback.begin {
         begin.deliver = false;
     }
-    let fence = Fence::capture(state)?;
+    let Some(fence) = Fence::capture(state) else {
+        return TransitionAdmission::Refused(None);
+    };
     state.ordinary_playback.deferred = Some((fence, next));
     tasks.push(drain(state));
-    Some(Task::batch(tasks))
+    TransitionAdmission::Deferred(Task::batch(tasks))
 }
 pub(crate) fn before_personal(
     state: &mut State,
@@ -832,7 +858,39 @@ pub(crate) fn before_personal(
     id: Uuid,
     intent: channels::authoring::personal::PlaybackIntent,
 ) -> Option<Task<DomainMessage>> {
-    stage(
+    stage_admitted(
+        state,
+        Deferred::Personal {
+            authority,
+            id,
+            intent,
+        },
+    )
+    .legacy()
+}
+pub(crate) fn before_finite(
+    state: &mut State,
+    command: ferrex_core::api::types::channels::ChannelCommand,
+) -> Option<Task<DomainMessage>> {
+    stage_admitted(state, Deferred::Finite(command)).legacy()
+}
+
+pub(crate) fn before_personal_admitted(
+    state: &mut State,
+    authority: channels::authoring::personal::model::Authority,
+    id: Uuid,
+    intent: channels::authoring::personal::PlaybackIntent,
+) -> TransitionAdmission {
+    // The legacy optional-task contract also uses None/Task::none for refusal.
+    // Home must know the real owner decision without touching prior deferral.
+    if state.ordinary_playback.deferred.is_some() {
+        return TransitionAdmission::Refused(Some(Task::none()));
+    }
+    if Fence::capture(state).is_none() {
+        return TransitionAdmission::Refused(None);
+    }
+
+    stage_admitted(
         state,
         Deferred::Personal {
             authority,
@@ -841,13 +899,21 @@ pub(crate) fn before_personal(
         },
     )
 }
-pub(crate) fn before_finite(
+pub(crate) fn before_finite_admitted(
     state: &mut State,
     command: ferrex_core::api::types::channels::ChannelCommand,
-) -> Option<Task<DomainMessage>> {
-    stage(state, Deferred::Finite(command))
-}
+) -> TransitionAdmission {
+    // The legacy optional-task contract also uses None/Task::none for refusal.
+    // Home must know the real owner decision without touching prior deferral.
+    if state.ordinary_playback.deferred.is_some() {
+        return TransitionAdmission::Refused(Some(Task::none()));
+    }
+    if Fence::capture(state).is_none() {
+        return TransitionAdmission::Refused(None);
+    }
 
+    stage_admitted(state, Deferred::Finite(command))
+}
 /// Compatibility progress messages have no attempt or viewing identity. Once
 /// an identified delivery owns an item, a queued unkeyed write cannot be
 /// admitted as evidence for it. Account replacement clears this set.
