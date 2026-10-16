@@ -127,6 +127,294 @@ async fn authority_is_applied_before_limit_and_completed_titles_remain_eligible(
     ));
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn collections_read_home_members_without_materialization_and_follow_catalog_changes(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::collections::*,
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::{
+                CollectionReadMode, CollectionRepository,
+            },
+        },
+    };
+    let c = account(&pool).await?;
+    let other = account(&pool).await?;
+    let allowed = library(&pool).await?;
+    let hidden = library(&pool).await?;
+    let first = movie(&pool, allowed, "Allowed first", 101, 10).await?;
+    let second = movie(&pool, allowed, "Allowed second", 102, 20).await?;
+    movie(&pool, hidden, "PRIVATE NEWER", 103, 0).await?;
+    let c = restrict(&pool, &c, vec![allowed]).await?;
+    let other = restrict(&pool, &other, vec![hidden]).await?;
+    let home = HomeRepository::new(pool.clone(), catalog(false));
+    let (id, _, home_members) = home.evaluate(&c, "fixture_movies", 20).await?;
+    let (other_id, _, _) = home.evaluate(&other, "fixture_movies", 20).await?;
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM collection_materializations WHERE collection_id=$1")
+        .bind(id.0).fetch_one(&pool).await?;
+    assert_eq!(
+        stored, 0,
+        "Home does not populate the materialized-items cache"
+    );
+    let repository = PostgresCollectionRepository::new(pool.clone());
+    let scoped = repository.authorized(&c)?;
+    let list = scoped
+        .list_collections(
+            ListCollectionsRequest {
+                include_item_counts: true,
+                ..Default::default()
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert_eq!(
+        list.page.total, 1,
+        "Other accounts' system definitions are not directory entries"
+    );
+    assert_eq!(list.collections[0].identity.id, id);
+    assert_eq!(list.collections[0].item_count, 2);
+    assert_eq!(
+        list.collections[0].materialization.state,
+        CollectionMaterializationState::Ready
+    );
+    assert!(
+        scoped
+            .get_collection_detail(
+                other_id,
+                Default::default(),
+                CollectionReadMode::Normal
+            )
+            .await?
+            .is_none()
+    );
+    let detail = scoped
+        .get_collection_detail(
+            id,
+            GetCollectionDetailRequest {
+                include_items_preview: true,
+                ..Default::default()
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?
+        .unwrap();
+    assert_eq!(detail.summary.item_count, 2);
+    assert_eq!(
+        detail
+            .items_preview
+            .iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        home_members.iter().map(|m| m.media_id).collect::<Vec<_>>()
+    );
+    let page = scoped
+        .list_collection_items(
+            id,
+            ListCollectionItemsRequest {
+                page: CollectionPagination {
+                    cursor: None,
+                    limit: 1,
+                },
+                availability: None,
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert_eq!(page.page.total, 2);
+    assert_eq!(page.items[0].media_id, first);
+    let next = scoped
+        .list_collection_items(
+            id,
+            ListCollectionItemsRequest {
+                page: CollectionPagination {
+                    cursor: page.page.next_cursor,
+                    limit: 1,
+                },
+                availability: None,
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert_eq!(next.items[0].media_id, second);
+    assert!(next.page.next_cursor.is_none());
+
+    // An existing global cache is neither authoritative nor overwritten with a
+    // restricted caller's projection. Fresh catalog changes appear on both paths.
+    repository
+        .refresh_collection_rule(
+            id,
+            RefreshCollectionRuleRequest {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let third = movie(&pool, allowed, "New allowed title", 104, 0).await?;
+    sqlx::query("UPDATE media_files SET is_available=false WHERE media_id=$1")
+        .bind(*first.as_uuid())
+        .execute(&pool)
+        .await?;
+    let live = scoped
+        .list_collection_items(
+            id,
+            Default::default(),
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert_eq!(
+        live.items.iter().map(|m| m.media_id).collect::<Vec<_>>(),
+        vec![third, second]
+    );
+    assert_eq!(
+        home.evaluate(&c, "fixture_movies", 20)
+            .await?
+            .2
+            .iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        vec![third, second]
+    );
+    let cached: i32 = sqlx::query_scalar("SELECT total_count FROM collection_materializations WHERE collection_id=$1").bind(id.0).fetch_one(&pool).await?;
+    assert_eq!(cached, 3);
+    let empty = restrict(&pool, &c, vec![]).await?;
+    assert!(
+        scoped
+            .list_collection_items(
+                id,
+                Default::default(),
+                CollectionReadMode::Normal
+            )
+            .await
+            .is_err(),
+        "A captured revoked authority must not publish members"
+    );
+    let empty_repo = repository.authorized(&empty)?;
+    assert_eq!(
+        empty_repo
+            .list_collection_items(
+                id,
+                Default::default(),
+                CollectionReadMode::Normal
+            )
+            .await?
+            .page
+            .total,
+        0
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn copied_home_rules_are_readable_before_refresh_and_follow_watch_changes(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::{
+            collections::*,
+            system_collections::system_recently_added_movies_collection,
+        },
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::{
+                CollectionReadMode, CollectionRepository,
+            },
+        },
+    };
+    let c = account(&pool).await?;
+    let lib = library(&pool).await?;
+    let first = movie(&pool, lib, "First", 110, 0).await?;
+    movie(&pool, lib, "Second", 111, 1).await?;
+    let c = restrict(&pool, &c, vec![lib]).await?;
+    let cat = catalog(false);
+    let home = HomeRepository::new(pool.clone(), cat.clone());
+    let copied = home
+        .copy(&c, "fixture_movies", copy_request(&cat))
+        .await?
+        .collection_id
+        .unwrap();
+    let repository = PostgresCollectionRepository::new(pool.clone());
+    let scoped = repository.authorized(&c)?;
+    assert_eq!(
+        scoped
+            .list_collection_items(
+                copied,
+                Default::default(),
+                CollectionReadMode::Normal
+            )
+            .await?
+            .page
+            .total,
+        2
+    );
+    let system = system_recently_added_movies_collection(c.account_id(), None);
+    repository
+        .ensure_system_collections(&[system.clone()])
+        .await?;
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM collection_definitions WHERE stable_key=$1",
+    )
+    .bind(system.stable_key)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        scoped
+            .list_collection_items(
+                CollectionId(id),
+                Default::default(),
+                CollectionReadMode::Normal
+            )
+            .await?
+            .page
+            .total,
+        2
+    );
+    use ferrex_core::{
+        database::{
+            repositories::watch_status::PostgresWatchStatusRepository,
+            repository_ports::watch_status::IdentifiedWatchStatusRepository,
+        },
+        domain::watch::{WatchCommand, WatchCommandRequest},
+    };
+    PostgresWatchStatusRepository::new(pool.clone())
+        .apply_watch_command_authorized(
+            &c,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::MarkWatched {
+                    media_id: first,
+                    expected_revision: 0,
+                },
+            },
+        )
+        .await?;
+    let current = scoped
+        .list_collection_items(
+            CollectionId(id),
+            Default::default(),
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert_eq!(current.page.total, 1);
+    assert_ne!(current.items[0].media_id, first);
+    assert_eq!(
+        scoped
+            .list_collection_items(
+                copied,
+                Default::default(),
+                CollectionReadMode::Normal
+            )
+            .await?
+            .page
+            .total,
+        2,
+        "Home's recency rule includes completed titles"
+    );
+    Ok(())
+}
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn layout_cas_replay_account_isolation_and_catalog_refresh_preserve_overrides(
     pool: PgPool,

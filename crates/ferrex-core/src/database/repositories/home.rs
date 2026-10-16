@@ -640,7 +640,7 @@ impl HomeRepository {
             return Ok((CollectionId(id), hash, vec![]));
         }
         let rule = def.scoped_rule(c, limit);
-        let result = DynamicCollectionEvaluator::for_home(&self.pool, c)
+        let result = DynamicCollectionEvaluator::authorized(&self.pool, c)
             .evaluate(&rule)
             .await?;
         self.begin(c).await?.commit().await?;
@@ -692,8 +692,8 @@ impl HomeRepository {
                 .iter()
                 .map(|def| def.scoped_rule(c, limit))
                 .collect::<Vec<_>>();
-            DynamicCollectionEvaluator::for_home(&self.pool, c)
-                .evaluate_home_batch(&rules)
+            DynamicCollectionEvaluator::authorized(&self.pool, c)
+                .evaluate_authorized_batch(&rules)
                 .await?
                 .into_iter()
                 .map(|result| {

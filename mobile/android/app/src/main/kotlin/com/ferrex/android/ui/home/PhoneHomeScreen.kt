@@ -522,6 +522,10 @@ internal fun PhoneHomeScreen(
         collectionState.authority?.let { authority -> runCatching { com.ferrex.android.core.collections.CollectionAuthoringBinding(authority, index) }.getOrNull() }
     }
     val inspectedCollectionId = collectionState.inspection?.collectionId
+    val inspectedCollectionSummary = collectionState.destinations.firstOrNull { it.identity.id == inspectedCollectionId }
+    val collectionAuthoringAvailable = inspectedCollectionSummary?.let {
+        it.owner.type == "user" && it.owner.userId == collectionState.authority?.userId
+    } ?: true
     val inspectedCollectionVisit = collectionState.inspection?.navigationId
     fun collectionViewCurrent() = inspectedCollectionId != null && collectionAuthoringBinding != null &&
         libraryIndexTransport?.isCurrent(collectionAuthoringBinding.index) == true &&
@@ -538,7 +542,7 @@ internal fun PhoneHomeScreen(
         ::collectionViewCurrent, onConfirmed = { id ->
             if (collectionViewCurrent() && collectionSaveController?.state?.value?.inspection?.collectionId == id)
                 collectionSaveController.refreshInspection()
-        }, allowMemberEditing = collectionMemberEditingApproved)
+        }, allowMemberEditing = collectionMemberEditingApproved, authoringAvailable = collectionAuthoringAvailable)
     RememberBrowseMovieCacheEntry(libraryRepository, collectionAuthoringBinding?.index, collectionLibrary.library,
         visible = inspectedCollectionId != null && selectedDetailRoute == null && activePlaybackContract == null,
         online = state.connectionHealth == AuthConnectionHealth.Online,

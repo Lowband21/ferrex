@@ -4,6 +4,7 @@ mod authoring;
 mod authoring_resolution;
 mod authoring_reads;
 mod browse_query;
+mod current_rules;
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
@@ -256,6 +257,7 @@ impl PostgresCollectionRepository {
     async fn protect_summary(
         &self,
         summary: &mut CollectionSummary,
+        projection: Option<ListCollectionItemsResponse>,
     ) -> Result<()> {
         let Some(corpus) = &self.corpus else {
             return Ok(());
@@ -265,8 +267,9 @@ impl PostgresCollectionRepository {
             super::content_access::PostgresContentAccessRepository::new(
                 self.pool.clone(),
             );
-        let projection = self
-            .list_collection_items(
+        let projection = match projection {
+            Some(projection) => projection,
+            None => self.list_collection_items(
                 summary.identity.id,
                 ListCollectionItemsRequest {
                     page:
@@ -278,8 +281,10 @@ impl PostgresCollectionRepository {
                 },
                 CollectionReadMode::Normal,
             )
-            .await?;
+            .await?,
+        };
         summary.item_count = projection.page.total as u32;
+        summary.materialization = projection.materialization;
         summary.materialization.item_count = summary.item_count;
         summary.materialization.total_count = summary.item_count;
         summary.materialization.visible_count = summary.item_count;
@@ -1147,6 +1152,11 @@ impl PostgresCollectionRepository {
             WHERE cd.id = $1
               AND cd.deleted_at IS NULL
               AND ($2::uuid IS NULL OR cd.owner_user_id=$2 OR cd.visibility<>'private')
+              AND ($2::uuid IS NULL OR cd.kind<>'system' OR EXISTS (
+                  SELECT 1 FROM collection_shelf_placements sp
+                  WHERE sp.collection_id=cd.id
+                    AND (sp.scope_user_id IS NULL OR sp.scope_user_id=$2)
+              ))
               AND ($3::uuid[] IS NULL OR cd.library_id IS NULL OR cd.library_id=ANY($3))
             "#,
             id.to_uuid(),
@@ -2820,7 +2830,7 @@ impl CollectionRepository for PostgresCollectionRepository {
                     u32::from(limit)
                         .min(rule.limit.max_items.unwrap_or(u32::from(limit))),
                 );
-                DynamicCollectionEvaluator::for_home(&self.pool, corpus)
+                DynamicCollectionEvaluator::authorized(&self.pool, corpus)
                     .evaluate(&rule)
                     .await?
                     .items
@@ -2924,7 +2934,46 @@ impl CollectionRepository for PostgresCollectionRepository {
             return Ok(None);
         };
         let mut summary = Self::map_definition_row(row)?;
-        self.protect_summary(&mut summary).await?;
+        let projection =
+            if self.corpus.is_some() || request.include_items_preview {
+                Some(
+                    self.list_collection_items(
+                        id,
+                        ListCollectionItemsRequest {
+                            page: CollectionPagination {
+                                limit: if request.include_items_preview {
+                                    CollectionPagination::default().limit
+                                } else {
+                                    1
+                                },
+                                cursor: None,
+                            },
+                            availability: None,
+                        },
+                        mode,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+        if projection
+            .as_ref()
+            .is_some_and(|p| p.version != summary.version)
+        {
+            return Err(MediaError::Conflict(
+                "collection_definition_changed".into(),
+            ));
+        }
+        let items_preview = if request.include_items_preview {
+            projection
+                .as_ref()
+                .map(|p| p.items.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.protect_summary(&mut summary, projection).await?;
         let mut rule = if request.include_rule {
             self.load_rule(id).await?
         } else {
@@ -2971,20 +3020,6 @@ impl CollectionRepository for PostgresCollectionRepository {
                 rule = None;
             }
         }
-        let items_preview = if request.include_items_preview {
-            self.list_collection_items(
-                id,
-                ListCollectionItemsRequest {
-                    page: Default::default(),
-                    availability: None,
-                },
-                mode,
-            )
-            .await?
-            .items
-        } else {
-            Vec::new()
-        };
         let shelf_placements = if request.include_shelf_placements {
             self.load_shelf_placements(id).await?
         } else {
@@ -3071,6 +3106,11 @@ impl CollectionRepository for PostgresCollectionRepository {
             ) cm ON TRUE
             WHERE cd.deleted_at IS NULL
               AND ($8::uuid IS NULL OR cd.owner_user_id=$8 OR cd.visibility<>'private')
+              AND ($8::uuid IS NULL OR cd.kind<>'system' OR EXISTS (
+                  SELECT 1 FROM collection_shelf_placements sp
+                  WHERE sp.collection_id=cd.id
+                    AND (sp.scope_user_id IS NULL OR sp.scope_user_id=$8)
+              ))
               AND ($9::uuid[] IS NULL OR cd.library_id IS NULL OR cd.library_id=ANY($9))
               AND ($1::text IS NULL OR cd.kind = $1::varchar)
               AND ($2::text IS NULL OR cd.scope = $2::varchar)
@@ -3108,12 +3148,31 @@ impl CollectionRepository for PostgresCollectionRepository {
             .and_then(|row| usize::try_from(row.total).ok())
             .unwrap_or(0);
         let has_next = rows.len() > limit as usize;
-        let mut collections =
-            Vec::with_capacity(rows.len().min(limit as usize));
-        for row in rows.into_iter().take(limit as usize) {
-            let mut summary = Self::map_list_row(&row)?;
-            self.protect_summary(&mut summary).await?;
-            collections.push(summary);
+        let mut collections = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|row| Self::map_list_row(&row))
+            .collect::<Result<Vec<_>>>()?;
+        let mut evaluated = self.evaluate_current_rules(&collections).await?;
+        for summary in &mut collections {
+            let projection = evaluated
+                .remove(&summary.identity.id)
+                .map(|evaluation| {
+                    Self::current_rule_items(
+                        summary,
+                        evaluation,
+                        ListCollectionItemsRequest {
+                            page: CollectionPagination {
+                                cursor: None,
+                                limit: 1,
+                            },
+                            availability: None,
+                        },
+                        CollectionReadMode::Normal,
+                    )
+                })
+                .transpose()?;
+            self.protect_summary(summary, projection).await?;
         }
         let page = CollectionPageInfo {
             next_cursor: has_next
@@ -3131,7 +3190,9 @@ impl CollectionRepository for PostgresCollectionRepository {
         request: ListCollectionItemsRequest,
         mode: CollectionReadMode,
     ) -> Result<ListCollectionItemsResponse> {
-        if self.is_browse(id).await? { return self.browse_items(id,request).await; }
+        if self.is_browse(id).await? {
+            return self.browse_items(id, request).await;
+        }
         let scope_library_ids = self.authorized_libraries();
         let summary = self
             .load_definition_row(id)
@@ -3143,6 +3204,15 @@ impl CollectionRepository for PostgresCollectionRepository {
             })?;
         let version = summary.version.clone();
         if Self::kind_uses_dynamic_materialization(summary.kind) {
+            if let Some(evaluation) = self
+                .evaluate_current_rules(std::slice::from_ref(&summary))
+                .await?
+                .remove(&id)
+            {
+                return Self::current_rule_items(
+                    &summary, evaluation, request, mode,
+                );
+            }
             return self
                 .list_materialized_collection_items(id, request, mode, version)
                 .await;

@@ -191,7 +191,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         Self { pool, corpus: None }
     }
 
-    pub(super) fn for_home(
+    pub(super) fn authorized(
         pool: &'a PgPool,
         corpus: &'a crate::domain::content_access::AuthorizedCorpus,
     ) -> Self {
@@ -222,14 +222,14 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         Self::finish_evaluation(normalized, report, candidates)
     }
 
-    /// One request-scoped authorized candidate read for all selected Home rules.
+    /// One request-scoped authorized candidate read for a batch of collection rules.
     /// Keep the canonical predicate/order/window implementation shared with collections.
-    pub(super) async fn evaluate_home_batch(
+    pub(super) async fn evaluate_authorized_batch(
         &self,
         rules: &[DynamicCollectionRule],
     ) -> Result<Vec<DynamicCollectionEvaluation>> {
         let corpus = self.corpus.ok_or_else(|| {
-            MediaError::InvalidMedia("Home authority required".into())
+            MediaError::InvalidMedia("Collection authority required".into())
         })?;
         let checked = rules
             .iter()
@@ -352,7 +352,7 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 .iter()
                 .any(|id| *id != corpus.account_id())
             {
-                return Err(MediaError::NotFound("Home rule".into()));
+                return Err(MediaError::NotFound("Collection rule".into()));
             }
         }
         Ok((normalized, report))

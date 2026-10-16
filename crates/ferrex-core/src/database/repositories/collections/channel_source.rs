@@ -77,7 +77,7 @@ impl PostgresCollectionRepository {
                 })?,
             )?;
             let evaluation =
-                DynamicCollectionEvaluator::for_home(&self.pool, corpus)
+                DynamicCollectionEvaluator::authorized(&self.pool, corpus)
                     .evaluate_on(connection, &rule, MAX_SOURCE_MEMBERS)
                     .await?;
             let members = evaluation

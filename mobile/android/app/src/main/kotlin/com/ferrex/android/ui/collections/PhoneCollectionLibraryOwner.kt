@@ -55,10 +55,11 @@ internal fun rememberPhoneCollectionLibrary(
     viewCurrent: () -> Boolean,
     onConfirmed: (String) -> Unit,
     allowMemberEditing: Boolean = false,
+    authoringAvailable: Boolean = true,
 ): PhoneCollectionLibraryBinding {
     val empty = remember { mutableStateOf(CollectionAuthoringState()) }
     val observed by controller?.state?.collectAsState() ?: empty
-    val state = observed.takeIf { it.binding == binding } ?: CollectionAuthoringState()
+    val state = observed.takeIf { authoringAvailable && it.binding == binding } ?: CollectionAuthoringState()
     val definition = state.definition?.takeIf { it.collection_id == collectionId }
     val projection = remember(definition, binding) {
         if (definition == null || binding == null) null else definition.libraryView(binding)
@@ -75,8 +76,8 @@ internal fun rememberPhoneCollectionLibrary(
     var membersEditing by remember(binding, collectionId, definition?.definition_revision) { mutableStateOf(false) }
     val receipt = state.lastReceipt?.takeIf { it.collection_id == collectionId }
     // GET only. Wait for the existing actor instead of losing a changed inspection while it is busy.
-    LaunchedEffect(controller, binding, collectionId, receipt?.operation_id) {
-        if (controller == null || binding == null || collectionId == null) return@LaunchedEffect
+    LaunchedEffect(controller, binding, collectionId, receipt?.operation_id, authoringAvailable) {
+        if (!authoringAvailable || controller == null || binding == null || collectionId == null) return@LaunchedEffect
         controller.state.first { !it.busy || it.binding != binding }
         if (controller.state.value.binding != binding) return@LaunchedEffect
         controller.open(collectionId)?.join()
@@ -92,7 +93,7 @@ internal fun rememberPhoneCollectionLibrary(
         }
     }
     val renderedVisit = editorVisit
-    fun authorityCurrent() = binding != null && controller?.state?.value?.binding == binding &&
+    fun authorityCurrent() = authoringAvailable && binding != null && controller?.state?.value?.binding == binding &&
         transport?.isCurrent(binding.index) == true
     fun editableCurrent() = authorityCurrent() && liveCurrent() && !saving &&
         controller?.state?.value?.let { !it.busy && !it.storageBlocked && it.pending == null && !it.draftNeedsReload && it.definition == definition } == true
