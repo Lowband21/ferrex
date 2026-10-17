@@ -4,7 +4,10 @@ import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.channels.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,16 +42,17 @@ internal class ChannelRuntimeControllerBinding(
     private val host: PlaybackSessionHost,
     transport: ChannelTransport,
     pendingStore: ChannelPendingStore,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val authorityCurrent: (ChannelBinding) -> Boolean,
     authorityChanges: Flow<*>,
     leaseRemaining: (ChannelBinding) -> Long,
-    routeResolver: (ChannelPlaybackContext) -> PlaybackRouteContract?,
+    private val routeResolver: (ChannelPlaybackContext) -> PlaybackRouteContract?,
     streamPreparation: suspend (ChannelPlaybackContext, PlaybackRouteContract, Long?) -> ApiResult<PreparedPlayback>,
     acknowledged: (ChannelBinding, ChannelMutation, ChannelMutationValue) -> Unit,
     authFailed: (ChannelBinding) -> Unit,
     private val launchRejected: (ChannelPlaybackContext) -> Unit,
     now: () -> Long = System::currentTimeMillis,
+    private val prepareRoute: suspend (ChannelPlaybackContext) -> Boolean = { false },
 ) : ChannelRuntimeFeaturePort {
     private val admissions = Mutex()
     private var waiting = 0
@@ -111,11 +115,13 @@ internal class ChannelRuntimeControllerBinding(
     private val refusedChanges = MutableStateFlow(0L)
     private var refusedLaunch: RefusedLaunch? = null
         set(value) { if (field != value) { field = value; refusedChanges.value++ } }
+    private var launchPreparationAttempt = 0L
+    private var launchPreparation: Job? = null
 
     val controller = ChannelController(transport, pendingStore, scope, authorityCurrent,
         effects = object : ChannelEffects {
             override fun onPlayback(context: ChannelPlaybackContext) {
-                deliverPlayback(context)
+                launchLocally(context)
             }
             override fun onAcknowledged(binding: ChannelBinding, mutation: ChannelMutation, value: ChannelMutationValue) {
                 if (value is ChannelMutationValue.Command) adapter.acknowledgedSource(binding, value.value)
@@ -149,6 +155,32 @@ internal class ChannelRuntimeControllerBinding(
                 sourceOwners[key]?.onOutcome(outcome)
             }
         }
+    }
+    private fun launchLocally(context: ChannelPlaybackContext): Boolean {
+        val attempt = ++launchPreparationAttempt
+        launchPreparation?.cancel()
+        if (routeResolver(context) != null) return deliverPlayback(context)
+        val origin = admitting
+        if (!current(context) || origin != null && !adapter.ownsPlayback(origin)) return false
+        val captured = RefusedLaunch(context, host.launchId, host.context, host.activeRoute)
+        val nativeGeneration = host.nativeGeneration
+        val scene = controller.state.value.scene
+        fun stillCurrent() = attempt == launchPreparationAttempt && controller.state.value.scene == scene &&
+            controller.isIssuedPlaybackCurrent(context) && current(context) &&
+            host.launchId == captured.launchId && host.nativeGeneration == nativeGeneration &&
+            host.context == captured.previousContext && host.activeRoute == captured.previousRoute &&
+            (origin == null || adapter.ownsPlayback(origin))
+        refusedLaunch = null
+        var immediateResult: Boolean? = null
+        launchPreparation = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val ready = try { withTimeoutOrNull(5_000) { prepareRoute(context) } == true }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { false }
+            if (!stillCurrent()) { immediateResult = false; return@launch }
+            immediateResult = if (ready) deliverPlayback(context)
+                else { refusedLaunch = captured; launchRejected(context); false }
+        }
+        return immediateResult ?: true
     }
     private fun deliverPlayback(context: ChannelPlaybackContext): Boolean {
         val origin = admitting
@@ -222,9 +254,7 @@ internal class ChannelRuntimeControllerBinding(
             is ChannelPlaybackContext.Personal -> (state.session as? ChannelSessionDocument.Personal)?.session?.ticket == expected.ticket
         }
         if (!ticketCurrent) return false
-        if (!adapter.launch(expected)) return false
-        refusedLaunch = null
-        return true
+        return launchLocally(expected)
     }
 
     private fun current(context: ChannelPlaybackContext): Boolean {

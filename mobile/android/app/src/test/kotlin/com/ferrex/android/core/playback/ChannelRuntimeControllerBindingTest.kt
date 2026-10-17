@@ -22,6 +22,9 @@ class ChannelRuntimeControllerBindingTest {
         val changes = MutableStateFlow(0)
         var authority = true
         var serviceAccepted = true
+        var routeReady = true
+        var routeRequests = 0
+        var resolveColdRoute: suspend () -> Boolean = { routeReady = true; true }
         var preparations = 0
         var ordinary = 0
         var position = 700L
@@ -43,9 +46,10 @@ class ChannelRuntimeControllerBindingTest {
         val rejectedLoads = mutableListOf<ChannelPlaybackContext>()
         val binding = ChannelRuntimeControllerBinding(host, transport, store, owner, { authority }, changes,
             leaseRemaining = { 60000 },
-            routeResolver = { PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") },
+            routeResolver = { if (routeReady) PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.7, false, "source") else null },
             streamPreparation = { _, route, position -> ApiResult.Success(PreparedPlayback(route, "https://example.test/unused", position ?: 700, 60)) },
-            acknowledged = { _, mutation, _ -> acknowledgements += mutation }, authFailed = {}, launchRejected = { rejectedLoads += it }, now = { 100 })
+            acknowledged = { _, mutation, _ -> acknowledgements += mutation }, authFailed = {}, launchRejected = { rejectedLoads += it }, now = { 100 },
+            prepareRoute = { routeRequests++; resolveColdRoute() })
         val checkpointGate = CompletableDeferred<Unit>()
         init {
             transport.answer = { mutation ->
@@ -172,6 +176,77 @@ class ChannelRuntimeControllerBindingTest {
             assertNull(f.host.activeRoute)
             assertEquals(0, f.preparations)
             assertEquals(0, f.ordinary)
+        } finally { f.close() }
+    }
+
+    @Test fun coldAcknowledgedRouteAndExplicitRetryDoNotIssueAnotherResume() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            f.routeReady = false
+            f.resolveColdRoute = { false }
+            f.start(); runCurrent()
+            val issued = f.rejectedLoads.single()
+            assertFalse(f.binding.retryRefusedLaunch(issued))
+            val gate = CompletableDeferred<Unit>()
+            f.resolveColdRoute = { gate.await(); f.routeReady = true; true }
+            assertTrue(f.binding.retryRefusedLaunch(issued)); runCurrent()
+            assertEquals(0, f.preparations)
+            gate.complete(Unit); runCurrent()
+            assertEquals(1, f.preparations)
+            assertEquals(3, f.routeRequests)
+            assertEquals(listOf("resume"), f.kinds())
+            assertEquals(0, f.ordinary)
+        } finally { f.close() }
+    }
+
+    @Test fun coldResolutionCannotOutliveAuthorityOrItsInitiatingScene() = runTest(dispatcher) {
+        for (leaveScene in listOf(false, true)) {
+            val f = Fixture(this)
+            try {
+                val gate = CompletableDeferred<Unit>()
+                f.routeReady = false
+                f.resolveColdRoute = { gate.await(); f.routeReady = true; true }
+                f.start(); runCurrent()
+                if (leaveScene) f.binding.controller.showDirectory() else f.authority = false
+                gate.complete(Unit); runCurrent()
+                assertEquals(0, f.preparations)
+                assertNull(f.host.activeRoute)
+            } finally { f.close() }
+        }
+    }
+
+    @Test fun laterAcknowledgedSessionRetiresTheEarlierColdTicket() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            val gate = CompletableDeferred<Unit>()
+            f.routeReady = false
+            f.resolveColdRoute = { gate.await(); f.routeReady = true; true }
+            f.start(); runCurrent()
+            assertTrue(f.binding.controller.personal(channelBinding(), CH_CHANNEL, PersonalCommand.Resume(CH_CHANNEL)))
+            runCurrent()
+            gate.complete(Unit); runCurrent()
+            assertEquals(listOf("resume", "resume"), f.kinds())
+            assertEquals(0, f.preparations)
+            assertNull(f.host.activeRoute)
+        } finally { f.close() }
+    }
+
+    @Test fun cancelledOldResolutionCannotReplaceAYoungerLaunchAfterRebinding() = runTest(dispatcher) {
+        val f = Fixture(this)
+        try {
+            val oldGate = CompletableDeferred<Unit>()
+            f.routeReady = false
+            f.resolveColdRoute = { withContext(NonCancellable) { oldGate.await(); f.routeReady = true; true } }
+            f.start(); runCurrent()
+            f.binding.controller.bind(null)
+            f.resolveColdRoute = { f.routeReady = true; true }
+            f.start(); runCurrent()
+            assertEquals(1, f.preparations)
+            val younger = f.host.launchId
+            oldGate.complete(Unit); runCurrent()
+            assertEquals(1, f.preparations)
+            assertEquals(younger, f.host.launchId)
+            assertEquals(2, f.routeRequests)
         } finally { f.close() }
     }
 }

@@ -413,6 +413,22 @@ internal class ChannelController(
             (issued.context !is ChannelPlaybackContext.Personal || s.capabilities.personalSupported) &&
             validPreparedFacts(issued, ChannelModeResponse(mode, listOf(session)), session)
     }
+    /** Read-only fence for a delayed local metadata preparation after an acknowledged directive. */
+    fun isIssuedPlaybackCurrent(context: ChannelPlaybackContext): Boolean = synchronized(lock) {
+        val ticket = when (context) {
+            is ChannelPlaybackContext.Finite -> context.ticket
+            is ChannelPlaybackContext.Personal -> context.ticket.ticket
+        }
+        val mode = retainedMode ?: return false
+        val session = retainedSessions[ticket.channel_id] ?: return false
+        current(context.binding) && mode.revision == context.modeRevision &&
+            mode.active_channel_id == ticket.channel_id && mode.device_id == context.binding.deviceId &&
+            mode.generation == ticket.server_generation && session.revision == context.sessionRevision &&
+            when (context) {
+                is ChannelPlaybackContext.Finite -> (session as? ChannelSessionDocument.Finite)?.session?.ticket == context.ticket
+                is ChannelPlaybackContext.Personal -> (session as? ChannelSessionDocument.Personal)?.session?.ticket == context.ticket
+            }
+    }
     private fun current(binding: ChannelBinding) = mutableState.value.binding == binding && authorityCurrent(binding)
     private fun accepts(fence: Fence) = current(fence.binding) && mutableState.value.scene == fence.scene && readSerial == fence.read
     private fun change(transform: (ChannelFeatureState) -> ChannelFeatureState) { mutableState.value = transform(mutableState.value) }

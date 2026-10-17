@@ -479,7 +479,20 @@ internal class AndroidConnectedPlaybackRoot(
             launchRejected = { context -> if (current(context.binding)) {
                 channelLaunchRefusalMutable.value = context
                 DiagnosticLog.warn("ChannelRuntime", "stage=acknowledged_launch_refused authority_current=true")
-            } })
+            } }, prepareRoute = { requested ->
+                val media = when (requested) {
+                    is ChannelPlaybackContext.Finite -> requested.ticket.media_id
+                    is ChannelPlaybackContext.Personal -> requested.ticket.ticket.media_id
+                }
+                val kind = when (media.kind) {
+                    "movie" -> com.ferrex.android.core.companion.wire.MediaId.Kind.Movie
+                    "episode" -> com.ferrex.android.core.companion.wire.MediaId.Kind.Episode
+                    else -> null
+                }
+                current(requested.binding) && kind != null &&
+                    prepareOrdinaryTarget(com.ferrex.android.core.companion.wire.MediaId(kind, WireUuid(media.id))) &&
+                    current(requested.binding) && route(requested) != null
+            })
         channelFeature = ChannelFeatureAdapter(channels,
             ReadOnlyChannelSources(collections, { library.state.value }, ::current),
             object : ChannelRuntimeFeaturePort {
