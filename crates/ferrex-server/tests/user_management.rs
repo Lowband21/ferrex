@@ -761,23 +761,17 @@ async fn self_profile_edit_is_atomic_and_inactive_bearers_are_denied(
 ) -> Result<()> {
     let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
     let (router, state, _tempdir) = app.into_parts();
-    // Root owns shared route registration; exercise the exact intended handler
-    // and production auth middleware while that integration patch is pending.
-    let profile = Router::new().route("/api/v1/self-profile-test",
-        axum::routing::put(ferrex_server::handlers::users::user_handlers::update_current_user_handler))
-        .route_layer(axum::middleware::from_fn_with_state(state.clone(), ferrex_server::handlers::users::auth::middleware::auth_middleware));
     let server = TestServer::builder()
         .http_transport()
         .build(
             router
-                .merge(profile)
                 .with_state(state.clone())
                 .into_make_service_with_connect_info::<SocketAddr>(),
         )
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let (user_id, access, _) =
         register_user(&server, &state, "profile", "Profile#Pass123").await?;
-    server.put("/api/v1/self-profile-test").add_header("Authorization", bearer(&access))
+    server.put("/api/v1/users/me").add_header("Authorization", bearer(&access))
         .json(&json!({"display_name":"Rejected", "new_password":"Changed#Pass123", "current_password":"wrong"}))
         .await.assert_status(StatusCode::FORBIDDEN);
     assert_eq!(
@@ -791,7 +785,7 @@ async fn self_profile_edit_is_atomic_and_inactive_bearers_are_denied(
         "profile display"
     );
     let saved: Value = server
-        .put("/api/v1/self-profile-test")
+        .put("/api/v1/users/me")
         .add_header("Authorization", bearer(&access))
         .json(&json!({"display_name":"My profile"}))
         .await
@@ -936,30 +930,13 @@ async fn account_retries_conflicts_and_concurrent_admin_removal(
 async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
     pool: PgPool,
 ) -> Result<()> {
-    use ferrex_server::handlers::users::{
-        auth::middleware::auth_middleware, session_handlers,
-    };
     let app =
         build_test_app_with_hooks(pool.clone(), &NoopStartupHooks).await?;
     let (router, state, _tempdir) = app.into_parts();
-    let sessions = Router::new()
-        .route(
-            "/api/v1/self-sessions-test",
-            axum::routing::get(session_handlers::get_user_sessions_handler),
-        )
-        .route(
-            "/api/v1/self-sessions-test/{id}",
-            axum::routing::delete(session_handlers::delete_session_handler),
-        )
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            auth_middleware,
-        ));
     let server = TestServer::builder()
         .http_transport()
         .build(
             router
-                .merge(sessions)
                 .with_state(state.clone())
                 .into_make_service_with_connect_info::<SocketAddr>(),
         )
@@ -969,14 +946,14 @@ async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
     let (b, access_b, _) =
         register_user(&server, &state, "session_b", "Session#Pass123").await?;
     let list: Value = server
-        .get("/api/v1/self-sessions-test")
+        .get("/api/v1/users/sessions")
         .add_header("Authorization", bearer(&access_b))
         .await
         .json();
     assert_eq!(list.as_array().unwrap().len(), 1);
     let session_b = list[0]["id"].as_str().unwrap();
     server
-        .delete(&format!("/api/v1/self-sessions-test/{session_b}"))
+        .delete(&format!("/api/v1/users/sessions/{session_b}"))
         .add_header("Authorization", bearer(&access_a))
         .await
         .assert_status(StatusCode::FORBIDDEN);
@@ -986,7 +963,7 @@ async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
         .await
         .assert_status_ok();
     server
-        .delete(&format!("/api/v1/self-sessions-test/{session_b}"))
+        .delete(&format!("/api/v1/users/sessions/{session_b}"))
         .add_header("Authorization", bearer(&access_b))
         .await
         .assert_status(StatusCode::NO_CONTENT);
