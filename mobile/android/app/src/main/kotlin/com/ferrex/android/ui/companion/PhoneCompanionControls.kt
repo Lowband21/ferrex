@@ -77,11 +77,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                     Text(presentation.destination, modifier = Modifier.weight(1f), color = T.Teal, maxLines = 2)
                     CompanionIcon("down", tint = T.Teal)
                 }
-                if (presentation.sessionId != null || presentation.title != null) {
+                if (artwork != null && (presentation.sessionId != null || presentation.title != null)) {
                     val artModifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))
-                    if (artwork != null) artwork(artModifier) else Box(artModifier.background(T.Drawer), contentAlignment = Alignment.Center) {
-                        CompanionIcon("media", Modifier.size(48.dp), T.Muted)
-                    }
+                    artwork(artModifier)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(presentation.identity(), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)

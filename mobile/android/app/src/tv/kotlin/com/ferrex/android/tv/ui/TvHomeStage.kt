@@ -483,7 +483,8 @@ private fun HomeFeatureCard.homePlaybackLabel(actions: HomePresentationActions?)
     } else null
 
 private fun HomeFeatureCard.toHomePosterEntry(playbackLabel: String? = null) = TvPosterEntry(
-    stableKey = card.stableKey, title = card.title, subtitle = card.subtitle,
+    stableKey = card.stableKey, title = card.title,
+    subtitle = if (playbackLabel?.startsWith("Resume") == true) card.subtitle.removePrefix("Resume • ") else card.subtitle,
     tertiary = continueCard.progressLabel.takeIf { it.isNotBlank() }, imageKey = card.imageKey,
     publicFallbackPath = null, route = openRoute,
     badges = if (openRoute == null) listOf("Unavailable") else emptyList(),

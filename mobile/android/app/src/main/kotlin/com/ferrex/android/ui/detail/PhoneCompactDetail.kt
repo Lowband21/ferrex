@@ -267,7 +267,8 @@ private fun PhoneDetailRail(
     callbacks: DetailPrimitiveCallbacks,
 ) {
     val playableRail = rail.items.any { it.playbackContract != null }
-    val showBadgeSlot = playableRail && rail.items.any { !it.badge.isNullOrBlank() }
+    val showSubtitleSlot = playableRail || rail.items.any { !it.subtitle.isNullOrBlank() }
+    val showBadgeSlot = rail.items.any { !it.badge.isNullOrBlank() }
     val showProgressSlot = playableRail && rail.items.any { it.progress != null }
     Column(Modifier.fillMaxWidth().testTag(presentation.testTag), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(presentation.title, Modifier.padding(horizontal = 12.dp),
@@ -286,10 +287,10 @@ private fun PhoneDetailRail(
                         FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
                             resolutions, loader, serverUrl, modifier = Modifier.clip(RoundedCornerShape(7.dp)), showPlaceholderText = false)
                         Text(item.title, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-                            minLines = if (playableRail) 2 else 1, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (playableRail || item.subtitle != null) Text(item.subtitle.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                            color = ModernBrowseTheme.Muted, minLines = if (playableRail) 2 else 1, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (showBadgeSlot || !item.badge.isNullOrBlank()) Text(item.badge.orEmpty(), style = MaterialTheme.typography.labelSmall,
+                            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (showSubtitleSlot) Text(item.subtitle.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = ModernBrowseTheme.Muted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (showBadgeSlot) Text(item.badge.orEmpty(), style = MaterialTheme.typography.labelSmall,
                             color = ModernBrowseTheme.Teal, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (rail.isAvailable && item.route != null && item.playbackContract != null) {
                             TextButton(onClick = { callbacks.onOpenDetail(item.route) }, modifier = Modifier.heightIn(min = 48.dp)
