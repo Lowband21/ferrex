@@ -501,7 +501,7 @@ fn update_shell_ui_inner(
                             return DomainUpdateResult::task(Task::batch([scroll_task, crate::domains::ui::views::library_surface::restore_scroll(state),crate::domains::ui::views::tenfoot::prepare_library(state)]));
                         }
                         _ => {
-                            // Detail views don't have scrollable content in current implementation
+                            // Desktop detail viewport restoration follows the background update.
                             log::debug!(
                                 "Navigated back to view: {:?}",
                                 previous_view
@@ -535,7 +535,10 @@ fn update_shell_ui_inner(
                     {
                         return restored;
                     }
-                    DomainUpdateResult::task(Task::none())
+                    DomainUpdateResult::task(
+                        crate::domains::ui::update_handlers::scroll_updates::desktop_detail_scroll(state, false)
+                            .map(DomainMessage::Ui),
+                    )
                 }
                 _ => {
                     // No history - return to library view preserving current display mode

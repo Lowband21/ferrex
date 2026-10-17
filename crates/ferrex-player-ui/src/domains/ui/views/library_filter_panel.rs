@@ -1,7 +1,9 @@
 use iced::border::Radius;
 use iced::{
     Alignment, Background, Border, Element, Length, Shadow,
-    widget::{Space, button, column, container, pick_list, row, text},
+    widget::{
+        Space, button, column, container, pick_list, row, scrollable, text,
+    },
 };
 use lucide_icons::Icon;
 
@@ -19,13 +21,31 @@ use ferrex_core::player_prelude::{
     UiDecade, UiGenre, UiResolution, UiWatchStatus,
 };
 
-const GENRES_PER_ROW: usize = 4;
-
 pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
+    let sizes = &state.domains.ui.state.size_provider;
+    let fonts = &sizes.font;
+    let gap = sizes.spacing.sm;
+    let inset = super::library_surface::view::content_inset(
+        state.window_size.width,
+        sizes.scale,
+    );
+    let viewport = sizes.viewport(
+        (state.window_size.width - inset * 2.0).max(1.0),
+        (state.window_size.height
+            - super::header::actual_height(state)
+            - super::library_surface::retained(state)
+                .browse_controls
+                .height)
+            .max(1.0),
+    );
+    let panel_width = sizes.scale(520.0).min(viewport.width);
+    let panel_height = sizes.scale(520.0).min(viewport.height * 0.82);
+    let field_width = sizes
+        .scale(150.0)
+        .min((panel_width - sizes.spacing.md * 2.0).max(1.0));
     let ui_state = &state.domains.ui.state;
 
-    let mut genre_groups = column![].spacing(8).width(Length::Fill);
+    let mut genre_groups = row![].spacing(gap).align_y(Alignment::Center);
 
     let genres = match state.tab_manager.active_tab() {
         crate::domains::ui::tabs::TabState::Library(tab) => {
@@ -33,28 +53,21 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
         }
         _ => UiGenre::all(),
     };
-    for chunk in genres.chunks(GENRES_PER_ROW) {
-        let mut chunk_row = row![].spacing(8).align_y(Alignment::Center);
-
-        for genre in chunk {
-            let is_selected =
-                ui_state.selected_genres.iter().any(|x| x == genre);
-            let chip =
-                button(text(genre.to_string()).size(fonts.caption).color(
-                    if is_selected {
-                        MediaServerTheme::TEXT_PRIMARY
-                    } else {
-                        MediaServerTheme::TEXT_SECONDARY
-                    },
-                ))
-                .padding([6, 12])
-                .style(filter_chip_style(is_selected))
-                .on_press(LibraryUiMessage::ToggleFilterGenre(*genre).into());
-            chunk_row = chunk_row.push(chip);
-        }
-
-        genre_groups = genre_groups.push(chunk_row);
+    for genre in genres {
+        let is_selected = ui_state.selected_genres.iter().any(|x| x == genre);
+        let chip = button(text(genre.to_string()).size(fonts.caption).color(
+            if is_selected {
+                MediaServerTheme::TEXT_PRIMARY
+            } else {
+                MediaServerTheme::TEXT_SECONDARY
+            },
+        ))
+        .padding([sizes.scale(6.0), sizes.spacing.sm])
+        .style(filter_chip_style(is_selected))
+        .on_press(LibraryUiMessage::ToggleFilterGenre(*genre).into());
+        genre_groups = genre_groups.push(chip);
     }
+    let genre_groups = genre_groups.wrap();
 
     // Decade dropdown
     let decades = UiDecade::all();
@@ -63,7 +76,8 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
         LibraryUiMessage::SetFilterDecade(opt).into()
     })
     .placeholder("Decade")
-    .width(Length::Fixed(140.0));
+    .text_size(fonts.caption)
+    .width(Length::Fixed(field_width));
 
     // Resolution dropdown
     let resolutions = UiResolution::all();
@@ -72,7 +86,8 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
             LibraryUiMessage::SetFilterResolution(opt).into()
         })
         .placeholder("Resolution")
-        .width(Length::Fixed(140.0));
+        .text_size(fonts.caption)
+        .width(Length::Fixed(field_width));
 
     // Watch status dropdown
     let watch_statuses = UiWatchStatus::all();
@@ -82,7 +97,8 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
         |opt| LibraryUiMessage::SetFilterWatchStatus(opt).into(),
     )
     .placeholder("Watch Status")
-    .width(Length::Fixed(160.0));
+    .text_size(fonts.caption)
+    .width(Length::Fixed(field_width));
 
     let selects = row![
         column![
@@ -107,14 +123,15 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
         ]
         .spacing(4),
     ]
-    .spacing(12)
-    .align_y(Alignment::Start);
+    .spacing(gap)
+    .align_y(Alignment::Start)
+    .wrap();
 
     let actions = row![
-        button(text("Clear"))
+        button(text("Clear").size(fonts.caption))
             .on_press(LibraryUiMessage::ClearFilters.into())
             .style(theme::Button::Text.style()),
-        button(text("Apply"))
+        button(text("Apply").size(fonts.caption))
             .on_press(LibraryUiMessage::ApplyFilters.into())
             .style(theme::Button::Primary.style()),
     ]
@@ -125,37 +142,41 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
             .size(fonts.body_lg)
             .color(MediaServerTheme::TEXT_PRIMARY),
         Space::new().width(Length::Fill),
-        button(icon_text_with_size(Icon::X, 16.0))
+        button(icon_text_with_size(Icon::X, sizes.icon.sm))
             .padding([6, 8])
             .style(theme::Button::Icon.style())
             .on_press(LibraryUiMessage::ToggleFilterPanel.into()),
     ]
     .align_y(Alignment::Center);
 
-    let content = column![
-        header,
+    let body = column![
         column![
             text("Genres")
                 .size(fonts.small)
                 .color(MediaServerTheme::TEXT_SECONDARY),
             genre_groups,
         ]
-        .spacing(6),
+        .spacing(gap),
         selects,
+    ]
+    .spacing(sizes.spacing.md);
+    let panel = super::components::primitives::PinnedPanel::new(
+        scrollable(body)
+            .id("browse-filter-body")
+            .height(Length::Shrink),
         row![Space::new().width(Length::Fill), actions]
-            .align_y(Alignment::Center)
-            .spacing(12),
-    ]
-    .spacing(16);
-
-    row![
-        Space::new().width(Length::Fill),
-        container(content)
-            .padding(16)
-            .width(Length::Fixed(420.0))
+            .align_y(Alignment::Center),
+    )
+    .header(header)
+    .spacing(sizes.spacing.md);
+    container(
+        container(panel)
+            .padding(sizes.spacing.md)
+            .width(Length::Fixed(panel_width))
+            .max_height(panel_height)
             .style(theme::Container::Card.style()),
-    ]
-    .align_y(Alignment::Start)
+    )
+    .align_x(iced::alignment::Horizontal::Right)
     .width(Length::Fill)
     .into()
 }

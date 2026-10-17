@@ -452,6 +452,16 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
         tab.library_id,
     );
     let count = scoped.map_or(tab.cached_index_ids.len(), <[_]>::len);
+    if !state.interface_mode.is_tenfoot() && count == 0 {
+        if let Some(applied) =
+            crate::domains::ui::library_ui::scoped_indices::applied(
+                state,
+                tab.library_id,
+            )
+        {
+            return empty_browse_results(state, &applied.filters);
+        }
+    }
     let content = if mode == ViewMode::Posters
         && !library_surface::catalogue_bootstrap::poster_ready(state)
     {
@@ -554,6 +564,46 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
     .height(Length::Fill)
     .into()
 }
+fn empty_browse_results<'a>(
+    state: &'a State,
+    filters: &ferrex_core::api::types::FilterIndicesRequest,
+) -> Element<'a, UiMessage> {
+    use crate::domains::ui::library_ui::LibraryUiMessage;
+    let sizes = &state.domains.ui.state.size_provider;
+    let filtered = !filters.genres.is_empty()
+        || filters.year_range.is_some()
+        || filters.resolution_range.is_some()
+        || filters.watch_status.is_some();
+    let mut body = column![
+        text(if filtered {
+            "No matching titles"
+        } else {
+            "No titles available"
+        })
+        .size(sizes.font.title),
+        text(if filtered {
+            "Try fewer filters to see more of your library."
+        } else {
+            "Titles will appear here when they are available in your library."
+        })
+        .size(sizes.font.body)
+        .color(theme::MediaServerTheme::TEXT_SECONDARY),
+    ]
+    .spacing(sizes.spacing.sm);
+    if filtered {
+        body = body.push(
+            button(text("Clear filters").size(sizes.font.body))
+                .on_press(LibraryUiMessage::ClearFilters.into())
+                .padding([sizes.spacing.sm, sizes.spacing.md])
+                .style(theme::Button::Primary.style()),
+        );
+    }
+    container(body)
+        .padding([sizes.spacing.lg, desktop_content_inset(state)])
+        .width(Length::Fill)
+        .into()
+}
+
 fn desktop_content_inset(state: &State) -> f32 {
     if super::browse_controls::active(state) {
         library_surface::view::content_inset(
@@ -604,6 +654,12 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                 container(text("Loading All libraries…")).padding(24).into()
             };
         };
+        if !state.interface_mode.is_tenfoot()
+            && applied.index.movies.is_empty()
+            && applied.index.series.is_empty()
+        {
+            return empty_browse_results(state, &applied.filters);
+        }
         let default = SurfaceState::default();
         let retained = library_surface::retained(state)
             .surfaces

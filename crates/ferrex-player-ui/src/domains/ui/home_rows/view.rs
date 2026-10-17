@@ -10,6 +10,7 @@ use crate::{
         interaction_ui::InteractionMessage,
         library_ui::LibraryUiMessage,
         messages::UiMessage,
+        shell_ui::{self, UiShellMessage},
         tabs::{TabId, TabState},
         theme,
         views::{
@@ -145,14 +146,33 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
             "This row is unavailable."
         } else if total > 0 {
             "Loading titles…"
+        } else if section.kind == HomeRowKind::ContinueWatching {
+            "Start a movie or episode. You can pick up where you left off here."
         } else {
             "Nothing here yet."
         };
         let mut status = column![
             text(section.title.clone()).size(sizes.font.title),
-            text(label).color(theme::MediaServerTheme::TEXT_SECONDARY)
+            text(label)
+                .size(sizes.font.body)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY)
         ]
         .spacing(sizes.scale(12.0));
+        if total == 0 && section.kind == HomeRowKind::ContinueWatching {
+            if let Some(destination) =
+                shell_ui::destinations::browse_destination(state)
+            {
+                status = status.push(
+                    button(text("Browse library").size(sizes.font.body))
+                        .on_press(
+                            UiShellMessage::SelectDestination(destination)
+                                .into(),
+                        )
+                        .padding([sizes.spacing.sm, sizes.spacing.md])
+                        .style(theme::Button::Primary.style()),
+                );
+            }
+        }
         if section.state == HomeRowState::Unavailable {
             status = status.push(button("Retry").on_press(
                 LibraryUiMessage::HomeRows(Message::RetryLayout).into(),
@@ -160,7 +180,13 @@ pub fn content(state: &State) -> Element<'_, UiMessage> {
         }
         content = content.push(
             container(status)
-                .padding([0.0, layout.min_viewport_padding()])
+                .padding([
+                    0.0,
+                    library_surface::view::content_inset(
+                        state.window_size.width,
+                        sizes.scale,
+                    ),
+                ])
                 .height(measured.height),
         );
     }

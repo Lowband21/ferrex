@@ -198,94 +198,117 @@ pub fn detail_foreground_surface_tokens(
         _ => theme::MediaServerTheme::TEXT_PRIMARY,
     };
 
-    let (background, edge, border_width, radius, shadow_blur, padding_scale) =
-        match surface {
-            DetailForegroundSurface::StageField => (
-                Color::from_rgba(
-                    0.010,
-                    0.010,
-                    0.018,
-                    0.035 + intensity * 0.065,
-                ),
-                Color::TRANSPARENT,
-                0.0,
-                0.0,
-                0.0,
-                1.00,
-            ),
-            DetailForegroundSurface::ProjectionShelf => (
-                Color::from_rgba(0.018, 0.016, 0.030, 0.26 + intensity * 0.24),
-                Color::from_rgba(accent.r, accent.g, accent.b, 0.08),
-                0.0,
-                1.0,
-                16.0 + intensity * 16.0,
-                1.05,
-            ),
-            DetailForegroundSurface::ControlShelf => (
-                Color::from_rgba(0.034, 0.026, 0.046, 0.38 + intensity * 0.24),
-                Color::from_rgba(accent.r, accent.g, accent.b, 0.18),
-                0.0,
-                0.0,
-                12.0 + intensity * 12.0,
-                0.82,
-            ),
-            DetailForegroundSurface::RailBand => (
-                Color::from_rgba(0.014, 0.014, 0.022, 0.22 + intensity * 0.24),
-                Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-                0.0,
-                0.0,
-                10.0 + intensity * 14.0,
-                0.96,
-            ),
-            DetailForegroundSurface::CastBand => (
-                Color::from_rgba(0.020, 0.024, 0.030, 0.28 + intensity * 0.24),
-                Color::from_rgba(0.70, 0.82, 1.0, 0.08),
-                0.0,
-                0.0,
-                8.0 + intensity * 12.0,
-                0.92,
-            ),
-            DetailForegroundSurface::FactRibbon => (
-                Color::from_rgba(0.050, 0.038, 0.064, 0.34 + intensity * 0.22),
-                Color::from_rgba(accent.r, accent.g, accent.b, 0.14),
-                0.0,
-                2.0,
-                7.0 + intensity * 9.0,
-                0.78,
-            ),
-            DetailForegroundSurface::MetadataRibbon => (
-                Color::from_rgba(1.0, 1.0, 1.0, 0.07 + intensity * 0.07),
-                Color::TRANSPARENT,
-                0.0,
-                2.0,
-                0.0,
-                0.58,
-            ),
-            DetailForegroundSurface::TechnicalRibbon => (
-                Color::from_rgba(0.030, 0.050, 0.070, 0.34 + intensity * 0.22),
-                Color::from_rgba(0.36, 0.70, 1.0, 0.14),
-                0.0,
-                2.0,
-                7.0 + intensity * 9.0,
-                0.74,
-            ),
-            DetailForegroundSurface::NoticeSlab => (
-                notice_background_color(tone, intensity),
-                Color::from_rgba(accent.r, accent.g, accent.b, 0.34),
-                1.0,
-                1.0,
-                10.0 + intensity * 12.0,
-                0.90,
-            ),
-            DetailForegroundSurface::EmptyState => (
-                Color::from_rgba(0.026, 0.026, 0.034, 0.28 + intensity * 0.18),
-                Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-                0.0,
-                0.0,
-                5.0 + intensity * 7.0,
-                1.00,
-            ),
+    let (
+        mut background,
+        edge,
+        border_width,
+        radius,
+        shadow_blur,
+        padding_scale,
+    ) = match surface {
+        DetailForegroundSurface::StageField => (
+            Color::from_rgba(0.010, 0.010, 0.018, 0.035 + intensity * 0.065),
+            Color::TRANSPARENT,
+            0.0,
+            0.0,
+            0.0,
+            1.00,
+        ),
+        DetailForegroundSurface::ProjectionShelf => (
+            Color::from_rgba(0.018, 0.016, 0.030, 0.26 + intensity * 0.24),
+            Color::from_rgba(accent.r, accent.g, accent.b, 0.08),
+            0.0,
+            1.0,
+            16.0 + intensity * 16.0,
+            1.05,
+        ),
+        DetailForegroundSurface::ControlShelf => (
+            Color::from_rgba(0.034, 0.026, 0.046, 0.38 + intensity * 0.24),
+            Color::from_rgba(accent.r, accent.g, accent.b, 0.18),
+            0.0,
+            0.0,
+            12.0 + intensity * 12.0,
+            0.82,
+        ),
+        DetailForegroundSurface::RailBand => (
+            Color::from_rgba(0.014, 0.014, 0.022, 0.22 + intensity * 0.24),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            0.0,
+            0.0,
+            10.0 + intensity * 14.0,
+            0.96,
+        ),
+        DetailForegroundSurface::CastBand => (
+            Color::from_rgba(0.020, 0.024, 0.030, 0.28 + intensity * 0.24),
+            Color::from_rgba(0.70, 0.82, 1.0, 0.08),
+            0.0,
+            0.0,
+            8.0 + intensity * 12.0,
+            0.92,
+        ),
+        DetailForegroundSurface::FactRibbon => (
+            Color::from_rgba(0.050, 0.038, 0.064, 0.34 + intensity * 0.22),
+            Color::from_rgba(accent.r, accent.g, accent.b, 0.14),
+            0.0,
+            2.0,
+            7.0 + intensity * 9.0,
+            0.78,
+        ),
+        DetailForegroundSurface::MetadataRibbon => (
+            Color::from_rgba(1.0, 1.0, 1.0, 0.07 + intensity * 0.07),
+            Color::TRANSPARENT,
+            0.0,
+            2.0,
+            0.0,
+            0.58,
+        ),
+        DetailForegroundSurface::TechnicalRibbon => (
+            Color::from_rgba(0.030, 0.050, 0.070, 0.34 + intensity * 0.22),
+            Color::from_rgba(0.36, 0.70, 1.0, 0.14),
+            0.0,
+            2.0,
+            7.0 + intensity * 9.0,
+            0.74,
+        ),
+        DetailForegroundSurface::NoticeSlab => (
+            notice_background_color(tone, intensity),
+            Color::from_rgba(accent.r, accent.g, accent.b, 0.34),
+            1.0,
+            1.0,
+            10.0 + intensity * 12.0,
+            0.90,
+        ),
+        DetailForegroundSurface::EmptyState => (
+            Color::from_rgba(0.026, 0.026, 0.034, 0.28 + intensity * 0.18),
+            Color::from_rgba(1.0, 1.0, 1.0, 0.06),
+            0.0,
+            0.0,
+            5.0 + intensity * 7.0,
+            1.00,
+        ),
+    };
+
+    // Keep bright backdrop pixels outside the reading planes. These surfaces
+    // deliberately retain the desktop teal identity regardless of artwork.
+    if plan.composition != DetailComposition::TenFoot {
+        background = match surface {
+            DetailForegroundSurface::StageField => {
+                Color::from_rgba(0.043, 0.082, 0.110, 0.42)
+            }
+            DetailForegroundSurface::ProjectionShelf => {
+                Color::from_rgba(0.063, 0.114, 0.141, 0.96)
+            }
+            DetailForegroundSurface::ControlShelf => Color::TRANSPARENT,
+            DetailForegroundSurface::MetadataRibbon => {
+                Color::from_rgba(0.14, 0.21, 0.24, 0.94)
+            }
+            DetailForegroundSurface::NoticeSlab => background,
+            DetailForegroundSurface::FactRibbon => {
+                Color::from_rgba(0.063, 0.118, 0.145, 0.96)
+            }
+            _ => Color::from_rgba(0.075, 0.137, 0.165, 0.96),
         };
+    }
 
     DetailForegroundSurfaceTokens {
         surface,
@@ -370,11 +393,15 @@ pub fn view_stage_hero(
             .into(),
         _ => row![art, summary]
             .spacing(plan.hero_gap)
-            .align_y(if actions_below {
-                Alignment::Start
-            } else {
-                Alignment::End
-            })
+            .align_y(
+                if actions_below
+                    || plan.composition == DetailComposition::CompactLandscape
+                {
+                    Alignment::Start
+                } else {
+                    Alignment::End
+                },
+            )
             .width(Length::Fill)
             .into(),
     };
@@ -399,7 +426,7 @@ pub fn view_stage_hero(
 
     container(hero)
         .padding(stage_surface_padding(
-            sizes.spacing.lg,
+            hero_surface_padding(plan, sizes),
             detail_foreground_surface_tokens(
                 plan,
                 DetailForegroundSurface::ProjectionShelf,
@@ -1105,7 +1132,7 @@ fn view_stage_summary(
                 style,
                 detail_text_color(style.color_intent),
                 Length::Fixed(style.measure),
-                true,
+                plan.composition == DetailComposition::TenFoot,
             ),
             style.spacing_after,
         );
@@ -1141,7 +1168,7 @@ fn view_stage_summary(
                 style,
                 detail_text_color(style.color_intent),
                 Length::Fixed(style.measure),
-                true,
+                plan.composition == DetailComposition::TenFoot,
             ),
             style.spacing_after,
         );
@@ -1176,9 +1203,21 @@ fn view_stage_summary(
         .into()
 }
 
+fn hero_surface_padding(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
+    if matches!(
+        plan.composition,
+        DetailComposition::CompactLandscape
+            | DetailComposition::CompactPortrait
+    ) {
+        sizes.spacing.md
+    } else {
+        sizes.spacing.lg
+    }
+}
+
 fn stage_inner_width(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
     let shelf_padding = stage_surface_padding(
-        sizes.spacing.lg,
+        hero_surface_padding(plan, sizes),
         detail_foreground_surface_tokens(
             plan,
             DetailForegroundSurface::ProjectionShelf,
@@ -1207,16 +1246,19 @@ fn stage_actions_below_hero(
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
 ) -> bool {
-    let Some(context) = &model.action_context else {
-        return false;
-    };
     if plan.composition == DetailComposition::CompactPortrait {
         return false;
     }
-    let count = context.action_ids.len().min(2);
-    if count == 0 {
-        return false;
-    }
+    let actions: Vec<_> = model
+        .actions
+        .iter()
+        .filter(|action| {
+            model
+                .action_context
+                .as_ref()
+                .is_none_or(|context| context.action_ids.contains(&action.id))
+        })
+        .collect();
     let padding = stage_surface_padding(
         sizes.spacing.sm,
         detail_foreground_surface_tokens(
@@ -1225,10 +1267,40 @@ fn stage_actions_below_hero(
             DetailTone::Neutral,
         ),
     );
-    let required = plan.action_cluster.button_width * count as f32
-        + plan.action_cluster.gap * count.saturating_sub(1) as f32
+    if plan.composition == DetailComposition::TenFoot {
+        let count = model
+            .action_context
+            .as_ref()
+            .map_or(0, |context| context.action_ids.len().min(2));
+        return count > 0
+            && plan.action_cluster.button_width * count as f32
+                + plan.action_cluster.gap * count.saturating_sub(1) as f32
+                + padding * 2.0
+                > stage_summary_width(plan, sizes);
+    }
+    let required = actions
+        .iter()
+        .map(|action| action_width(action, plan))
+        .sum::<f32>()
+        + plan.action_cluster.gap * actions.len().saturating_sub(1) as f32
         + padding * 2.0;
     required > stage_summary_width(plan, sizes)
+}
+
+fn action_width(action: &DetailAction, plan: &DetailLayoutPlan) -> f32 {
+    if plan.composition == DetailComposition::TenFoot
+        || action.subtitle.is_some()
+    {
+        return plan.action_cluster.button_width;
+    }
+    let desired = if !action.menu_items.is_empty() {
+        96.0 * plan.scale
+    } else if action.label.chars().count() <= 10 {
+        132.0 * plan.scale
+    } else {
+        plan.action_cluster.button_width
+    };
+    desired.min(plan.action_cluster.button_width)
 }
 
 fn view_page_actions(
@@ -2368,6 +2440,9 @@ fn view_action_button_on_surface(
     sizes: &SizeProvider,
     surface: DetailForegroundSurface,
 ) -> Element<'static, UiMessage> {
+    let mut action_plan = *plan;
+    action_plan.action_cluster.button_width = action_width(action, plan);
+    let plan = &action_plan;
     let surface_mode = detail_action_surface_mode(action);
     if matches!(surface_mode, DetailActionSurfaceMode::Menu) {
         return view_action_menu_on_surface(action, plan, sizes, surface);
@@ -2484,7 +2559,7 @@ fn view_action_menu_on_surface(
         true,
     ));
 
-    let trigger = button(label_row)
+    let trigger = button(container(label_row).center_y(Length::Fill))
         .padding([sizes.spacing.xs, sizes.spacing.md])
         .width(Length::Fixed(plan.action_cluster.button_width))
         .height(Length::Fixed(plan.action_cluster.button_height))

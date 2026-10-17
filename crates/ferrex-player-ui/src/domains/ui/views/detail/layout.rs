@@ -679,7 +679,7 @@ fn hero_art_layout(
                 poster_height * 0.82,
                 180.0 * scale,
                 310.0 * scale,
-                available_height * 0.68,
+                available_height * 0.48,
                 DetailArtAspect::Poster,
             ),
             DetailComposition::BalancedDesktop => (
@@ -824,6 +824,7 @@ fn action_cluster_layout(
         button_height: clamp_scaled(
             match composition {
                 DetailComposition::TenFoot => 66.0,
+                DetailComposition::CompactLandscape => 44.0,
                 _ => 54.0,
             },
             44.0,

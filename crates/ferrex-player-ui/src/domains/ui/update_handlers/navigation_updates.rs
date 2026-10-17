@@ -326,7 +326,7 @@ pub fn handle_view_movie_details(
             .movie_yoke_cache
             .insert(movie_uuid, std::sync::Arc::new(yoke));
     }
-    Task::none()
+    super::scroll_updates::desktop_detail_scroll(state, true)
 }
 
 #[cfg_attr(
@@ -473,7 +473,7 @@ pub fn handle_view_series(
             .series_yoke_cache
             .insert(series_uuid, std::sync::Arc::new(yoke));
     }
-    Task::none()
+    super::scroll_updates::desktop_detail_scroll(state, true)
 }
 
 #[cfg_attr(
@@ -630,7 +630,7 @@ pub fn handle_view_season(
         state.domains.ui.state.view = new_view;
     }
 
-    Task::none()
+    super::scroll_updates::desktop_detail_scroll(state, true)
 }
 
 #[cfg_attr(
@@ -756,7 +756,7 @@ pub fn handle_view_episode(
         state.domains.ui.state.view = new_view;
     }
 
-    Task::none()
+    super::scroll_updates::desktop_detail_scroll(state, true)
 }
 
 #[cfg_attr(
@@ -855,8 +855,8 @@ fn save_current_scroll_state(state: &mut State) {
             );
         }
         _ => {
-            // We need to save scroll state for detail views, settings, etc.
-            log::debug!("No scroll state to save for view: {:?}", current_view);
+            // Desktop detail offsets are retained by the native scroll callback.
+            log::debug!("Retaining scroll state for view: {:?}", current_view);
         }
     }
 }
