@@ -162,8 +162,8 @@ pub fn view_user_selection_with_admin_state<'a>(
         );
     }
 
-    let card = auth_card(content);
-    auth_container(card).into()
+    let card = auth_card(content, &state.domains.ui.state.size_provider);
+    auth_container(card, &state.domains.ui.state.size_provider).into()
 }
 
 #[cfg_attr(

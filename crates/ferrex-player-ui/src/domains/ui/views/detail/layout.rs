@@ -446,6 +446,9 @@ pub fn solve_detail_layout_with_sizes(
     let scale = input.scale.clamp(0.5, 3.0);
     let header_height = input.header_height.max(0.0).min(viewport_height);
     let available_height = (viewport_height - header_height).max(1.0);
+    let budget = sizes.viewport(viewport_width, available_height);
+    let design_width = budget.design_width;
+    let design_height = budget.design_height;
     let aspect = viewport_width / viewport_height.max(1.0);
     let is_portrait = viewport_height >= viewport_width;
     let is_tall_portrait =
@@ -453,15 +456,15 @@ pub fn solve_detail_layout_with_sizes(
 
     let composition = if input.interface_mode == DetailInterfaceMode::TenFoot {
         DetailComposition::TenFoot
-    } else if (viewport_width <= COMPACT_PORTRAIT_MAX_WIDTH && is_portrait)
-        || (viewport_width <= TALL_PORTRAIT_MAX_WIDTH && is_tall_portrait)
+    } else if (design_width <= COMPACT_PORTRAIT_MAX_WIDTH && is_portrait)
+        || (design_width <= TALL_PORTRAIT_MAX_WIDTH && is_tall_portrait)
     {
         DetailComposition::CompactPortrait
-    } else if viewport_width <= COMPACT_LANDSCAPE_MAX_WIDTH
-        || available_height <= COMPACT_LANDSCAPE_MAX_HEIGHT
+    } else if design_width <= COMPACT_LANDSCAPE_MAX_WIDTH
+        || design_height <= COMPACT_LANDSCAPE_MAX_HEIGHT
     {
         DetailComposition::CompactLandscape
-    } else if viewport_width >= CINEMATIC_MIN_WIDTH
+    } else if design_width >= CINEMATIC_MIN_WIDTH
         && aspect >= CINEMATIC_MIN_ASPECT
     {
         DetailComposition::CinematicWide
@@ -1909,6 +1912,52 @@ mod tests {
             (actual - expected).abs() < 0.01,
             "expected {actual} to be within 0.01 of {expected}"
         );
+    }
+
+    #[test]
+    fn detail_composition_uses_user_scaled_width_and_remaining_height() {
+        // These windows have equal design budgets after user scaling. Applying
+        // DPI twice or comparing raw width makes the second choose cinematic.
+        for (width, height, expected) in [
+            (960.0, 540.0, DetailComposition::CompactLandscape),
+            (640.0, 900.0, DetailComposition::CompactPortrait),
+            (1280.0, 800.0, DetailComposition::BalancedDesktop),
+        ] {
+            let base = solve_detail_layout(input(
+                width,
+                height,
+                1.0,
+                50.0,
+                DetailInterfaceMode::Desktop,
+            ));
+            let enlarged = solve_detail_layout(input(
+                width * 2.0,
+                height * 2.0,
+                2.0,
+                100.0,
+                DetailInterfaceMode::Desktop,
+            ));
+            assert_eq!(base.composition, expected);
+            assert_eq!(enlarged.composition, expected);
+            assert_eq!(
+                base.section_grid.columns,
+                enlarged.section_grid.columns
+            );
+            assert_near(enlarged.hero_art.width, base.hero_art.width * 2.0);
+            assert!(
+                enlarged.typography.metrics.hero_copy_width
+                    <= enlarged.content_width
+            );
+        }
+        // Height is an independent constraint even when width remains ample.
+        let short = solve_detail_layout(input(
+            1920.0,
+            720.0,
+            1.5,
+            75.0,
+            DetailInterfaceMode::Desktop,
+        ));
+        assert_eq!(short.composition, DetailComposition::CompactLandscape);
     }
 
     #[test]

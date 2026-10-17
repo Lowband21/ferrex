@@ -136,8 +136,8 @@ pub fn view_user_carousel<'a>(
     content = content.push(cache_fallback_notice(fonts.caption));
     content = content.push(recovery_actions(fonts.caption));
 
-    let card = auth_card(content);
-    auth_container(card).into()
+    let card = auth_card(content, &app_state.domains.ui.state.size_provider);
+    auth_container(card, &app_state.domains.ui.state.size_provider).into()
 }
 
 /// View for user selection that creates its own carousel state
@@ -205,8 +205,8 @@ pub fn view_user_selection_with_carousel<'a>(
     content = content.push(cache_fallback_notice(fonts.caption));
     content = content.push(recovery_actions(fonts.caption));
 
-    let card = auth_card(content);
-    auth_container(card).into()
+    let card = auth_card(content, &app_state.domains.ui.state.size_provider);
+    auth_container(card, &app_state.domains.ui.state.size_provider).into()
 }
 
 /// Create the user carousel component

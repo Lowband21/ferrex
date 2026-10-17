@@ -29,7 +29,8 @@ pub fn view_loading_users<'a>(state: &'a State) -> Element<'a, DomainMessage> {
         ]
         .align_x(iced::Alignment::Center)
         .spacing(12),
+        &state.domains.ui.state.size_provider,
     );
 
-    auth_container(content).into()
+    auth_container(content, &state.domains.ui.state.size_provider).into()
 }

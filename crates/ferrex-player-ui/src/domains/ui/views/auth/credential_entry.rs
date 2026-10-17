@@ -260,8 +260,11 @@ pub fn view_credential_entry<'a>(
             .on_press(DomainMessage::Auth(auth::AuthMessage::Back)),
     );
 
-    let card = auth_card(content.align_x(Alignment::Center));
-    auth_container(card).into()
+    let card = auth_card(
+        content.align_x(Alignment::Center),
+        &state.domains.ui.state.size_provider,
+    );
+    auth_container(card, &state.domains.ui.state.size_provider).into()
 }
 
 /// Shows a pre-auth login screen with username and password (no server-provided user yet)
@@ -383,10 +386,10 @@ pub fn view_pre_auth_login<'a>(
     // Wrap in auth container (centered on screen)
     let card = login_card(
         container(content)
-            .padding(24)
             .width(Length::Fill)
             .height(Length::Shrink),
+        &state.domains.ui.state.size_provider,
     );
 
-    auth_container(card).into()
+    auth_container(card, &state.domains.ui.state.size_provider).into()
 }

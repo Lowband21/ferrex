@@ -27,6 +27,7 @@ pub mod icons;
 pub mod presets;
 pub mod spacing;
 pub mod surfaces;
+pub mod viewport;
 
 pub use animation::AnimationTokens;
 pub use fonts::FontTokens;
@@ -34,6 +35,7 @@ pub use icons::IconTokens;
 pub use presets::ScalePreset;
 pub use spacing::SpacingTokens;
 pub use surfaces::SurfaceTokens;
+pub use viewport::ViewportBudget;
 
 /// Scaling context for UI elements
 ///
@@ -203,6 +205,12 @@ impl SizeProvider {
     /// Create from a named preset
     pub fn from_preset(preset: ScalePreset) -> Self {
         Self::new(ScalingContext::from_preset(preset))
+    }
+
+    /// Measure Iced logical bounds for responsive composition. System DPI has
+    /// already been applied by Iced; only explicit user scale is removed here.
+    pub fn viewport(&self, width: f32, height: f32) -> ViewportBudget {
+        ViewportBudget::new(width, height, self.scale)
     }
 
     /// Quick scale helper for arbitrary f32 values

@@ -10,10 +10,13 @@ use crate::domains::auth::security::secure_credential::SecureCredential;
 use crate::domains::auth::types::{
     PinEntryTarget, SetupClaimStatus, SetupStep, TransitionDirection,
 };
-use crate::domains::ui::views::auth::components::{auth_card, auth_container};
+use crate::domains::ui::views::auth::components::auth_container;
+use crate::domains::ui::views::components::primitives::{
+    PinnedPanel, form_surface,
+};
 use crate::state::State;
-use iced::widget::{Space, column, container, scrollable};
-use iced::{Alignment, Element, Length};
+use iced::widget::scrollable;
+use iced::{Element, Length};
 
 /// Main setup wizard view
 #[cfg_attr(
@@ -90,7 +93,8 @@ pub fn view_setup_wizard<'a>(
     // Make step content scrollable for overflow handling
     let scrollable_content = scrollable(step_content)
         .width(Length::Fill)
-        .height(Length::FillPortion(1));
+        .id("auth-setup-step-body")
+        .height(Length::Shrink);
 
     // Build navigation buttons
     let pin_policy = (&state.domains.auth.state.pin_policy).into();
@@ -108,26 +112,12 @@ pub fn view_setup_wizard<'a>(
         fonts,
     );
 
-    // Compose the wizard layout
-    let content = column![
-        progress,
-        Space::new().height(spacing_tokens.lg),
-        scrollable_content,
-        Space::new().height(spacing_tokens.md),
-        nav_buttons,
-    ]
-    .spacing(0)
-    .align_x(Alignment::Center)
-    .width(Length::Fill)
-    .height(Length::FillPortion(2));
+    // Measure navigation before the scrolling body, so large text and short
+    // windows keep Back/Continue reachable without changing the draft tree.
+    let content = PinnedPanel::new(scrollable_content, nav_buttons)
+        .header(progress)
+        .spacing(spacing_tokens.md);
+    let card = form_surface(content, &state.domains.ui.state.size_provider);
 
-    // Wrap in auth container (centered on screen)
-    let card = auth_card(
-        container(content)
-            .padding(24)
-            .width(Length::Fill)
-            .height(Length::FillPortion(2)),
-    );
-
-    auth_container(card).into()
+    auth_container(card, &state.domains.ui.state.size_provider).into()
 }

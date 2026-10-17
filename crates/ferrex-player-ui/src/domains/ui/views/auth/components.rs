@@ -3,93 +3,40 @@
 use crate::common::messages::DomainMessage;
 use iced::{
     Element, Length, Theme,
-    widget::{
-        Button, Column, Container, Space, button, column, container, row, text,
-    },
+    widget::{Button, Container, Space, button, container, text},
 };
 
-#[cfg_attr(
-    any(
-        feature = "profile-with-puffin",
-        feature = "profile-with-tracy",
-        feature = "profile-with-tracing"
-    ),
-    profiling::function
-)]
+/// Center guided forms within the actual remaining window bounds.
 pub fn auth_container<'a>(
     content: impl Into<Element<'a, DomainMessage>>,
+    sizes: &crate::infra::design_tokens::SizeProvider,
 ) -> Container<'a, DomainMessage> {
     container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Center)
-        .align_y(iced::alignment::Vertical::Center)
-        .padding(20)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .padding(sizes.spacing.md)
 }
 
-#[cfg_attr(
-    any(
-        feature = "profile-with-puffin",
-        feature = "profile-with-tracy",
-        feature = "profile-with-tracing"
-    ),
-    profiling::function
-)]
-pub fn login_card<'a>(
-    content: impl Into<Element<'a, DomainMessage>>,
-) -> Container<'a, DomainMessage> {
-    container(content)
-        .width(Length::Fixed(400.0))
-        .padding(30)
-        .style(|theme: &Theme| {
-            let palette = theme.extended_palette();
-            container::Style {
-                background: Some(palette.background.weak.color.into()),
-                border: iced::Border {
-                    color: palette.background.strong.color,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            }
-        })
-}
-
-#[cfg_attr(
-    any(
-        feature = "profile-with-puffin",
-        feature = "profile-with-tracy",
-        feature = "profile-with-tracing"
-    ),
-    profiling::function
-)]
+/// Short-window fallback for ordinary entry forms. The same scrolling tree is
+/// used at every width/height so resizing does not replace input or scroll state.
 pub fn auth_card<'a>(
     content: impl Into<Element<'a, DomainMessage>>,
-) -> Column<'a, DomainMessage> {
-    column![
-        Space::new().height(Length::FillPortion(2)),
-        row![
-            Space::new().width(Length::FillPortion(2)),
-            container(content)
-                .width(Length::FillPortion(16))
-                .padding(30)
-                .style(|theme: &Theme| {
-                    let palette = theme.extended_palette();
-                    container::Style {
-                        background: Some(palette.background.weak.color.into()),
-                        border: iced::Border {
-                            color: palette.background.strong.color,
-                            width: 1.0,
-                            radius: 8.0.into(),
-                        },
-                        ..Default::default()
-                    }
-                }),
-            Space::new().width(Length::FillPortion(2)),
-        ]
-        .height(Length::FillPortion(16)),
-        Space::new().height(Length::FillPortion(2)),
-    ]
+    sizes: &crate::infra::design_tokens::SizeProvider,
+) -> Container<'a, DomainMessage> {
+    super::super::components::primitives::form_surface(
+        iced::widget::scrollable(content)
+            .id("auth-form-body")
+            .height(Length::Shrink),
+        sizes,
+    )
+}
+
+/// Login uses the same readable width and scrolling behavior as guided entry.
+pub fn login_card<'a>(
+    content: impl Into<Element<'a, DomainMessage>>,
+    sizes: &crate::infra::design_tokens::SizeProvider,
+) -> Container<'a, DomainMessage> {
+    auth_card(content, sizes)
 }
 
 /// Creates a primary button with consistent styling

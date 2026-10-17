@@ -151,6 +151,9 @@ pub fn view_pin_setup<'a>(
             .on_press(DomainMessage::Auth(auth::AuthMessage::Back)),
     );
 
-    let card = auth_card(content.align_x(Alignment::Center));
-    auth_container(card).into()
+    let card = auth_card(
+        content.align_x(Alignment::Center),
+        &state.domains.ui.state.size_provider,
+    );
+    auth_container(card, &state.domains.ui.state.size_provider).into()
 }

@@ -53,7 +53,7 @@ pub fn view_auth<'a>(
                 button("Retry").on_press(DomainMessage::Auth(
                     crate::domains::auth::messages::AuthMessage::CheckSetupStatus,
                 )),
-            ].spacing(16))).into()
+            ].spacing(16), &state.domains.ui.state.size_provider), &state.domains.ui.state.size_provider).into()
         }
 
         CheckingAutoLogin => view_loading_users(state), // Show loading while checking auto-login

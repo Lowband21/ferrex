@@ -97,34 +97,34 @@ pub fn resolved_modal_backdrop(
     }
 }
 
-/// Pure black theme with high contrast electric blue accents
+/// Approved dark teal foundation with an independently configurable accent.
 #[derive(Debug, Clone, Copy)]
 pub struct MediaServerTheme;
 
 impl MediaServerTheme {
     // Core colors
     pub const BLACK: Color = Color::from_rgb(0.0, 0.0, 0.0); // #000000
-    pub const BACKGROUND_DARK: Color = Color::from_rgb(0.1, 0.1, 0.10);
-    pub const BACKGROUND_ACCENT: Color = Color::from_rgb(0.01, 0.01, 0.01);
-    pub const ACCENT: Color = Color::from_rgb(0.867, 0.0, 0.867);
-    pub const ACCENT_HOVER: Color = Color::from_rgb(0.9, 0.0, 0.9);
-    pub const ACCENT_GLOW: Color = Color::from_rgba(0.867, 0.5, 0.867, 0.3);
+    pub const BACKGROUND_DARK: Color = Color::from_rgb8(17, 27, 35);
+    pub const BACKGROUND_ACCENT: Color = Color::from_rgb8(17, 28, 37);
+    pub const ACCENT: Color = crate::infra::theme::DEFAULT_ACCENT;
+    pub const ACCENT_HOVER: Color = crate::infra::theme::DEFAULT_ACCENT_HOVER;
+    pub const ACCENT_GLOW: Color = crate::infra::theme::DEFAULT_ACCENT_GLOW;
 
     // Grays
-    pub const CARD_BG: Color = Color::from_rgb(0.1, 0.1, 0.1); // #1A1A1A
-    pub const CARD_HOVER: Color = Color::from_rgb(0.15, 0.15, 0.15); // #262626
-    pub const BORDER_COLOR: Color = Color::from_rgb(0.2, 0.2, 0.2); // #333333
+    pub const CARD_BG: Color = Color::from_rgb8(17, 27, 35);
+    pub const CARD_HOVER: Color = Color::from_rgb8(24, 42, 50);
+    pub const BORDER_COLOR: Color = Color::from_rgb8(56, 80, 90);
 
     // Soft grays for backgrounds - with subtle blue tint
-    pub const SOFT_GREY_DARK: Color = Color::from_rgb(0.01, 0.01, 0.02); // Much darker for contrast
-    pub const SOFT_GREY_LIGHT: Color = Color::from_rgb(0.06, 0.05, 0.07); // Much lighter for visible gradient
-    pub const SOFT_GREY_MEDIUM: Color = Color::from_rgb(0.10, 0.10, 0.12); // Medium with blue tint
+    pub const SOFT_GREY_DARK: Color = Color::from_rgb8(10, 17, 23);
+    pub const SOFT_GREY_LIGHT: Color = Color::from_rgb8(17, 28, 37);
+    pub const SOFT_GREY_MEDIUM: Color = Color::from_rgb8(24, 42, 50);
 
     // Text colors
-    pub const TEXT_PRIMARY: Color = Color::from_rgb(1.0, 1.0, 1.0); // #FFFFFF
-    pub const TEXT_SECONDARY: Color = Color::from_rgb(0.7, 0.7, 0.7); // #B3B3B3
-    pub const TEXT_DIMMED: Color = Color::from_rgb(0.5, 0.5, 0.5); // #808080
-    pub const TEXT_SUBDUED: Color = Color::from_rgb(0.6, 0.6, 0.6); // #999999
+    pub const TEXT_PRIMARY: Color = Color::from_rgb8(242, 242, 235);
+    pub const TEXT_SECONDARY: Color = Color::from_rgb8(179, 192, 194);
+    pub const TEXT_DIMMED: Color = Color::from_rgb8(126, 145, 151);
+    pub const TEXT_SUBDUED: Color = Color::from_rgb8(151, 169, 174);
 
     // Status colors
     pub const SUCCESS: Color = Color::from_rgb(0.0, 0.8, 0.4); // #00CC66
@@ -135,8 +135,8 @@ impl MediaServerTheme {
     pub const INFO: Color = Color::from_rgb(0.2, 0.6, 1.0); // #3399FF - informational
 
     // Background colors
-    pub const BACKGROUND: Color = Color::from_rgb(0.0, 0.0, 0.0); // #000000 - same as BLACK
-    pub const SURFACE_DIM: Color = Color::from_rgb(0.08, 0.08, 0.08); // #141414 - slightly lighter than black
+    pub const BACKGROUND: Color = Color::from_rgb8(10, 17, 23);
+    pub const SURFACE_DIM: Color = Color::from_rgb8(17, 28, 37);
 
     // View-specific default gradient colors
     pub const LIBRARY_BG_PRIMARY: Color = Self::SOFT_GREY_DARK; // Library view primary gradient
@@ -147,7 +147,7 @@ impl MediaServerTheme {
         // Default to an opaque background to avoid app-wide transparency.
         palette.background = Self::BACKGROUND;
         palette.text = Self::TEXT_PRIMARY;
-        palette.primary = Self::ACCENT;
+        palette.primary = accent();
         palette.success = Self::SUCCESS;
         palette.danger = Self::ERROR;
 
@@ -200,7 +200,7 @@ impl MediaServerTheme {
         {
             accent()
         } else {
-            Self::ACCENT
+            state.domains.settings.theme.effective_accent()
         };
         palette.success = Self::SUCCESS;
         palette.danger = Self::ERROR;
@@ -209,36 +209,43 @@ impl MediaServerTheme {
     }
 }
 
-/// Explicit preview overrides for detail styles, preserving their historical
-/// compiled colors in ordinary startup.
+/// Resolve the same explicit user/preview accent for ordinary detail controls.
 pub fn design_accent() -> Color {
-    if crate::infra::design_preview::is_active() {
-        accent()
-    } else {
-        MediaServerTheme::ACCENT
-    }
+    accent()
 }
 
 pub fn design_accent_hover() -> Color {
-    if crate::infra::design_preview::is_active() {
-        accent_hover()
-    } else {
-        MediaServerTheme::ACCENT_HOVER
-    }
+    accent_hover()
 }
 
 pub fn design_accent_glow() -> Color {
-    if crate::infra::design_preview::is_active() {
-        accent_glow()
-    } else {
-        MediaServerTheme::ACCENT_GLOW
-    }
+    accent_glow()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domains::ui::windows::WindowKind;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ordinary_theme_preserves_explicit_accent_preferences() {
+        let mut state = State::default();
+        state.domains.settings.theme.accent_color.primary_hue = 315.0;
+        state.domains.settings.theme.accent_color.primary_saturation = 75.0;
+        state.domains.settings.theme.accent_color.lightness = 65.0;
+        let expected = state.domains.settings.theme.effective_accent();
+        assert!(state.design_preview.is_none());
+        assert_eq!(
+            MediaServerTheme::theme_for_state(&state, None)
+                .palette()
+                .primary,
+            expected
+        );
+        assert_eq!(
+            state.domains.settings.theme.accent_color.primary_hue,
+            315.0
+        );
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn dedicated_player_overlay_has_explicit_surface_alpha() {
