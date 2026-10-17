@@ -25,6 +25,9 @@ render_api_matches="$(
   rg -n --glob '*.rs' '\bmpv_render_(context|param|update|report|frame|api)\b|\bMPV_RENDER_' \
     crates/ferrex-player-mpv/src \
     crates/ferrex-player-playback/src/mpv_adapter.rs \
+    crates/ferrex-player-playback/src/mpv_adapter \
+    crates/ferrex-player-playback/src/companion_receiver/control_probe.rs \
+    crates/ferrex-player-playback/src/companion_receiver/pause_probe.rs \
     | rg -v ':[[:space:]]*//' \
     | rg -v '^crates/ferrex-player-mpv/src/render(_owner)?\.rs:' \
     || true
@@ -43,6 +46,9 @@ fail_on_match \
   'native mpv control/presenter code imports wgpu; decoded frames must stay in the native VO' \
   crates/ferrex-player-mpv/src \
   crates/ferrex-player-playback/src/mpv_adapter.rs \
+  crates/ferrex-player-playback/src/mpv_adapter \
+  crates/ferrex-player-playback/src/companion_receiver/control_probe.rs \
+  crates/ferrex-player-playback/src/companion_receiver/pause_probe.rs \
   crates/ferrex-player-playback/src/presenter.rs \
   crates/ferrex-player-playback/src/windows_presenter.rs \
   crates/ferrex-player-playback/src/macos_presenter.rs
@@ -82,8 +88,10 @@ if [[ -n "$raw_mpv_manifest_matches" ]]; then
   exit 1
 fi
 
-# Typed wrapper access is limited to the playback adapter, the generation-
-# scoped compositor bridge, and the app's Vulkan GPU-host implementation. The
+# Typed wrapper access is limited to the playback adapter (including its native
+# companion reply-correlation probes), the generation-scoped compositor bridge,
+# and the app's Vulkan GPU-host implementation. The two receiver probe modules
+# classify typed native replies; they do not own libmpv or rendering. The
 # host-availability test device also lives inside the compositor bridge, keeping
 # the rest of video policy independent of the wrapper crate.
 mpv_wrapper_matches="$(
@@ -92,6 +100,8 @@ mpv_wrapper_matches="$(
     crates/ferrex-player-ui \
     crates/ferrex-player-app \
     | rg -v '^crates/ferrex-player-playback/src/mpv_adapter\.rs:' \
+    | rg -v '^crates/ferrex-player-playback/src/mpv_adapter/[^:]+\.rs:' \
+    | rg -v '^crates/ferrex-player-playback/src/companion_receiver/(control_probe|pause_probe)\.rs:' \
     | rg -v '^crates/ferrex-player-playback/src/vulkan_compositor\.rs:' \
     | rg -v '^crates/ferrex-player-app/src/app/gpu_host\.rs:' \
     || true
