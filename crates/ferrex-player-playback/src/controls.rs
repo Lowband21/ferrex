@@ -5,11 +5,11 @@
 
 use super::theme;
 use super::track_selection::{
-    chapter_at_position, format_chapter, format_edition, format_subtitle_track,
+    chapter_at_position, format_chapter, format_edition,
 };
 use crate::{
     constants::seeking::*,
-    contract::{AudioTrack, ChapterId, EditionId, SubtitleTrack},
+    contract::{ChapterId, EditionId, TrackId},
     messages::PlayerMessage,
     state::PlayerDomainState,
     ui_support::{icon_text, lucide_font},
@@ -84,8 +84,7 @@ impl PlayerDomainState {
                     container(
                         row![
                             text(
-                                self.current_source.as_ref().and_then(|source| source.title()).map(str::to_owned)
-                                    .or_else(|| self.current_media.as_ref().map(|m| m.filename.clone()))
+                                self.display_title().map(str::to_owned)
                                     .unwrap_or_else(|| "Unknown".to_string())
                             )
                             .size(18)
@@ -120,11 +119,12 @@ impl PlayerDomainState {
                 .align_y(Alignment::Center)
                 .padding(15)
             )
-            .width(Length::Fill),
+            .width(Length::Fill)
+            .style(theme::container_controls_overlay),
             // Spacer to push controls to bottom
             Space::new().height(Length::Fill),
             // Bottom controls
-            column![
+            container(column![
                 // Seek bar - no padding so it reaches edges
                 self.build_seek_bar(),
                 if self.seek_controls_enabled() {
@@ -146,7 +146,9 @@ impl PlayerDomainState {
                     .width(Length::Fill),
             ]
             .spacing(0)
-            .width(Length::Fill),
+            .width(Length::Fill))
+            .width(Length::Fill)
+            .style(theme::container_controls_overlay),
         ];
         controls.into()
     }
@@ -380,13 +382,6 @@ impl PlayerDomainState {
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fixed(15.0)),
-                // Evidence-qualified active backend diagnostics
-                text("Playback Diagnostics")
-                    .size(15)
-                    .style(theme::text_muted),
-                Space::new().height(Length::Fixed(8.0)),
-                self.build_playback_diagnostic_summary(),
-                Space::new().height(Length::Fixed(15.0)),
                 // Audio & Subtitles section
                 text("Audio & Subtitles").size(15).style(theme::text_muted),
                 Space::new().height(Length::Fixed(8.0)),
@@ -399,6 +394,33 @@ impl PlayerDomainState {
                 // Chapters and editions exposed by the active backend
                 self.build_media_structure_controls(),
                 Space::new().height(Length::Fixed(10.0)),
+                // Technical evidence stays available without displacing playback choices.
+                button(
+                    row![
+                        text(if self.show_diagnostics {
+                            "Hide playback diagnostics"
+                        } else {
+                            "Playback diagnostics"
+                        })
+                        .size(14),
+                        Space::new().width(Length::Fill),
+                        icon_text(if self.show_diagnostics {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        }),
+                    ]
+                    .align_y(Alignment::Center)
+                )
+                .on_press(PlayerMessage::ToggleDiagnostics)
+                .style(theme::button_ghost)
+                .padding(6)
+                .width(Length::Fill),
+                if self.show_diagnostics {
+                    self.build_playback_diagnostic_summary()
+                } else {
+                    Space::new().height(0).into()
+                },
                 // HDR information
                 if self.is_hdr_content {
                     container(
@@ -476,7 +498,11 @@ impl PlayerDomainState {
                     text("External:").size(14),
                     Space::new().width(Length::Fill),
                     button(text("Play Externally").size(14))
-                        .on_press(PlayerMessage::PlayExternal)
+                        .on_press_maybe(
+                            (self.identified_playback.is_none()
+                                && !matches!(self.playback_context, crate::channel_mode::PlaybackContext::Channel(_)))
+                                .then_some(PlayerMessage::PlayExternal),
+                        )
                         .style(theme::button_transparent)
                         .padding(6),
                 ]
@@ -575,6 +601,15 @@ impl PlayerDomainState {
         ]
         .spacing(2);
 
+        if let Some(media) = &self.current_media {
+            details = details.push(
+                text(format!("File: {}", media.filename))
+                    .size(11)
+                    .width(Length::Fill)
+                    .style(theme::text_dim),
+            );
+        }
+
         if let Some(reason) = summary.fallback_reason {
             details = details.push(
                 text(format!("Fallback: {reason}"))
@@ -605,17 +640,26 @@ impl PlayerDomainState {
                 text("Audio Track:").size(14),
                 Space::new().width(Length::Fill),
                 pick_list(
-                    self.available_audio_tracks.clone(),
+                    self.available_audio_tracks
+                        .iter()
+                        .map(|track| TrackOption {
+                            id: track.id.clone(),
+                            label: self.format_audio_track(&track.id),
+                        })
+                        .collect::<Vec<_>>(),
                     self.current_audio_track.as_ref().and_then(|selected| {
                         self.available_audio_tracks
                             .iter()
                             .find(|track| &track.id == selected)
-                            .cloned()
+                            .map(|track| TrackOption {
+                                id: track.id.clone(),
+                                label: self.format_audio_track(&track.id),
+                            })
                     }),
                     |track| PlayerMessage::AudioTrackSelected(track.id)
                 )
                 .width(Length::Fill)
-                .style(theme::pick_list_dark::<AudioTrack>)
+                .style(theme::pick_list_dark::<TrackOption>)
                 .text_size(14),
             ]
             .align_x(Alignment::Start)
@@ -636,7 +680,10 @@ impl PlayerDomainState {
             // Create options list with "Disabled" as first option
             let mut subtitle_options = vec![SubtitleOption::Disabled];
             for track in &self.available_subtitle_tracks {
-                subtitle_options.push(SubtitleOption::Track(track.clone()));
+                subtitle_options.push(SubtitleOption::Track(TrackOption {
+                    id: track.id.clone(),
+                    label: self.format_subtitle_track(&track.id),
+                }));
             }
 
             // Determine current selection
@@ -647,8 +694,12 @@ impl PlayerDomainState {
                     self.available_subtitle_tracks
                         .iter()
                         .find(|track| &track.id == selected)
-                        .cloned()
-                        .map(SubtitleOption::Track)
+                        .map(|track| {
+                            SubtitleOption::Track(TrackOption {
+                                id: track.id.clone(),
+                                label: self.format_subtitle_track(&track.id),
+                            })
+                        })
                 })
             };
 
@@ -872,7 +923,8 @@ impl PlayerDomainState {
                                 row![
                                     check_icon,
                                     Space::new().width(Length::Fixed(8.0)),
-                                    text(format_subtitle_track(track)).size(14),
+                                    text(self.format_subtitle_track(&track.id))
+                                        .size(14),
                                 ]
                                 .align_y(Alignment::Center)
                             })
@@ -921,11 +973,22 @@ impl std::fmt::Display for EditionOption {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrackOption {
+    id: TrackId,
+    label: String,
+}
+impl std::fmt::Display for TrackOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
 // SubtitleOption for pick_list in settings
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SubtitleOption {
     Disabled,
-    Track(SubtitleTrack),
+    Track(TrackOption),
 }
 
 impl std::fmt::Display for SubtitleOption {
@@ -933,7 +996,7 @@ impl std::fmt::Display for SubtitleOption {
         match self {
             SubtitleOption::Disabled => write!(f, "Disabled"),
             SubtitleOption::Track(track) => {
-                write!(f, "{}", format_subtitle_track(track))
+                write!(f, "{}", track.label)
             }
         }
     }

@@ -185,13 +185,8 @@ where
     };
     state.playback_generation = generation;
 
-    let source = source.with_title(
-        state
-            .current_media
-            .as_ref()
-            .map(|media| media.filename.as_str())
-            .unwrap_or("Ferrex playback"),
-    );
+    let source =
+        source.with_title(state.display_title().unwrap_or("Ferrex playback"));
     let start = Duration::try_from_secs_f64(res_pos).unwrap_or_default();
 
     // Create the selected adapter synchronously and update state immediately.

@@ -293,6 +293,31 @@ pub fn update_player(
         )
     };
 
+    // All admitted starts, including channels and receiver-owned loads, reach
+    // this shell boundary. Resolve presentation only when the media changes.
+    if let Some(id) = state.domains.player.state.current_media_id
+        && state
+            .domains
+            .player
+            .state
+            .presentation_title
+            .as_ref()
+            .is_none_or(|(title_id, _)| *title_id != id)
+    {
+        let title =
+            crate::domains::ui::playback_ui::ordinary::catalog_title(state, id)
+                .or_else(|| {
+                    state
+                        .domains
+                        .player
+                        .state
+                        .display_title()
+                        .map(str::to_owned)
+                });
+        state.domains.player.state.presentation_title =
+            title.map(|title| (id, title));
+    }
+
     crate::domains::ui::playback_ui::ordinary::legacy::after_player_update(
         state,
     );

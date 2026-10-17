@@ -1846,6 +1846,12 @@ where
             }
         }
 
+        PlayerMessage::ToggleDiagnostics => {
+            state.show_diagnostics = !state.show_diagnostics;
+            state.update_controls(true);
+            DomainUpdateResult::task(Task::none())
+        }
+
         PlayerMessage::ToggleSettings => {
             state.update_controls(true);
             state.show_settings = !state.show_settings;

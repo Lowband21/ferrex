@@ -71,6 +71,8 @@ pub struct PlayerDomainState {
     // Current media
     pub current_media: Option<MediaFile>,
     pub current_media_id: Option<MediaID>,
+    /// Catalog presentation metadata scoped to the requested media identity.
+    pub presentation_title: Option<(MediaID, String)>,
     /// Compatibility URI used by legacy streaming/external-player code.
     /// In-process backends consume `current_source` so credentials can travel
     /// in headers instead of this URL.
@@ -133,6 +135,7 @@ pub struct PlayerDomainState {
 
     // Settings panel
     pub show_settings: bool,
+    pub show_diagnostics: bool,
 
     // Click tracking for double-click
     pub last_click_time: Option<Instant>,
@@ -291,6 +294,7 @@ impl Default for PlayerDomainState {
             last_channel_observation: None,
             current_media: None,
             current_media_id: None,
+            presentation_title: None,
             current_url: None,
             current_source: None,
             is_resolving_stream_url: false,
@@ -323,6 +327,7 @@ impl Default for PlayerDomainState {
             is_shuffle_enabled: false,
             is_repeat_enabled: false,
             show_settings: false,
+            show_diagnostics: false,
             last_click_time: None,
             available_audio_tracks: Vec::new(),
             track_catalog_generation: None,
@@ -373,6 +378,23 @@ impl PlayerDomainState {
         Some(next)
     }
 
+    pub fn display_title(&self) -> Option<&str> {
+        self.presentation_title
+            .as_ref()
+            .filter(|(id, _)| Some(*id) == self.current_media_id)
+            .map(|(_, title)| title.as_str())
+            .or_else(|| {
+                self.current_source
+                    .as_ref()
+                    .and_then(|source| source.title())
+            })
+            .or_else(|| {
+                self.current_media
+                    .as_ref()
+                    .map(|media| media.filename.as_str())
+            })
+    }
+
     pub fn reset(&mut self) {
         let finished = self.playback_attempt;
         self.begin_playback_attempt();
@@ -386,6 +408,7 @@ impl PlayerDomainState {
         self.channel_seek_after = None;
         self.current_media = None;
         self.current_media_id = None;
+        self.presentation_title = None;
         self.current_url = None;
         self.current_source = None;
         self.is_resolving_stream_url = false;

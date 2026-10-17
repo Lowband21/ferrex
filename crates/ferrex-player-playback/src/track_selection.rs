@@ -250,19 +250,44 @@ impl PlayerDomainState {
     }
 
     pub fn format_audio_track(&self, track_id: &TrackId) -> String {
+        let labels: Vec<_> = self
+            .available_audio_tracks
+            .iter()
+            .map(format_audio_track)
+            .collect();
         self.available_audio_tracks
             .iter()
-            .find(|track| &track.id == track_id)
-            .map(format_audio_track)
+            .position(|track| &track.id == track_id)
+            .map(|index| distinct_track_label(&labels, index))
             .unwrap_or_else(|| format!("Track {track_id}"))
     }
 
     pub fn format_subtitle_track(&self, track_id: &TrackId) -> String {
+        let labels: Vec<_> = self
+            .available_subtitle_tracks
+            .iter()
+            .map(format_subtitle_track)
+            .collect();
         self.available_subtitle_tracks
             .iter()
-            .find(|track| &track.id == track_id)
-            .map(format_subtitle_track)
+            .position(|track| &track.id == track_id)
+            .map(|index| distinct_track_label(&labels, index))
             .unwrap_or_else(|| format!("Track {track_id}"))
+    }
+}
+
+// Use the catalog order only when metadata still leaves multiple identical labels.
+fn distinct_track_label(labels: &[String], index: usize) -> String {
+    let label = &labels[index];
+    if labels
+        .iter()
+        .filter(|candidate| *candidate == label)
+        .count()
+        > 1
+    {
+        format!("{label} · Track {}", index + 1)
+    } else {
+        label.clone()
     }
 }
 
@@ -318,12 +343,28 @@ fn format_structure_time(duration: Duration) -> String {
 pub fn format_audio_track(track: &AudioTrack) -> String {
     let mut parts = Vec::new();
 
-    if let Some(language) = &track.language {
+    if let Some(language) = track
+        .language
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         parts.push(format_language_code(language));
-    } else if let Some(title) = &track.title {
-        parts.push(title.clone());
-    } else {
-        parts.push(track.id.to_string());
+    }
+    if let Some(title) = track
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if !parts.iter().any(|part| part.eq_ignore_ascii_case(title)) {
+            parts.push(title.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        parts.push("Audio".to_owned());
+    }
+    if track.is_forced {
+        parts.push("Forced".into());
     }
 
     let mut details = Vec::new();
@@ -345,12 +386,28 @@ pub fn format_audio_track(track: &AudioTrack) -> String {
 pub fn format_subtitle_track(track: &SubtitleTrack) -> String {
     let mut parts = Vec::new();
 
-    if let Some(language) = &track.language {
+    if let Some(language) = track
+        .language
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         parts.push(format_language_code(language));
-    } else if let Some(title) = &track.title {
-        parts.push(title.clone());
-    } else {
-        parts.push(track.id.to_string());
+    }
+    if let Some(title) = track
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if !parts.iter().any(|part| part.eq_ignore_ascii_case(title)) {
+            parts.push(title.to_owned());
+        }
+    }
+    if parts.is_empty() {
+        parts.push("Subtitle".to_owned());
+    }
+    if track.is_forced {
+        parts.push("Forced".into());
     }
 
     if let Some(codec) = &track.codec {
@@ -369,6 +426,7 @@ fn format_language_code(code: &str) -> String {
         "it" | "ita" => "Italian",
         "pt" | "por" => "Portuguese",
         "ru" | "rus" => "Russian",
+        "ro" | "ron" | "rum" => "Romanian",
         "ja" | "jpn" => "Japanese",
         "zh" | "chi" | "zho" => "Chinese",
         "ko" | "kor" => "Korean",

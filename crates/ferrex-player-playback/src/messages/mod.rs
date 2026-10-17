@@ -147,6 +147,7 @@ pub enum PlayerMessage {
     ToggleFullscreen,
     DisableFullscreen,
     ToggleSettings,
+    ToggleDiagnostics,
     MouseMoved(iced::Point),
     VideoClicked,
     VideoDoubleClicked,
@@ -321,6 +322,7 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::ToggleFullscreen => write!(f, "ToggleFullscreen"),
             PlayerMessage::DisableFullscreen => write!(f, "DisableFullscreen"),
             PlayerMessage::ToggleSettings => write!(f, "ToggleSettings"),
+            PlayerMessage::ToggleDiagnostics => write!(f, "ToggleDiagnostics"),
             PlayerMessage::MouseMoved(point) => {
                 write!(f, "MouseMoved({:?})", point)
             }

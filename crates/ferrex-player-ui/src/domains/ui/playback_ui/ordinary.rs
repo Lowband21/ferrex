@@ -8,7 +8,10 @@ use crate::{
     domains::{player::messages::PlayerMessage, ui::channels},
     state::State,
 };
-use ferrex_core::{domain::watch::*, player_prelude::MediaFile};
+use ferrex_core::{
+    domain::watch::*,
+    player_prelude::{Media, MediaFile, MediaID, MovieLike, SeriesLike},
+};
 use ferrex_player_api::channels::{
     PersonalChannelApi, PersonalChannelCode, PersonalChannelError,
     PersonalDelivery, PersonalResult, PreparedPersonal,
@@ -281,6 +284,37 @@ fn legacy_start(state: &mut State, start: Start) -> Task<DomainMessage> {
         },
     )
 }
+pub(crate) fn catalog_title(state: &State, id: MediaID) -> Option<String> {
+    let repo = &state.domains.ui.state.repo_accessor;
+    match repo.get(&id).ok()? {
+        Media::Movie(movie) => {
+            (!movie.title().trim().is_empty()).then(|| movie.title().to_owned())
+        }
+        Media::Episode(episode) => {
+            let context = format!(
+                "S{:02} E{:02}",
+                episode.season_number.value(),
+                episode.episode_number.value()
+            );
+            let name = episode.details.name.trim();
+            let episode_label = if name.is_empty() {
+                context
+            } else {
+                format!("{context} · {name}")
+            };
+            Some(match repo.get(&MediaID::Series(episode.series_id)).ok() {
+                Some(Media::Series(series))
+                    if !series.title().trim().is_empty() =>
+                {
+                    format!("{} · {episode_label}", series.title)
+                }
+                _ => episode_label,
+            })
+        }
+        _ => None,
+    }
+}
+
 fn start(
     state: &mut State,
     mut start: Start,
