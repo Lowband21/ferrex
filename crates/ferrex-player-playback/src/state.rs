@@ -605,8 +605,12 @@ impl PlayerDomainState {
             .is_some_and(PlaybackSnapshot::is_playing)
     }
 
+    pub fn menu_is_open(&self) -> bool {
+        self.show_settings || self.show_subtitle_menu || self.show_quality_menu
+    }
+
     pub fn update_controls(&mut self, in_use: bool) {
-        if in_use || !self.has_video() {
+        if in_use || !self.has_video() || self.menu_is_open() {
             self.controls = true;
             self.controls_time = Instant::now();
         } else if self.controls

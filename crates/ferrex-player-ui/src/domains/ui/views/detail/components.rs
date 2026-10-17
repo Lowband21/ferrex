@@ -3533,9 +3533,8 @@ fn detail_action_button_style_on_surface(
         let hovered =
             matches!(status, button::Status::Hovered | button::Status::Pressed);
         let accent = match role {
-            DetailActionRole::Primary | DetailActionRole::Toggle => {
-                theme::design_accent()
-            }
+            DetailActionRole::Primary => Color::from_rgb8(183, 122, 83),
+            DetailActionRole::Toggle => theme::design_accent(),
             DetailActionRole::Destructive => theme::MediaServerTheme::ERROR,
             DetailActionRole::Back | DetailActionRole::Secondary => tokens.edge,
         };
@@ -3543,9 +3542,9 @@ fn detail_action_button_style_on_surface(
             Color::from_rgba(0.08, 0.08, 0.09, 0.48)
         } else if role == DetailActionRole::Primary {
             if hovered {
-                theme::design_accent_hover()
+                Color::from_rgb8(199, 138, 99)
             } else {
-                theme::design_accent()
+                accent
             }
         } else if hovered {
             Color::from_rgba(1.0, 1.0, 1.0, 0.18)
@@ -3557,7 +3556,7 @@ fn detail_action_button_style_on_surface(
             text_color: if disabled {
                 theme::MediaServerTheme::TEXT_DIMMED
             } else if role == DetailActionRole::Primary {
-                theme::accent_foreground(background)
+                Color::from_rgb8(11, 21, 26)
             } else {
                 theme::MediaServerTheme::TEXT_PRIMARY
             },
@@ -3573,7 +3572,7 @@ fn detail_action_button_style_on_surface(
             },
             shadow: if role == DetailActionRole::Primary && !disabled {
                 Shadow {
-                    color: theme::design_accent_glow(),
+                    color: Color::from_rgba8(183, 122, 83, 0.15),
                     offset: Vector::new(0.0, 0.0),
                     blur_radius: if hovered { 22.0 } else { 14.0 },
                 }
@@ -3593,9 +3592,8 @@ fn detail_action_button_style(
         let hovered =
             matches!(status, button::Status::Hovered | button::Status::Pressed);
         let accent = match role {
-            DetailActionRole::Primary | DetailActionRole::Toggle => {
-                theme::design_accent()
-            }
+            DetailActionRole::Primary => Color::from_rgb8(183, 122, 83),
+            DetailActionRole::Toggle => theme::design_accent(),
             DetailActionRole::Destructive => theme::MediaServerTheme::ERROR,
             DetailActionRole::Back | DetailActionRole::Secondary => {
                 theme::MediaServerTheme::BORDER_COLOR
@@ -3605,7 +3603,7 @@ fn detail_action_button_style(
             Color::from_rgba(0.10, 0.10, 0.10, 0.55)
         } else if role == DetailActionRole::Primary {
             if hovered {
-                theme::design_accent_hover()
+                Color::from_rgb8(199, 138, 99)
             } else {
                 accent
             }
@@ -3619,7 +3617,7 @@ fn detail_action_button_style(
             text_color: if disabled {
                 theme::MediaServerTheme::TEXT_DIMMED
             } else if role == DetailActionRole::Primary {
-                theme::accent_foreground(background)
+                Color::from_rgb8(11, 21, 26)
             } else {
                 theme::MediaServerTheme::TEXT_PRIMARY
             },
@@ -3635,7 +3633,7 @@ fn detail_action_button_style(
             },
             shadow: if role == DetailActionRole::Primary && !disabled {
                 Shadow {
-                    color: theme::design_accent_glow(),
+                    color: Color::from_rgba8(183, 122, 83, 0.15),
                     offset: Vector::new(0.0, 0.0),
                     blur_radius: if hovered { 18.0 } else { 10.0 },
                 }

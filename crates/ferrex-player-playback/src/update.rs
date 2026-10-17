@@ -12,7 +12,6 @@ use crate::channel_mode::{
     PlaybackContext,
 };
 use crate::{
-    constants::player_controls,
     contract::{
         BackendKind, BackendRequest, DurationDelta, EndReason, FallbackReason,
         FallbackReasonCode, PlaybackCommand, PlaybackContentFit,
@@ -671,7 +670,6 @@ where
 
     // Convenience alias
     let state: &mut PlayerDomainState = context.playback;
-    let window_size = context.window_size;
 
     // Revoke companion work at intent, including channel controls which await
     // a server response before touching the engine. Rendering/ticks and a
@@ -1187,11 +1185,28 @@ where
         }
 
         PlayerMessage::Seek(position) => {
-            // Just update UI position during drag, don't seek yet
-            if let Some(_video) = &state.video_opt {
+            if !position.is_finite() || !state.seek_controls_enabled() {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if let Some(video) = &mut state.video_opt {
+                let position = position.max(0.0);
                 state.dragging = true;
                 state.last_valid_position = position;
                 state.last_seek_position = Some(position);
+                // Keep the established bounded preview cadence. The widget
+                // supplies local coordinates; no window geometry is inferred.
+                let now = Instant::now();
+                if drag_seek_is_due(state.last_seek_time, now) {
+                    if let Err(error) =
+                        video.seek(Duration::from_secs_f64(position), false)
+                    {
+                        warn!("Could not preview seek: {error}");
+                    }
+                    state.last_seek_time = Some(now);
+                    state.pending_seek_position = None;
+                } else {
+                    state.pending_seek_position = Some(position);
+                }
                 state.update_controls(true);
             }
             DomainUpdateResult::task(Task::none())
@@ -1837,84 +1852,14 @@ where
 
             // Close subtitle menu if open
             if state.show_settings {
+                state.show_quality_menu = false;
                 state.show_subtitle_menu = false;
             }
             DomainUpdateResult::task(Task::none())
         }
 
-        PlayerMessage::MouseMoved(point) => {
-            // Update controls visibility
+        PlayerMessage::MouseMoved(_) => {
             state.update_controls(true);
-
-            // Track vertical position for seek bar validation
-            state.last_mouse_y = Some(point.y);
-
-            // Check if we're within the seek bar's vertical hit zone
-            // The seek bar is positioned at the bottom of the screen
-            let seek_bar_vertical_center = window_size.height
-                - player_controls::SEEK_BAR_CENTER_FROM_BOTTOM;
-            let max_vertical_distance = crate::state::SEEK_BAR_VISUAL_HEIGHT
-                * crate::state::SEEK_BAR_CLICK_TOLERANCE_MULTIPLIER;
-            let within_seek_zone = (point.y - seek_bar_vertical_center).abs()
-                <= max_vertical_distance;
-
-            // Update seek bar hover state
-            state.seek_bar_hovered = within_seek_zone;
-
-            // Only calculate seek position if within vertical bounds OR already dragging
-            if within_seek_zone || state.dragging {
-                let percentage =
-                    (point.x / window_size.width).clamp(0.0, 1.0) as f64;
-                let duration =
-                    state.source_duration.unwrap_or(state.last_valid_duration);
-                let seek_position = percentage * duration;
-                // Store for potential click-to-seek
-                state.last_seek_position = Some(seek_position);
-            } else {
-                // Clear seek position when outside zone and not dragging
-                state.last_seek_position = None;
-            }
-
-            // If we're dragging the seek bar, update position and perform seek
-            if state.dragging {
-                // When dragging, always calculate position even if outside vertical zone
-                let percentage =
-                    (point.x / window_size.width).clamp(0.0, 1.0) as f64;
-                let duration =
-                    state.source_duration.unwrap_or(state.last_valid_duration);
-                let seek_position = percentage * duration;
-
-                // Update position immediately for responsive UI
-                state.last_valid_position = seek_position;
-                state.update_controls(true);
-
-                // Throttle preview seeks at the UI boundary. Native adapters
-                // also coalesce in-flight absolute seeks so delayed async
-                // replies cannot turn pointer motion into an unbounded queue.
-                let now = Instant::now();
-                if drag_seek_is_due(state.last_seek_time, now) {
-                    // Perform the actual seek
-                    if let Some(video) = state.video_opt.as_mut() {
-                        let duration =
-                            Duration::try_from_secs_f64(seek_position)
-                                .unwrap_or_default();
-                        if let Err(err) = video.seek(duration, false) {
-                            error!(
-                                "Failed to seek video to {:.3}s while dragging: {}",
-                                duration.as_secs_f64(),
-                                err
-                            );
-                        }
-                        state.last_seek_time = Some(now);
-                        // Clear pending seek since we just performed it
-                        state.pending_seek_position = None;
-                    }
-                } else {
-                    // Store pending seek position to be executed later
-                    state.pending_seek_position = Some(seek_position);
-                }
-            }
-
             DomainUpdateResult::task(Task::none())
         }
 
@@ -2010,12 +1955,14 @@ where
             state.show_subtitle_menu = !state.show_subtitle_menu;
             // Close settings if open
             if state.show_subtitle_menu {
+                state.show_quality_menu = false;
                 state.show_settings = false;
             }
             DomainUpdateResult::task(Task::none())
         }
 
         PlayerMessage::ToggleQualityMenu => {
+            state.update_controls(true);
             state.show_quality_menu = !state.show_quality_menu;
             // Close other menus if open
             if state.show_quality_menu {
@@ -2089,6 +2036,7 @@ where
                 .as_ref()
                 .is_some_and(|video| !video.uses_event_driven_snapshots());
             if state.controls
+                && !state.menu_is_open()
                 && state.controls_time.elapsed() > Duration::from_secs(3)
             {
                 state.controls = false;
@@ -3704,6 +3652,56 @@ mod tests {
 
         drop(update_player::<RecordingPort>(&mut context, message));
         std::mem::take(&mut *RECORDS.lock().unwrap())
+    }
+
+    #[test]
+    fn open_player_menu_survives_idle_and_switches_without_stacking() {
+        let _guard = RECORDING_TEST.lock().unwrap();
+        let mut playback = PlayerDomainState::default();
+        let mut ui = TestUi {
+            player: true,
+            ..Default::default()
+        };
+        for open in [
+            PlayerMessage::ToggleQualityMenu,
+            PlayerMessage::ToggleSettings,
+            PlayerMessage::ToggleSubtitleMenu,
+        ] {
+            record_update(&mut playback, &mut ui, open);
+            playback.controls_time = Instant::now() - Duration::from_secs(10);
+            record_update(
+                &mut playback,
+                &mut ui,
+                PlayerMessage::CheckControlsVisibility,
+            );
+            assert!(
+                playback.controls,
+                "idle timer must not hide an open menu's controls"
+            );
+            assert_eq!(
+                [
+                    playback.show_settings,
+                    playback.show_quality_menu,
+                    playback.show_subtitle_menu
+                ]
+                .into_iter()
+                .filter(|open| *open)
+                .count(),
+                1
+            );
+        }
+        record_update(
+            &mut playback,
+            &mut ui,
+            PlayerMessage::ToggleSubtitleMenu,
+        );
+        playback.controls_time = Instant::now() - Duration::from_secs(10);
+        record_update(
+            &mut playback,
+            &mut ui,
+            PlayerMessage::CheckControlsVisibility,
+        );
+        assert!(!playback.controls, "closing the menu restores idle hiding");
     }
 
     #[test]
@@ -5882,7 +5880,7 @@ mod tests {
             PlayerMessage::SeekRelease,
             PlayerMessage::MouseMoved(iced::Point::new(
                 1279.0,
-                720.0 - player_controls::SEEK_BAR_CENTER_FROM_BOTTOM,
+                720.0 - crate::constants::player_controls::SEEK_BAR_CENTER_FROM_BOTTOM,
             )),
             PlayerMessage::SeekRelease,
         ] {

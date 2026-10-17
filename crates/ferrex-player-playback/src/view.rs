@@ -13,7 +13,9 @@ use crate::contract::{
 use iced::Theme;
 use iced::{
     Element, Length, Padding,
-    widget::{Space, column, container, mouse_area, row, text},
+    widget::{
+        Space, column, container, mouse_area, responsive, scrollable, text,
+    },
 };
 
 /// Backend-neutral status plate rendered over a playback surface.
@@ -199,6 +201,15 @@ impl PlayerDomainState {
         &self,
         native_host_window: Option<iced::window::Id>,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
+        responsive(move |size| self.view_at_size(native_host_window, size))
+            .into()
+    }
+
+    fn view_at_size(
+        &self,
+        native_host_window: Option<iced::window::Id>,
+        size: iced::Size,
+    ) -> iced::Element<'_, PlayerMessage, Theme> {
         let playback = self.playback_snapshot();
         log::trace!(
             "PlayerState::view() called - position: {:.2}s, duration: {:?}, target: {:?}, controls: {}",
@@ -256,7 +267,7 @@ impl PlayerDomainState {
                 children.push(playback_status_overlay(status));
             }
             if self.controls {
-                children.push(self.controls_overlay());
+                children.push(self.controls_overlay(size.width));
             }
 
             let player_with_overlay: iced::Element<PlayerMessage, Theme> =
@@ -264,22 +275,8 @@ impl PlayerDomainState {
 
             let player_with_settings: iced::Element<PlayerMessage, Theme> =
                 if self.show_settings {
-                    let settings = self.settings_panel();
-                    let positioned_settings = container(row![
-                        Space::new().width(Length::Fill),
-                        container(settings)
-                            .style(theme::container_settings_panel_wrapper),
-                        Space::new().width(Length::Fixed(80.0)), // Offset from right edge
-                    ])
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .align_y(iced::alignment::Vertical::Bottom)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: 0.0,
-                        bottom: 100.0,
-                        left: 0.0,
-                    }); // Position above controls
+                    let positioned_settings =
+                        self.menu_overlay(self.settings_panel(), size);
 
                     iced::widget::Stack::with_children(vec![
                         player_with_overlay,
@@ -295,14 +292,16 @@ impl PlayerDomainState {
                 Theme,
                 iced_wgpu::Renderer,
             > = if self.show_quality_menu {
-                let quality_menu = self.quality_menu_overlay();
+                let quality_menu =
+                    self.menu_overlay(self.build_quality_menu(), size);
                 iced::widget::Stack::with_children(vec![
                     player_with_settings,
                     quality_menu,
                 ])
                 .into()
             } else if self.show_subtitle_menu {
-                let subtitle_menu = self.subtitle_menu_overlay();
+                let subtitle_menu =
+                    self.menu_overlay(self.build_subtitle_menu(), size);
                 iced::widget::Stack::with_children(vec![
                     player_with_settings,
                     subtitle_menu,
@@ -373,9 +372,12 @@ impl PlayerDomainState {
     }
 
     /// Build the controls overlay
-    fn controls_overlay(&self) -> iced::Element<'_, PlayerMessage, Theme> {
+    fn controls_overlay(
+        &self,
+        width: f32,
+    ) -> iced::Element<'_, PlayerMessage, Theme> {
         // Delegate to controls.rs for the full implementation
-        self.build_controls()
+        self.build_controls(width)
     }
 
     /// Build the track notification overlay
@@ -406,48 +408,29 @@ impl PlayerDomainState {
         self.build_settings_panel()
     }
 
-    /// Build the quality menu overlay
-    fn quality_menu_overlay(
+    /// Keep every menu within the measured playback area, including short
+    /// windows and application scaling. Long track/diagnostic lists scroll.
+    fn menu_overlay<'a>(
         &self,
-    ) -> iced::Element<'_, PlayerMessage, Theme, iced_wgpu::Renderer> {
-        // Position the menu near the quality button (bottom right)
-        container(row![
-            Space::new().width(Length::Fill),
-            container(self.build_quality_menu())
-                .style(theme::container_subtitle_menu_wrapper),
-            Space::new().width(Length::Fixed(200.0)), // Offset from right edge
-        ])
+        menu: Element<'a, PlayerMessage>,
+        size: iced::Size,
+    ) -> Element<'a, PlayerMessage> {
+        let bottom = if size.width < 860.0 { 190.0 } else { 140.0 };
+        container(
+            container(scrollable(menu))
+                .max_width((size.width - 32.0).max(1.0))
+                .max_height((size.height - bottom - 16.0).max(1.0)),
+        )
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .padding(iced::Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 100.0,
-            left: 0.0,
-        }) // Position above controls
-        .into()
-    }
-
-    fn subtitle_menu_overlay(
-        &self,
-    ) -> iced::Element<'_, PlayerMessage, Theme, iced_wgpu::Renderer> {
-        // Position the menu near the subtitle button (bottom right)
-        container(row![
-            Space::new().width(Length::Fill),
-            container(self.build_subtitle_menu())
-                .style(theme::container_subtitle_menu_wrapper),
-            Space::new().width(Length::Fixed(100.0)), // Offset from right edge
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_y(iced::alignment::Vertical::Bottom)
-        .padding(iced::Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 100.0,
-            left: 0.0,
-        }) // Position above controls
+        .align_x(iced::Alignment::End)
+        .align_y(iced::Alignment::End)
+        .padding(Padding {
+            top: 16.0,
+            right: 16.0,
+            bottom,
+            left: 16.0,
+        })
         .into()
     }
 

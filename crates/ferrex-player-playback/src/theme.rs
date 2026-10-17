@@ -9,7 +9,7 @@ use iced::{
 };
 
 fn accent() -> iced::Color {
-    iced::Color::from_rgb8(0x2f, 0x80, 0xed)
+    iced::Color::from_rgb8(133, 198, 200)
 }
 
 fn accent_hover() -> iced::Color {
@@ -112,7 +112,7 @@ pub fn container_playback_status(_theme: &iced::Theme) -> container::Style {
 pub fn container_settings_panel(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(
-            0.1, 0.1, 0.1, 0.95,
+            0.043, 0.082, 0.102, 0.97,
         ))),
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.2),
@@ -137,7 +137,7 @@ pub fn container_settings_panel_wrapper(
 pub fn container_subtitle_menu(_theme: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(
-            0.1, 0.1, 0.1, 0.98,
+            0.043, 0.082, 0.102, 0.98,
         ))),
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.3),
@@ -296,6 +296,21 @@ pub fn button_player(
             ..Default::default()
         },
     }
+}
+
+/// Contextual Play uses the same copper/ink role as title playback actions.
+pub fn button_play(
+    theme: &iced::Theme,
+    status: button::Status,
+) -> button::Style {
+    let mut style = button_player(theme, status);
+    style.background = Some(Background::Color(match status {
+        button::Status::Hovered => Color::from_rgb8(199, 138, 99),
+        button::Status::Pressed => Color::from_rgb8(167, 106, 67),
+        _ => Color::from_rgb8(183, 122, 83),
+    }));
+    style.text_color = Color::from_rgb8(11, 21, 26);
+    style
 }
 
 pub fn button_player_active(
