@@ -45,6 +45,24 @@ class PhoneShellRestoreTest {
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun close() { owners.clear(); Dispatchers.resetMain() }
 
+    @Test fun nestedDetailSurvivesRecreationAndRejectsUnpermittedChildren() = runTest(dispatcher) {
+        authorize()
+        val saved = handle(); val first = owner(saved); runCurrent()
+        val season = detail.copy(mediaType = BrowseMediaType.Season, mediaId = "season")
+        val episode = detail.copy(mediaType = BrowseMediaType.Episode, mediaId = "episode")
+        first.openNestedDetail(season); first.openNestedDetail(episode)
+        val visit = first.detailVisit
+        first.openNestedDetail(episode.copy(libraryId = "forbidden"))
+        assertSame(visit, first.detailVisit)
+        val encoded = saved.get<String>(PhoneShellRestoreEnvelope.KEY)!!; owners.clear()
+        val restored = owner(SavedStateHandle(mapOf(PhoneShellRestoreEnvelope.KEY to encoded))); runCurrent()
+        assertEquals(episode, restored.state!!.detailRoute)
+        restored.backFromDetail(); assertEquals(season, restored.state!!.detailRoute)
+        restored.backFromDetail(); assertEquals(detail, restored.state!!.detailRoute)
+        restored.backFromDetail(); assertNull(restored.state!!.detailRoute)
+        assertTrue(restored.state!!.detailCallers.isEmpty())
+    }
+
     @Test fun searchDraftSurvivesDetailsAndOwnerRecreationButNotAnotherLogin() = runTest(dispatcher) {
         authorize()
         val saved = SavedStateHandle()

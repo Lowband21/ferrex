@@ -17,7 +17,11 @@ internal class PhoneRouteState(
     private val changePlayback: (PlaybackRouteContract?) -> Unit = { activePlaybackContractState.value = it },
     private val playbackAllowed: () -> Boolean = { true },
     private val playbackAlreadyInstalled: (PlaybackRouteContract) -> Boolean = { false },
-    private val detailAction: (MediaRouteArgs?) -> Unit = { route -> change { it.copy(detail = route?.let(MediaRoutePersistence::encode)) } },
+    private val detailAction: (MediaRouteArgs?) -> Unit = { route -> change { it.copy(detail = route?.let(MediaRoutePersistence::encode), detailCallers = emptyList()) } },
+    private val nestedDetailAction: (MediaRouteArgs) -> Unit = { route -> change { old ->
+        if (old.detailRoute == route) old else old.copy(detail = MediaRoutePersistence.encode(route),
+            detailCallers = (old.detailCallers + listOfNotNull(old.detail)).takeLast(8)) } },
+    private val detailBackAction: () -> Unit = { change { old -> old.copy(detail = old.detailCallers.lastOrNull(), detailCallers = old.detailCallers.dropLast(1)) } },
     private val libraryAction: (String?, HomeLibraryTab) -> Unit = { id, tab ->
         change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id, tab = tab.name) else it.copy(seriesLibraryId = id, tab = tab.name) }
     },
@@ -27,7 +31,7 @@ internal class PhoneRouteState(
     val selectedDestination get() = read().selectedDestination
     fun selectDestination(value: PhoneShellDestination) {
         val previous = selectedDestination
-        change { it.copy(destination = value.name) }
+        change { it.copy(destination = value.name, detailCallers = if (it.destination == value.name) it.detailCallers else emptyList()) }
         if (previous != selectedDestination) detailVisitState.value = Any()
     }
     val searchQuery get() = read().searchQuery
@@ -74,11 +78,22 @@ internal class PhoneRouteState(
         }
     }
     val selectedDetailRoute get() = read().detailRoute
+    val selectedDetailCaller get() = read().detailCallers.lastOrNull()?.let(MediaRoutePersistence::decode)
     /** Process-only identity of this visit; reopening an equal route cannot revive an old Play. */
     val selectedDetailVisit get() = readDetailVisit()
     fun selectDetail(value: MediaRouteArgs?) {
         val previous = selectedDetailRoute
         detailAction(value)
+        if (previous != selectedDetailRoute) detailVisitState.value = Any()
+    }
+    fun openNestedDetail(value: MediaRouteArgs) {
+        val previous = selectedDetailRoute
+        nestedDetailAction(value)
+        if (previous != selectedDetailRoute) detailVisitState.value = Any()
+    }
+    fun backFromDetail() {
+        val previous = selectedDetailRoute
+        detailBackAction()
         if (previous != selectedDetailRoute) detailVisitState.value = Any()
     }
     fun captureDetailCaller(): () -> Boolean {
@@ -126,7 +141,16 @@ internal fun rememberPhoneRouteState(
             playbackAlreadyInstalled = { route -> playbackOwner != null && playbackOwner.activeRoute == route && playbackOwner.host.context != null },
             detailAction = { route ->
                 if (owner != null) owner.dispatch(actionBinding) { owner.selectDetail(route) }
-                else preview.value = preview.value.copy(detail = route?.let(MediaRoutePersistence::encode))
+                else preview.value = preview.value.copy(detail = route?.let(MediaRoutePersistence::encode), detailCallers = emptyList())
+            },
+            nestedDetailAction = { route ->
+                if (owner != null) owner.dispatch(actionBinding) { owner.openNestedDetail(route) }
+                else preview.value = preview.value.let { old -> if (old.detailRoute == route) old else old.copy(
+                    detail = MediaRoutePersistence.encode(route), detailCallers = (old.detailCallers + listOfNotNull(old.detail)).takeLast(8)) }
+            },
+            detailBackAction = {
+                if (owner != null) owner.dispatch(actionBinding) { owner.backFromDetail() }
+                else preview.value = preview.value.let { it.copy(detail = it.detailCallers.lastOrNull(), detailCallers = it.detailCallers.dropLast(1)) }
             },
             libraryAction = { id, tab ->
                 if (owner != null) owner.dispatch(actionBinding) { owner.selectLibrary(id, tab) }

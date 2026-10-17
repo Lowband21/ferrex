@@ -53,6 +53,7 @@ internal data class PhoneShellRestoreEnvelope(
     val movieLibraryId: String? = null,
     val seriesLibraryId: String? = null,
     val detail: String? = null,
+    val detailCallers: List<String> = emptyList(),
     val browseLayout: String = "Posters",
     val collectionLayout: String = "Wide",
     val libraries: List<PhoneLibraryView> = emptyList(),
@@ -98,6 +99,7 @@ internal data class PhoneShellRestoreEnvelope(
     }
 
     fun bounded(): PhoneShellRestoreEnvelope = copy(
+        detailCallers = if (detailRoute == null) emptyList() else detailCallers.filter { it.length <= 8192 && MediaRoutePersistence.decode(it) != null }.takeLast(8),
         libraries = libraries.distinctBy { it.tab to it.libraryId }.takeLast(16),
         viewports = viewports.distinctBy { it.key }.takeLast((32 - collections.size.coerceAtMost(32)).coerceAtLeast(0)),
         collections = collections.takeLast(32),
@@ -118,6 +120,7 @@ internal data class PhoneShellRestoreEnvelope(
                 val encoded = json.encodeToString(bounded)
                 if (encoded.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) return encoded
                 bounded = when {
+                    bounded.detailCallers.isNotEmpty() -> bounded.copy(detailCallers = bounded.detailCallers.drop(1))
                     bounded.viewports.isNotEmpty() -> bounded.copy(viewports = bounded.viewports.drop(1))
                     bounded.libraries.isNotEmpty() -> bounded.copy(libraries = bounded.libraries.drop(1))
                     bounded.collections.isNotEmpty() -> bounded.copy(collections = bounded.collections.drop(1))

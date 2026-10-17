@@ -154,6 +154,7 @@ class PhoneShellViewModel internal constructor(
         val before = state!!
         var after = update(before)
         if (before.destination != after.destination) {
+            after = after.copy(detailCallers = emptyList())
             if (after.selectedDestination == PhoneShellDestination.Libraries) after = after.copy(browseVisit = java.util.UUID.randomUUID().toString())
             if (after.selectedDestination == PhoneShellDestination.Collections) after = after.copy(collectionDirectoryVisit = java.util.UUID.randomUUID().toString())
         }
@@ -194,7 +195,22 @@ class PhoneShellViewModel internal constructor(
     internal fun selectDetail(route: MediaRouteArgs?) {
         val captured = binding ?: return
         if (route != null && (route.libraryId !in captured.permittedLibraries || MediaRoutePersistence.encode(route).length > 8192)) return
-        change { it.copy(detail = route?.let(MediaRoutePersistence::encode)) }
+        change { it.copy(detail = route?.let(MediaRoutePersistence::encode), detailCallers = emptyList()) }
+    }
+
+    internal fun openNestedDetail(route: MediaRouteArgs) {
+        val captured = binding ?: return
+        if (route.libraryId !in captured.permittedLibraries || MediaRoutePersistence.encode(route).length > 8192) return
+        change { old -> if (old.detailRoute == route) old else old.copy(
+            detail = MediaRoutePersistence.encode(route), detailCallers = (old.detailCallers + listOfNotNull(old.detail)).takeLast(8)) }
+    }
+
+    internal fun backFromDetail() {
+        val captured = binding ?: return
+        change { old ->
+            val callers = old.detailCallers.filter { MediaRoutePersistence.decode(it)?.libraryId in captured.permittedLibraries }
+            old.copy(detail = callers.lastOrNull(), detailCallers = callers.dropLast(1))
+        }
     }
 
     internal fun selectLibrary(id: String?, tab: HomeLibraryTab) {
@@ -294,7 +310,8 @@ class PhoneShellViewModel internal constructor(
                     val movie = candidate.movieLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Movies } }
                     val series = candidate.seriesLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Series } }
                     val detail = candidate.detailRoute?.takeIf { it.libraryId in binding.permittedLibraries }
-                    val callers = candidate.collections.mapNotNull { it.callerDetail?.let(MediaRoutePersistence::decode) }
+                    val detailCallers = candidate.detailCallers.mapNotNull(MediaRoutePersistence::decode).filter { it.libraryId in binding.permittedLibraries }
+                    val callers = detailCallers + candidate.collections.mapNotNull { it.callerDetail?.let(MediaRoutePersistence::decode) }
                     val required = setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else null, detail?.libraryId) + callers.mapNotNull { it.libraryId }
                     if (required.any { it in binding.permittedLibraries && allowed.none { library -> library.id == it } }) return@resolve null
                     for (library in allowed.filter { it.id in required }) {
@@ -312,6 +329,10 @@ class PhoneShellViewModel internal constructor(
                         movieLibraryId = movie,
                         seriesLibraryId = series,
                         detail = resolved?.let(MediaRoutePersistence::encode),
+                        detailCallers = if (resolved == null) emptyList() else detailCallers.filter {
+                            allowed.any { library -> library.id == it.libraryId } &&
+                                (it.mediaType != BrowseMediaType.Movie || DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing)
+                        }.map(MediaRoutePersistence::encode),
                         collections = candidate.collections.map { frame ->
                             val caller = frame.callerDetail?.let(MediaRoutePersistence::decode)
                             frame.copy(callerDetail = caller?.takeIf {

@@ -51,6 +51,7 @@ class PhoneDetailComposition(
     val technicalDetails: @Composable () -> Unit,
     val secondaryActions: List<PhoneDetailSecondaryAction> = emptyList(),
     val actionNotice: PhoneDetailRecovery? = null,
+    val listState: androidx.compose.foundation.lazy.LazyListState? = null,
 )
 class PhoneDetailSecondaryAction(val label: String, val enabled: Boolean, val onAction: () -> Unit, val testTag: String)
 class PhoneDetailRecovery(val label: String, val actionLabel: String? = null, val enabled: Boolean = true, val onAction: (() -> Unit)? = null)
@@ -79,6 +80,7 @@ internal fun PhoneCompactDetail(
     BoxWithConstraints(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.TopCenter) {
     val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
     LazyColumn(
+        state = composition.listState ?: androidx.compose.foundation.lazy.rememberLazyListState(),
         modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().testTag("phone-compact-detail"),
         contentPadding = PaddingValues(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -97,8 +99,10 @@ internal fun PhoneCompactDetail(
                     val poster: @Composable () -> Unit = {
                         val art = page.hero.foreground ?: page.hero.background
                         val media = if (page.hero.foreground != null) presentation.heroMedia.getOrNull(1) ?: presentation.heroMedia.first() else presentation.heroMedia.first()
+                        val aspect = if (page.kind == DetailPageKind.Episode) 16f / 9f else 2f / 3f
+                        val artHeight = policy.detailPosterWidth / aspect
                         FerrexDetailMediaObject(
-                            art = art, presentation = media.copy(sizing = DetailMediaSizing(policy.detailPosterWidth, policy.detailPosterWidth * 1.5f, policy.detailPosterWidth * 1.5f, 2f / 3f), badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
+                            art = art, presentation = media.copy(sizing = DetailMediaSizing(policy.detailPosterWidth, artHeight, artHeight, aspect), badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
                             imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
                             modifier = Modifier.width(policy.detailPosterWidth).clip(RoundedCornerShape(8.dp)),
                             showPlaceholderText = false,
@@ -107,6 +111,7 @@ internal fun PhoneCompactDetail(
                     val identity: @Composable () -> Unit = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(page.title, style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp), modifier = Modifier.testTag("phone-detail-title"))
+                            page.subtitle?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = ModernBrowseTheme.Muted) }
                             val metadata = page.metadata.filter { it.kind != DetailMetadataKind.Recovery && it.kind != DetailMetadataKind.WatchState }.map { it.label }.distinct()
                             if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), modifier = Modifier.testTag("phone-detail-metadata"))
                             if (composition.genres.isNotEmpty()) Text(composition.genres.joinToString(" · "), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), modifier = Modifier.testTag("phone-detail-genres"))
@@ -261,6 +266,9 @@ private fun PhoneDetailRail(
     serverUrl: String,
     callbacks: DetailPrimitiveCallbacks,
 ) {
+    val playableRail = rail.items.any { it.playbackContract != null }
+    val showBadgeSlot = playableRail && rail.items.any { !it.badge.isNullOrBlank() }
+    val showProgressSlot = playableRail && rail.items.any { it.progress != null }
     Column(Modifier.fillMaxWidth().testTag(presentation.testTag), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(presentation.title, Modifier.padding(horizontal = 12.dp),
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold))
@@ -278,15 +286,21 @@ private fun PhoneDetailRail(
                         FerrexDetailMediaObject(item.art, view.media.copy(badges = emptyList(), sizing = view.media.sizing.copy(minHeight = 0.dp)),
                             resolutions, loader, serverUrl, modifier = Modifier.clip(RoundedCornerShape(7.dp)), showPlaceholderText = false)
                         Text(item.title, style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        item.subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                            color = ModernBrowseTheme.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                        item.badge?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = ModernBrowseTheme.Teal) }
+                            minLines = if (playableRail) 2 else 1, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (playableRail || item.subtitle != null) Text(item.subtitle.orEmpty(), style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                            color = ModernBrowseTheme.Muted, minLines = if (playableRail) 2 else 1, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (showBadgeSlot || !item.badge.isNullOrBlank()) Text(item.badge.orEmpty(), style = MaterialTheme.typography.labelSmall,
+                            color = ModernBrowseTheme.Teal, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (rail.isAvailable && item.route != null && item.playbackContract != null) {
+                            TextButton(onClick = { callbacks.onOpenDetail(item.route) }, modifier = Modifier.heightIn(min = 48.dp)
+                                .semantics { contentDescription = "Details for ${item.title}" }) { Text("Details") }
+                        }
                         item.progress?.let { progress ->
                             LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth().height(3.dp).semantics { contentDescription = view.progressLabel ?: "${item.title} progress" },
                                 color = ModernBrowseTheme.Teal, trackColor = Color(0xFF293C44))
                         }
+                        if (showProgressSlot && item.progress == null) Spacer(Modifier.height(3.dp))
                     }
                 }
             }

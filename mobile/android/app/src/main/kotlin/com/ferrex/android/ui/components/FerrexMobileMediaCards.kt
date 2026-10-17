@@ -281,12 +281,12 @@ fun FerrexMobileContinueCard(
         }
         // Source008 keeps the independent 48dp Play semantics above adjacent text. Approved051
         // starts unavailable captions below max(actual title height, Play extent); available
-        // cards retain the exact 40dp minimum and existing pixels.
+        // cards retain the 40dp minimum, with two title lines reserved as text scales.
         Row(Modifier.fillMaxWidth().padding(top = 7.dp)
             .heightIn(min = if (unavailableBlocks != null && onPlay != null) 48.dp else 40.dp).zIndex(1f), verticalAlignment = Alignment.Top) {
             Text(title, modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.2.sp, fontWeight = FontWeight(550)),
-                color = PhoneMediaColors.Primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                color = PhoneMediaColors.Primary, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
             onPlay?.let { play ->
                 Box(Modifier.width(48.dp).height(40.dp).wrapContentHeight(Alignment.Top, unbounded = true)
                     .height(48.dp).clickable(role = Role.Button, onClick = play)
@@ -413,7 +413,7 @@ fun FerrexMobileWideMediaCard(
                         Text(it, modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MobileMediaCardAction("Play", "▶", Color(0xFFB77A53), "Play $title", onPlay)
+                        MobileMediaCardAction("Play", "▶", ModernBrowseTheme.PlayAction, "Play $title", onPlay, ModernBrowseTheme.Canvas)
                         MobileMediaCardAction("Details", "ⓘ", Color(0xFF1B343C), "Details for $title", onDetails)
                     }
                 }
@@ -423,7 +423,7 @@ fun FerrexMobileWideMediaCard(
 }
 
 @Composable
-private fun MobileMediaCardAction(label: String, icon: String, color: Color, description: String, onClick: (() -> Unit)?) {
+private fun MobileMediaCardAction(label: String, icon: String, color: Color, description: String, onClick: (() -> Unit)?, foreground: Color = PhoneMediaColors.Primary) {
     Box(
         modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
             .clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() }
@@ -437,14 +437,14 @@ private fun MobileMediaCardAction(label: String, icon: String, color: Color, des
         ) {
             Canvas(Modifier.size(16.dp)) {
                 if (icon == "▶") {
-                    drawPath(Path().apply { moveTo(size.width * .22f, size.height * .12f); lineTo(size.width * .88f, size.height * .5f); lineTo(size.width * .22f, size.height * .88f); close() }, PhoneMediaColors.Primary)
+                    drawPath(Path().apply { moveTo(size.width * .22f, size.height * .12f); lineTo(size.width * .88f, size.height * .5f); lineTo(size.width * .22f, size.height * .88f); close() }, foreground)
                 } else {
                     drawCircle(PhoneMediaColors.Primary, radius = size.minDimension * .44f, style = Stroke(1.2.dp.toPx()))
                     drawCircle(PhoneMediaColors.Primary, radius = 1.dp.toPx(), center = Offset(size.width * .5f, size.height * .29f))
                     drawLine(PhoneMediaColors.Primary, Offset(size.width * .5f, size.height * .45f), Offset(size.width * .5f, size.height * .74f), strokeWidth = 1.3.dp.toPx())
                 }
             }
-            Text(label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = PhoneMediaColors.Primary)
+            Text(label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = foreground)
         }
     }
 }

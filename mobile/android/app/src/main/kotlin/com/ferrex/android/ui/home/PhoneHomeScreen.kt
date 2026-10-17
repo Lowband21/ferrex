@@ -418,7 +418,9 @@ internal fun PhoneHomeScreen(
         playbackNoticeVisit = message?.let { Any() }
     }
     var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
-    var hydratedDetail by remember(routePersistenceScope) { mutableStateOf<DetailLoadResult?>(null) }
+    val detailHydrations = remember(routePersistenceScope, scope) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
+    var detailHydrationRetry by remember(routePersistenceScope, selectedDetailRoute, routes.selectedDetailVisit) { mutableStateOf(0) }
+    var hydratedDetail by remember(routePersistenceScope, scope) { mutableStateOf<DetailLoadResult?>(null) }
     var collectionActionId by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     var collectionActionBusy by remember(routePersistenceScope) { mutableStateOf(false) }
     var collectionActionError by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
@@ -814,8 +816,8 @@ internal fun PhoneHomeScreen(
     // Observe scroll in composition; reading it only inside SideEffect misses physical scroll updates.
     val collectionNavigationObservation = "${selectedDestination.name}|${selectedDetailRoute?.stableKey ?: "browse"}|${appliedBrowseQuery.identityKey}|${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}|${collectionGridState.firstVisibleItemIndex},${collectionGridState.firstVisibleItemScrollOffset}|${selectedTab.name}|${selectedMovieLibraryId}|${selectedSeriesLibraryId}"
     SideEffect { onCollectionNavigationObserved(collectionNavigationObservation) }
-    val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail) {
-        selectedDetailRoute?.let { route -> hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
+    val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail, detailHydrations.toMap()) {
+        selectedDetailRoute?.let { route -> detailHydrations[route] ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
     }
     val followDetailVisit = routes.selectedDetailVisit
     val followDetailCaller = routes.captureDetailCaller()
@@ -824,16 +826,32 @@ internal fun PhoneHomeScreen(
             followDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false &&
                 detailResult?.route?.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
         }
-    LaunchedEffect(selectedDetailRoute, collectionOccurrenceResolver, scope) {
+    val hydrationVisit = routes.selectedDetailVisit
+    val hydrationParent = routes.selectedDetailCaller
+    LaunchedEffect(selectedDetailRoute, hydrationVisit, hydrationParent, collectionOccurrenceResolver, scope, detailHydrationRetry) {
         val route = selectedDetailRoute ?: return@LaunchedEffect
-        if (route.mediaType !in setOf(BrowseMediaType.Series, BrowseMediaType.Season, BrowseMediaType.Episode) ||
-            hydratedDetail?.route == route || DetailCache.resolve(repositoryState, route) !is DetailLoadResult.Missing) return@LaunchedEffect
+        if (route.mediaType == BrowseMediaType.Unknown) return@LaunchedEffect
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return@LaunchedEffect
-        hydratedDetail = DetailLoadResult.Missing(route, "Loading details…", "Loading this media's canonical reference and series bundle.", route.libraryId)
-        val result = collectionOccurrenceResolver?.resolve(authority, CollectionMediaId(route.mediaType.routeValue, route.mediaId))
-        if (routes.selectedDetailRoute != route || CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != authority) return@LaunchedEffect
-        hydratedDetail = if (result is com.ferrex.android.core.api.ApiResult.Success) result.data.withSourceSurface(route.sourceSurface)
-            else DetailLoadResult.Missing(route, "Details unavailable", "Couldn't load this media. Retry details or check the connection.", route.libraryId)
+        val callerCurrent = routes.captureDetailCaller()
+        fun current() = callerCurrent() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
+        suspend fun hydrate(target: MediaRouteArgs) {
+            if (!current() || target.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } != true) return
+            if (detailHydrations.size >= 24) detailHydrations.remove(detailHydrations.keys.first())
+            detailHydrations[target] = DetailLoadResult.Missing(target, "Loading details…", "Loading media information.", target.libraryId)
+            val result = collectionOccurrenceResolver?.resolve(authority, CollectionMediaId(target.mediaType.routeValue, target.mediaId))
+            if (!current()) return
+            val resolved = (result as? com.ferrex.android.core.api.ApiResult.Success)?.data?.withSourceSurface(target.sourceSurface)
+            detailHydrations[target] = if (resolved != null && resolved !is DetailLoadResult.Missing && resolved.route == target &&
+                resolved.route.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true) resolved
+            else DetailLoadResult.Missing(target, "Details unavailable", "Couldn't load this media. Retry details or check the connection.", target.libraryId)
+        }
+        if (detailResult is DetailLoadResult.Missing || detailHydrationRetry != 0) hydrate(route)
+        // The immediate caller also supplies its title after Activity/process recreation.
+        // Resolving this one typed route reuses the canonical bundle cache, never a library sync.
+        hydrationParent?.takeIf { it != route }?.let { parent ->
+            val loaded = detailHydrations[parent] ?: hydratedDetail?.takeIf { it.route == parent } ?: DetailCache.resolve(repositoryState, parent)
+            if (loaded is DetailLoadResult.Missing) hydrate(parent)
+        }
     }
     val watchDetailVisit = routes.selectedDetailVisit
     val watchDetailCaller = routes.captureDetailCaller()
@@ -884,26 +902,10 @@ internal fun PhoneHomeScreen(
     val imageResolutions = visibleImageState.resolutions
 
     fun retryDetailCacheSync(route: MediaRouteArgs?) {
-        coroutineScope.launch {
-            val libraryId = route?.libraryId
-            val library = repositoryState?.libraries.orEmpty().firstOrNull { it.id == libraryId }
-            when (route?.mediaType) {
-                com.ferrex.android.core.browse.BrowseMediaType.Movie -> if (library != null) {
-                    libraryRepository?.syncMovieLibrary(scope, library, repositoryState?.libraries.orEmpty())
-                } else {
-                    libraryRepository?.refreshLibraries(scope, libraryId)
-                }
-                com.ferrex.android.core.browse.BrowseMediaType.Series,
-                com.ferrex.android.core.browse.BrowseMediaType.Season,
-                com.ferrex.android.core.browse.BrowseMediaType.Episode -> {
-                    val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return@launch
-                    val result = collectionOccurrenceResolver?.resolve(authority, CollectionMediaId(route.mediaType.routeValue, route.mediaId))
-                    if (routes.selectedDetailRoute == route && CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority &&
-                        result is com.ferrex.android.core.api.ApiResult.Success) hydratedDetail = result.data.withSourceSurface(route.sourceSurface)
-                }
-                com.ferrex.android.core.browse.BrowseMediaType.Unknown,
-                null -> libraryRepository?.refreshLibraries(scope, libraryId)
-            }
+        if (route != null && routes.selectedDetailRoute == route && routes.activePlaybackContract == null &&
+            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false) {
+            detailHydrations.remove(route)
+            detailHydrationRetry++
         }
     }
 
@@ -1142,12 +1144,14 @@ internal fun PhoneHomeScreen(
         if (cached !is DetailLoadResult.Missing) { routes.selectDetail(cached.route); return }
         val id = runCatching { CollectionMediaId(route.mediaType.routeValue, route.mediaId) }.getOrNull() ?: return
         val requestId = java.util.UUID.randomUUID().toString()
+        val homeCallerCurrent = routes.captureDetailCaller()
         collectionActionId = requestId; collectionActionBusy = true; collectionActionError = null
         collectionActionRetry = { collectionActionId = null; openHomeDetails(row, item) }
         coroutineScope.launch {
             val result = collectionOccurrenceResolver?.resolve(authority, id)
                 ?: com.ferrex.android.core.api.ApiResult.NetworkError("Media metadata is unavailable. Check the connection and Retry.")
-            if (collectionActionId != requestId || !homeActionAllowedForRequest(requestId) ||
+            if (collectionActionId != requestId || !homeCallerCurrent() || !homeActionAllowedForRequest(requestId) ||
+                !com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) || shell?.isAdmitted() == false ||
                 CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != authority ||
                 !HomeFeatureState.isCurrentDetails(homeController, state, libraryRepository?.state?.value, row, item, route)) {
                 if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }
@@ -1342,13 +1346,13 @@ internal fun PhoneHomeScreen(
             collectionSaveController?.dismiss(); return
         }
         if (activePlaybackContract == null && collectionState.inspection != null) {
-            if (selectedDetailRoute != null) routes.selectDetail(null) else closeCollection()
+            if (selectedDetailRoute != null) routes.backFromDetail() else closeCollection()
             return
         }
         when (AuthenticatedHomeBackPolicy.phoneExplicitBackAction(activePlaybackContract != null, selectedDetailRoute != null)) {
             PhoneExplicitBackAction.CloseDiagnostics -> Unit
             PhoneExplicitBackAction.ClosePlayback -> routes.selectPlayback(null)
-            PhoneExplicitBackAction.CloseDetail -> routes.selectDetail(null)
+            PhoneExplicitBackAction.CloseDetail -> routes.backFromDetail()
             PhoneExplicitBackAction.StayOnSurface -> Unit
         }
     }
@@ -1360,11 +1364,11 @@ internal fun PhoneHomeScreen(
     )
     BackHandler(enabled = phoneBackAction != PhoneSystemBackAction.ExitApp || collectionState.inspection != null) {
         if (collectionState.inspection != null && activePlaybackContract == null) {
-            if (selectedDetailRoute != null) routes.selectDetail(null) else closeCollection()
+            if (selectedDetailRoute != null) routes.backFromDetail() else closeCollection()
         } else when (phoneBackAction) {
             PhoneSystemBackAction.CloseDiagnostics -> Unit
             PhoneSystemBackAction.ClosePlayback -> routes.selectPlayback(null)
-            PhoneSystemBackAction.CloseDetail -> routes.selectDetail(null)
+            PhoneSystemBackAction.CloseDetail -> routes.backFromDetail()
             PhoneSystemBackAction.ReturnHome -> routes.selectDestination(PhoneShellDestination.Home)
             PhoneSystemBackAction.ExitApp -> Unit
         }
@@ -1432,6 +1436,7 @@ internal fun PhoneHomeScreen(
                 }
             }
             PhoneDetailScreen(
+                listState = rememberRetainedPhoneList(shell, "detail:" + selectedDetailRoute!!.stableKey),
                 detailResult = detailResult,
                 watchState = watchState,
                 imageResolutions = imageResolutions,
@@ -1475,8 +1480,13 @@ internal fun PhoneHomeScreen(
                 onPlaybackContract = { launchPlayback(it) },
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
-                onOpenDetail = { routes.selectDetail(it) },
-                callerLabel = collectionState.inspection?.title ?: selectedDestination.name,
+                onOpenDetail = { routes.openNestedDetail(it) },
+                callerLabel = routes.selectedDetailCaller?.takeIf { parent ->
+                    parent.libraryId?.let { com.ferrex.android.core.contentaccess.ContentAccessAuthority.permits(scope, it) } == true
+                }?.let { parent ->
+                    val loaded = detailHydrations[parent] ?: hydratedDetail?.takeIf { it.route == parent } ?: DetailCache.resolve(repositoryState, parent)
+                    if (loaded is DetailLoadResult.Missing) "Details" else DetailPageMapper.toPage(loaded).title
+                } ?: collectionState.inspection?.title ?: if (selectedDestination == PhoneShellDestination.Libraries) "Browse" else selectedDestination.label,
                 seriesFollow = loadedSeriesFollow,
                 onSave = if (collectionSaveController != null && (detailResult is DetailLoadResult.Movie || detailResult is DetailLoadResult.Series)) ({ saveCurrentDetail(detailResult.route) }) else null,
             )

@@ -847,6 +847,7 @@ class DetailPrimitiveCallbacks(
     val onAction: (DetailPageAction) -> Unit = {},
     val onPlaybackContract: (PlaybackRouteContract) -> Unit = {},
     val onRailItemActivated: (DetailRail, DetailRailItem) -> Unit = { _, _ -> },
+    val onOpenDetail: (com.ferrex.android.core.browse.MediaRouteArgs) -> Unit = {},
     val secondaryActions: List<PhoneDetailSecondaryAction> = emptyList(),
 )
 

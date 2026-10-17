@@ -90,6 +90,7 @@ internal fun PhoneDetailScreen(
     onManualWatch: ((() -> Deferred<ManualWatchOutcome>) -> Unit)? = null,
     seriesFollow: PhoneDetailFollow? = null,
     onOpenNowPlaying: (() -> Unit)? = null,
+    listState: androidx.compose.foundation.lazy.LazyListState? = null,
 ) {
     val surfacedFreshness = remember(libraryFreshness) {
         libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
@@ -189,6 +190,7 @@ internal fun PhoneDetailScreen(
                     },
                     onPlaybackContract = onPlaybackContract,
                     secondaryActions = secondaryActions,
+                    onOpenDetail = onOpenDetail,
                     onRailItemActivated = { rail, item ->
                         handleRailActivation(
                             rail = rail,
@@ -200,8 +202,9 @@ internal fun PhoneDetailScreen(
                 )
 
                 // One mobile composition retains expanded sections and scroll through window reflow.
-                val compactPhone = page.kind == DetailPageKind.Movie || page.kind == DetailPageKind.Series
+                val compactPhone = page.kind in setOf(DetailPageKind.Movie, DetailPageKind.Series, DetailPageKind.Season, DetailPageKind.Episode)
                 val phoneComposition = if (compactPhone) PhoneDetailComposition(
+                    listState = listState,
                     callerLabel = callerLabel,
                     genres = when (detailResult) {
                         is DetailLoadResult.Movie -> detailResult.detail.genres

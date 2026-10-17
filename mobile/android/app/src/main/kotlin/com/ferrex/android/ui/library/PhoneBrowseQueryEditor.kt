@@ -5,6 +5,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -47,6 +54,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,77 +92,84 @@ internal fun PhoneBrowseQueryEditor(
     callbacks: LibraryBrowseControlsCallbacks,
     modifier: Modifier = Modifier,
 ) {
+    val focusManager = LocalFocusManager.current
     val library = state.library
     val collection = state.collection
     var expanded by rememberSaveable(editorScopeKey(state)) { mutableStateOf<FilterGroup?>(null) }
-    Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
-        .testTag("phone-browse-query-editor")) {
-        Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f)), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = callbacks.onCancel)
-                .semantics { contentDescription = "Cancel sort and filter" }, contentAlignment = Alignment.Center) {
-                BrowseIcon("back", tint = ModernBrowseTheme.Text)
+    BoxWithConstraints(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))) {
+        val shortWindow = maxHeight < 300.dp
+        Column(Modifier.fillMaxSize().testTag("phone-browse-query-editor")) {
+            Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f)), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = callbacks.onCancel)
+                    .semantics { contentDescription = "Cancel sort and filter" }, contentAlignment = Alignment.Center) {
+                    BrowseIcon("back", tint = ModernBrowseTheme.Text)
+                }
+                Text("Sort & filter", modifier = Modifier.weight(1f), color = ModernBrowseTheme.Text, fontSize = 20.sp,
+                    lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+                if (shortWindow) EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
+                    Modifier.padding(end = 12.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
             }
-            Text("Sort & filter", color = ModernBrowseTheme.Text, fontSize = 20.sp,
-                lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
-            item("library") {
-                val scopeLabel = if (collection != null) listOf(collection.title, when (collection.mediaType) {
-                    BrowseMediaType.Movie -> "Movies"
-                    BrowseMediaType.Series -> "Series"
-                    null -> "Movies & series"
-                    else -> "Unsupported collection view"
-                }).joinToString(" · ") else listOfNotNull(library?.name, library?.kind?.name?.takeUnless {
-                    library.name.trim().equals(it, ignoreCase = true)
-                }).joinToString(" · ")
-                Text(scopeLabel, color = ModernBrowseTheme.Muted, fontSize = 13.sp, lineHeight = 18.sp)
-                Spacer(Modifier.height(16.dp))
-                SortControls(state, callbacks)
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Filters", Modifier.weight(1f), color = ModernBrowseTheme.Text, fontSize = 15.sp,
-                        lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-                    Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = callbacks.onClearFilters)
-                        .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                        Text("Clear filters", color = ModernBrowseTheme.Teal, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight(550))
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
+                item("library") {
+                    val scopeLabel = if (collection != null) listOf(collection.title, when (collection.mediaType) {
+                        BrowseMediaType.Movie -> "Movies"
+                        BrowseMediaType.Series -> "Series"
+                        null -> "Movies & series"
+                        else -> "Unsupported collection view"
+                    }).joinToString(" · ") else listOfNotNull(library?.name, library?.kind?.name?.takeUnless {
+                        library.name.trim().equals(it, ignoreCase = true)
+                    }).joinToString(" · ")
+                    Text(scopeLabel, color = ModernBrowseTheme.Muted, fontSize = 13.sp, lineHeight = 18.sp)
+                    Spacer(Modifier.height(16.dp))
+                    SortControls(state, callbacks)
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Filters", Modifier.weight(1f), color = ModernBrowseTheme.Text, fontSize = 15.sp,
+                            lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
+                        Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = { focusManager.clearFocus(); callbacks.onClearFilters() })
+                            .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                            Text("Clear filters", color = ModernBrowseTheme.Teal, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight(550))
+                        }
                     }
                 }
-            }
-            FilterGroup.entries.forEach { group ->
-                item(group.name) {
-                    val reason = state.unsupportedFilterReasons[group.field]
-                    Column {
-                        HorizontalDivider(color = EditorLine)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                            .clickable(role = Role.Button) { expanded = if (expanded == group) null else group }
-                            .semantics { contentDescription = "${group.title}, ${reason ?: group.summary(state)}, ${if (expanded == group) "expanded" else "collapsed"}" }
-                            .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(group.title, color = ModernBrowseTheme.Text, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight(550))
-                                Text(reason ?: group.summary(state), color = ModernBrowseTheme.Muted, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                FilterGroup.entries.forEach { group ->
+                    item(group.name) {
+                        val reason = state.unsupportedFilterReasons[group.field]
+                        Column {
+                            HorizontalDivider(color = EditorLine)
+                            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                .clickable(role = Role.Button) { expanded = if (expanded == group) null else group }
+                                .semantics { contentDescription = "${group.title}, ${reason ?: group.summary(state)}, ${if (expanded == group) "expanded" else "collapsed"}" }
+                                .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(group.title, color = ModernBrowseTheme.Text, fontSize = 15.sp, lineHeight = 21.sp, fontWeight = FontWeight(550))
+                                    Text(reason ?: group.summary(state), color = ModernBrowseTheme.Muted, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                BrowseIcon("down", Modifier.padding(start = 12.dp).graphicsLayer { rotationZ = if (expanded == group) 180f else -90f }, size = 18.dp, tint = ModernBrowseTheme.Muted)
                             }
-                            BrowseIcon("down", Modifier.padding(start = 12.dp).graphicsLayer { rotationZ = if (expanded == group) 180f else -90f }, size = 18.dp, tint = ModernBrowseTheme.Muted)
-                        }
-                        if (expanded == group) {
-                            Spacer(Modifier.height(8.dp))
-                            FilterContent(group, state, callbacks, enabled = reason == null)
-                            Spacer(Modifier.height(16.dp))
+                            if (expanded == group) {
+                                Spacer(Modifier.height(8.dp))
+                                FilterContent(group, state, callbacks, enabled = reason == null)
+                                Spacer(Modifier.height(16.dp))
+                            }
                         }
                     }
                 }
+                item("errors") {
+                    val errors = listOfNotNull(state.error, state.draftError?.takeIf { it !in state.inputErrors.values }).distinct()
+                    errors.forEach { Text(it, Modifier.padding(vertical = 8.dp), color = FerrexDesignTokens.Palette.Error, fontSize = 12.sp, lineHeight = 18.sp) }
+                }
             }
-            item("errors") {
-                val errors = listOfNotNull(state.error, state.draftError?.takeIf { it !in state.inputErrors.values }).distinct()
-                errors.forEach { Text(it, Modifier.padding(vertical = 8.dp), color = FerrexDesignTokens.Palette.Error, fontSize = 12.sp, lineHeight = 18.sp) }
+            if (!shortWindow) {
+                HorizontalDivider(color = EditorLine)
+                Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    EditorButton("Cancel", callbacks.onCancel, Modifier.width(105.dp).testTag("phone-browse-query-cancel"))
+                    Spacer(Modifier.weight(1f))
+                    EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
+                        Modifier.width(140.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
+                }
             }
-        }
-        HorizontalDivider(color = EditorLine)
-        Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            EditorButton("Cancel", callbacks.onCancel, Modifier.width(105.dp).testTag("phone-browse-query-cancel"))
-            Spacer(Modifier.weight(1f))
-            EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
-                Modifier.width(140.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
         }
     }
 }
@@ -258,11 +275,32 @@ private fun RangeFields(state: LibraryBrowseControlsState, callbacks: LibraryBro
     InputErrors(state, listOf(from, to))
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun InputField(state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks,
     field: BrowseInputField, label: String, modifier: Modifier = Modifier, enabled: Boolean, keyboardType: KeyboardType) {
-    OutlinedTextField(value = state.inputs.value(field), onValueChange = { callbacks.onInput(BrowseDraftInputIntent.Text(field, it)) },
-        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("phone-browse-field-${field.name}"),
+    val bringIntoView = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    // Feed the IME synchronously. The owner's StateFlow may publish after another key event;
+    // echoing its previous String would reset the selection and reorder rapid input.
+    var input by rememberSaveable(editorScopeKey(state), field, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(state.inputs.value(field)))
+    }
+    val external = state.inputs.value(field)
+    LaunchedEffect(external, focused) {
+        if (!focused && external != input.text) input = TextFieldValue(external, TextRange(external.length))
+    }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val orientation = LocalConfiguration.current.orientation
+    LaunchedEffect(focused, imeBottom, orientation) {
+        if (focused) bringIntoView.bringIntoView()
+    }
+    OutlinedTextField(value = input, onValueChange = { value ->
+        input = value
+        callbacks.onInput(BrowseDraftInputIntent.Text(field, value.text))
+    },
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).bringIntoViewRequester(bringIntoView)
+            .onFocusChanged { focused = it.isFocused }.testTag("phone-browse-field-${field.name}"),
         label = { Text(label, fontSize = 12.sp) }, singleLine = true, enabled = enabled,
         isError = field in state.inputErrors, keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp),
