@@ -177,7 +177,7 @@ class CompanionGateway(
     fun stopUpdates() = synchronized(lock) { updates?.cancel(); updates = null }
 
     suspend fun refresh(): Boolean = reads.withLock {
-        if (live != null) return@withLock true // Directory and state arrive on the subscription.
+        live?.let { return@withLock it.refresh() }
         val p = synchronized(lock) { publication } ?: return@withLock false
         val fence = controller.readFence() ?: return@withLock false
         synchronized(lock) { if (current(p, fence)) mutable.value = state.value.copy(refreshing = true) }

@@ -8,7 +8,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [28])
 class PhonePlayerRecoveryPresentationTest {
+    @Test fun decoderFailuresDistinguishUnavailableMediaFromReclaimedResources() {
+        val failed = androidx.media3.common.PlaybackException("MediaCodecVideoRenderer technical details", null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED).toPlaybackFailure()
+        assertEquals(PlaybackFailureKind.Decoder, failed.kind)
+        assertFalse(failed.userRetryable)
+        assertFalse(failed.message.contains("MediaCodec"))
+        val reclaimed = androidx.media3.common.PlaybackException("goldfish resource details", null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED).toPlaybackFailure()
+        assertTrue(reclaimed.userRetryable)
+        assertFalse(reclaimed.autoRetryable)
+        assertTrue(reclaimed.message.contains("Try playback again"))
+    }
+
     @Test
     fun loadingOverlayUsesFlatInlineTreatmentAndKeepsRecoveryActions() {
         val presentation = PhonePlaybackRecoveryPresenter.loading(
@@ -20,7 +35,7 @@ class PhonePlayerRecoveryPresentationTest {
         assertTrue(presentation.contentDescription.contains("Preparing cached stream"))
         assertEquals(
             listOf(
-                "Back to details",
+                "Back",
                 "Change server",
                 "Sign out",
                 "Diagnostics / Export diagnostics",
@@ -67,7 +82,7 @@ class PhonePlayerRecoveryPresentationTest {
 
         assertFalse(presentation.actions.any { it.label == "Diagnostics / Export diagnostics" })
         assertTrue(presentation.actions.any { it.label == "Retry playback" })
-        assertTrue(presentation.actions.any { it.label == "Back to details" })
+        assertTrue(presentation.actions.any { it.label == "Back" })
         assertTrue(presentation.actions.any { it.label == "Change server" })
         assertTrue(presentation.actions.any { it.label == "Sign out" })
     }

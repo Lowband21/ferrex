@@ -21,7 +21,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
     onChoose: (ReceiverKey) -> Unit, onRefresh: () -> Unit, onDismiss: () -> Unit) {
     CompanionSheet("Play destination", onDismiss) {
         val targets = state.targets.filter { it.eligibleUntilMillis > now }
-        if (targets.isEmpty()) Text("No running devices available", color = T.Muted)
+        if (targets.isEmpty()) Text(if (state.liveConnected == false) "Device connection unavailable. Check devices to reconnect." else "No running devices available", color = T.Muted)
         targets.forEach { target -> DestinationRow(target, target.key == state.destination?.key,
             target.labelFor(state), onClick = { onChoose(target.key) }) }
         TextButton(onRefresh, enabled = !refreshing) { Text(if (refreshing) "Checking devices" else "Check devices") }

@@ -25,6 +25,7 @@ internal class LiveCompanionController(
             ?.takeIf { it.serverId == scope.serverId && it.accountId == scope.accountId }
         return selected
     }
+    fun refresh(): Boolean = connection.refresh(selected)
     fun choose(key: ReceiverKey): Boolean {
         val target = targets.singleOrNull { it.receiver.deviceSessionId.value == key.deviceSessionId && it.receiver.incarnation.value == key.incarnation } ?: return false
         selected = target.key; snapshot = null

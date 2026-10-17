@@ -683,7 +683,8 @@ internal fun TvHomeScreen(
         ) {
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
-                val caller = when (val target = (childScreen as? TvHomeChild.Detail)?.returnTo?.rootTarget()) {
+                val caller = when (val target = (childScreen as? TvHomeChild.Detail)?.returnTo?.rootTarget()
+                    ?: (childScreen as? TvHomeChild.Grid)?.let { TvReturnTarget.Grid(it.tab) }) {
                     TvReturnTarget.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
                     TvReturnTarget.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
                     is TvReturnTarget.Grid -> if (target.tab == HomeLibraryTab.Movies) com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
@@ -881,8 +882,7 @@ internal fun TvHomeScreen(
             if (browsePlayRequest != request || !stillCurrent()) return@launch
             refreshVisibleWatchState(detail)
             if (browsePlayRequest != request || !stillCurrent()) return@launch
-            // Keep the exact Browse pair alive behind Details and the existing playback return route.
-            openDetail(card.route, TvReturnTarget.Grid(caller.tab))
+            // Inline Play retains its actual grid, including scroll and focused occurrence.
             playResolved(detail)
         }
     }
@@ -902,7 +902,7 @@ internal fun TvHomeScreen(
             if (homePlayRequest != request || !homeActionAllowed() ||
                 !HomeFeatureState.isCurrentPlay(capture, homeController, state, libraryRepository?.state?.value)) return@launch
             homePlayRequest = null
-            openDetail(capture.route, TvReturnTarget.Home)
+            // Inline Resume keeps Home as the caller; Details is a separate explicit action.
             playResolved(detail)
         }
     }

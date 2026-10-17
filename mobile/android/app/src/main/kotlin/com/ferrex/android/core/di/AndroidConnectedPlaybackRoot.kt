@@ -71,6 +71,11 @@ internal class AndroidConnectedPlaybackRoot(
     private val verifiedRoutes = object : LinkedHashMap<String, VerifiedRoute>(128, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, VerifiedRoute>?) = size > 128
     }
+    private val programmeMetadata = ChannelProgrammeMetadata(
+        resolve = { binding, media -> occurrences.resolve(CollectionAuthority(binding.origin,
+            binding.route.identity.accountId, binding.route.sessionKey, binding.route.grantKey, binding.route.epoch), media) },
+        current = { demand -> !closed.get() && current(demand.binding) && programmeDemand() == demand },
+    )
     val localPlaybackSelected get() = localChannelDestinationSelected()
     fun monotonicNow() = now()
     suspend fun retryOriginalReceivedNext(operationId: WireUuid, callerCurrent: () -> Boolean) =
@@ -309,17 +314,37 @@ internal class AndroidConnectedPlaybackRoot(
         val chosen = state.destination?.key ?: state.selection?.target?.key
         return !host.remoteControlSelected && (chosen?.let { it == localReceiverMutable.value } ?: true)
     }
+    /** Read only admitted Current/Next. No hidden future lineup, authoring or identity-cover demand. */
+    private fun programmeDemand(): ProgrammeMetadataDemand? {
+        val binding = channelBinding() ?: return null
+        val state = channels.admittedState()
+        val home = channels.admittedHomeSummaries().takeIf { it.key?.binding == binding }
+        val noIdentity = ChannelMediaIdentityResolver { _, _, _ -> null }
+        val board = state.takeIf { it.binding == binding }?.board(noIdentity)
+        val boardItems = (board?.current?.items.orEmpty() + board?.future?.firstOrNull()?.items.orEmpty()).take(2)
+        val cards = home?.let { channelHomePresentation(it, noIdentity).cards }.orEmpty().take(12)
+        val homeItems = cards.flatMap { listOfNotNull(it.current, it.nextPreview) }
+        val ids = (boardItems.map { it.mediaId } + homeItems.map { it.mediaId }).distinct().take(24)
+        val visit = listOf(state.scene, state.status, (auth.sessionState.value as? SessionState.Authenticated)?.connectionHealth,
+            board?.current?.key, board?.future?.firstOrNull()?.key,
+            home?.key, cards.map { listOf(it.channelId, it.sessionId, it.previewRevision,
+                it.current?.occurrenceId, it.current?.turnId, it.nextPreview?.occurrenceId, it.nextPreview?.turnId) },
+            host.context, host.nativeGeneration)
+        return ProgrammeMetadataDemand(binding, visit, ids)
+    }
+
     private fun channelIdentity(binding: ChannelBinding, media: CollectionMediaId, series: CanonicalSeriesKey?): ChannelMediaIdentity? {
         if (!current(binding)) return null
         val state = library.state.value
-        val cache = state.scope ?: return null
-        if (!ContentAccessAuthority.isCurrent(cache) || cache.canonicalServerUrl != binding.origin ||
-            cache.userId != binding.route.identity.accountId) return null
-        val detail = DetailCache.resolve(state, MediaRouteArgs(BrowseMediaType.fromApi(media.kind), media.id, null, BrowseSourceSurface.LibraryGrid))
+        val cache = state.scope
+        val cached = if (cache != null && ContentAccessAuthority.isCurrent(cache) &&
+            LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(cache))
+            DetailCache.resolve(state, MediaRouteArgs(BrowseMediaType.fromApi(media.kind), media.id, null, BrowseSourceSurface.LibraryGrid)) else null
+        val detail = programmeMetadata.read(binding, media) ?: cached
         return when (detail) {
-            is DetailLoadResult.Movie -> if (series == null && ContentAccessAuthority.permits(cache, detail.detail.libraryId))
+            is DetailLoadResult.Movie -> if (series == null && detail.detail.libraryId in binding.route.permittedLibraries)
                 ChannelMediaIdentity(null, null, null, detail.detail.images.poster?.iid) else null
-            is DetailLoadResult.Episode -> if (ContentAccessAuthority.permits(cache, detail.detail.libraryId) &&
+            is DetailLoadResult.Episode -> if (detail.detail.libraryId in binding.route.permittedLibraries &&
                 (series == null || (series.provider == "tmdb" && series.series_id == detail.detail.tmdbSeriesId)))
                 ChannelMediaIdentity(detail.parentSeries?.title, detail.detail.seasonNumber, detail.detail.episodeNumber,
                     detail.parentSeries?.images?.poster?.iid ?: detail.detail.images.poster?.iid) else null
@@ -460,7 +485,7 @@ internal class AndroidConnectedPlaybackRoot(
             object : ChannelRuntimeFeaturePort {
                 override val changes: Flow<*> = merge(channelRuntime.changes.map { Unit },
                     companion.state.map { Unit }, channelLaunchRefusalMutable.map { Unit },
-                    localReceiverMutable.map { Unit }, this@AndroidConnectedPlaybackRoot.changes)
+                    localReceiverMutable.map { Unit }, programmeMetadata.revisions.map { Unit }, this@AndroidConnectedPlaybackRoot.changes)
                 override fun readState(): ChannelRuntimeReadState {
                     check(Looper.myLooper() == Looper.getMainLooper())
                     val actual = channelRuntime.readState()
@@ -483,6 +508,10 @@ internal class AndroidConnectedPlaybackRoot(
                 }
                 override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = retryRefusedChannelLaunch(expected)
             }, ChannelMediaIdentityResolver(::channelIdentity), scope)
+        scope.launch {
+            merge(channels.state.map { Unit }, channels.homeChanges, host.updates.map { Unit }, changes)
+                .map { programmeDemand() }.distinctUntilChanged().collectLatest(programmeMetadata::load)
+        }
         ordinaryPlayback = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, ordinaryStore, companionHttp,
             ::ordinaryAuthority, ::authorizedOrdinaryRoute, ::ordinaryNativeCurrent,
             prepare = { authority, issued, position ->
@@ -637,6 +666,7 @@ internal class AndroidConnectedPlaybackRoot(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         val dispose = {
+            programmeMetadata.close()
             channels.bind(null); channelLaunchRefusalMutable.value = null
             channelDispatchFailureMutable.value = null
             clearCompanionFacts()

@@ -21,8 +21,9 @@ internal data class OrdinaryRootAuthority(val device: AuthenticatedDeviceIdentit
 
 internal sealed interface OrdinaryLaunchResult {
     data object Started : OrdinaryLaunchResult
-    data class Unavailable(val failure: OrdinaryHttpResult.Failure? = null) : OrdinaryLaunchResult {
+    data class Unavailable(val failure: OrdinaryHttpResult.Failure? = null, val admission: AdmissionFailure? = null) : OrdinaryLaunchResult {
         val message: String get() = when {
+            admission != null -> admission.message
             failure?.delivery == CompanionDelivery.Uncertain ->
                 "Playback could not be confirmed. Press Play to check the original request."
             failure?.code == "watch_state_initialization_required" ->
@@ -33,6 +34,16 @@ internal sealed interface OrdinaryLaunchResult {
             else -> "Playback could not start. Try Play again."
         }
     }
+}
+
+/** Local admission is distinct from a server rejection; log only fixed reason codes. */
+internal enum class AdmissionFailure(val message: String) {
+    DestinationChanged("The playback destination changed. Select this device and try Play again."),
+    CallerChanged("The selected screen changed. Reopen the title and try Play again."),
+    AuthorityChanged("Your session changed. Reopen the title and try Play again."),
+    MetadataUnavailable("Playback details could not be verified. Reopen the title and Retry."),
+    NativeChanged("Playback changed on this device. Try Play again to use the current player."),
+    ChannelExitUnconfirmed("The channel has not finished closing. Check its status before playing another title."),
 }
 
 /** A retained UI visit alone cannot authorize replacing a newer received native installation. */
@@ -159,12 +170,24 @@ internal class AndroidOrdinaryPlaybackRoot(
         if (original != null && original.route != route) return false
         var originating = OrdinaryLaunchOrigin(host)
         request = scope.launch {
-            if (!localSelected() || !callerCurrent() || !authority.publication.http.current() ||
-                (!authorized(route) && !prepareAuthorized(route)) || !authorized(route) ||
-                !originating.current()) {
-                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
+            fun refuse(reason: AdmissionFailure) {
+                DiagnosticLog.warn("OrdinaryPlayback", "Local admission refused: reason=${reason.name}",
+                    source = DiagnosticLog.Source.Playback)
+                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable(admission = reason))
+            }
+            fun currentAdmission(): AdmissionFailure? = when {
+                !localSelected() -> AdmissionFailure.DestinationChanged
+                !callerCurrent() -> AdmissionFailure.CallerChanged
+                !authority.publication.http.current() -> AdmissionFailure.AuthorityChanged
+                !originating.current() -> AdmissionFailure.NativeChanged
+                else -> null
+            }
+            currentAdmission()?.let { refuse(it); return@launch }
+            if ((!authorized(route) && !prepareAuthorized(route)) || !authorized(route)) {
+                refuse(currentAdmission() ?: AdmissionFailure.MetadataUnavailable)
                 return@launch
             }
+            currentAdmission()?.let { refuse(it); return@launch }
             val outgoing = host.context as? ChannelExecutionContext
             if (outgoing != null) {
                 host.finish() // The existing Channel owner captures the actual terminal observation.
@@ -172,17 +195,13 @@ internal class AndroidOrdinaryPlaybackRoot(
                 originating = OrdinaryLaunchOrigin(host)
                 channels.state.first { it.mode?.active_channel_id == null || it.failure != null || it.binding != outgoing.channel.binding }
                 if (channels.state.value.mode?.active_channel_id != null || !originating.current()) {
-                    if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
+                    refuse(if (!originating.current()) AdmissionFailure.NativeChanged else AdmissionFailure.ChannelExitUnconfirmed)
                     return@launch
                 }
             }
-            if (!localSelected() || !callerCurrent() || !authority.publication.http.current()) {
-                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
-                return@launch
-            }
-            if (!authorized(route) || !localSelected() ||
-                !callerCurrent() || !authority.publication.http.current()) {
-                if (callerCurrent()) complete(OrdinaryLaunchResult.Unavailable())
+            currentAdmission()?.let { refuse(it); return@launch }
+            if (!authorized(route)) {
+                refuse(AdmissionFailure.MetadataUnavailable)
                 return@launch
             }
             val owner = original?.entry ?: entry(authority)

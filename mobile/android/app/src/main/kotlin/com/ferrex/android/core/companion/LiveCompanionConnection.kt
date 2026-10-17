@@ -1,6 +1,7 @@
 package com.ferrex.android.core.companion
 
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.diagnostics.DiagnosticLog
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.serialization.*
@@ -17,6 +18,7 @@ internal class LiveCompanionConnection(
     private val event: (LiveServerMessage) -> Unit,
     private val disconnected: () -> Unit,
     private val execute: (LiveServerMessage.Execute, Long) -> Unit,
+    private val socketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket = { client, request, listener -> client.newWebSocket(request, listener) },
 ) : AutoCloseable {
     private val run = WireUuid(UUID.randomUUID().toString())
     @Volatile private var binding: CompanionHttpBinding? = null
@@ -25,6 +27,7 @@ internal class LiveCompanionConnection(
         authenticator(Authenticator.NONE); proxyAuthenticator(Authenticator.NONE); cookieJar(CookieJar.NO_COOKIES)
         followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
     }.build()
+    private val attempts = java.util.concurrent.atomic.AtomicLong()
     private var job: Job? = null
     private var socket: WebSocket? = null
     private var connection: WireUuid? = null
@@ -37,47 +40,64 @@ internal class LiveCompanionConnection(
     private val pending = linkedMapOf<String, Pending>()
     private var published: LivePlaybackState? = null
 
-    fun bind(next: CompanionHttpBinding?) {
-        if (binding === next) return
+    private fun report(message: String) {
+        DiagnosticLog.info("CompanionLive", message)
+        if (com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexCompanionLive", message)
+    }
+    fun bind(next: CompanionHttpBinding?, reconnect: Boolean = false) {
+        if (binding === next && !reconnect) return
+        report("Binding available=${next != null}")
+        synchronized(attempts) { attempts.incrementAndGet() } // Retire callbacks before cancelling the prior socket.
         job?.cancel(); socket?.cancel(); reset(); binding = next
         if (next == null) return
         job = scope.launch {
             var backoff = 1000L
             while (isActive && binding === next && next.current()) {
+                val attempt = synchronized(attempts) { attempts.incrementAndGet() }
+                fun currentAttempt() = attempts.get() == attempt && binding === next && next.current()
                 val inbox = Channel<String>(128)
                 val open = java.util.concurrent.atomic.AtomicBoolean(true)
                 pingStarted = now()
-                val ws = transport.newWebSocket(next.request("/api/v1/companion/live").build(), object : WebSocketListener() {
+                val ws = socketFactory(transport, next.request("/api/v1/companion/live").build(), object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
-                        if (binding !== next || !next.current()) { webSocket.cancel(); return }
-                        webSocket.send(liveJson.encodeToString<LiveClientMessage>(LiveClientMessage.Hello(platform = platform, runId = run)))
+                        synchronized(attempts) {
+                            if (!currentAttempt()) { webSocket.cancel(); return }
+                            webSocket.send(liveJson.encodeToString<LiveClientMessage>(LiveClientMessage.Hello(platform = platform, runId = run)))
+                        }
                     }
                     override fun onMessage(webSocket: WebSocket, text: String) {
+                        if (!currentAttempt()) { webSocket.cancel(); return }
                         if (text.toByteArray().size > 65536 || inbox.trySend(text).isFailure) { inbox.close(); webSocket.cancel() }
                     }
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { open.set(false); inbox.close() }
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (currentAttempt()) report("Connection failed: status=${response?.code ?: 0} kind=${t.javaClass.simpleName}")
+                        open.set(false); inbox.close()
+                    }
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { open.set(false); inbox.close() }
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { open.set(false); webSocket.close(code, reason); inbox.close() }
                 })
+                if (!isActive || !currentAttempt()) { ws.cancel(); inbox.cancel(); break }
                 socket = ws; lastInput = now()
                 val pulse = launch {
-                    while (isActive && next.current()) {
+                    while (isActive && currentAttempt()) {
                         delay(10_000)
                         if (now() - lastInput >= 30_000) { ws.cancel(); inbox.close(); break }
                         pingStarted = now()
-                        if (!send(LiveClientMessage.Ping)) { inbox.close(); break }
+                        if (!currentAttempt() || !ws.send(liveJson.encodeToString<LiveClientMessage>(LiveClientMessage.Ping))) { inbox.close(); break }
                     }
-                    if (!next.current()) { ws.cancel(); inbox.close() }
+                    if (!currentAttempt()) { ws.cancel(); inbox.close() }
                 }
                 try {
                     for (text in inbox) {
-                        if (!open.get() || binding !== next || !next.current()) break
-                        val message = runCatching { liveJson.decodeFromString<LiveServerMessage>(text) }.getOrNull() ?: break
+                        if (!open.get() || !currentAttempt()) break
+                        val message = runCatching { liveJson.decodeFromString<LiveServerMessage>(text) }.getOrNull()
+                        if (message == null) { report("Response did not match the live protocol"); break }
                         lastInput = now()
                         when (message) {
                             is LiveServerMessage.Welcome -> {
                                 if (message.version != 1 || message.target.key.accountId.value != next.authority.accountId ||
                                     message.target.key.clientDeviceId.value != next.authority.controllerClientDeviceId) break
+                                report("Receiver connection established")
                                 connection = message.connectionId; own = message.target; sequence = 0; backoff = 1000
                                 clock = CompanionServiceClock.capture(message.serverTime, pingStarted, now())
                                 send(LiveClientMessage.Subscribe(selected(message.target.key)))
@@ -102,11 +122,22 @@ internal class LiveCompanionConnection(
                             else -> event(message)
                         }
                     }
-                } finally { pulse.cancel(); inbox.cancel(); ws.cancel(); if (socket === ws) { socket = null; reset() } }
+                } finally {
+                    synchronized(attempts) { attempts.compareAndSet(attempt, attempt + 1) }
+                    pulse.cancel(); inbox.cancel(); ws.cancel()
+                    if (socket === ws) { socket = null; reset() }
+                }
                 delay(backoff + (run.value.hashCode().toLong().and(255)))
                 backoff = (backoff * 2).coerceAtMost(30_000)
             }
         }
+    }
+    /** An explicit device check may reconnect observation, never replay a control. */
+    fun refresh(selected: LiveTargetKey?): Boolean {
+        val current = binding?.takeIf { it.current() } ?: return false
+        if (connection != null) return subscribe(selected)
+        bind(current, reconnect = true)
+        return true
     }
     private fun reset() {
         connection = null; own = null; clock = null; published = null

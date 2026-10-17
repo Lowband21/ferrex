@@ -49,6 +49,7 @@ class LiveCompanionLifecycleTest {
                 s.selectedAudio, s.selectedSubtitle, s.capabilities) })
         val sockets = CopyOnWriteArrayList<WebSocket>()
         val commands = CopyOnWriteArrayList<LiveClientMessage.Control>()
+        val loseAcknowledgement = java.util.concurrent.atomic.AtomicBoolean(false)
         val requests = CopyOnWriteArrayList<LiveClientMessage>()
         fun WebSocket.push(message: LiveServerMessage) {
             val encoded = liveJson.encodeToJsonElement(message)
@@ -77,6 +78,7 @@ class LiveCompanionLifecycleTest {
                     is LiveClientMessage.Subscribe -> if (request.target == desktop.key) webSocket.push(LiveServerMessage.State(desktop, current.get()))
                     is LiveClientMessage.Control -> {
                         commands += request
+                        if (loseAcknowledgement.get()) return // Simulate a lost acknowledgement.
                         val state = current.updateAndGet { it.copy(sequence = it.sequence + 1, state = when (request.action) {
                             LiveControl.Pause -> RuntimeState.Paused; LiveControl.Play -> RuntimeState.Playing; else -> it.state
                         }) }
@@ -92,7 +94,7 @@ class LiveCompanionLifecycleTest {
         val connections = mutableListOf<LiveCompanionConnection>()
         suspend fun awaitCondition(check: () -> Boolean) { withTimeout(5000) { while (!withContext(main) { check() }) delay(10) } }
         try {
-            server.enqueue(response()); server.enqueue(response()); server.start()
+            server.enqueue(response()); server.enqueue(response()); server.enqueue(response()); server.start()
             val origin = server.url("/").toString().trimEnd('/')
             val authority = CompanionAuthority(origin, account.value, "login", "publication", id().value, phoneSession.value, phoneDevice.value)
             val binding = CompanionHttpBinding(authority, origin, "fixture-only-token") { true }
@@ -140,16 +142,75 @@ class LiveCompanionLifecycleTest {
             val published = liveJson.encodeToJsonElement<LiveClientMessage>(LiveClientMessage.Publish(personal)).jsonObject
             assertEquals("publish", published.getValue("type").jsonPrimitive.content)
             assertEquals(contexts[2], published.getValue("state").jsonObject.getValue("context"))
+            loseAcknowledgement.set(true)
+            val uncertain = withContext(main) { controller.request(CompanionCommand.Play) }
+            awaitCondition { commands.size == before + 1 }
+            sockets.last().close(1001, "fixture disconnect")
+            awaitCondition { controller.state.value.liveConnected == false }
+            assertEquals(CompanionOperationStatus.Unknown, uncertain.get(5, java.util.concurrent.TimeUnit.SECONDS).status)
+            loseAcknowledgement.set(false)
+            withContext(main) { assertTrue(projection.refresh()) }
+            awaitCondition { controller.state.value.observationFresh }
+            assertEquals("Reconnect must not replay the unacknowledged input", before + 1, commands.size)
+            val subscriptions = requests.count { it is LiveClientMessage.Subscribe }
+            withContext(main) { assertTrue(projection.refresh()) }
+            awaitCondition { requests.count { it is LiveClientMessage.Subscribe } > subscriptions }
+            assertEquals("A connected device check only refreshes observation", 2, server.requestCount)
             withContext(main) { connections.first().close() }
             val (restored, _) = start()
             awaitCondition { restored.state.value.observationFresh }
             assertEquals(desktop.receiver.incarnation.value, restored.state.value.selection?.target?.key?.incarnation)
-            assertEquals("Restoring a selected device must not replay controls", before, commands.size)
-            assertEquals(2, server.requestCount)
-            repeat(2) { assertEquals("Bearer fixture-only-token", server.takeRequest().getHeader("Authorization")) }
+            assertEquals("Restoring a selected device must not replay controls", before + 1, commands.size)
+            assertEquals(3, server.requestCount)
+            repeat(3) { assertEquals("Bearer fixture-only-token", server.takeRequest().getHeader("Authorization")) }
         } finally {
             withContext(main) { connections.forEach { it.close() } }
             process.cancel(); server.close(); main.close()
         }
     }
+    @Test fun delayedRetiredSocketCannotSendHelloOrPublishIntoSameBindingReconnect() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val process = CoroutineScope(SupervisorJob() + main)
+        class Socket(private val request: Request) : WebSocket {
+            val sent = CopyOnWriteArrayList<String>()
+            override fun request() = request
+            override fun queueSize() = 0L
+            override fun send(text: String): Boolean { sent += text; return true }
+            override fun send(bytes: okio.ByteString) = false
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() = Unit // Deliberately deliver callbacks even after cancellation.
+        }
+        val opened = CopyOnWriteArrayList<Pair<Socket, WebSocketListener>>()
+        val messages = CopyOnWriteArrayList<LiveServerMessage>()
+        val account = id(); val device = id()
+        val binding = CompanionHttpBinding(CompanionAuthority("http://localhost", account.value, "login", "publication",
+            id().value, id().value, device.value), "http://localhost", "fixture-only") { true }
+        val own = LiveTarget(LiveTargetKey(id(), account, device), ReceiverPresence(id(), id(), device, "Fixture",
+            ReceiverPlatform.AndroidPhone, 1, Instant.now().plusSeconds(30).toString(), PresenceState.Fresh))
+        val connection = LiveCompanionConnection(process, OkHttpClient(), { 1000 }, ReceiverPlatform.AndroidPhone,
+            { null }, { messages += it }, {}, { _, _ -> error("retired execute") },
+            { _, request, listener -> Socket(request).also { opened += it to listener } })
+        suspend fun waitFor(check: () -> Boolean) { withTimeout(5000) { while (!check()) delay(10) } }
+        fun welcome() = liveJson.encodeToString<LiveServerMessage>(LiveServerMessage.Welcome(1, id(), own, Instant.now().toString()))
+        try {
+            withContext(main) { connection.bind(binding) }
+            waitFor { opened.size == 1 }
+            withContext(main) { assertTrue(connection.refresh(null)) }
+            waitFor { opened.size == 2 }
+            val (old, oldListener) = opened[0]; val (current, currentListener) = opened[1]
+            fun response(socket: Socket) = Response.Builder().request(socket.request()).protocol(Protocol.HTTP_1_1).code(101).message("upgrade").build()
+            currentListener.onOpen(current, response(current))
+            oldListener.onOpen(old, response(old))
+            oldListener.onMessage(old, welcome())
+            currentListener.onMessage(current, welcome())
+            waitFor { messages.size == 1 }
+            oldListener.onFailure(old, java.io.IOException("retired"), null)
+            withContext(main) { assertTrue(connection.refresh(null)) }
+            assertTrue(old.sent.isEmpty())
+            assertEquals(1, current.sent.count { liveJson.decodeFromString<LiveClientMessage>(it) is LiveClientMessage.Hello })
+            assertEquals(2, opened.size)
+            assertEquals(1, messages.size)
+        } finally { withContext(main) { connection.close() }; process.cancel(); main.close() }
+    }
+
 }

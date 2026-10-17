@@ -158,6 +158,8 @@ data class CompanionState(
     internal val consumedRepairOrigins: Set<String> = emptySet(),
     /** Actual explicit-choice fence published in the same state as its displayed observation. */
     val selectionSequence: Long = 0,
+    /** Null denotes a legacy HTTP projection; false means no live directory is available. */
+    val liveConnected: Boolean? = null,
 )
 
 /** Immutable rendered identity. Passive sample/position updates do not refresh this action. */

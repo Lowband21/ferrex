@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -187,9 +189,9 @@ internal object PhonePlaybackRecoveryPresenter {
         actions = listOfNotNull(
             action(
                 key = BackKey,
-                label = "Back to details",
+                label = "Back",
                 role = FerrexActionRole.Secondary,
-                contentDescription = "Back to details while playback is loading",
+                contentDescription = "Return to the previous screen while playback is loading",
             ),
             action(
                 key = ChangeServerKey,
@@ -240,9 +242,9 @@ internal object PhonePlaybackRecoveryPresenter {
             add(
                 action(
                     key = BackKey,
-                    label = "Back to details",
+                    label = "Back",
                     role = FerrexActionRole.Secondary,
-                    contentDescription = "Back to details after playback failed",
+                    contentDescription = "Return to the previous screen after playback failed",
                 ),
             )
             if (actions.changeServer) {
@@ -398,8 +400,8 @@ private fun PlaybackWindowPolicyEffect(policy: PlaybackWindowPolicyDecision) {
         if (activity == null || !policy.immersiveFullscreen) {
             onDispose { }
         } else {
-            val previousOrientation = activity.requestedOrientation
             val window = activity.window
+            val previousOrientation = activity.requestedOrientation
             val controller = WindowInsetsControllerCompat(window, window.decorView)
             WindowCompat.setDecorFitsSystemWindows(window, false)
             if (policy.transientSystemBarsBySwipe) {
@@ -460,9 +462,9 @@ private fun PlaybackLoading(
                 add(
                     TvPlaybackPanelAction(
                         key = "back",
-                        label = "Back to details",
+                        label = "Back",
                         role = FerrexActionRole.Secondary,
-                        contentDescription = "Back to details while playback is loading",
+                        contentDescription = "Return to the previous screen while playback is loading",
                         onSelect = onBack,
                     ),
                 )
@@ -557,7 +559,7 @@ private fun PlaybackErrorPanel(
                 add(
                     TvPlaybackPanelAction(
                         key = "back",
-                        label = "Back to details",
+                        label = "Back",
                         role = FerrexActionRole.Secondary,
                         contentDescription = "Back to the previous TV screen",
                         onSelect = onBack,
@@ -630,8 +632,10 @@ private fun PhonePlaybackRecoveryContent(
     val colors = presentation.tone.colors()
     Column(
         modifier = Modifier
+            .widthIn(max = 640.dp)
             .fillMaxWidth()
-            .padding(32.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 16.dp)
             .testTag(presentation.testTag)
             .semantics(mergeDescendants = true) { contentDescription = presentation.contentDescription },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -772,7 +776,7 @@ private fun PlayerContent(
     tvControlsContent: TvPlayerControlsContent? = null,
 ) {
     val exoPlayer = session.player ?: return
-    var aspectRatioMode by remember { mutableStateOf(AspectRatioMode.Fit) }
+    var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
     var builtInControlsVisible by remember { mutableStateOf(true) }
     val audioTrackWarning by session.audioWarning.collectAsState()
     val context = LocalContext.current
@@ -900,7 +904,7 @@ private fun PhonePlayerOverlayButton(
     onClick: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.semantics { this.contentDescription = contentDescription },
+        modifier = Modifier.heightIn(min = 48.dp).semantics { this.contentDescription = contentDescription },
         onClick = onClick,
         shape = RoundedCornerShape(4.dp),
         color = Color.Black.copy(alpha = 0.6f),
@@ -1651,7 +1655,15 @@ internal fun PlaybackException.toPlaybackFailure(): PlaybackFailure {
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> PlaybackFailureMapper.timeout("The stream connection timed out.")
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> PlaybackFailureMapper.unknown("The server rejected the stream request.")
         PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackFailureMapper.fromHttpStatus(404)
-        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> PlaybackFailureMapper.unsupported()
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> PlaybackFailureMapper.unsupported()
+        PlaybackException.ERROR_CODE_DECODING_FAILED -> PlaybackFailureMapper.decoder("This device could not decode this media. Go back and choose another title.")
+        PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED -> PlaybackFailure(
+            kind = PlaybackFailureKind.Decoder,
+            message = "The device's media decoder stopped. Try playback again.",
+            autoRetryable = false,
+            userRetryable = true,
+        )
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> PlaybackFailureMapper.decoder()
         else -> PlaybackFailure(
             kind = PlaybackFailureKind.Unknown,

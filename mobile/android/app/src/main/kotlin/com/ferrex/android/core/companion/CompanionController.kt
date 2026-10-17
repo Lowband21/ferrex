@@ -50,7 +50,7 @@ class CompanionController(
             CompanionSelection(authority, it, previous?.grantId.orEmpty(), previous?.grantRevision ?: 0,
                 Long.MAX_VALUE, it.capabilities, connectionId)
         }
-        mutable.value = s.copy(targets = targets, destination = selected?.let { DestinationIntent(it.key, it.label) } ?: s.destination,
+        mutable.value = s.copy(targets = targets, liveConnected = connectionId != null, destination = selected?.let { DestinationIntent(it.key, it.label) } ?: s.destination,
             selectionSequence = selectionSequence, selection = selection,
             destinationStatus = if (selection != null) DestinationStatus.Selected else if (s.destination != null) DestinationStatus.Unavailable else DestinationStatus.None,
             observation = observation ?: s.observation, observationFresh = selection != null && observation != null,
