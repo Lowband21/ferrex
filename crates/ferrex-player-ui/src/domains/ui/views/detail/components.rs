@@ -2287,8 +2287,7 @@ fn view_action_button(
     label_row = label_row.push(
         text(action.label.clone())
             .size(label_style.size)
-            .line_height(label_style.line_height)
-            .color(detail_text_color(label_style.color_intent)),
+            .line_height(label_style.line_height),
     );
 
     let mut content = Column::new()
@@ -2300,8 +2299,7 @@ fn view_action_button(
         content = content.push(
             text(subtitle.clone())
                 .size(subtitle_style.size)
-                .line_height(subtitle_style.line_height)
-                .color(detail_text_color(subtitle_style.color_intent)),
+                .line_height(subtitle_style.line_height),
         );
     }
 
@@ -2333,8 +2331,7 @@ fn view_action_menu(
     label_row = label_row.push(
         text(action.label.clone())
             .size(label_style.size)
-            .line_height(label_style.line_height)
-            .color(detail_text_color(label_style.color_intent)),
+            .line_height(label_style.line_height),
     );
 
     let trigger = button(label_row)
@@ -2394,7 +2391,7 @@ fn view_action_button_on_surface(
     label_row = label_row.push(styled_text(
         action.label.clone(),
         label_style,
-        detail_text_color(label_style.color_intent),
+        None,
         Length::Fixed(label_style.measure),
         true,
     ));
@@ -2415,7 +2412,7 @@ fn view_action_button_on_surface(
         content = content.push(styled_text(
             subtitle.clone(),
             subtitle_style,
-            detail_text_color(subtitle_style.color_intent),
+            None,
             Length::Fixed(subtitle_style.measure),
             true,
         ));
@@ -2482,7 +2479,7 @@ fn view_action_menu_on_surface(
     label_row = label_row.push(styled_text(
         action.label.clone(),
         label_style,
-        detail_text_color(label_style.color_intent),
+        None,
         Length::Fixed(label_style.measure),
         true,
     ));
@@ -3293,10 +3290,11 @@ fn metadata_render_groups(
 fn styled_text(
     content: String,
     style: DetailTextStyle,
-    color: Color,
+    color: impl Into<Option<Color>>,
     width: Length,
     bounded: bool,
 ) -> Element<'static, UiMessage> {
+    let color = color.into();
     let max_lines = bounded.then(|| style.max_lines()).flatten();
     let wrapping = text_wrapping(style.overflow, max_lines.is_some());
     let mut label = text(content)
@@ -3305,7 +3303,7 @@ fn styled_text(
         .width(width)
         .wrapping(wrapping)
         .align_x(text_alignment(style.alignment))
-        .color(color);
+        .style(move |_| text::Style { color });
 
     if let Some(lines) = max_lines {
         let height = style.line_height_px() * f32::from(lines);
@@ -3472,12 +3470,7 @@ fn detail_action_button_style_on_surface(
             if hovered {
                 theme::design_accent_hover()
             } else {
-                Color::from_rgba(
-                    theme::design_accent().r,
-                    theme::design_accent().g,
-                    theme::design_accent().b,
-                    0.82,
-                )
+                theme::design_accent()
             }
         } else if hovered {
             Color::from_rgba(1.0, 1.0, 1.0, 0.18)
@@ -3488,6 +3481,8 @@ fn detail_action_button_style_on_surface(
         button::Style {
             text_color: if disabled {
                 theme::MediaServerTheme::TEXT_DIMMED
+            } else if role == DetailActionRole::Primary {
+                theme::accent_foreground(background)
             } else {
                 theme::MediaServerTheme::TEXT_PRIMARY
             },
@@ -3548,6 +3543,8 @@ fn detail_action_button_style(
         button::Style {
             text_color: if disabled {
                 theme::MediaServerTheme::TEXT_DIMMED
+            } else if role == DetailActionRole::Primary {
+                theme::accent_foreground(background)
             } else {
                 theme::MediaServerTheme::TEXT_PRIMARY
             },

@@ -8,6 +8,9 @@
 pub mod visual_qa;
 
 #[cfg(test)]
+mod desktop_foundation_tests;
+
+#[cfg(test)]
 mod atmosphere_tests;
 #[cfg(test)]
 mod background_tests;

@@ -14,10 +14,13 @@ pub fn resolved_button_style(
     variant: Button,
 ) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
     let secondary = matches!(variant, Button::Secondary);
+    let primary = matches!(variant, Button::Primary);
     let original = variant.style();
     move |theme, status| {
         let mut style = original(theme, status);
-        style.text_color = surfaces.primary(style.text_color);
+        if !primary {
+            style.text_color = surfaces.primary(style.text_color);
+        }
         style.border.radius =
             surfaces.control_radius(style.border.radius.top_left).into();
         if secondary {
@@ -209,6 +212,11 @@ impl MediaServerTheme {
     }
 }
 
+/// Foreground for a filled action, including arbitrary saved user accents.
+pub fn accent_foreground(background: Color) -> Color {
+    iced::theme::palette::readable(background, MediaServerTheme::TEXT_PRIMARY)
+}
+
 /// Resolve the same explicit user/preview accent for ordinary detail controls.
 pub fn design_accent() -> Color {
     accent()
@@ -226,6 +234,21 @@ pub fn design_accent_glow() -> Color {
 mod tests {
     use super::*;
     use crate::domains::ui::windows::WindowKind;
+
+    #[test]
+    fn filled_action_text_has_contrast_for_light_and_dark_user_accents() {
+        for background in [
+            MediaServerTheme::ACCENT,
+            Color::WHITE,
+            Color::from_rgb8(0, 40, 90),
+            Color::from_rgb8(230, 180, 20),
+        ] {
+            assert!(
+                accent_foreground(background).relative_contrast(background)
+                    >= 4.5
+            );
+        }
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn ordinary_theme_preserves_explicit_accent_preferences() {
@@ -536,7 +559,7 @@ impl Button {
                 };
 
                 button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
+                    text_color: accent_foreground(background),
                     background: Some(Background::Color(background)),
                     border: Border {
                         color: background,
@@ -577,7 +600,7 @@ impl Button {
                 };
 
                 button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
+                    text_color: accent_foreground(background),
                     background: Some(Background::Color(background)),
                     border: Border {
                         color: background,
@@ -618,7 +641,7 @@ impl Button {
                 };
 
                 button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
+                    text_color: accent_foreground(background),
                     background: Some(Background::Color(background)),
                     border: Border {
                         color: Color::TRANSPARENT,
