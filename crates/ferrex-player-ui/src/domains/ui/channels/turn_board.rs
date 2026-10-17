@@ -57,7 +57,20 @@ pub(super) fn view<'a>(
         ));
     }
     let mut contents = column![
-        visual::header(c, &board.title, true),
+        row![
+            crate::domains::ui::artwork::entity_image(
+                c.root,
+                crate::domains::ui::artwork::Entity::Channel(id),
+                crate::domains::ui::artwork::Variant::Poster,
+                None,
+                c.scale(84.0),
+                c.scale(126.0)
+            )
+            .map(|_| Message::Noop),
+            visual::header(c, &board.title, true)
+        ]
+        .spacing(c.scale(20.0))
+        .align_y(iced::Alignment::Center),
         row![
             c.muted(visual::order_label(board.source_order), 15.0),
             c.muted(visual::turn_label(board.turn_size), 15.0),
@@ -232,15 +245,44 @@ fn directory<'a>(
         content = content.push(c.muted("Loading channels…", 18.0));
     }
     for channel in state.channels.iter().filter(|c| !c.archived) {
-        content = content.push(c.choice(
-            &channel.title,
-            false,
-            Message::Open(channel.id),
-            true,
-        ));
+        let art = crate::domains::ui::artwork::entity_image(
+            c.root,
+            crate::domains::ui::artwork::Entity::Channel(channel.id),
+            crate::domains::ui::artwork::Variant::Poster,
+            None,
+            c.scale(84.0),
+            c.scale(126.0),
+        )
+        .map(|_| Message::Noop);
+        let event = Message::Open(channel.id);
+        let card = iced::widget::button(
+            row![
+                art,
+                column![
+                    c.label(&channel.title, 22.0),
+                    c.muted(
+                        if channel.personal {
+                            "Personal channel"
+                        } else {
+                            "Saved program"
+                        },
+                        14.0
+                    )
+                ]
+                .spacing(c.scale(8.0))
+            ]
+            .spacing(c.scale(20.0))
+            .align_y(iced::Alignment::Center),
+        )
+        .on_press(Message::Open(channel.id))
+        .padding(c.scale(14.0))
+        .width(Length::Fill)
+        .style(crate::domains::ui::theme::Button::MediaCard.style());
+        content = content.push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            card,event.clone(),c.scale(1.0),super::action_id(&event)));
     }
     content = content.push(visual::errors(state, c));
-    container(content)
+    container(scrollable(content).height(Length::Fill))
         .padding(c.scale(28.0))
         .width(Length::Fill)
         .height(Length::Fill)

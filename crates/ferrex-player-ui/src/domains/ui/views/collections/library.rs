@@ -145,9 +145,33 @@ fn collection_content_at<'a>(
         .center_y(56.0 * scale)
         .into()
     } else {
-        Space::new().height(56.0 * scale).into()
+        Space::new().height(8.0 * scale).into()
     };
-    column![bar, gap, content].height(Length::Fill).into()
+    use crate::domains::ui::artwork::{self, Entity, Variant};
+    let identity = Entity::Collection(id.0);
+    let art = artwork::entity_image(
+        state,
+        identity,
+        Variant::Poster,
+        detail.summary.artwork.poster_iid,
+        48.0 * scale,
+        72.0 * scale,
+    );
+    let artwork_controls = row![
+        art,
+        artwork::entry(
+            state,
+            identity,
+            &detail.summary.title,
+            artwork::can_edit_collection(state, &detail.summary)
+                && workspace.is_none_or(|w| !w.is_editing())
+        )
+    ]
+    .spacing(12.0 * scale)
+    .align_y(iced::Alignment::Center);
+    column![bar, artwork_controls, gap, content]
+        .height(Length::Fill)
+        .into()
 }
 
 fn collection_items_section<'a>(

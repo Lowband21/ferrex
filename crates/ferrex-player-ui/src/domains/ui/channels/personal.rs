@@ -1989,15 +1989,16 @@ pub fn view<'a>(
     state: &'a PersonalState,
     root: &'a crate::state::State,
 ) -> Element<'a, Message> {
-    let context = visual::Context::new(root);
-    match state.presentation.route {
-        Route::Directory | Route::Board(_) => turn_board::view(state, context),
-        Route::Sources(_)
-        | Route::SourceSettings(_, _)
-        | Route::TurnSettings(_) => sources::view(state, context),
-        Route::Picker(_) => source_picker::view(state, context),
-        Route::WatchRecord(_) => sources::watch_record(state, context),
-    }
+    iced::widget::responsive(move |bounds| {
+        let mut context = visual::Context::new(root);
+        context.bounds = bounds;
+        match state.presentation.route {
+            Route::Directory | Route::Board(_) => turn_board::view(state, context),
+            Route::Sources(_) | Route::SourceSettings(_, _) | Route::TurnSettings(_) => sources::view(state, context),
+            Route::Picker(_) => source_picker::view(state, context),
+            Route::WatchRecord(_) => sources::watch_record(state, context),
+        }
+    }).into()
 }
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()

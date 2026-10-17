@@ -155,7 +155,7 @@ fn sources<'a>(
         column![
             visual::header(c, "Sources and forecast", true),
             visual::errors(state, c),
-            row![
+            c.split(
                 scrollable(list)
                     .id(iced::widget::Id::from(format!(
                         "personal-sources:{:?}",
@@ -164,11 +164,10 @@ fn sources<'a>(
                     .on_scroll(|v| Message::SourcesScrolled(
                         v.absolute_offset().y
                     ))
-                    .width(Length::FillPortion(3)),
-                container(preview).width(Length::FillPortion(2))
-            ]
-            .spacing(c.scale(24.0))
-            .height(Length::Fill),
+                    .height(Length::Fill)
+                    .into(),
+                preview,
+            ),
             footer,
         ]
         .spacing(c.scale(18.0)),
@@ -422,14 +421,12 @@ fn source_settings<'a>(
     container(
         column![
             visual::header(c, "Source settings", false),
+            c.split(
+                scrollable(settings).height(Length::Fill).into(),
+                preview(state, c)
+            ),
             row![
-                scrollable(settings).width(Length::Fill),
-                container(preview(state, c)).width(Length::Fill)
-            ]
-            .spacing(c.scale(28.0))
-            .height(Length::Fill),
-            row![
-                c.action("Save changes", Message::SettingsDone, true, true),
+                c.action("Done", Message::SettingsDone, true, true),
                 c.action("Cancel", Message::SettingsCancel, true, false)
             ]
             .spacing(c.scale(12.0)),
@@ -504,14 +501,12 @@ fn turn_settings<'a>(
     container(
         column![
             visual::header(c, "Turn settings", false),
+            c.split(
+                scrollable(settings).height(Length::Fill).into(),
+                preview(state, c)
+            ),
             row![
-                settings.width(Length::Fill),
-                container(preview(state, c)).width(Length::Fill)
-            ]
-            .spacing(c.scale(28.0))
-            .height(Length::Fill),
-            row![
-                c.action("Save changes", Message::SettingsDone, true, true),
+                c.action("Done", Message::SettingsDone, true, true),
                 c.action("Cancel", Message::SettingsCancel, true, false)
             ]
             .spacing(c.scale(12.0)),

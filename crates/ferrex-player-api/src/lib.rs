@@ -51,3 +51,6 @@ pub mod media_references;
 
 /// Captured read-only personalized Home layout and enrolled rows.
 pub mod home_layout;
+
+/// Captured, capability-gated entity artwork transport.
+pub mod artwork;

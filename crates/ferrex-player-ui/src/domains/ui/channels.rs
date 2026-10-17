@@ -1759,6 +1759,7 @@ pub(crate) fn with_playback_recovery<'a>(
 }
 
 pub fn view(state: &State) -> Element<'_, UiMessage> {
+    if let Some(editor) = super::artwork::editor_view(state) { return editor; }
     if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) {
         return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
     }
@@ -1787,6 +1788,13 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             ]
             .height(Length::Fill)
             .into();
+        }
+        use authoring::personal::model::Route;
+        if let Route::Board(id) = state.domains.ui.state.channels.personal.presentation.route {
+            if let Some(board) = state.domains.ui.state.channels.personal.boards.get(&id) {
+                let entry = super::artwork::entry(state, super::artwork::Entity::Channel(id), &board.title, true);
+                return column![container(entry).padding([8,28]), view].height(Length::Fill).into();
+            }
         }
         return view;
     }

@@ -250,6 +250,9 @@ pub fn collection_status_summary(
 }
 
 pub fn view_collections(state: &State) -> Element<'_, UiMessage> {
+    if let Some(editor) = crate::domains::ui::artwork::editor_view(state) {
+        return editor;
+    }
     let fonts = &state.domains.ui.state.size_provider.font;
     let tab = collections::collections_tab(state);
     let load_state = tab
@@ -323,6 +326,9 @@ pub fn view_collection_detail(
     state: &State,
     collection_id: ferrex_core::api::types::collections::CollectionId,
 ) -> Element<'_, UiMessage> {
+    if let Some(editor) = crate::domains::ui::artwork::editor_view(state) {
+        return editor;
+    }
     let fonts = &state.domains.ui.state.size_provider.font;
     let tab = collections::collections_tab(state);
     let detail_state =
@@ -413,14 +419,16 @@ fn collections_header(state: &State) -> Element<'_, UiMessage> {
             ]
             .spacing(6),
             Space::new().width(Length::Fill),
-            button("New manual collection")
+            button("New collection")
                 .on_press(CollectionsMessage::ToggleCreateForm.into())
                 .style(theme::Button::Primary.style()),
             button(if loading { "Refreshing…" } else { "Refresh" })
                 .on_press(CollectionsMessage::Refresh.into())
                 .style(theme::Button::Secondary.style()),
         ]
-        .align_y(iced::Alignment::Center),
+        .spacing(12)
+        .align_y(iced::Alignment::Center)
+        .wrap(),
     )
     .width(Length::Fill)
     .into()
@@ -433,7 +441,7 @@ fn collection_create_form<'a>(
     let mut submit = button(if form.submitting {
         "Creating…"
     } else {
-        "Create manual collection"
+        "Create collection"
     })
     .style(theme::Button::Primary.style());
     if !form.submitting {
@@ -441,32 +449,37 @@ fn collection_create_form<'a>(
     }
 
     let mut fields = column![
-        text("Create manual collection")
+        text("Create collection")
             .size(fonts.subtitle)
             .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        text("Start with editable metadata and a default media scope. Dynamic rule builders stay out of this flow.")
+        text("Choose a name, then add titles to your collection.")
             .size(fonts.caption)
             .color(theme::MediaServerTheme::TEXT_SECONDARY),
         text_input("Collection title", &form.title)
             .padding(12)
             .size(fonts.body)
             .style(theme::TextInput::style())
-            .on_input(|value| CollectionsMessage::CreateTitleChanged(value).into())
+            .on_input(
+                |value| CollectionsMessage::CreateTitleChanged(value).into()
+            )
             .on_submit(CollectionsMessage::SubmitCreate.into()),
         text_input("Description (optional)", &form.description)
             .padding(12)
             .size(fonts.body)
             .style(theme::TextInput::style())
-            .on_input(|value| CollectionsMessage::CreateDescriptionChanged(value).into()),
+            .on_input(|value| {
+                CollectionsMessage::CreateDescriptionChanged(value).into()
+            }),
         row![
             column![
-                text("Media scope default")
+                text("Include")
                     .size(fonts.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
                 pick_list(
                     CollectionMediaScopeChoice::OPTIONS,
                     Some(form.media_scope),
-                    |scope| CollectionsMessage::CreateScopeChanged(scope).into(),
+                    |scope| CollectionsMessage::CreateScopeChanged(scope)
+                        .into(),
                 )
                 .placeholder("Media scope")
                 .width(Length::Fixed(220.0)),
@@ -479,7 +492,8 @@ fn collection_create_form<'a>(
                 .style(theme::Button::Secondary.style()),
         ]
         .align_y(iced::Alignment::End)
-        .spacing(12),
+        .spacing(12)
+        .wrap(),
     ]
     .spacing(12);
 
@@ -501,122 +515,79 @@ fn collection_card<'a>(
     summary: &'a CollectionSummary,
     state: &'a State,
 ) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
-    let row_model = collection_summary_row(summary);
-    let badges = row(vec![
-        badge(row_model.kind.clone(), fonts.caption),
-        badge(row_model.source.clone(), fonts.caption),
-        badge(row_model.visibility.clone(), fonts.caption),
-        badge(row_model.status.clone(), fonts.caption),
-    ])
-    .spacing(8)
-    .align_y(iced::Alignment::Center);
-
-    let materialization_color = if row_model.is_stale {
-        theme::MediaServerTheme::WARNING
-    } else {
-        theme::MediaServerTheme::TEXT_SECONDARY
-    };
-
-    let content = row![
-        collection_art_block(
-            row_model.artwork.clone(),
-            row_model.theme.clone(),
-            fonts.caption,
-        ),
-        column![
-            row![
-                text(row_model.title.clone())
-                    .size(fonts.subtitle)
-                    .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                Space::new().width(Length::Fill),
-                text(row_model.item_count.clone())
-                    .size(fonts.body)
-                    .color(theme::MediaServerTheme::TEXT_PRIMARY),
-            ]
-            .align_y(iced::Alignment::Center),
-            text(row_model.description.clone())
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            badges,
-            row![
-                text(row_model.media_scope.clone())
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                text("•")
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                text(row_model.presentation.clone())
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                text("•")
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                text(row_model.duplicate_policy.clone())
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            ]
-            .spacing(8)
-            .align_y(iced::Alignment::Center),
-            text(row_model.materialization.clone())
-                .size(fonts.caption)
-                .color(materialization_color),
+    use crate::domains::ui::artwork::{self, Entity, Variant};
+    let sizes = &state.domains.ui.state.size_provider;
+    let fonts = &sizes.font;
+    let scale = sizes.scale;
+    iced::widget::responsive(move |bounds| {
+        let narrow = bounds.width < 560.0 * scale;
+        let art_width = (if narrow { 80.0 } else { 120.0 }) * scale;
+        let art = artwork::entity_image(
+            state,
+            Entity::Collection(summary.identity.id.0),
+            Variant::Poster,
+            summary.artwork.poster_iid.or(summary.artwork.backdrop_iid),
+            art_width,
+            art_width * 1.5,
+        );
+        let mut labels = column![
+            text(summary.title.clone())
+                .size(fonts.subtitle)
+                .color(theme::MediaServerTheme::TEXT_PRIMARY),
+            text(format!(
+                "{} · {}",
+                item_count_label(summary.item_count),
+                kind_label(summary.kind)
+            ))
+            .size(fonts.caption)
+            .color(theme::MediaServerTheme::TEXT_SECONDARY),
         ]
-        .spacing(8)
-        .width(Length::Fill),
-    ]
-    .spacing(16)
-    .align_y(iced::Alignment::Center);
-
-    button(
-        container(content)
-            .padding(18)
+        .spacing(8.0 * scale)
+        .width(Length::Fill);
+        if let Some(description) = summary
+            .description
+            .as_ref()
+            .filter(|d| !d.trim().is_empty())
+        {
+            labels = labels.push(
+                text(description)
+                    .size(fonts.body)
+                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+            );
+        }
+        if is_materialization_stale(summary) {
+            labels = labels.push(
+                text(materialization_label(summary))
+                    .size(fonts.caption)
+                    .color(theme::MediaServerTheme::WARNING),
+            );
+        }
+        let event: UiMessage =
+            UiShellMessage::ViewCollection(summary.identity.id).into();
+        let card = button(
+            container(
+                row![art, labels]
+                    .spacing(18.0 * scale)
+                    .align_y(iced::Alignment::Center),
+            )
+            .padding(14.0 * scale)
             .width(Length::Fill)
             .style(theme::Container::Card.style()),
-    )
-    .on_press(UiShellMessage::ViewCollection(summary.identity.id).into())
-    .style(theme::Button::MediaCard.style())
-    .width(Length::Fill)
-    .into()
-}
-
-fn collection_art_block<'a>(
-    artwork: String,
-    theme_name: String,
-    font_size: f32,
-) -> Element<'a, UiMessage> {
-    container(
-        column![
-            text(artwork)
-                .size(font_size)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-            text(theme_name)
-                .size(font_size)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        ]
-        .spacing(6)
-        .align_x(iced::Alignment::Center),
-    )
-    .width(Length::Fixed(168.0))
-    .height(Length::Fixed(104.0))
-    .padding(12)
-    .align_x(iced::alignment::Horizontal::Center)
-    .align_y(iced::alignment::Vertical::Center)
-    .style(theme::Container::HeaderAccent.style())
-    .into()
-}
-
-fn badge<'a>(
-    label: impl Into<String>,
-    font_size: f32,
-) -> Element<'a, UiMessage> {
-    container(
-        text(label.into())
-            .size(font_size)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-    )
-    .padding([4, 8])
-    .style(theme::Container::HeaderAccent.style())
+        )
+        .on_press(UiShellMessage::ViewCollection(summary.identity.id).into())
+        .style(theme::Button::MediaCard.style())
+        .width(Length::Fill);
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            card,
+            event,
+            scale,
+            iced::widget::Id::from(format!(
+                "collection-directory:{}",
+                summary.identity.id
+            )),
+        )
+    })
+    .height(Length::Shrink)
     .into()
 }
 

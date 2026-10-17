@@ -44,7 +44,7 @@ pub(super) fn actions<'a>(
     let live = w.draft.as_ref().is_some_and(|d| d.is_live());
     if let Some(c) = &w.candidates {
         let duplicate = w.candidate_selection_has_duplicate();
-        body=body.push(menu_item(if live{"Pin selected title"}else{"Add selected title"},false,(enabled && !c.searching && !duplicate && w.selected_visible_count()>0).then(||CollectionsMessage::Candidates {collection_id:id,action:collections::candidates::CandidateAction::StageSelected}.into()),paint))
+        body=body.push(menu_item(if live{"Pin selected titles"}else{"Add selected titles"},false,(enabled && !c.searching && !duplicate && w.selected_visible_count()>0).then(||CollectionsMessage::Candidates {collection_id:id,action:collections::candidates::CandidateAction::StageSelected}.into()),paint))
             .push(menu_item("Back to collection",false,Some(CollectionsMessage::Candidates {collection_id:id,action:collections::candidates::CandidateAction::Back}.into()),paint));
         if c.searching {
             body = body.push(

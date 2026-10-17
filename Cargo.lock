@@ -2519,6 +2519,7 @@ dependencies = [
  "regex",
  "reqwest",
  "reqwest-eventsource",
+ "rfd",
  "rkyv",
  "serde",
  "serde_json",

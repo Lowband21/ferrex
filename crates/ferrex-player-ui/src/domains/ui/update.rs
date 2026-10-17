@@ -20,6 +20,22 @@ use iced::Task;
 use std::time::Instant;
 
 pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
+    if state.domains.ui.state.artwork.editor.is_none() && matches!(&message,
+        UiMessage::Collections(super::collections::CollectionsMessage::Refresh | super::collections::CollectionsMessage::Retry)
+        | UiMessage::Channels(super::channels::ChannelsMessage::Refresh)
+        | UiMessage::Channels(super::channels::ChannelsMessage::Personal(super::channels::authoring::personal::Message::Refresh))) {
+        let _ = super::artwork::update(state, super::artwork::Message::Reload);
+    }
+    let mut result = update_ui_inner(state, message);
+    result.task = Task::batch([result.task, super::artwork::synchronize(state)]);
+    result
+}
+fn update_ui_inner(state: &mut State, message: UiMessage) -> DomainUpdateResult {
+    if state.domains.ui.state.artwork.editor.is_some()
+        && matches!(&message, UiMessage::Shell(_))
+    {
+        return super::artwork::update(state, super::artwork::Message::Close);
+    }
     super::views::tenfoot::components::navigation::capture_action(
         state, &message,
     );
@@ -68,6 +84,7 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
             update_feedback_ui(state, feedback_msg)
         }
         UiMessage::Channels(msg) => super::channels::update(state, msg),
+        UiMessage::Artwork(msg) => super::artwork::update(state, msg),
         UiMessage::Exploration(msg) => super::exploration::update(state, msg),
         UiMessage::SearchSession(msg) => {
             super::search_sessions::update(state, msg)

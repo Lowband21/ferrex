@@ -286,6 +286,11 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     .spacing(12)
     .align_y(Alignment::Center);
     let mut content = column![].spacing(sizes.scale(8.0));
+    if let Some(d) = definition.filter(|_| !reviewing) {
+        use crate::domains::ui::artwork::{self, Entity, Variant};
+        content = content.push(row![artwork::entity_image(state,Entity::Channel(d.id),Variant::Poster,None,sizes.scale(80.0),sizes.scale(120.0)),
+            artwork::entry(state,Entity::Channel(d.id),&d.preview.request.title,editable)].spacing(12).align_y(Alignment::Center));
+    }
     for attempt in &s.unresolved_saves {
         content = content.push(
             row![

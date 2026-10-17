@@ -36,6 +36,7 @@ impl Palette {
 pub struct Context<'a> {
     pub root: &'a State,
     pub palette: Palette,
+    pub bounds: iced::Size,
 }
 impl<'a> Context<'a> {
     pub fn new(root: &'a State) -> Self {
@@ -43,6 +44,7 @@ impl<'a> Context<'a> {
             SurfaceTokens::from_sizes(&root.domains.ui.state.size_provider);
         Self {
             root,
+            bounds: root.domains.ui.state.window_size,
             palette: Palette {
                 background: tokens.background(Color::from_rgb8(10, 17, 23)),
                 panel: tokens.surface(Color::from_rgb8(20, 35, 42)),
@@ -52,6 +54,37 @@ impl<'a> Context<'a> {
                 accent: theme::design_accent(),
                 line: tokens.border(Color::from_rgb8(57, 79, 86)),
             },
+        }
+    }
+    pub fn split(
+        self,
+        left: Element<'a, Message>,
+        right: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        if self.bounds.width < self.scale(820.0) {
+            column![
+                container(left)
+                    .width(Length::Fill)
+                    .height(Length::FillPortion(3)),
+                container(right)
+                    .width(Length::Fill)
+                    .height(Length::FillPortion(2))
+            ]
+            .spacing(self.scale(14.0))
+            .height(Length::Fill)
+            .into()
+        } else {
+            row![
+                container(left)
+                    .width(Length::FillPortion(3))
+                    .height(Length::Fill),
+                container(right)
+                    .width(Length::FillPortion(2))
+                    .height(Length::Fill)
+            ]
+            .spacing(self.scale(24.0))
+            .height(Length::Fill)
+            .into()
         }
     }
     pub fn scale(self, value: f32) -> f32 {

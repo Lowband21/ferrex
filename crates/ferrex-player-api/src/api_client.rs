@@ -543,6 +543,30 @@ impl ApiClient {
         mutation: bool,
         response_limit: usize,
     ) -> std::result::Result<T, crate::history::HistoryError> {
+        self.native_request_body(
+            lineage,
+            method,
+            path,
+            query,
+            body,
+            mutation,
+            response_limit,
+            "application/json",
+        )
+        .await
+    }
+
+    pub(crate) async fn native_request_body<T: DeserializeOwned>(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+        response_limit: usize,
+        content_type: &'static str,
+    ) -> std::result::Result<T, crate::history::HistoryError> {
         use crate::history::{Delivery, HistoryError, HistoryFailure};
         let after_dispatch = if mutation {
             Delivery::Uncertain
@@ -576,7 +600,7 @@ impl ApiClient {
                 .query(query);
             if let Some(body) = body {
                 builder = builder
-                    .header("Content-Type", "application/json")
+                    .header("Content-Type", content_type)
                     .body(body.to_vec());
             }
             let request = builder.build().map_err(|_| {
@@ -665,6 +689,16 @@ impl ApiClient {
                 .map_err(|_| {
                     HistoryError::new(HistoryFailure::Protocol, after_dispatch)
                 })?;
+            // Successful DELETE envelopes may intentionally carry JSON null.
+            if method == reqwest::Method::DELETE
+                && envelope.status == "success"
+                && envelope.error.is_none()
+                && envelope.data.is_none()
+            {
+                return serde_json::from_slice(b"null").map_err(|_| {
+                    HistoryError::new(HistoryFailure::Protocol, after_dispatch)
+                });
+            }
             let result = decode_api_response(envelope).map_err(|_| {
                 HistoryError::new(HistoryFailure::Protocol, after_dispatch)
             })?;
@@ -2100,6 +2134,36 @@ mod tests {
             }
         });
         (url, join)
+    }
+
+    #[tokio::test]
+    async fn artwork_raw_upload_and_null_delete_keep_captured_auth() {
+        use crate::artwork::*;
+        let upload_id=Uuid::new_v4();
+        let iid=Uuid::new_v4();
+        let (url,server)=fake_server(3,move |request| {
+            assert!(request.to_ascii_lowercase().contains("authorization: bearer artwork-test"));
+            if request.starts_with("GET /api/v1/native-capabilities") {
+                ("200 OK","application/json",r#"{"status":"success","data":{"schema_version":1,"server_id":"00000000-0000-0000-0000-000000000001","artwork":{"version":1}}}"#)
+            } else if request.starts_with("POST ") {
+                assert!(request.contains(&format!("/api/v1/artwork/uploads/{upload_id}")));
+                assert!(request.to_ascii_lowercase().contains("content-type: application/octet-stream"));
+                assert!(request.ends_with("raw-image-body"));
+                let response=format!(r#"{{"status":"success","data":{{"upload_id":"{upload_id}","iid":"{iid}","width":40,"height":20,"expires_at":"2030-01-01T00:00:00Z"}}}}"#);
+                ("200 OK","application/json",Box::leak(response.into_boxed_str()))
+            } else {
+                assert!(request.starts_with("DELETE "));
+                ("200 OK","application/json",r#"{"status":"success","data":null}"#)
+            }
+        });
+        let client=ApiClient::new(url); client.set_token(Some(fake_token("artwork-test"))).await;
+        let session=client.artwork_session().await.unwrap();
+        assert_eq!(session.upload(upload_id,b"raw-image-body").await.unwrap().iid,iid);
+        session.cancel(upload_id).await.unwrap();
+        server.join().unwrap();
+        client.set_token(None).await;
+        assert!(!session.current());
+        assert_eq!(session.read(ArtworkEntity::Collection,Uuid::new_v4()).await.unwrap_err().delivery,crate::history::Delivery::NotDispatched);
     }
 
     #[tokio::test]

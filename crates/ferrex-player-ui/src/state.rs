@@ -252,6 +252,7 @@ impl State {
             home_rows: Default::default(),
             collection_return: None,
             channels: Default::default(),
+            artwork: Default::default(),
             collection_save: Default::default(),
             exploration: Default::default(),
             search_sessions: Default::default(),

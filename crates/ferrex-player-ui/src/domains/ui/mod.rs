@@ -4,6 +4,7 @@
 
 pub mod background_ui;
 pub mod channels;
+pub mod artwork;
 pub mod collection_save;
 pub mod collections;
 pub mod components;
@@ -94,6 +95,7 @@ pub struct UIDomainState {
     pub(crate) collection_return:
         Option<shell_ui::return_point::CollectionReturn>,
     pub channels: channels::ChannelsState,
+    pub artwork: artwork::ArtworkState,
     pub collection_save: collection_save::CollectionSaveState,
     pub exploration: exploration::ExplorationState,
     pub search_sessions: search_sessions::Sessions,
