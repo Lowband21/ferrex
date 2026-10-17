@@ -136,7 +136,11 @@ impl AdminSession {
             } else {
                 value
                     .get("error")
-                    .and_then(Value::as_str)
+                    .and_then(|error| {
+                        error.as_str().or_else(|| {
+                            error.get("message").and_then(Value::as_str)
+                        })
+                    })
                     .or_else(|| value.get("message").and_then(Value::as_str))
                     .map(str::to_owned)
                     .unwrap_or_else(|| {
@@ -251,6 +255,20 @@ mod tests {
             .request(Method::PUT, "/api/v1/libraries/test", Some(json!({})))
             .await;
         assert!(result.unwrap_err().uncertain);
+        server.join().unwrap();
+        let (url, server) = self::server(
+            409,
+            r#"{"error":{"message":"Email already exists","status":409}}"#,
+        );
+        let client = authenticated(url).await;
+        let result: Result<Value, _> = client
+            .admin_session()
+            .unwrap()
+            .request(Method::POST, "/api/v1/users", Some(json!({})))
+            .await;
+        let error = result.unwrap_err();
+        assert_eq!(error.message, "Email already exists");
+        assert!(!error.uncertain);
         server.join().unwrap();
     }
     #[tokio::test]

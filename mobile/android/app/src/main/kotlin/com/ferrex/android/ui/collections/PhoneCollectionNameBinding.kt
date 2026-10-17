@@ -14,7 +14,7 @@ internal data class PhoneCollectionNameBinding(
     val onCancel: () -> Unit,
 )
 
-private fun CollectionAuthoringDraft.sameNameSubject(origin: CollectionAuthoringDraft): Boolean = when {
+internal fun CollectionAuthoringDraft.sameNameSubject(origin: CollectionAuthoringDraft): Boolean = when {
     this is CollectionAuthoringDraft.Browse && origin is CollectionAuthoringDraft.Browse ->
         capture == origin.capture && preview == origin.preview && base == origin.base
     this is CollectionAuthoringDraft.Members && origin is CollectionAuthoringDraft.Members -> plan.snapshot == origin.plan.snapshot

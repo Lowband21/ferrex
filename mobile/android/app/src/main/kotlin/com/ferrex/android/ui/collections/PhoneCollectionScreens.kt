@@ -59,7 +59,7 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
             if (chooser != null) {
                 LazyColumn(modifier = Modifier.height((64 + chooser.destinations.size.coerceAtMost(5) * 56).dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { Text("Save to collection") }
-                    if (chooser.loading) item { CircularProgressIndicator() }
+                    if (chooser.loading) item { CircularProgressIndicator(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
                     chooser.error?.let { error -> item {
                         Text(error)
                         TextButton(onClick = { controller.open(chooser.target) }) { Text("Retry") }
@@ -74,7 +74,7 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
                     Text(operation.destination.title)
                     Text(operation.statusText())
                     operation.message?.let { Text(it) }
-                    if (operation.busy) CircularProgressIndicator()
+                    if (operation.busy) CircularProgressIndicator(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
                     if (operation.canRead) TextButton(onClick = { controller.readMembership(operation.id) }) { Text("Check again") }
                     if (operation.canRetrySave) TextButton(onClick = { controller.retryAbsent(operation.id) }) { Text("Retry save") }
                     if (operation.canUndo) TextButton(onClick = { controller.undo(operation.id) }) { Text("Undo") }
@@ -143,7 +143,7 @@ fun PhoneCollectionsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(if (inspection == null) 0.dp else 16.dp),
             ) {
                 if (inspection == null) {
-                    if (state.directoryLoading) item("collections-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    if (state.directoryLoading) item("collections-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
                     state.directoryError?.let { error -> item("collections-error", span = { GridItemSpan(maxLineSpan) }) {
                         Column {
                             Text(error, color = MaterialTheme.colorScheme.error)
@@ -180,7 +180,7 @@ fun PhoneCollectionsScreen(
                         }
                     }
                 } else {
-                    if (inspection.loading || metadataLoading) item("collection-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    if (inspection.loading || metadataLoading) item("collection-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
                     (inspection.error ?: metadataError)?.let { error -> item("collection-error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) } }
                     if (!inspection.loading && members.isEmpty() && inspection.error == null) item("collection-empty", span = { GridItemSpan(maxLineSpan) }) { Text("No members", modifier = Modifier.padding(vertical = 16.dp)) }
                     // Section order follows043; member order within each section remains server-owned.

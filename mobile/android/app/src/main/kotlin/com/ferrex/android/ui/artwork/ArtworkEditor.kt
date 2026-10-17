@@ -72,7 +72,7 @@ import kotlin.math.roundToInt
     }
     BackHandler { close() }
     Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
-        Surface(Modifier.padding(12.dp).widthIn(max = 880.dp).fillMaxWidth().imePadding(), shape = MaterialTheme.shapes.large) {
+        Surface(Modifier.padding(12.dp).widthIn(max = 880.dp).fillMaxWidth().imePadding(), shape = androidx.compose.foundation.shape.RoundedCornerShape(4.dp)) {
             BoxWithConstraints {
                 Column(Modifier.heightIn(max = maxHeight).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Artwork", style = MaterialTheme.typography.headlineSmall)

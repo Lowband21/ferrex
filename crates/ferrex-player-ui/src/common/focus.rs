@@ -15,6 +15,7 @@ pub enum FocusArea {
     AuthPinEntry,
     AuthPinSetup,
     LibraryForm,
+    SettingsWorkspace,
 }
 
 /// Messages emitted by focus infra.
@@ -75,6 +76,8 @@ pub struct FocusManager {
 struct ActiveArea {
     area: FocusArea,
     has_multiple_fields: bool,
+    dynamic_fields: Option<Vec<Id>>,
+    dynamic_scope: Option<String>,
 }
 
 impl FocusManager {
@@ -107,9 +110,30 @@ impl FocusManager {
         self.active = Some(ActiveArea {
             area,
             has_multiple_fields: fields.len() > 1,
+            dynamic_fields: None,
+            dynamic_scope: None,
         });
 
         fields.first().map(|lazy| (**lazy).clone())
+    }
+
+    /// Register fields from the current settings page. Unchanged registration
+    /// preserves focus; a page/modal transition invalidates queued probe results.
+    pub fn register_settings_fields(&mut self, scope: String, fields: Vec<Id>) {
+        if self.active.as_ref().is_some_and(|active| {
+            active.area == FocusArea::SettingsWorkspace
+                && active.dynamic_scope.as_ref() == Some(&scope)
+                && active.dynamic_fields.as_ref() == Some(&fields)
+        }) {
+            return;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.active = Some(ActiveArea {
+            area: FocusArea::SettingsWorkspace,
+            has_multiple_fields: fields.len() > 1,
+            dynamic_fields: Some(fields),
+            dynamic_scope: Some(scope),
+        });
     }
 
     /// A factory replacement reuses windows but never the preceding input scope.
@@ -142,8 +166,15 @@ impl FocusManager {
     }
 
     pub fn active_field_ids(&self) -> Option<Vec<Id>> {
-        let fields = self.active.as_ref().map(|active| active.area.fields())?;
-        Some(fields.iter().map(|lazy| (**lazy).clone()).collect())
+        let active = self.active.as_ref()?;
+        Some(active.dynamic_fields.clone().unwrap_or_else(|| {
+            active
+                .area
+                .fields()
+                .iter()
+                .map(|lazy| (**lazy).clone())
+                .collect()
+        }))
     }
 
     pub fn resolve_traverse(
@@ -151,13 +182,7 @@ impl FocusManager {
         backwards: bool,
         focused: Option<&Id>,
     ) -> Option<Id> {
-        let active = self.active.as_ref()?;
-        let present: Vec<Id> = active
-            .area
-            .fields()
-            .iter()
-            .map(|lazy| (**lazy).clone())
-            .collect();
+        let present = self.active_field_ids()?;
 
         self.resolve_traverse_present(backwards, focused, &present)
     }
@@ -170,11 +195,9 @@ impl FocusManager {
     ) -> Option<Id> {
         let active = self.active.as_ref()?;
 
-        let ordered_present: Vec<Id> = active
-            .area
-            .fields()
-            .iter()
-            .map(|lazy| (**lazy).clone())
+        let ordered_present: Vec<Id> = self
+            .active_field_ids()?
+            .into_iter()
             .filter(|id| present.iter().any(|p| p == id))
             .collect();
 
@@ -223,6 +246,7 @@ impl FocusArea {
             FocusArea::AuthPinEntry => AUTH_PIN_ENTRY_FIELDS,
             FocusArea::AuthPinSetup => AUTH_PIN_SETUP_FIELDS,
             FocusArea::LibraryForm => LIBRARY_FORM_FIELDS,
+            FocusArea::SettingsWorkspace => &[],
         }
     }
 }
@@ -1260,3 +1284,31 @@ static LIBRARY_FORM_FIELDS: &[FocusId] = &[
     &LIBRARY_FORM_PATHS,
     &LIBRARY_FORM_SCAN_INTERVAL,
 ];
+
+#[cfg(test)]
+mod settings_traversal_tests {
+    use super::*;
+    #[test]
+    fn settings_page_and_modal_replace_pending_probes_without_resetting_edits()
+    {
+        let mut focus = FocusManager::default();
+        let fields = vec![Id::new("password"), Id::new("confirm")];
+        focus.register_settings_fields("account-a".into(), fields.clone());
+        let generation = focus.generation();
+        focus.register_settings_fields("account-a".into(), fields.clone());
+        assert!(focus.is_generation(generation));
+        assert_eq!(
+            focus.resolve_traverse(false, Some(&fields[0])),
+            Some(fields[1].clone())
+        );
+        focus.register_settings_fields("account-b".into(), fields.clone());
+        assert!(!focus.is_generation(generation));
+        let generation = focus.generation();
+        focus.register_settings_fields("account-b:modal".into(), vec![]);
+        assert!(!focus.is_generation(generation));
+        assert_eq!(focus.resolve_traverse(false, Some(&fields[0])), None);
+        focus.activate(FocusArea::AuthPreAuthLogin);
+        assert_eq!(focus.active_field_ids().unwrap().len(), 2);
+        assert!(!focus.active_field_ids().unwrap().contains(&fields[0]));
+    }
+}

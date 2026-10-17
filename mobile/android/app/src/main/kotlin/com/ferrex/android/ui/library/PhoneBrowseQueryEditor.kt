@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,7 +84,7 @@ internal fun PhoneBrowseQueryEditor(
 ) {
     val library = state.library
     val collection = state.collection
-    var expanded by remember(editorScopeKey(state)) { mutableStateOf<FilterGroup?>(null) }
+    var expanded by rememberSaveable(editorScopeKey(state)) { mutableStateOf<FilterGroup?>(null) }
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))
         .testTag("phone-browse-query-editor")) {
         Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f)), verticalAlignment = Alignment.CenterVertically) {
@@ -158,7 +159,7 @@ internal fun PhoneBrowseQueryEditor(
 
 @Composable
 private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks) {
-    var open by remember(editorScopeKey(state)) { mutableStateOf(false) }
+    var open by rememberSaveable(editorScopeKey(state)) { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(EditorField, RoundedCornerShape(4.dp))
             .border(1.dp, EditorLine, RoundedCornerShape(4.dp)).clickable(role = Role.Button) { open = true }

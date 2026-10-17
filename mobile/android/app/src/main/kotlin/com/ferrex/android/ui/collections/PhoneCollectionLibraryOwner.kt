@@ -1,6 +1,7 @@
 package com.ferrex.android.ui.collections
 
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.image.BackdropImageSize
@@ -72,24 +73,28 @@ internal fun rememberPhoneCollectionLibrary(
     val liveConfirmed by rememberUpdatedState(onConfirmed)
     val scope = rememberCoroutineScope()
     var saving by remember(binding, collectionId) { mutableStateOf(false) }
-    var editorVisit by remember(binding, collectionId) { mutableStateOf<String?>(null) }
-    var membersEditing by remember(binding, collectionId, definition?.definition_revision) { mutableStateOf(false) }
+    var editorVisit by key(binding, collectionId) { rememberSaveable { mutableStateOf<String?>(null) } }
+    var membersEditing by key(binding, collectionId, definition?.definition_revision) { rememberSaveable { mutableStateOf(false) } }
     val receipt = state.lastReceipt?.takeIf { it.collection_id == collectionId }
     // GET only. Wait for the existing actor instead of losing a changed inspection while it is busy.
     LaunchedEffect(controller, binding, collectionId, receipt?.operation_id, authoringAvailable) {
         if (!authoringAvailable || controller == null || binding == null || collectionId == null) return@LaunchedEffect
         controller.state.first { !it.busy || it.binding != binding }
         if (controller.state.value.binding != binding) return@LaunchedEffect
-        controller.open(collectionId)?.join()
+        val retained = controller.state.value
+        // Recreating the view must not replace a staged edit plan with a fresh GET.
+        val sameDefinition = retained.definition?.collection_id == collectionId
+        val sameReceipt = receipt == null || retained.draft != null
+        if(!sameDefinition || !sameReceipt || retained.draftNeedsReload) controller.open(collectionId)?.join()
         if (receipt != null && controller.state.value.binding == binding) liveConfirmed(collectionId)
     }
     val query = key(binding, view?.viewportKey, view?.definitionRevision) {
-        var selection by remember { mutableStateOf(view?.query?.let { LibraryBrowseSelection(applied = it, draft = it) }
-            ?: LibraryBrowseSelection()) }
+        var encodedSelection by rememberSaveable { mutableStateOf<String?>(null) }
+        val selection = encodedSelection?.let(::decodeCollectionSelection) ?: view?.query?.let { LibraryBrowseSelection(applied = it, draft = it) } ?: LibraryBrowseSelection()
         rememberPhoneBrowseQuery(transport, resolver, binding?.index.takeIf { view != null }, library, selection,
             movieLibraries.firstOrNull { it.library.id == library?.id }, seriesLibraries.firstOrNull { it.library.id == library?.id },
             cacheScope, backdropSize, online, visible && view != null) { captured, info, next ->
-            if (captured == binding?.index && info.id == view?.libraryId) selection = next
+            if (captured == binding?.index && info.id == view?.libraryId) encodedSelection = encodeCollectionSelection(next)
         }
     }
     val renderedVisit = editorVisit

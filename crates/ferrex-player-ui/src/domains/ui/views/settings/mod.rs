@@ -66,28 +66,34 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     let background =
         sidebar::build_settings_layout(state, current_section, content);
-    if let Some(dialog) = workspace::confirmation(state) {
-        crate::domains::ui::widgets::modal_scope::modal_scope(
-            background,
-            dialog,
-            |key, modifiers, repeat, composing| {
-                if !repeat
-                    && !composing
-                    && modifiers.is_empty()
-                    && matches!(
-                        key,
-                        iced::keyboard::Key::Named(
-                            iced::keyboard::key::Named::Escape
-                        )
-                    )
-                {
-                    Some(crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(crate::domains::settings::workspace::Message::Cancel).into())
-                } else {
-                    None
+    crate::domains::ui::widgets::modal_scope::optional_modal_scope(
+        background,
+        workspace::confirmation(state),
+        |key, modifiers, repeat, composing| {
+            use crate::domains::settings::workspace::Message;
+            use iced::keyboard::{Key, key::Named};
+            if repeat
+                || composing
+                || modifiers.control()
+                || modifiers.alt()
+                || modifiers.logo()
+            {
+                return None;
+            }
+            let message = match key {
+                Key::Named(Named::Escape) => Message::Cancel,
+                Key::Named(Named::Tab) => Message::ModalNext,
+                Key::Named(Named::Enter | Named::Space) => {
+                    Message::ModalActivate
                 }
-            },
-        )
-    } else {
-        background
-    }
+                _ => return None,
+            };
+            Some(
+                crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(
+                    message,
+                )
+                .into(),
+            )
+        },
+    )
 }

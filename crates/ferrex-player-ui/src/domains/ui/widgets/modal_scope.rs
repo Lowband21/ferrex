@@ -1,4 +1,5 @@
 //! Native modal input and focus isolation; callers own content and decisions.
+use iced::advanced::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, input_method, layout, overlay, renderer,
     widget::{Operation, Tree, tree},
@@ -21,15 +22,34 @@ pub fn modal_scope<'a, Message: 'a>(
     ) -> Option<Message>
     + 'a,
 ) -> Element<'a, Message> {
+    optional_modal_scope(background, Some(content.into()), key_handler)
+}
+
+/// Retain the background widget tree across opening and closing a modal.
+/// Only the active surface receives input, focus operations, or overlays.
+pub fn optional_modal_scope<'a, Message: 'a>(
+    background: impl Into<Element<'a, Message>>,
+    content: Option<Element<'a, Message>>,
+    key_handler: impl Fn(
+        &keyboard::Key,
+        keyboard::Modifiers,
+        bool,
+        bool,
+    ) -> Option<Message>
+    + 'a,
+) -> Element<'a, Message> {
+    let active = content.is_some();
     Element::new(Scope {
         background: background.into(),
-        content: content.into(),
+        content: content.unwrap_or_else(|| iced::widget::Space::new().into()),
+        active,
         key_handler,
     })
 }
 
 struct Scope<'a, Message, KeyHandler> {
     key_handler: KeyHandler,
+    active: bool,
     background: Element<'a, Message>,
     content: Element<'a, Message>,
 }
@@ -86,6 +106,15 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        if !self.active {
+            self.background.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout.children().next().unwrap(),
+                renderer,
+                operation,
+            );
+            return;
+        }
         // Traversal and text-input probing see only the active modal.
         self.content.as_widget_mut().operate(
             &mut tree.children[1],
@@ -105,6 +134,20 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
+        if !self.active {
+            tree.state.downcast_mut::<Local>().composing = false;
+            self.background.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout.children().next().unwrap(),
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+            return;
+        }
         if let Event::InputMethod(event) = event {
             tree.state.downcast_mut::<Local>().composing = matches!(event, input_method::Event::Preedit(text, _) if !text.is_empty());
         }
@@ -173,18 +216,29 @@ where
             theme,
             style,
             layout.children().next().unwrap(),
-            mouse::Cursor::Unavailable,
+            if self.active {
+                mouse::Cursor::Unavailable
+            } else {
+                cursor
+            },
             viewport,
         );
-        self.content.as_widget().draw(
-            &tree.children[1],
-            renderer,
-            theme,
-            style,
-            layout.children().nth(1).unwrap(),
-            cursor,
-            viewport,
-        );
+        if !self.active {
+            return;
+        }
+        // Text inputs and other primitives may batch in separate renderer
+        // layers. Keep the modal's entire content above those background batches.
+        renderer.with_layer(*viewport, |renderer| {
+            self.content.as_widget().draw(
+                &tree.children[1],
+                renderer,
+                theme,
+                style,
+                layout.children().nth(1).unwrap(),
+                cursor,
+                viewport,
+            );
+        });
     }
     fn mouse_interaction(
         &self,
@@ -194,6 +248,15 @@ where
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
+        if !self.active {
+            return self.background.as_widget().mouse_interaction(
+                &tree.children[0],
+                layout.children().next().unwrap(),
+                cursor,
+                viewport,
+                renderer,
+            );
+        }
         self.content.as_widget().mouse_interaction(
             &tree.children[1],
             layout.children().nth(1).unwrap(),
@@ -210,6 +273,15 @@ where
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        if !self.active {
+            return self.background.as_widget_mut().overlay(
+                &mut tree.children[0],
+                layout.children().next().unwrap(),
+                renderer,
+                viewport,
+                translation,
+            );
+        }
         self.content.as_widget_mut().overlay(
             &mut tree.children[1],
             layout.children().nth(1).unwrap(),

@@ -1,6 +1,8 @@
 package com.ferrex.android.ui.collections
 
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.home.*
@@ -57,14 +59,37 @@ internal fun rememberPhoneApprovedAuthoring(
     var copyPendingOperation by remember(binding) { mutableStateOf<String?>(null) }
     var homeActionMessage by remember(binding) { mutableStateOf<String?>(null) }
     var homeSourceSaving by remember(binding) { mutableStateOf(false) }
-    var nameVisit by remember(binding) { mutableStateOf<CollectionNameVisit?>(null) }
+    // Save only visit/draft identities. Restore against the retained, authority-bound controller.
+    val nameSaver = listSaver<CollectionNameVisit?, String>(save = { visit ->
+        visit?.let { value ->
+            // Typing a new collection name rotates the actor's draft ID. Retain the
+            // current ID only while it still belongs to this exact naming subject.
+            controller?.state?.value?.takeIf { it.binding == binding }?.draft?.takeIf { it.sameNameSubject(value.origin) }?.let {
+                listOf(value.id, it.id, value.create.toString(), value.pendingOperation.orEmpty(), value.savedTitle.orEmpty())
+            }
+        } ?: emptyList()
+    }, restore = { saved ->
+        if (saved.size != 5 || controller?.state?.value?.binding != binding) null else
+            controller?.state?.value?.draft?.takeIf { it.id == saved[1] }?.let {
+                CollectionNameVisit(saved[0], it, saved[2].toBoolean(), saved[3].ifEmpty { null }, saved[4].ifEmpty { null })
+            }
+    })
+    var nameVisit by key(binding) { rememberSaveable(stateSaver = nameSaver) { mutableStateOf<CollectionNameVisit?>(null) } }
     var copyVisit by remember(binding) { mutableStateOf<HomeCopyVisit?>(null) }
     var copyTitle by remember(binding) { mutableStateOf("") }
     var copySaving by remember(binding) { mutableStateOf(false) }
-    var renameTitle by remember(binding) { mutableStateOf("") }
+    var renameTitle by key(binding) { rememberSaveable { mutableStateOf("") } }
     var creatingVisit by remember(binding) { mutableStateOf<String?>(null) }
     var creatingMessage by remember(binding) { mutableStateOf<String?>(null) }
-    var addVisit by remember(binding) { mutableStateOf<CollectionAddVisit?>(null) }
+    val addSaver = listSaver<CollectionAddVisit?, String>(save = { visit ->
+        visit?.let { listOf(it.id, it.snapshot.state.collection_id, it.snapshot.state.definition_revision.toString(), it.snapshot.observation.ordered_membership_hash) } ?: emptyList()
+    }, restore = { saved ->
+        if (saved.size != 4 || controller?.state?.value?.binding != binding) null else
+            (controller?.state?.value?.draft as? CollectionAuthoringDraft.Members)?.plan?.snapshot?.takeIf {
+                it.state.collection_id == saved[1] && it.state.definition_revision.toString() == saved[2] && it.observation.ordered_membership_hash == saved[3]
+            }?.let { CollectionAddVisit(saved[0], it) }
+    })
+    var addVisit by key(binding) { rememberSaveable(stateSaver = addSaver) { mutableStateOf<CollectionAddVisit?>(null) } }
     var staged by remember(binding, collectionFeature.authoring.definition?.collection_id) { mutableStateOf<Map<CollectionMediaId, SearchResultRow.Resolved>>(emptyMap()) }
     val empty = remember { mutableStateOf(CollectionAuthoringState()) }
     val authoring by controller?.state?.collectAsState() ?: empty

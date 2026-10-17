@@ -3,6 +3,9 @@ package com.ferrex.android.ui.artwork
 import android.content.Context
 import android.util.AtomicFile
 import androidx.compose.runtime.*
+import androidx.compose.material3.MaterialTheme
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import com.ferrex.android.ui.theme.ModernBrowseTypography
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -65,7 +68,17 @@ internal val LocalArtworkUi = staticCompositionLocalOf<ArtworkUi?> { null }
         content()
         controller?.let { owner ->
             val state by owner.state.collectAsState()
-            state.draft?.let { ArtworkEditor(owner, state, it) }
+            state.draft?.let { draft ->
+                ModernBrowseTypography {
+                    MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(
+                        primary = ModernBrowseTheme.Teal, onPrimary = ModernBrowseTheme.Canvas,
+                        secondary = ModernBrowseTheme.Teal, onSecondary = ModernBrowseTheme.Canvas,
+                        secondaryContainer = ModernBrowseTheme.DetailsAction, onSecondaryContainer = ModernBrowseTheme.Text,
+                        surface = ModernBrowseTheme.Drawer, onSurface = ModernBrowseTheme.Text,
+                        surfaceVariant = ModernBrowseTheme.DetailsAction, onSurfaceVariant = ModernBrowseTheme.Muted,
+                    )) { ArtworkEditor(owner, state, draft) }
+                }
+            }
         }
     }
 }

@@ -140,8 +140,11 @@ internal fun TvHomeScreen(
     val browseBackdropSize = BackdropImageSize.forWidth(maxOf(200f, (LocalConfiguration.current.screenWidthDp - 96) / 3f) * LocalDensity.current.density)
     val emptyHomeState = remember { mutableStateOf(HomeState(status = HomeStatus.Unsupported)) }
     val observedHomeState by homeController?.state?.collectAsState() ?: emptyHomeState
-    val homeFeature = remember(homeController, observedHomeState, indexAuthority.epoch, repositoryState, state, browseBackdropSize, channelFeature != null) {
-        HomeFeatureState.project(homeController, state, repositoryState, browseBackdropSize, includeChannels = channelFeature != null)
+    val canResolveHomeDetails = collectionOccurrenceResolver != null &&
+        CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != null
+    val homeFeature = remember(homeController, observedHomeState, indexAuthority.epoch, repositoryState, state, browseBackdropSize, channelFeature != null, canResolveHomeDetails) {
+        HomeFeatureState.project(homeController, state, repositoryState, browseBackdropSize,
+            allowColdDetails = canResolveHomeDetails, includeChannels = channelFeature != null)
     }
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }
     val watchState by watchRepository?.state?.collectAsState() ?: emptyWatchState
@@ -915,7 +918,11 @@ internal fun TvHomeScreen(
     val homeActions = HomePresentationActions(
         onDetails = { row, item -> if (homeActionAllowed()) {
             homePlayRequest = null
-            HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item)?.let { openDetail(it, TvReturnTarget.Home) }
+            // Details may load by the current server-owned identity; Play retains its separate cache admission.
+            val canResolve = collectionOccurrenceResolver != null &&
+                CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != null
+            HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item,
+                allowColdDetails = canResolve)?.let { openDetail(it, TvReturnTarget.Home) }
         } },
         onPlay = if (playbackSession != null && watchRepository != null) ::playHome else null,
         onOpenRow = if (collectionSaveController != null) ::openHomeRow else null,

@@ -41,6 +41,7 @@ fn field<'a>(
 ) -> Element<'a, UiMessage> {
     let key = key.to_owned();
     let input = text_input(label, d.text(&key))
+        .id(workspace::field_id(&key))
         .size(state.domains.ui.state.size_provider.font.body)
         .padding(10);
     let input = if state.domains.settings.workspace.busy {
@@ -81,6 +82,11 @@ fn secret<'a>(
     kind: u8,
 ) -> Element<'a, UiMessage> {
     let input = text_input(label, value)
+        .id(workspace::field_id(match kind {
+            0 => "password",
+            1 => "confirm_password",
+            _ => "current_password",
+        }))
         .secure(true)
         .size(state.domains.ui.state.size_provider.font.body)
         .padding(10);
@@ -94,6 +100,15 @@ fn secret<'a>(
                 _ => Message::CurrentPassword(s),
             })
         })
+    };
+    // Enter on the final secret field opens the same confirmation as Save.
+    // Bind the callback to the rendered account/page/modal lifetime.
+    let input = if kind == 1 && !state.domains.settings.workspace.busy {
+        input.on_submit(msg(Message::SubmitFromField(
+            state.focus.input_generation(),
+        )))
+    } else {
+        input
     };
     column![
         text(label.to_owned())
@@ -159,13 +174,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     .max_width(820);
     // Fixed feedback slots prevent an asynchronous status/error from moving
     // the form's widget-tree position and losing input focus.
-    let mut feedback = column![].spacing(
-        if w.busy || w.error.is_some() || w.notice.is_some() {
-            6
-        } else {
-            0
-        },
-    );
+    let mut feedback = Vec::new();
     for (value, color) in [
         (
             w.busy.then_some("Checking server…"),
@@ -179,9 +188,17 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         } else {
             Space::new().height(0).into()
         };
-        feedback = feedback.push(container(slot));
+        feedback.push(container(slot).into());
     }
-    c = c.push(feedback);
+    c = c.push(
+        iced::widget::Column::from_vec(feedback)
+            .width(Length::Fill)
+            .spacing(if w.busy || w.error.is_some() || w.notice.is_some() {
+                6
+            } else {
+                0
+            }),
+    );
     match &w.route {
         Route::Profile => {
             c = c.push(
@@ -238,6 +255,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             c = c.push(tools);
             c = c.push(
                 text_input("Search accounts", &w.search)
+                    .id(workspace::field_id("search"))
                     .size(fonts.body)
                     .padding(10)
                     .on_input(|s| msg(Message::Search(s))),
@@ -626,8 +644,28 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         text(title).size(fonts.body_lg),
         text("Changes are checked against saved state.").size(fonts.caption),
         row![
-            action(state, "Cancel", Message::Cancel),
-            action(state, "Confirm", Message::Execute)
+            button(text("Cancel").size(fonts.caption))
+                .padding([10, 14])
+                .style(
+                    if state.domains.settings.workspace.confirm_selected {
+                        theme::Button::Secondary
+                    } else {
+                        theme::Button::Primary
+                    }
+                    .style()
+                )
+                .on_press(msg(Message::Cancel)),
+            button(text("Confirm").size(fonts.caption))
+                .padding([10, 14])
+                .style(
+                    if state.domains.settings.workspace.confirm_selected {
+                        theme::Button::Primary
+                    } else {
+                        theme::Button::Secondary
+                    }
+                    .style()
+                )
+                .on_press(msg(Message::Execute))
         ]
         .spacing(12)
     ]

@@ -3,6 +3,7 @@ package com.ferrex.android.core.artwork
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.collections.CollectionAuthority
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.encodeToString
@@ -23,12 +24,13 @@ class ArtworkControllerTest {
         var presentation = ArtworkPresentation(3, ArtworkVariant("automatic", "automatic"), ArtworkVariant("cover", "uploaded", ArtworkCrop(100,200,5000,6000)))
         var result: ApiResult<ArtworkPresentation> = ApiResult.NetworkError("lost")
         val requests = mutableListOf<ArtworkCommand>()
+        val canceled = CompletableDeferred<String>()
         var beforeSave: () -> Unit = {}
         override suspend fun supported(authority: CollectionAuthority) = ApiResult.Success(supported)
         override suspend fun read(authority: CollectionAuthority, entity: ArtworkEntity) = ApiResult.Success(presentation)
         override suspend fun save(authority: CollectionAuthority, entity: ArtworkEntity, command: ArtworkCommand): ApiResult<ArtworkPresentation> { beforeSave(); requests += command; return result }
         override suspend fun upload(authority: CollectionAuthority, id: String, bytes: ByteArray, mime: String): ApiResult<ArtworkUpload> = error("unused")
-        override suspend fun cancel(authority: CollectionAuthority, id: String) = ApiResult.Success(Unit)
+        override suspend fun cancel(authority: CollectionAuthority, id: String): ApiResult<Unit> { canceled.complete(id); return ApiResult.Success(Unit) }
     }
     @Test fun unknownOutcomeSurvivesOwnerRecreationAndReplaysExactCommand() = runTest {
         val t = Transport(); val j = Journal()
@@ -69,6 +71,21 @@ class ArtworkControllerTest {
         assertTrue(t.requests.isEmpty());assertNotNull(j.draft)
         t.supported=true;owner.checkAvailability();runCurrent();owner.save();runCurrent()
         assertEquals(j.draft!!.command,t.requests.single())
+    }
+    @Test fun discardRecoveredUnattachedStageCancelsItsExactUpload() = runTest {
+        val t = Transport(); val j = Journal()
+        val file = java.io.File.createTempFile("artwork-test-", ".png")
+        try {
+            val stage = ArtworkStage("upload-stage", file.path, "image/png", ArtworkSlot.Poster,
+                ArtworkUpload("upload-stage", "uploaded", 1, 1, "2030-01-01T00:00:00Z"))
+            j.draft = ArtworkDraft(entity, "QA", t.presentation, t.presentation.command().replacing(ArtworkSlot.Poster,
+                ArtworkOverride(ArtworkSource("upload", upload_id = stage.id))), stages = listOf(stage))
+            val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+            assertTrue(owner.dismiss())
+            assertNull(j.draft)
+            assertEquals(stage.id, t.canceled.await())
+            assertTrue(t.requests.isEmpty())
+        } finally { file.delete() }
     }
     @Test fun preserveUploadedCropAndKeepAutomaticNullWithStrictSourceShape() {
         val command=Transport().presentation.command()

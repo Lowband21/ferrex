@@ -9,7 +9,7 @@ use crate::{
 };
 use iced::{
     Element, Length,
-    widget::{button, column, container, pick_list, row, scrollable, text},
+    widget::{button, column, container, pick_list, scrollable, text},
 };
 fn sections(state: &State) -> Vec<SettingsSection> {
     let p = state.permission_checker();
@@ -116,12 +116,13 @@ pub fn build_settings_layout<'a>(
     } else {
         build_settings_sidebar(state, active)
     };
-    column![
+    iced::widget::Column::from_vec(vec![
         selector,
-        row![navigation, area]
+        iced::widget::Row::from_vec(vec![navigation, area.into()])
             .width(Length::Fill)
             .height(Length::Fill)
-    ]
+            .into(),
+    ])
     .width(Length::Fill)
     .height(Length::Fill)
     .into()

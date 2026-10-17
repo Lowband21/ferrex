@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import com.ferrex.android.core.browse.CollectionBrowseDisplayScope
 import com.ferrex.android.core.browse.LibraryBrowseControls
@@ -600,14 +601,24 @@ internal fun PhoneHomeScreen(
         collectionLibrary.view == null && it.complete && it.state.collection_id == inspectedCollectionId
     }
     val collectionViewDisplay = collectionViewBase?.let { CollectionBrowseDisplayScope(it.state.collection_id, it.state.title, null) }
-    val collectionViewControls = remember(libraryIndexTransport, collectionAuthoringBinding, inspectedCollectionId) {
-        libraryIndexTransport?.let { LibraryBrowseControls.forCollection(it) }
+    var retainedCollectionSelection by key(routePersistenceScope, scope.authorizationKey, scope.authorizationEpoch, inspectedCollectionVisit) {
+        rememberSaveable { mutableStateOf<String?>(null) }
     }
-    DisposableEffect(collectionViewControls) { onDispose { collectionViewControls?.close() } }
+    val collectionViewControls = remember(libraryIndexTransport, collectionAuthoringBinding, inspectedCollectionId) {
+        libraryIndexTransport?.let { transport -> LibraryBrowseControls.forCollection(transport) { binding, display, selection ->
+            if(binding == collectionAuthoringBinding?.index && display.collectionId == inspectedCollectionId)
+                retainedCollectionSelection = com.ferrex.android.ui.collections.encodeCollectionSelection(selection)
+        } }
+    }
+    // This owner stages local values only (index = null). Composition replacement can
+    // retain it; terminal close here would poison the restored editor. Authority-bound
+    // bindCollection and the current-visit guards remain the action boundary.
     val emptyCollectionViewControls = remember { mutableStateOf(LibraryBrowseControlsState()) }
     val collectionViewControlsState by collectionViewControls?.state?.collectAsState() ?: emptyCollectionViewControls
-    var collectionViewEditorVisit by remember(collectionAuthoringBinding, inspectedCollectionVisit) { mutableStateOf<String?>(null) }
-    var collectionViewEditorError by remember(collectionAuthoringBinding, inspectedCollectionVisit) { mutableStateOf<String?>(null) }
+    var collectionViewEditorVisit by key(routePersistenceScope, scope.authorizationKey, scope.authorizationEpoch, inspectedCollectionVisit) {
+        rememberSaveable { mutableStateOf<String?>(null) }
+    }
+    var collectionViewEditorError by rememberSaveable(collectionAuthoringBinding, inspectedCollectionVisit) { mutableStateOf<String?>(null) }
     val renderedCollectionViewEditorVisit = collectionViewEditorVisit
     fun collectionOnlyViewCurrent() = collectionViewCurrent() && state.connectionHealth == AuthConnectionHealth.Online && collectionViewBase != null && collectionViewDisplay != null &&
         collectionViewQueryReader?.isCurrent(collectionAuthoringBinding!!.index) == true &&
@@ -617,9 +628,19 @@ internal fun PhoneHomeScreen(
         state.connectionHealth == AuthConnectionHealth.Online, ::collectionOnlyViewCurrent, onApplied = {})
     LaunchedEffect(collectionViewControls, collectionAuthoringBinding, collectionViewDisplay, collectionViewBase) {
         val query = collectionOnlyView.state.appliedQuery ?: LibraryBrowseQuery()
+        val retained = retainedCollectionSelection?.let { com.ferrex.android.ui.collections.decodeCollectionSelection(it) }
         collectionViewControls?.bindCollection(collectionAuthoringBinding?.index, collectionViewDisplay,
-            LibraryBrowseSelection(applied = query, draft = query), collectionOnlyView.state.order == com.ferrex.android.core.collections.CollectionViewOrder.Query)
-        collectionViewEditorVisit = null
+            retained ?: LibraryBrowseSelection(applied = query, draft = query), collectionOnlyView.state.order == com.ferrex.android.core.collections.CollectionViewOrder.Query)
+        // A restored visit reacquires capabilities for this exact collection and grant.
+        val restoredVisit = collectionViewEditorVisit
+        val restoredBinding = collectionAuthoringBinding
+        val restoredDisplay = collectionViewDisplay
+        if(restoredVisit != null && restoredBinding != null && restoredDisplay != null && collectionOnlyViewCurrent()) {
+            val generation = collectionViewControls?.state?.value?.generation
+            val capabilities = collectionViewQueryReader?.capabilities(restoredBinding.index)
+            if(collectionViewEditorVisit == restoredVisit && collectionOnlyViewCurrent() && generation != null && capabilities is LibraryIndexResult.Success)
+                collectionViewControls?.adoptCollectionCapabilities(restoredBinding.index, restoredDisplay, generation, capabilities.value)
+        }
     }
     fun collectionViewEditorCurrent() = renderedCollectionViewEditorVisit != null &&
         collectionViewEditorVisit == renderedCollectionViewEditorVisit && collectionOnlyViewCurrent() &&

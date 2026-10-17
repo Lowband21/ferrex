@@ -45,13 +45,13 @@ import kotlin.math.roundToInt
     }
     val resolution = key?.let { ui?.resolutions?.get(it) }
     val crop = variant?.crop ?: ArtworkCrop()
-    Box(modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(RoundedCornerShape(4.dp)).background(com.ferrex.android.ui.theme.ModernBrowseTheme.DetailsAction), contentAlignment = Alignment.Center) {
         if(ui?.loader != null && (localPath != null || resolution is ImageResolution.Ready)) {
             AsyncImage(model = localPath?.let { java.io.File(it) } ?: (resolution as ImageResolution.Ready).url,
                 imageLoader = ui.loader, contentDescription = title, modifier = Modifier.fillMaxSize(),
                 contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
         } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = slot.category)
-        else Text("No artwork", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else Text("No artwork", style = MaterialTheme.typography.labelSmall, color = com.ferrex.android.ui.theme.ModernBrowseTheme.Muted)
     }
 }
 internal class ArtworkCropScale(private val crop: ArtworkCrop) : ContentScale {

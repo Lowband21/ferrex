@@ -76,8 +76,11 @@ pub enum Message {
     CurrentPassword(String),
     Search(String),
     Ask(Action),
+    SubmitFromField(u64),
     Cancel,
     Execute,
+    ModalNext,
+    ModalActivate,
     Reconcile(bool),
     Loaded(u64, Result<Loaded, String>),
     Finished(u64, Result<Outcome, String>),
@@ -119,6 +122,7 @@ pub struct Workspace {
     pub error: Option<String>,
     pub notice: Option<String>,
     pub confirm: Option<Action>,
+    pub confirm_selected: bool,
     pub password: String,
     pub current_password: String,
     pub confirm_password: String,
@@ -175,7 +179,99 @@ pub fn enter(state: &mut State, route: Route) -> DomainUpdateResult {
     }
     result
 }
+pub fn field_id(key: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("settings.workspace.{key}"))
+}
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
+    let result = update_inner(state, msg);
+    let w = &state.domains.settings.workspace;
+    let mut keys = match &w.route {
+        Route::Profile => vec![
+            "display_name",
+            "current_password",
+            "password",
+            "confirm_password",
+        ],
+        Route::Users => vec!["search"],
+        Route::User(id)
+            if allowed(
+                state,
+                if id.is_some() {
+                    "users:update"
+                } else {
+                    "users:create"
+                },
+            ) =>
+        {
+            let mut keys = vec![
+                "display_name",
+                "email",
+                "avatar_url",
+                "password",
+                "confirm_password",
+            ];
+            if id.is_none() {
+                keys.insert(0, "username");
+            }
+            keys
+        }
+        Route::Permissions(_) => vec!["reason"],
+        _ => vec![],
+    }
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    if w.route == Route::Policy {
+        keys = w
+            .draft()
+            .fields
+            .into_iter()
+            .filter(|(_, v)| v != "true" && v != "false")
+            .map(|(k, _)| k)
+            .collect();
+    }
+    if w.busy || w.confirm.is_some() {
+        keys.clear();
+    }
+    let scope = format!(
+        "{:?}:{:?}:{}:{}",
+        w.identity,
+        w.route,
+        w.confirm.is_some(),
+        w.busy
+    );
+    state.focus.register_settings_fields(
+        scope,
+        keys.iter().map(|k| field_id(k)).collect(),
+    );
+    result
+}
+fn update_inner(state: &mut State, msg: Message) -> DomainUpdateResult {
+    let msg = match msg {
+        Message::SubmitFromField(generation) => {
+            if generation != state.focus.input_generation()
+                || state.domains.settings.workspace.confirm.is_some()
+                || state.domains.settings.workspace.busy
+                || !matches!(
+                    state.domains.settings.workspace.route,
+                    Route::Profile | Route::User(_)
+                )
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            Message::Ask(Action::Save)
+        }
+        Message::ModalActivate
+            if state.domains.settings.workspace.confirm.is_some() =>
+        {
+            if state.domains.settings.workspace.confirm_selected {
+                Message::Execute
+            } else {
+                Message::Cancel
+            }
+        }
+        msg => msg,
+    };
     let account = state
         .domains
         .auth
@@ -311,8 +407,15 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::Ask(action) => {
             w.error = None;
             w.confirm = Some(action);
+            w.confirm_selected = false;
         }
         Message::Cancel => w.confirm = None,
+        Message::ModalNext => {
+            if w.confirm.is_some() {
+                w.confirm_selected = !w.confirm_selected;
+            }
+        }
+        Message::ModalActivate | Message::SubmitFromField(_) => {}
         Message::Reconcile(keep) => {
             if !keep {
                 w.drafts.remove(&w.route);
@@ -456,6 +559,19 @@ fn session_path(id: Option<Uuid>) -> String {
     id.map(|id| format!("/api/v1/admin/users/{id}/sessions"))
         .unwrap_or("/api/v1/users/sessions".into())
 }
+// Omit an absent optional field. An explicitly cleared existing value remains
+// Some("") so the server's update contract can distinguish clearing from absence.
+fn optional_account_field(
+    d: &Draft,
+    key: &str,
+    editing: bool,
+) -> Option<String> {
+    let value = d.text(key).trim();
+    (!value.is_empty()
+        || (editing && !d.text(&format!("_original_{key}")).is_empty()))
+    .then(|| value.to_owned())
+}
+
 fn seed(w: &mut Workspace, data: &Loaded) {
     if w.drafts.contains_key(&w.route) {
         return;
@@ -476,6 +592,11 @@ fn seed(w: &mut Workspace, data: &Loaded) {
                     ("display_name", u.display_name.as_str()),
                     ("email", u.email.as_deref().unwrap_or("")),
                     ("avatar_url", u.avatar_url.as_deref().unwrap_or("")),
+                    ("_original_email", u.email.as_deref().unwrap_or("")),
+                    (
+                        "_original_avatar_url",
+                        u.avatar_url.as_deref().unwrap_or(""),
+                    ),
                 ] {
                     d.fields.insert(key.into(), value.into());
                 }
@@ -629,8 +750,12 @@ async fn mutate(
                     let body = if id.is_some() {
                         serde_json::to_value(UpdateUserRequest {
                             display_name: Some(d.text("display_name").into()),
-                            email: Some(d.text("email").into()),
-                            avatar_url: Some(d.text("avatar_url").into()),
+                            email: optional_account_field(&d, "email", true),
+                            avatar_url: optional_account_field(
+                                &d,
+                                "avatar_url",
+                                true,
+                            ),
                             is_active: Some(d.flag("is_active")),
                             role_ids: roles
                                 .then(|| d.selected.iter().copied().collect()),
@@ -656,8 +781,12 @@ async fn mutate(
                         serde_json::to_value(CreateUserRequest {
                             username: d.text("username").trim().to_lowercase(),
                             display_name: d.text("display_name").into(),
-                            email: Some(d.text("email").into()),
-                            avatar_url: Some(d.text("avatar_url").into()),
+                            email: optional_account_field(&d, "email", false),
+                            avatar_url: optional_account_field(
+                                &d,
+                                "avatar_url",
+                                false,
+                            ),
                             is_active: d.flag("is_active"),
                             role_ids: d.selected.iter().copied().collect(),
                             password,
@@ -799,9 +928,9 @@ async fn mutate(
                             |u| {
                                 u.display_name == d.text("display_name")
                                     && u.email.as_deref().unwrap_or("")
-                                        == d.text("email")
+                                        == d.text("email").trim()
                                     && u.avatar_url.as_deref().unwrap_or("")
-                                        == d.text("avatar_url")
+                                        == d.text("avatar_url").trim()
                                     && u.is_active == d.flag("is_active")
                             },
                         ) && (!roles
@@ -856,9 +985,13 @@ async fn mutate(
     } else {
         notice="The server has not confirmed the requested state. Your draft is retained; refresh before trying again.".into();
     }
-    if password_changed && write.is_err() {
+    if password_changed && let Err(error) = &write {
         verified = false;
-        notice.push_str(" Password outcome is unconfirmed. The password was cleared and will not be retried.");
+        if error.uncertain {
+            notice.push_str(" Password outcome is unconfirmed. The password was cleared and will not be retried.");
+        } else {
+            notice.push_str(" The password request was rejected. Re-enter it only after correcting the error.");
+        }
     }
     Ok(Outcome {
         loaded,

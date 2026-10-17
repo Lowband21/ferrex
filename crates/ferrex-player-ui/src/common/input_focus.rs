@@ -177,6 +177,13 @@ pub fn synchronize(state: &mut State) {
         crate::domains::ui::views::tenfoot::access::keyboard_visit(state),
         crate::domains::ui::views::tenfoot::access::server_visit(state),
     );
+    let w = &state.domains.settings.workspace;
+    let signature = format!(
+        "{signature}:{:?}:{:?}:{}",
+        w.identity,
+        w.route,
+        w.confirm.is_some()
+    );
     state.focus.synchronize_input_scene(signature);
 }
 

@@ -992,9 +992,11 @@ pub fn handle_auth_flow_auth_result(
 
             state.domains.auth.state.auto_login_enabled = auto_login_enabled;
 
-            // Mark as authenticated (both top-level and domain state)
-            state.is_authenticated = true;
-            state.domains.auth.state.is_authenticated = true;
+            // The manager has verified credentials, but the UI flow may still
+            // need PIN setup. LoginSuccess alone opens protected content and
+            // starts its access-verified bootstrap after Skip/Set PIN.
+            state.is_authenticated = false;
+            state.domains.auth.state.is_authenticated = false;
             state.domains.auth.state.user_permissions =
                 Some(auth_result.permissions.clone());
 
@@ -1529,4 +1531,86 @@ pub fn handle_auth_flow_back(state: &mut State) -> Task<AuthMessage> {
 pub fn handle_show_create_user(_state: &mut State) -> Task<AuthMessage> {
     // Legacy handler - replaced by AuthFlow
     Task::none()
+}
+
+#[cfg(test)]
+mod remembered_transition_tests {
+    use super::*;
+    use ferrex_player_api::{
+        auth::PlayerAuthResult, services::api::ApiService,
+        testing::TestApiService,
+    };
+    use futures::StreamExt;
+
+    // Run in a dedicated process with all XDG directories below /tmp: State
+    // constructs real local services even though this test performs no HTTP.
+    #[tokio::test]
+    async fn remembered_password_keeps_pin_setup_visible_then_completes_once() {
+        for name in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"] {
+            let path = std::path::PathBuf::from(
+                std::env::var_os(name)
+                    .expect("isolated XDG directory required"),
+            );
+            assert!(
+                path.starts_with(std::env::temp_dir())
+                    && path != std::env::temp_dir()
+            );
+        }
+        let api = TestApiService::new("http://127.0.0.1:9");
+        let mut user = api.fetch_current_user().await.unwrap();
+        user.preferences.auto_login_enabled = true;
+        let permissions = UserPermissions {
+            user_id: user.id,
+            ..Default::default()
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+            username: user.username.clone(),
+            password: SecureCredential::new("fixture".into()),
+            show_password: false,
+            remember_device: true,
+            error: None,
+            loading: true,
+        };
+        let task = handle_auth_flow_auth_result(
+            &mut state,
+            Ok(PlayerAuthResult {
+                user,
+                permissions,
+                device_has_pin: false,
+            }),
+        );
+        assert!(iced_runtime::task::into_stream(task).is_none());
+        assert!(
+            !state.is_authenticated
+                && !state.domains.auth.state.is_authenticated
+        );
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::SettingUpPin { .. }
+        ));
+        assert!(
+            crate::domains::library::startup::SessionScope::capture(&state)
+                .is_none()
+        );
+        let mut stream =
+            iced_runtime::task::into_stream(handle_auth_flow_back(&mut state))
+                .unwrap();
+        let Some(iced_runtime::Action::Output(AuthMessage::LoginSuccess(
+            user,
+            permissions,
+        ))) = stream.next().await
+        else {
+            panic!("Skip PIN must complete through LoginSuccess")
+        };
+        assert!(stream.next().await.is_none());
+        let _ = handle_login_success(&mut state, user, permissions);
+        assert!(
+            state.is_authenticated && state.domains.auth.state.is_authenticated
+        );
+        assert!(matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::Authenticated { .. }
+        ));
+    }
 }

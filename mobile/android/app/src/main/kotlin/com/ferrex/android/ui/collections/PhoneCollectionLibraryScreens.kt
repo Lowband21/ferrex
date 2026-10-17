@@ -38,7 +38,7 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
                 enabled = !state.busy && state.pending == null)
         }
         when {
-            state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
             state.pending != null -> {
                 Text(if (state.busy) "Saving…" else "Save result unknown", style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -318,7 +318,6 @@ fn preset_button<'a>(
         container(
             text(label)
                 .size(fonts.caption)
-                .color(MediaServerTheme::TEXT_PRIMARY)
                 .align_x(iced::alignment::Horizontal::Center),
         )
         .center_x(Length::Fill)

@@ -162,7 +162,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             if (imageLoader != null && key != null) FerrexAsyncImage(imageResolutions[key], imageLoader, title,
                 artModifier.clip(RoundedCornerShape(4.dp)), category = key.category)
             else Box(artModifier.background(ChannelPhoneColors.Raised, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
-                Text("No artwork", style = MaterialTheme.typography.bodySmall, color = ChannelPhoneColors.Muted)
+                Text(title?.firstOrNull()?.uppercase() ?: "—", style = MaterialTheme.typography.headlineSmall, color = ChannelPhoneColors.Muted)
             }
         }
         val recovery: @Composable () -> Unit = {
