@@ -1553,10 +1553,17 @@ impl AuthenticationService {
         &self,
         user_id: Uuid,
     ) -> Result<Vec<AuthSessionRecord>, AuthenticationError> {
-        self.session_store
+        let mut sessions = self
+            .session_store
             .list_by_user(user_id)
             .await
-            .map_err(AuthenticationError::from)
+            .map_err(AuthenticationError::from)?;
+        let now = Utc::now();
+        // Public management DTOs describe active sessions and carry no revoked
+        // flag. Keep repository history intact, but never present dead sessions
+        // as active or count them after a successful revoke/password change.
+        sessions.retain(|session| !session.revoked && session.expires_at > now);
+        Ok(sessions)
     }
 
     pub async fn revoke_session_by_id(
@@ -1625,6 +1632,10 @@ impl AuthenticationService {
                     .await
                     .take()
                     .expect("active auth transaction");
+                if reason == RevocationReason::UserLogout {
+                    sqlx::query("UPDATE users SET preferences = jsonb_set(preferences, '{auto_login_enabled}', 'false'::jsonb, true), updated_at = NOW() WHERE id = $1")
+                        .bind(user_id).execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+                }
                 // Auth owns the user lock before channel mode; both changes
                 // commit together, including the fence against queued Start.
                 crate::database::repositories::channels::PostgresChannelRepository::new(pool.clone())

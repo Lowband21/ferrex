@@ -1,5 +1,14 @@
 #![cfg(feature = "database")]
 
+use crate::database::repositories::{
+    rbac::PostgresRbacRepository, users::PostgresUsersRepository,
+};
+use crate::domain::users::auth::domain::services::{
+    PasswordChangeActor, PasswordChangeRequest,
+};
+use crate::domain::users::auth::infrastructure::repositories::connection::{
+    AuthConnection, AuthTransaction,
+};
 use std::cmp;
 use std::sync::Arc;
 
@@ -29,6 +38,7 @@ pub struct UserAdministrationService {
     security: Arc<dyn SecuritySettingsRepository>,
     crypto: Arc<AuthCrypto>,
     auth: Arc<AuthenticationService>,
+    pool: sqlx::PgPool,
 }
 
 impl std::fmt::Debug for UserAdministrationService {
@@ -48,6 +58,7 @@ impl UserAdministrationService {
         security: Arc<dyn SecuritySettingsRepository>,
         crypto: Arc<AuthCrypto>,
         auth: Arc<AuthenticationService>,
+        pool: sqlx::PgPool,
     ) -> Self {
         Self {
             users,
@@ -55,7 +66,112 @@ impl UserAdministrationService {
             security,
             crypto,
             auth,
+            pool,
         }
+    }
+
+    // All account writers take the same role-row lock before the target user
+    // lock. This serializes last-active-admin checks across server processes.
+    async fn begin_operation(
+        &self,
+        user_id: Option<Uuid>,
+    ) -> Result<(Self, AuthTransaction), UserAdminError> {
+        let mut tx = self.pool.begin().await.map_err(MediaError::from)?;
+        sqlx::query("SELECT id FROM roles WHERE name = 'admin' FOR UPDATE")
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(MediaError::from)?;
+        if let Some(id) = user_id {
+            let exists = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM users WHERE id = $1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(MediaError::from)?;
+            if exists.is_none() {
+                return Err(UserAdminError::UserNotFound);
+            }
+        }
+        let tx = Arc::new(tokio::sync::Mutex::new(Some(tx)));
+        let connection = AuthConnection::Transaction(tx.clone());
+        let mut service = self.clone();
+        service.users = Arc::new(PostgresUsersRepository::with_connection(
+            connection.clone(),
+        ));
+        service.rbac =
+            Arc::new(PostgresRbacRepository::with_connection(connection));
+        service.auth = Arc::new(self.auth.in_transaction(tx.clone()));
+        Ok((service, tx))
+    }
+
+    async fn commit(tx: AuthTransaction) -> Result<(), UserAdminError> {
+        tx.lock()
+            .await
+            .take()
+            .expect("active account transaction")
+            .commit()
+            .await
+            .map_err(MediaError::from)?;
+        Ok(())
+    }
+
+    pub async fn create_user(
+        &self,
+        command: CreateUserCommand,
+    ) -> Result<UserAdminRecord, UserAdminError> {
+        let actor = command.created_by;
+        let (service, tx) = self.begin_operation(None).await?;
+        let record = service.create_user_inner(command).await?;
+        Self::audit(&tx, actor, record.user.id, "create").await?;
+        Self::commit(tx).await?;
+        Ok(record)
+    }
+
+    pub async fn update_user(
+        &self,
+        user_id: Uuid,
+        command: UpdateUserCommand,
+    ) -> Result<UserAdminRecord, UserAdminError> {
+        let actor = command.updated_by;
+        let deactivating = command.is_active == Some(false);
+        let (service, tx) = self.begin_operation(Some(user_id)).await?;
+        let record = service.update_user_inner(user_id, command).await?;
+        if deactivating {
+            let mut guard = tx.lock().await;
+            crate::database::repositories::channels::PostgresChannelRepository::new(self.pool.clone())
+                .release_user_in_transaction(guard.as_mut().expect("active account transaction"), user_id).await?;
+        }
+        Self::audit(&tx, Some(actor), user_id, "update").await?;
+        Self::commit(tx).await?;
+        Ok(record)
+    }
+
+    async fn audit(
+        tx: &AuthTransaction,
+        actor: Option<Uuid>,
+        user_id: Uuid,
+        action: &str,
+    ) -> Result<(), UserAdminError> {
+        let mut guard = tx.lock().await;
+        let connection =
+            &mut **guard.as_mut().expect("active account transaction");
+        // Only operation identity enters audit records, never credentials.
+        if let Some(actor) = actor {
+            sqlx::query("INSERT INTO admin_actions (admin_id, action_type, target_type, target_id) VALUES ($1, $2, 'user', $3)")
+                .bind(actor).bind(format!("user.{action}")).bind(user_id)
+                .execute(&mut *connection).await.map_err(MediaError::from)?;
+        }
+        let event = match action {
+            "create" => "user_created",
+            "delete" => "user_deleted",
+            _ => "user_updated",
+        };
+        sqlx::query("INSERT INTO security_audit_log (user_id, event_type, severity, event_data, success) VALUES ($1, $2, 'info', $3, true)")
+            .bind(if action == "delete" { None } else { Some(user_id) })
+            .bind(event).bind(serde_json::json!({ "actor_id": actor, "target_user_id": user_id }))
+            .execute(&mut *connection).await.map_err(MediaError::from)?;
+        Ok(())
     }
 
     pub async fn list_users(
@@ -80,6 +196,10 @@ impl UserAdministrationService {
             });
         }
 
+        if let Some(role) = &options.role {
+            let ids = self.rbac.get_users_with_role(role).await?;
+            users.retain(|user| ids.contains(&user.id));
+        }
         let total = users.len();
         users.sort_by(|a, b| {
             a.display_name
@@ -110,15 +230,16 @@ impl UserAdministrationService {
         })
     }
 
-    pub async fn create_user(
+    async fn create_user_inner(
         &self,
         command: CreateUserCommand,
     ) -> Result<UserAdminRecord, UserAdminError> {
         Self::validate_username(&command.username)?;
+        Self::validate_display_name(&command.display_name)?;
 
         if self
             .users
-            .get_user_by_username(&command.username)
+            .get_user_by_username(&command.username.to_lowercase())
             .await
             .map_err(UserAdminError::from)?
             .is_some()
@@ -156,12 +277,12 @@ impl UserAdministrationService {
             id: Uuid::now_v7(),
             username: command.username.to_lowercase(),
             display_name: command.display_name,
-            avatar_url: command.avatar_url,
+            avatar_url: command.avatar_url.filter(|v| !v.trim().is_empty()),
             created_at: now,
             updated_at: now,
             last_login: None,
             is_active: command.is_active,
-            email: command.email,
+            email: command.email.filter(|v| !v.trim().is_empty()),
             preferences: Default::default(),
         };
 
@@ -208,7 +329,7 @@ impl UserAdministrationService {
         })
     }
 
-    pub async fn update_user(
+    async fn update_user_inner(
         &self,
         user_id: Uuid,
         command: UpdateUserCommand,
@@ -220,14 +341,77 @@ impl UserAdministrationService {
             .map_err(UserAdminError::from)?
             .ok_or(UserAdminError::UserNotFound)?;
 
+        let current_permissions =
+            self.rbac.get_user_permissions(user_id).await?;
+        let desired_roles = if let Some(ids) = &command.role_ids {
+            Some(self.map_role_ids(ids).await?)
+        } else {
+            None
+        };
+        let remains_admin = desired_roles
+            .as_ref()
+            .map_or(current_permissions.has_role("admin"), |roles| {
+                roles.values().any(|r| r.name == "admin")
+            });
+        if current_permissions.has_role("admin")
+            && (!remains_admin || command.is_active == Some(false))
+        {
+            if command.updated_by == user_id {
+                return Err(UserAdminError::Validation("Cannot remove your own admin role or deactivate your own administrator account".into()));
+            }
+            let count = self.rbac.get_users_with_role("admin").await?;
+            let mut other_active = false;
+            for id in count.into_iter().filter(|id| *id != user_id) {
+                if self
+                    .users
+                    .get_user_by_id(id)
+                    .await?
+                    .is_some_and(|u| u.is_active)
+                {
+                    other_active = true;
+                    break;
+                }
+            }
+            if !other_active {
+                return Err(UserAdminError::Conflict(
+                    "Cannot remove the last active administrator".into(),
+                ));
+            }
+        }
+        if let Some(change) = &command.password_change {
+            if change.user_id != user_id {
+                return Err(UserAdminError::Validation(
+                    "Password target must match the edited account".into(),
+                ));
+            }
+            if let PasswordChangeActor::AdminInitiated { admin_user_id } =
+                change.actor
+            {
+                if !self.rbac.user_has_role(admin_user_id, "admin").await? {
+                    return Err(UserAdminError::PermissionDenied(
+                        "Administrator role required to reset a password"
+                            .into(),
+                    ));
+                }
+            }
+            let settings = self.security.get_settings().await?;
+            let policy = if remains_admin {
+                settings.admin_password_policy
+            } else {
+                settings.user_password_policy
+            };
+            Self::validate_password(&change.new_password, &policy)?;
+        }
+
         if let Some(display_name) = command.display_name {
+            Self::validate_display_name(&display_name)?;
             user.display_name = display_name;
         }
         if let Some(email) = command.email {
-            user.email = Some(email);
+            user.email = (!email.trim().is_empty()).then_some(email);
         }
         if let Some(avatar) = command.avatar_url {
-            user.avatar_url = Some(avatar);
+            user.avatar_url = (!avatar.trim().is_empty()).then_some(avatar);
         }
         if let Some(active) = command.is_active {
             user.is_active = active;
@@ -245,20 +429,14 @@ impl UserAdministrationService {
             .await
             .map_err(UserAdminError::from)?;
 
-        if let Some(role_ids) = command.role_ids {
-            let desired_roles = self
-                .map_role_ids(&role_ids)
-                .await
-                .map_err(UserAdminError::from)?;
-
+        if let Some(desired_roles) = desired_roles {
             let desired_ids: Vec<Uuid> =
                 desired_roles.keys().copied().collect();
 
             for role in &current_permissions.roles {
                 if !desired_ids.contains(&role.id) {
-                    let check_last = role.name == "admin";
                     self.rbac
-                        .remove_user_role_atomic(user_id, role.id, check_last)
+                        .remove_user_role(user_id, role.id)
                         .await
                         .map_err(UserAdminError::from)?;
                 }
@@ -280,6 +458,20 @@ impl UserAdministrationService {
                 .map_err(UserAdminError::from)?;
         }
 
+        if let Some(change) = command.password_change {
+            self.auth.change_password(change).await?;
+        }
+        if command.is_active == Some(false) {
+            self.auth.revoke_all_sessions_for_user(user_id,
+                crate::domain::users::auth::domain::value_objects::RevocationReason::AccountDeactivated).await?;
+        }
+        // Return the stored timestamp and fields rather than the pre-write draft.
+        let user = self
+            .users
+            .get_user_by_id(user_id)
+            .await?
+            .ok_or(UserAdminError::UserNotFound)?;
+
         let session_count = self
             .auth
             .list_sessions_for_user(user_id)
@@ -298,20 +490,25 @@ impl UserAdministrationService {
         &self,
         command: DeleteUserCommand,
     ) -> Result<(), UserAdminError> {
-        let is_admin = self
-            .rbac
-            .user_has_role(command.user_id, "admin")
-            .await
-            .map_err(UserAdminError::from)?;
-
-        self.users
-            .delete_user_atomic(
-                command.user_id,
-                is_admin && command.check_admin,
-            )
-            .await
-            .map_err(UserAdminError::from)?;
-
+        if command.user_id == command.deleted_by {
+            return Err(UserAdminError::Validation(
+                "Cannot delete your own account".into(),
+            ));
+        }
+        let (service, tx) = self.begin_operation(Some(command.user_id)).await?;
+        if service.rbac.user_has_role(command.user_id, "admin").await? {
+            return Err(UserAdminError::PermissionDenied(
+                "Remove the administrator role before deleting this account"
+                    .into(),
+            ));
+        }
+        service
+            .users
+            .delete_user_atomic(command.user_id, false)
+            .await?;
+        Self::audit(&tx, Some(command.deleted_by), command.user_id, "delete")
+            .await?;
+        Self::commit(tx).await?;
         Ok(())
     }
 
@@ -346,6 +543,15 @@ impl UserAdministrationService {
             .map(|rule| rule.to_string())
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    fn validate_display_name(name: &str) -> Result<(), UserAdminError> {
+        if name.trim().is_empty() || name.len() > 100 {
+            return Err(UserAdminError::Validation(
+                "Display name must contain 1 to 100 bytes".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn validate_username(username: &str) -> Result<(), UserAdminError> {
@@ -472,7 +678,7 @@ impl UserAdministrationService {
                 .find(|role| &role.id == role_id)
                 .cloned()
                 .ok_or_else(|| {
-                    MediaError::NotFound(format!(
+                    MediaError::Conflict(format!(
                         "Role {role_id} does not exist"
                     ))
                 })?;
@@ -546,6 +752,7 @@ pub struct UpdateUserCommand {
     pub is_active: Option<bool>,
     pub role_ids: Option<Vec<Uuid>>,
     pub updated_by: Uuid,
+    pub password_change: Option<PasswordChangeRequest>,
 }
 
 #[derive(Debug, Clone)]
@@ -567,6 +774,8 @@ pub enum UserAdminError {
     Validation(String),
     #[error("permission denied: {0}")]
     PermissionDenied(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -581,7 +790,7 @@ impl From<MediaError> for UserAdminError {
                 } else if message.to_lowercase().contains("email") {
                     UserAdminError::EmailExists
                 } else {
-                    UserAdminError::Validation(message)
+                    UserAdminError::Conflict(message)
                 }
             }
             other => UserAdminError::Internal(other.to_string()),

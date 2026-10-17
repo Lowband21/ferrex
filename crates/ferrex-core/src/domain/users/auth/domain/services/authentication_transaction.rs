@@ -42,6 +42,13 @@ impl AuthenticationService {
             return Err(AuthenticationError::UserNotFound);
         }
         let transaction = Arc::new(Mutex::new(Some(transaction)));
+        let service = self.in_transaction(transaction.clone());
+        Ok((service, transaction))
+    }
+
+    /// Share the caller's atomic account operation, including credential rotation
+    /// and session revocation, without starting or committing a second transaction.
+    pub(crate) fn in_transaction(&self, transaction: AuthTransaction) -> Self {
         let connection = AuthConnection::Transaction(transaction.clone());
         let mut service = Self::new(
             Arc::new(PostgresUserAuthRepository::with_connection(
@@ -71,6 +78,6 @@ impl AuthenticationService {
                 PostgresDeviceChallengeRepository::with_connection(connection),
             ));
         }
-        Ok((service, transaction))
+        service
     }
 }

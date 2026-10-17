@@ -1,5 +1,8 @@
+use crate::domain::users::auth::infrastructure::repositories::connection::{
+    AuthConnection, AuthConnectionGuard,
+};
 use async_trait::async_trait;
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use tracing::info;
 use uuid::Uuid;
 
@@ -10,18 +13,27 @@ use crate::{
 };
 
 /// PostgreSQL-backed implementation of the `UsersRepository` port.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PostgresUsersRepository {
-    pool: PgPool,
+    pool: AuthConnection,
 }
 
 impl PostgresUsersRepository {
     pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+        }
+    }
+
+    pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self { pool }
     }
 
-    fn pool(&self) -> &PgPool {
-        &self.pool
+    async fn acquire(&self) -> Result<AuthConnectionGuard> {
+        self.pool
+            .acquire()
+            .await
+            .map_err(|err| MediaError::Internal(err.to_string()))
     }
 }
 
@@ -32,7 +44,8 @@ impl UsersRepository for PostgresUsersRepository {
         user: &User,
         password_hash: &str,
     ) -> Result<()> {
-        let mut tx = self.pool().begin().await.map_err(|e| {
+        let mut connection = self.acquire().await?;
+        let mut tx = connection.begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
 
@@ -110,7 +123,7 @@ impl UsersRepository for PostgresUsersRepository {
             "#,
             id
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!("Failed to get user by id: {}", e))
@@ -146,7 +159,7 @@ impl UsersRepository for PostgresUsersRepository {
             "#,
             username
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -181,7 +194,7 @@ impl UsersRepository for PostgresUsersRepository {
             ORDER BY display_name, username
             "#
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!("Failed to get all users: {}", e))
@@ -223,9 +236,14 @@ impl UsersRepository for PostgresUsersRepository {
             user.is_active,
             serde_json::to_value(&user.preferences).unwrap()
         )
-        .execute(self.pool())
+        .execute(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
+            if e.as_database_error().is_some_and(|db| {
+                db.constraint() == Some("idx_users_email_unique")
+            }) {
+                return MediaError::Conflict("Email already exists".into());
+            }
             MediaError::Internal(format!("Failed to update user: {}", e))
         })?;
 
@@ -250,7 +268,7 @@ impl UsersRepository for PostgresUsersRepository {
             "#,
             user_id
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!("Failed to get password hash: {}", e))
@@ -276,7 +294,7 @@ impl UsersRepository for PostgresUsersRepository {
             user_id,
             password_hash
         )
-        .execute(self.pool())
+        .execute(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!("Failed to update password: {}", e))
@@ -292,7 +310,8 @@ impl UsersRepository for PostgresUsersRepository {
 
     async fn delete_user(&self, id: Uuid) -> Result<()> {
         // Start a transaction to ensure all deletions happen atomically
-        let mut tx = self.pool().begin().await.map_err(|e| {
+        let mut connection = self.acquire().await?;
+        let mut tx = connection.begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
 
@@ -392,7 +411,8 @@ impl UsersRepository for PostgresUsersRepository {
         user_id: Uuid,
         check_last_admin: bool,
     ) -> Result<()> {
-        let mut tx = self.pool().begin().await.map_err(|e| {
+        let mut connection = self.acquire().await?;
+        let mut tx = connection.begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
 
@@ -540,5 +560,12 @@ impl UsersRepository for PostgresUsersRepository {
             user_id, check_last_admin
         );
         Ok(())
+    }
+}
+
+impl std::fmt::Debug for PostgresUsersRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostgresUsersRepository")
+            .finish_non_exhaustive()
     }
 }

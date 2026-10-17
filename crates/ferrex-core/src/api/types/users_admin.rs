@@ -19,8 +19,10 @@ pub struct CreateUserRequest {
     pub display_name: String,
     pub password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// On update, an empty string clears this value; omitted/null preserves it.
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// On update, an empty string clears this value; omitted/null preserves it.
     pub avatar_url: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub role_ids: Vec<Uuid>,
@@ -34,8 +36,10 @@ pub struct UpdateUserRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// On update, an empty string clears this value; omitted/null preserves it.
     pub email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// On update, an empty string clears this value; omitted/null preserves it.
     pub avatar_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_active: Option<bool>,

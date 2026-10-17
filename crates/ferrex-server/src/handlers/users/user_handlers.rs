@@ -150,6 +150,17 @@ pub async fn get_user_handler(
     Ok(Json(user))
 }
 
+/// Edit the authenticated account without administrative users:update authority.
+pub async fn update_current_user_handler(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(request): Json<UserUpdateRequest>,
+) -> AppResult<Json<User>> {
+    let id = user.id;
+    update_user_handler(State(state), Extension(user), Path(id), Json(request))
+        .await
+}
+
 /// Update user profile
 pub async fn update_user_handler(
     State(state): State<AppState>,
@@ -181,46 +192,20 @@ pub async fn update_user_handler(
         }
     };
 
-    let mut user = state
-        .unit_of_work()
-        .users
-        .get_user_by_id(user_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("User not found"))?;
-
-    if let Some(ref display_name) = request.display_name {
-        user.display_name = display_name.clone();
-    }
-
     let UserUpdateRequest {
         display_name,
         current_password,
         new_password,
     } = request;
 
-    if let Some(new_password) = new_password {
-        let supplied_current = match (&actor, current_password) {
-            (PasswordChangeActor::UserInitiated, Some(value)) => Some(value),
-            (PasswordChangeActor::UserInitiated, None) => {
-                return Err(AppError::bad_request(
-                    "Current password is required to change password",
-                ));
-            }
-            (PasswordChangeActor::AdminInitiated { .. }, _) => None,
-        };
-
-        state
-            .auth_facade()
-            .change_password(PasswordChangeRequest {
-                user_id,
-                new_password,
-                current_password: supplied_current,
-                actor,
-                context: None,
-            })
-            .await
-            .map_err(map_facade_error)?;
-    }
+    let password_change =
+        new_password.map(|new_password| PasswordChangeRequest {
+            user_id,
+            new_password,
+            current_password,
+            actor,
+            context: None,
+        });
 
     let user_service = UserService::new(&state);
     let updated_user = user_service
@@ -233,6 +218,7 @@ pub async fn update_user_handler(
                 is_active: None,
                 role_ids: None,
                 updated_by: current_user.id,
+                password_change,
             },
         )
         .await?;
@@ -273,17 +259,22 @@ pub async fn change_password_handler(
     Extension(current_user): Extension<User>,
     Json(request): Json<ChangePasswordRequest>,
 ) -> AppResult<StatusCode> {
-    state
-        .auth_facade()
-        .change_password(PasswordChangeRequest {
-            user_id: current_user.id,
-            new_password: request.new_password,
-            current_password: Some(request.current_password),
-            actor: PasswordChangeActor::UserInitiated,
-            context: None,
-        })
-        .await
-        .map_err(map_facade_error)?;
+    UserService::new(&state)
+        .update_user(
+            current_user.id,
+            UpdateUserParams {
+                updated_by: current_user.id,
+                password_change: Some(PasswordChangeRequest {
+                    user_id: current_user.id,
+                    new_password: request.new_password,
+                    current_password: Some(request.current_password),
+                    actor: PasswordChangeActor::UserInitiated,
+                    context: None,
+                }),
+                ..Default::default()
+            },
+        )
+        .await?;
 
     info!("User {} changed their password", current_user.username);
 

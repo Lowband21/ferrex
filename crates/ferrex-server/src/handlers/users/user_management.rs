@@ -110,6 +110,9 @@ pub async fn create_user(
     Json(request): Json<CreateUserRequest>,
 ) -> AppResult<Json<ApiResponse<UserResponse>>> {
     require_permission(&permissions, &[rbac::permissions::USERS_CREATE])?;
+    if !request.role_ids.is_empty() {
+        require_permission(&permissions, &["users:manage_roles"])?;
+    }
 
     let service = UserService::new(&state);
     let user = service
@@ -167,6 +170,9 @@ pub async fn update_user(
     Json(request): Json<UpdateUserRequest>,
 ) -> AppResult<Json<ApiResponse<UserResponse>>> {
     require_permission(&permissions, &[rbac::permissions::USERS_UPDATE])?;
+    if request.role_ids.is_some() {
+        require_permission(&permissions, &["users:manage_roles"])?;
+    }
 
     let service = UserService::new(&state);
     let user = service
@@ -179,32 +185,20 @@ pub async fn update_user(
                 is_active: request.is_active,
                 role_ids: request.role_ids.clone(),
                 updated_by: current_user.id,
+                password_change: request.new_password.clone().map(
+                    |new_password| PasswordChangeRequest {
+                        user_id,
+                        new_password,
+                        current_password: None,
+                        actor: PasswordChangeActor::AdminInitiated {
+                            admin_user_id: current_user.id,
+                        },
+                        context: None,
+                    },
+                ),
             },
         )
         .await?;
-
-    if let Some(new_password) = request.new_password.as_ref() {
-        state
-            .auth_facade()
-            .change_password(PasswordChangeRequest {
-                user_id,
-                new_password: new_password.clone(),
-                current_password: None,
-                actor: PasswordChangeActor::AdminInitiated {
-                    admin_user_id: current_user.id,
-                },
-                context: None,
-            })
-            .await
-            .map_err(map_auth_facade_error)?;
-
-        info!(
-            target: "user.admin",
-            user_id = %user_id,
-            actor = %current_user.id,
-            action = "reset-password"
-        );
-    }
 
     let permissions = state
         .unit_of_work()

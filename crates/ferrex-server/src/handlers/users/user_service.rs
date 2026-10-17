@@ -3,6 +3,7 @@
 use ferrex_core::{
     application::rbac_bootstrap::RbacBootstrapService,
     domain::users::{
+        auth::domain::services::PasswordChangeRequest,
         user::User,
         user_management::{
             CreateUserCommand, DeleteUserCommand, ListUsersOptions,
@@ -42,6 +43,7 @@ pub struct UpdateUserParams {
     pub is_active: Option<bool>,
     pub role_ids: Option<Vec<Uuid>>,
     pub updated_by: Uuid,
+    pub password_change: Option<PasswordChangeRequest>,
 }
 
 /// High-level user management façade used by HTTP handlers.
@@ -66,6 +68,7 @@ impl<'a> UserService<'a> {
             state.unit_of_work().security_settings.clone(),
             state.auth_crypto().clone(),
             state.auth_service(),
+            state.postgres().pool().clone(),
         );
 
         Self { state, admin }
@@ -149,6 +152,7 @@ impl<'a> UserService<'a> {
             is_active: params.is_active,
             role_ids: params.role_ids,
             updated_by: params.updated_by,
+            password_change: params.password_change,
         };
 
         let record = self
@@ -261,6 +265,7 @@ fn map_admin_error(err: UserAdminError) -> AppError {
         UserAdminError::PermissionDenied(message) => {
             AppError::forbidden(message)
         }
+        UserAdminError::Conflict(message) => AppError::conflict(message),
         UserAdminError::Internal(message) => AppError::internal(message),
     }
 }

@@ -169,7 +169,19 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/users/me/content-access/verify", post(crate::handlers::users::content_access::verify_snapshot))
         // User endpoints
         //
-        .route(v1::users::CURRENT, get(auth::handlers::get_current_user))
+        .route(
+            v1::users::CURRENT,
+            get(auth::handlers::get_current_user)
+                .put(user_handlers::update_current_user_handler),
+        )
+        .route(
+            v1::users::sessions::COLLECTION,
+            get(crate::handlers::users::session_handlers::get_user_sessions_handler),
+        )
+        .route(
+            v1::users::sessions::ITEM,
+            axum::routing::delete(crate::handlers::users::session_handlers::delete_session_handler),
+        )
         .route(
             v1::users::CHANGE_PASSWORD,
             put(user_handlers::change_password_handler),

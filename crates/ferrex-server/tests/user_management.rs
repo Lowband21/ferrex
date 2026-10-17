@@ -24,31 +24,34 @@ fn extract_token_field<'a>(body: &'a Value, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("missing token field: {key}"))
 }
 
+// Registration is intentionally closed in production. Seed fixture accounts
+// through the same administration service, then obtain real password sessions.
 async fn register_user(
     server: &TestServer,
+    state: &AppState,
     username: &str,
     password: &str,
 ) -> Result<(String, String, String)> {
+    let user = ferrex_server::handlers::users::UserService::new(state)
+        .create_user(ferrex_server::handlers::users::CreateUserParams {
+            username: username.into(),
+            display_name: format!("{username} display"),
+            password: password.into(),
+            is_active: true,
+            ..Default::default()
+        })
+        .await?;
     let response = server
-        .post(routes::v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": format!("{} display", username),
-            "password": password
-        }))
+        .post(routes::v1::auth::LOGIN)
+        .json(&json!({"username":username, "password":password}))
         .await;
-
     response.assert_status_ok();
     let body: Value = response.json();
-
-    let user_id = body["data"]["user_id"]
-        .as_str()
-        .expect("user_id provided")
-        .to_string();
-    let access_token = extract_token_field(&body, "access_token").to_string();
-    let refresh_token = extract_token_field(&body, "refresh_token").to_string();
-
-    Ok((user_id, access_token, refresh_token))
+    Ok((
+        user.id.to_string(),
+        extract_token_field(&body, "access_token").to_string(),
+        extract_token_field(&body, "refresh_token").to_string(),
+    ))
 }
 
 async fn promote_to_admin(state: &AppState, user_id: Uuid) -> Result<()> {
@@ -84,7 +87,21 @@ async fn user_management_requires_permissions(pool: PgPool) -> Result<()> {
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;
 
     let (user_id, access_token, _) =
-        register_user(&server, "standard_user", "Password#123").await?;
+        register_user(&server, &state, "standard_user", "Password#123").await?;
+
+    // The default user role deliberately has users:read. Model a restricted
+    // account explicitly rather than relying on an obsolete bootstrap assumption.
+    state
+        .unit_of_work()
+        .rbac
+        .override_user_permission(
+            Uuid::parse_str(&user_id)?,
+            "users:read",
+            false,
+            Uuid::parse_str(&user_id)?,
+            None,
+        )
+        .await?;
 
     // List users should be forbidden without the admin users:read permission.
     let list = server
@@ -148,7 +165,7 @@ async fn admin_user_crud_flow_enforces_audit_expectations(
 
     // Seed an admin user and promote them to the admin role so that they have the required permissions.
     let (admin_id_raw, admin_access, _admin_refresh) =
-        register_user(&server, "admin_user", "Admin#Pass123").await?;
+        register_user(&server, &state, "admin_user", "Admin#Pass123").await?;
     let admin_id = Uuid::parse_str(&admin_id_raw)?;
     promote_to_admin(&state, admin_id).await?;
 
@@ -323,7 +340,7 @@ async fn admin_user_crud_flow_enforces_audit_expectations(
         "all refresh tokens must be removed after deletion"
     );
 
-    // Admin actions are not yet persisted for user management flows; track the gap explicitly.
+    // Both API aliases use the same transactional audit trail.
     let admin_actions_after: i64 =
         sqlx::query!("SELECT COUNT(*) as \"count!\" FROM admin_actions")
             .fetch_one(state.postgres().pool())
@@ -331,8 +348,8 @@ async fn admin_user_crud_flow_enforces_audit_expectations(
             .count;
     assert_eq!(
         admin_actions_after - admin_actions_before,
-        0,
-        "admin action audit logging not implemented for user CRUD"
+        3,
+        "create, update and delete each commit an audit entry"
     );
 
     Ok(())
@@ -359,7 +376,7 @@ async fn admin_endpoints_record_audit_logs(pool: PgPool) -> Result<()> {
 
     // Create admin and promote
     let (admin_id_raw, admin_access, _admin_refresh) =
-        register_user(&server, "admin_crud", "Admin#Pass123").await?;
+        register_user(&server, &state, "admin_crud", "Admin#Pass123").await?;
     let admin_id = Uuid::parse_str(&admin_id_raw)?;
     promote_to_admin(&state, admin_id).await?;
 
@@ -461,5 +478,576 @@ async fn admin_endpoints_record_audit_logs(pool: PgPool) -> Result<()> {
     .count;
     assert_eq!(security_deleted, 1, "one security audit for delete");
 
+    Ok(())
+}
+
+/// The public role aliases must not let an authenticated viewer promote itself.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn role_endpoints_enforce_authority_and_preserve_assignments(
+    pool: PgPool,
+) -> Result<()> {
+    let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (viewer_id, viewer_access, _) =
+        register_user(&server, &state, "viewer", "Viewer#Pass123").await?;
+    let (admin_id, admin_access, _) =
+        register_user(&server, &state, "operator", "Operator#Pass123").await?;
+    promote_to_admin(&state, Uuid::parse_str(&admin_id)?).await?;
+    let admin_role = state
+        .unit_of_work()
+        .rbac
+        .get_all_roles()
+        .await?
+        .into_iter()
+        .find(|r| r.name == "admin")
+        .unwrap();
+    state
+        .unit_of_work()
+        .rbac
+        .override_user_permission(
+            Uuid::parse_str(&viewer_id)?,
+            "users:read",
+            false,
+            Uuid::parse_str(&admin_id)?,
+            None,
+        )
+        .await?;
+    let viewer_roles = format!("/api/v1/users/{viewer_id}/roles");
+    server
+        .put(&viewer_roles)
+        .add_header("Authorization", bearer(&viewer_access))
+        .json(&json!([admin_role.id]))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server.post(&format!("/api/v1/users/{viewer_id}/permissions/override"))
+        .add_header("Authorization", bearer(&viewer_access))
+        .json(&json!({"user_id":viewer_id,"permission":"users:manage_roles", "granted":true, "reason":null}))
+        .await.assert_status(StatusCode::FORBIDDEN);
+    server
+        .get(&format!("/api/v1/users/{admin_id}/permissions"))
+        .add_header("Authorization", bearer(&viewer_access))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .get(&format!("/api/v1/users/{viewer_id}/permissions"))
+        .add_header("Authorization", bearer(&viewer_access))
+        .await
+        .assert_status_ok();
+
+    let before = state
+        .unit_of_work()
+        .rbac
+        .get_user_permissions(Uuid::parse_str(&viewer_id)?)
+        .await?;
+    let before_ids: Vec<_> = before.roles.iter().map(|r| r.id).collect();
+    server
+        .put(&viewer_roles)
+        .add_header("Authorization", bearer(&admin_access))
+        .json(&json!([Uuid::now_v7()]))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let after = state
+        .unit_of_work()
+        .rbac
+        .get_user_permissions(Uuid::parse_str(&viewer_id)?)
+        .await?;
+    assert_eq!(
+        before_ids,
+        after.roles.iter().map(|r| r.id).collect::<Vec<_>>()
+    );
+    // Replaying the same replacement is safe and never duplicates assignments.
+    for _ in 0..2 {
+        server
+            .put(&viewer_roles)
+            .add_header("Authorization", bearer(&admin_access))
+            .json(&json!(before_ids))
+            .await
+            .assert_status_ok();
+    }
+    server
+        .put(&format!("/api/v1/users/{admin_id}/roles"))
+        .add_header("Authorization", bearer(&admin_access))
+        .json(&json!([]))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let roles: Value = server
+        .get("/api/v1/roles")
+        .add_header("Authorization", bearer(&admin_access))
+        .await
+        .json();
+    assert!(
+        roles["data"]["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "admin")
+            .unwrap()["permissions"]
+            .as_array()
+            .unwrap()
+            .len()
+            > 0
+    );
+    // Even an administrator needs a full password session for administration.
+    sqlx::query(
+        "UPDATE auth_sessions SET scope = 'playback' WHERE user_id = $1",
+    )
+    .bind(Uuid::parse_str(&admin_id)?)
+    .execute(state.postgres().pool())
+    .await?;
+    server
+        .put(&viewer_roles)
+        .add_header("Authorization", bearer(&admin_access))
+        .json(&json!(before_ids))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .put(&format!("/api/v1/admin/users/{viewer_id}"))
+        .add_header("Authorization", bearer(&admin_access))
+        .json(&json!({"display_name":"Forbidden"}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
+    Ok(())
+}
+
+/// A failure after profile, credential and role writes must roll everything back.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn account_mutation_rolls_back_credentials_roles_sessions_and_audit(
+    pool: PgPool,
+) -> Result<()> {
+    let app =
+        build_test_app_with_hooks(pool.clone(), &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (admin_id, admin_access, _) =
+        register_user(&server, &state, "operator", "Operator#Pass123").await?;
+    promote_to_admin(&state, Uuid::parse_str(&admin_id)?).await?;
+    let (user_id, user_access, _) =
+        register_user(&server, &state, "managed", "Managed#Pass123").await?;
+    let id = Uuid::parse_str(&user_id)?;
+    let before = state
+        .unit_of_work()
+        .users
+        .get_user_by_id(id)
+        .await?
+        .unwrap();
+    let hash = state
+        .unit_of_work()
+        .users
+        .get_user_password_hash(id)
+        .await?
+        .unwrap();
+    let roles = state
+        .unit_of_work()
+        .rbac
+        .get_user_permissions(id)
+        .await?
+        .roles;
+    sqlx::raw_sql("CREATE FUNCTION reject_account_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected audit failure'; END $$; CREATE TRIGGER reject_account_audit BEFORE INSERT ON admin_actions FOR EACH ROW EXECUTE FUNCTION reject_account_audit();").execute(&pool).await?;
+
+    server.post("/api/v1/admin/users").add_header("Authorization", bearer(&admin_access))
+        .json(&json!({"username":"failed_create", "display_name":"Uncommitted", "password":"Created#Pass123"}))
+        .await.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        state
+            .unit_of_work()
+            .users
+            .get_user_by_username("failed_create")
+            .await?
+            .is_none()
+    );
+    server.put(&format!("/api/v1/admin/users/{user_id}"))
+        .add_header("Authorization", bearer(&admin_access))
+        .json(&json!({"display_name":"Uncommitted", "new_password":"Changed#Pass123", "role_ids":[]}))
+        .await.assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    let after = state
+        .unit_of_work()
+        .users
+        .get_user_by_id(id)
+        .await?
+        .unwrap();
+    assert_eq!(before.display_name, after.display_name);
+    assert_eq!(
+        hash,
+        state
+            .unit_of_work()
+            .users
+            .get_user_password_hash(id)
+            .await?
+            .unwrap()
+    );
+    assert_eq!(
+        roles.iter().map(|r| r.id).collect::<Vec<_>>(),
+        state
+            .unit_of_work()
+            .rbac
+            .get_user_permissions(id)
+            .await?
+            .roles
+            .iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    );
+    server
+        .get("/api/v1/users/me")
+        .add_header("Authorization", bearer(&user_access))
+        .await
+        .assert_status_ok();
+    sqlx::query("DROP TRIGGER reject_account_audit ON admin_actions")
+        .execute(&pool)
+        .await?;
+
+    // A successful repeat commits the complete edit and invalidates the old bearer.
+    server.put(&format!("/api/v1/admin/users/{user_id}"))
+        .add_header("Authorization", bearer(&admin_access))
+        .json(&json!({"display_name":"Committed", "new_password":"Changed#Pass123", "role_ids":[]}))
+        .await.assert_status_ok();
+    assert_eq!(
+        state
+            .unit_of_work()
+            .users
+            .get_user_by_id(id)
+            .await?
+            .unwrap()
+            .display_name,
+        "Committed"
+    );
+    assert!(
+        state
+            .unit_of_work()
+            .rbac
+            .get_user_permissions(id)
+            .await?
+            .roles
+            .is_empty()
+    );
+    assert!(
+        state.auth_crypto().verify_password(
+            "Changed#Pass123",
+            &state
+                .unit_of_work()
+                .users
+                .get_user_password_hash(id)
+                .await?
+                .unwrap()
+        )?
+    );
+    server
+        .get("/api/v1/users/me")
+        .add_header("Authorization", bearer(&user_access))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn self_profile_edit_is_atomic_and_inactive_bearers_are_denied(
+    pool: PgPool,
+) -> Result<()> {
+    let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    // Root owns shared route registration; exercise the exact intended handler
+    // and production auth middleware while that integration patch is pending.
+    let profile = Router::new().route("/api/v1/self-profile-test",
+        axum::routing::put(ferrex_server::handlers::users::user_handlers::update_current_user_handler))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), ferrex_server::handlers::users::auth::middleware::auth_middleware));
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .merge(profile)
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (user_id, access, _) =
+        register_user(&server, &state, "profile", "Profile#Pass123").await?;
+    server.put("/api/v1/self-profile-test").add_header("Authorization", bearer(&access))
+        .json(&json!({"display_name":"Rejected", "new_password":"Changed#Pass123", "current_password":"wrong"}))
+        .await.assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(
+        state
+            .unit_of_work()
+            .users
+            .get_user_by_id(Uuid::parse_str(&user_id)?)
+            .await?
+            .unwrap()
+            .display_name,
+        "profile display"
+    );
+    let saved: Value = server
+        .put("/api/v1/self-profile-test")
+        .add_header("Authorization", bearer(&access))
+        .json(&json!({"display_name":"My profile"}))
+        .await
+        .json();
+    assert_eq!(saved["display_name"], "My profile");
+    let (admin_id, admin_access, _) =
+        register_user(&server, &state, "operator", "Operator#Pass123").await?;
+    promote_to_admin(&state, Uuid::parse_str(&admin_id)?).await?;
+    server
+        .put(&format!("/api/v1/admin/users/{user_id}"))
+        .add_header("Authorization", bearer(&admin_access))
+        .json(&json!({"is_active":false}))
+        .await
+        .assert_status_ok();
+    server
+        .get("/api/v1/users/me")
+        .add_header("Authorization", bearer(&access))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let listing: Value = server
+        .get("/api/v1/users?include_inactive=true&search=profile")
+        .add_header("Authorization", bearer(&admin_access))
+        .await
+        .json();
+    assert_eq!(listing["data"]["users"][0]["is_active"], false);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn account_retries_conflicts_and_concurrent_admin_removal(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_server::handlers::users::{UpdateUserParams, UserService};
+    let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (a, access, _) =
+        register_user(&server, &state, "admin_a", "Operator#Pass123").await?;
+    let (b, _, _) =
+        register_user(&server, &state, "admin_b", "Operator#Pass123").await?;
+    let a = Uuid::parse_str(&a)?;
+    let b = Uuid::parse_str(&b)?;
+    promote_to_admin(&state, a).await?;
+    promote_to_admin(&state, b).await?;
+    let create = json!({"username":"Create_Once", "display_name":"Created", "password":"Created#Pass123", "email":"one@example.com"});
+    server
+        .post("/api/v1/admin/users")
+        .add_header("Authorization", bearer(&access))
+        .json(&create)
+        .await
+        .assert_status_ok();
+    server
+        .post("/api/v1/admin/users")
+        .add_header("Authorization", bearer(&access))
+        .json(&create)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let created = state
+        .unit_of_work()
+        .users
+        .get_user_by_username("create_once")
+        .await?
+        .unwrap();
+    // A duplicate-email conflict must not commit the accompanying profile edit.
+    let (other, _, _) =
+        register_user(&server, &state, "other", "Other#Pass123").await?;
+    server
+        .put(&format!("/api/v1/admin/users/{other}"))
+        .add_header("Authorization", bearer(&access))
+        .json(&json!({"display_name":"Rejected", "email":"one@example.com"}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        state
+            .unit_of_work()
+            .users
+            .get_user_by_id(Uuid::parse_str(&other)?)
+            .await?
+            .unwrap()
+            .display_name,
+        "other display"
+    );
+    server
+        .put(&format!("/api/v1/admin/users/{}", created.id))
+        .add_header("Authorization", bearer(&access))
+        .json(&json!({"email":"", "avatar_url":""}))
+        .await
+        .assert_status_ok();
+    assert!(
+        state
+            .unit_of_work()
+            .users
+            .get_user_by_id(created.id)
+            .await?
+            .unwrap()
+            .email
+            .is_none()
+    );
+
+    // Opposing edits cannot both observe the other administrator as a survivor.
+    let service_a = UserService::new(&state);
+    let service_b = UserService::new(&state);
+    let (remove_a, remove_b) = tokio::join!(
+        service_a.update_user(
+            a,
+            UpdateUserParams {
+                role_ids: Some(vec![]),
+                updated_by: b,
+                ..Default::default()
+            }
+        ),
+        service_b.update_user(
+            b,
+            UpdateUserParams {
+                role_ids: Some(vec![]),
+                updated_by: a,
+                ..Default::default()
+            }
+        ),
+    );
+    assert_ne!(remove_a.is_ok(), remove_b.is_ok());
+    assert_eq!(
+        state
+            .unit_of_work()
+            .rbac
+            .get_users_with_role("admin")
+            .await?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_server::handlers::users::{
+        auth::middleware::auth_middleware, session_handlers,
+    };
+    let app =
+        build_test_app_with_hooks(pool.clone(), &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let sessions = Router::new()
+        .route(
+            "/api/v1/self-sessions-test",
+            axum::routing::get(session_handlers::get_user_sessions_handler),
+        )
+        .route(
+            "/api/v1/self-sessions-test/{id}",
+            axum::routing::delete(session_handlers::delete_session_handler),
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ));
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .merge(sessions)
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (a, access_a, _) =
+        register_user(&server, &state, "session_a", "Session#Pass123").await?;
+    let (b, access_b, _) =
+        register_user(&server, &state, "session_b", "Session#Pass123").await?;
+    let list: Value = server
+        .get("/api/v1/self-sessions-test")
+        .add_header("Authorization", bearer(&access_b))
+        .await
+        .json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let session_b = list[0]["id"].as_str().unwrap();
+    server
+        .delete(&format!("/api/v1/self-sessions-test/{session_b}"))
+        .add_header("Authorization", bearer(&access_a))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .get("/api/v1/users/me")
+        .add_header("Authorization", bearer(&access_b))
+        .await
+        .assert_status_ok();
+    server
+        .delete(&format!("/api/v1/self-sessions-test/{session_b}"))
+        .add_header("Authorization", bearer(&access_b))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    server
+        .get("/api/v1/users/me")
+        .add_header("Authorization", bearer(&access_b))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    assert!(
+        state
+            .auth_service()
+            .list_sessions_for_user(Uuid::parse_str(&b)?)
+            .await?
+            .is_empty()
+    );
+
+    sqlx::query("UPDATE users SET preferences = jsonb_set(preferences, '{auto_login_enabled}', 'true'::jsonb, true) WHERE id = $1")
+        .bind(Uuid::parse_str(&a)?).execute(&pool).await?;
+    sqlx::raw_sql("CREATE FUNCTION reject_logout() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected revocation failure'; END $$; CREATE TRIGGER reject_logout BEFORE UPDATE ON auth_refresh_tokens FOR EACH ROW EXECUTE FUNCTION reject_logout();").execute(&pool).await?;
+    server
+        .post("/api/v1/auth/logout")
+        .add_header("Authorization", bearer(&access_a))
+        .await
+        .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    server
+        .get("/api/v1/users/me")
+        .add_header("Authorization", bearer(&access_a))
+        .await
+        .assert_status_ok();
+    assert!(
+        state
+            .unit_of_work()
+            .users
+            .get_user_by_id(Uuid::parse_str(&a)?)
+            .await?
+            .unwrap()
+            .preferences
+            .auto_login_enabled
+    );
+    sqlx::query("DROP TRIGGER reject_logout ON auth_refresh_tokens")
+        .execute(&pool)
+        .await?;
+    server
+        .post("/api/v1/auth/logout")
+        .add_header("Authorization", bearer(&access_a))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    assert!(
+        !state
+            .unit_of_work()
+            .users
+            .get_user_by_id(Uuid::parse_str(&a)?)
+            .await?
+            .unwrap()
+            .preferences
+            .auto_login_enabled
+    );
+    server
+        .get("/api/v1/users/me")
+        .add_header("Authorization", bearer(&access_a))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
     Ok(())
 }

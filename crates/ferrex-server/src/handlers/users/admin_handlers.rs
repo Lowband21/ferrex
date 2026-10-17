@@ -104,8 +104,8 @@ pub async fn list_all_users(
     }
 
     // Apply pagination
-    let offset = filters.offset.unwrap_or(0) as usize;
-    let limit = filters.limit.unwrap_or(100).min(1000) as usize;
+    let offset = filters.offset.unwrap_or(0).max(0) as usize;
+    let limit = filters.limit.unwrap_or(100).clamp(1, 1000) as usize;
 
     admin_users.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     let paginated: Vec<_> =
@@ -121,24 +121,6 @@ pub async fn assign_user_roles(
     Path(user_id): Path<Uuid>,
     Json(request): Json<AssignRolesRequest>,
 ) -> AppResult<Json<ApiResponse<()>>> {
-    // Get admin role ID
-    let admin_role_id = Uuid::parse_str("00000000-0000-0000-0000-000000000001")
-        .expect("Invalid admin role UUID");
-
-    // Prevent admin from removing their own admin role
-    if admin.id == user_id && !request.role_ids.contains(&admin_role_id) {
-        let current_perms = state
-            .unit_of_work()
-            .rbac
-            .get_user_permissions(user_id)
-            .await?;
-        if current_perms.has_role("admin") {
-            return Err(AppError::bad_request(
-                "Cannot remove your own admin role",
-            ));
-        }
-    }
-
     // Verify user exists
     let user = state
         .unit_of_work()
@@ -176,40 +158,9 @@ pub async fn delete_user_admin(
     Extension(admin): Extension<User>,
     Path(user_id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
-    // Prevent admin from deleting themselves
-    if admin.id == user_id {
-        return Err(AppError::bad_request("Cannot delete your own account"));
-    }
-
-    // Check if user exists
-    let user = state
-        .unit_of_work()
-        .users
-        .get_user_by_id(user_id)
-        .await?
-        .ok_or_else(|| AppError::not_found("User not found"))?;
-
-    // Check if user has admin role
-    let user_perms = state
-        .unit_of_work()
-        .rbac
-        .get_user_permissions(user_id)
+    crate::handlers::users::UserService::new(&state)
+        .delete_user(user_id, admin.id)
         .await?;
-    if user_perms.has_role("admin") {
-        return Err(AppError::forbidden("Cannot delete users with admin role"));
-    }
-
-    // Delete the user
-    state.unit_of_work().users.delete_user(user_id).await?;
-
-    // Log admin action
-    tracing::info!(
-        "Admin {} ({}) deleted user {} ({})",
-        admin.username,
-        admin.id,
-        user.username,
-        user.id
-    );
 
     Ok(StatusCode::NO_CONTENT)
 }

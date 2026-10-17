@@ -49,18 +49,6 @@ pub async fn delete_all_sessions_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
 ) -> AppResult<StatusCode> {
-    // Disable auto-login for the user when logging out from all devices
-    let mut updated_user = user.clone();
-    updated_user.preferences.auto_login_enabled = false;
-    updated_user.updated_at = chrono::Utc::now();
-
-    state
-        .unit_of_work()
-        .users
-        .update_user(&updated_user)
-        .await
-        .map_err(|_| AppError::internal("Failed to update user preferences"))?;
-
     state
         .auth_facade()
         .revoke_all_user_sessions(user.id)

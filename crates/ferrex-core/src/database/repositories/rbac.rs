@@ -1,5 +1,8 @@
+use crate::domain::users::auth::infrastructure::repositories::connection::{
+    AuthConnection, AuthConnectionGuard,
+};
 use async_trait::async_trait;
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -10,18 +13,27 @@ use crate::domain::users::rbac::{
 use crate::error::{MediaError, Result};
 
 /// PostgreSQL-backed implementation of RBAC repository operations.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PostgresRbacRepository {
-    pool: PgPool,
+    pool: AuthConnection,
 }
 
 impl PostgresRbacRepository {
     pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+        }
+    }
+
+    pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self { pool }
     }
 
-    fn pool(&self) -> &PgPool {
-        &self.pool
+    async fn acquire(&self) -> Result<AuthConnectionGuard> {
+        self.pool
+            .acquire()
+            .await
+            .map_err(|err| MediaError::Internal(err.to_string()))
     }
 }
 
@@ -45,7 +57,7 @@ impl RbacRepository for PostgresRbacRepository {
             "#,
             user_id
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.acquire().await?)
         .await?;
 
         // Get all permissions from roles
@@ -59,7 +71,7 @@ impl RbacRepository for PostgresRbacRepository {
             "#,
             user_id
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.acquire().await?)
         .await?
         .into_iter()
         .map(|row| (row.name, row.granted.unwrap_or(true)))
@@ -75,7 +87,7 @@ impl RbacRepository for PostgresRbacRepository {
             "#,
             user_id
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.acquire().await?)
         .await?
         .into_iter()
         .map(|row| (row.name, row.granted))
@@ -112,7 +124,7 @@ impl RbacRepository for PostgresRbacRepository {
             ORDER BY name
             "#
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.acquire().await?)
         .await?;
 
         Ok(roles)
@@ -127,7 +139,7 @@ impl RbacRepository for PostgresRbacRepository {
             ORDER BY category, name
             "#
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.acquire().await?)
         .await?;
 
         Ok(permissions)
@@ -149,7 +161,7 @@ impl RbacRepository for PostgresRbacRepository {
             role_id,
             granted_by
         )
-        .execute(self.pool())
+        .execute(&mut *self.acquire().await?)
         .await?;
 
         Ok(())
@@ -168,7 +180,7 @@ impl RbacRepository for PostgresRbacRepository {
             user_id,
             role_id
         )
-        .execute(self.pool())
+        .execute(&mut *self.acquire().await?)
         .await?;
 
         Ok(())
@@ -181,7 +193,8 @@ impl RbacRepository for PostgresRbacRepository {
         role_id: Uuid,
         check_last_admin: bool,
     ) -> Result<()> {
-        let mut tx = self.pool().begin().await.map_err(|e| {
+        let mut connection = self.acquire().await?;
+        let mut tx = connection.begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
 
@@ -298,7 +311,7 @@ impl RbacRepository for PostgresRbacRepository {
             "#,
             permission
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *self.acquire().await?)
         .await?
         .ok_or_else(|| {
             MediaError::NotFound(format!(
@@ -326,7 +339,7 @@ impl RbacRepository for PostgresRbacRepository {
             granted_by,
             reason
         )
-            .execute(self.pool())
+            .execute(&mut *self.acquire().await?)
             .await?;
 
         Ok(())
@@ -348,7 +361,7 @@ impl RbacRepository for PostgresRbacRepository {
                 "#,
                 exclude_id
             )
-            .fetch_one(self.pool())
+            .fetch_one(&mut *self.acquire().await?)
             .await
             .map_err(|e| {
                 MediaError::Internal(format!("Failed to count admins: {}", e))
@@ -363,7 +376,7 @@ impl RbacRepository for PostgresRbacRepository {
                 WHERE r.name = 'admin'
                 "#
             )
-            .fetch_one(self.pool())
+            .fetch_one(&mut *self.acquire().await?)
             .await
             .map_err(|e| {
                 MediaError::Internal(format!("Failed to count admins: {}", e))
@@ -390,7 +403,7 @@ impl RbacRepository for PostgresRbacRepository {
             user_id,
             role_name
         )
-        .fetch_one(self.pool())
+        .fetch_one(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!("Failed to check user role: {}", e))
@@ -410,7 +423,7 @@ impl RbacRepository for PostgresRbacRepository {
             "#,
             role_name
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -442,7 +455,7 @@ impl RbacRepository for PostgresRbacRepository {
             description,
             is_system
         )
-        .execute(self.pool())
+        .execute(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -473,7 +486,7 @@ impl RbacRepository for PostgresRbacRepository {
             category.as_str(),
             description
         )
-        .fetch_one(self.pool())
+        .fetch_one(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -499,7 +512,7 @@ impl RbacRepository for PostgresRbacRepository {
             role_id,
             permission_id
         )
-        .execute(self.pool())
+        .execute(&mut *self.acquire().await?)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -509,5 +522,12 @@ impl RbacRepository for PostgresRbacRepository {
         })?;
 
         Ok(())
+    }
+}
+
+impl std::fmt::Debug for PostgresRbacRepository {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostgresRbacRepository")
+            .finish_non_exhaustive()
     }
 }

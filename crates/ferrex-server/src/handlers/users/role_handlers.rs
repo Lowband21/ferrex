@@ -17,7 +17,10 @@ use ferrex_core::{
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::infra::{app_state::AppState, errors::AppResult};
+use crate::infra::{
+    app_state::AppState,
+    errors::{AppError, AppResult},
+};
 
 /// Response containing all roles in the system
 #[derive(Debug, Serialize)]
@@ -38,18 +41,18 @@ pub struct RoleWithPermissions {
 /// Requires: users:manage_roles permission
 pub async fn list_roles_handler(
     State(state): State<AppState>,
-    #[allow(unused)] Extension(user): Extension<User>,
+    Extension(user): Extension<User>,
 ) -> AppResult<Json<ApiResponse<RolesResponse>>> {
-    // Permission check is handled by middleware
+    require_permission(&state, user.id, "users:manage_roles").await?;
 
     let roles = state.unit_of_work().rbac.get_all_roles().await?;
 
     // For each role, get its permissions
     let mut roles_with_perms = Vec::with_capacity(roles.len());
     for role in roles {
-        // TODO: Add a repository method to query permissions for a specific role.
-        // Until then, return the role with an empty permissions list (previous behavior).
-        let permissions = Vec::new();
+        let permissions = sqlx::query_scalar::<_, String>(
+            "SELECT p.name FROM permissions p JOIN role_permissions rp ON rp.permission_id = p.id WHERE rp.role_id = $1 ORDER BY p.name"
+        ).bind(role.id).fetch_all(state.postgres().pool()).await?;
 
         roles_with_perms.push(RoleWithPermissions { role, permissions });
     }
@@ -64,8 +67,9 @@ pub async fn list_roles_handler(
 /// Requires: users:manage_roles permission
 pub async fn list_permissions_handler(
     State(state): State<AppState>,
-    Extension(_user): Extension<User>,
+    Extension(user): Extension<User>,
 ) -> AppResult<Json<ApiResponse<Vec<Permission>>>> {
+    require_permission(&state, user.id, "users:manage_roles").await?;
     let permissions = state.unit_of_work().rbac.get_all_permissions().await?;
 
     Ok(Json(ApiResponse::success(permissions)))
@@ -79,11 +83,10 @@ pub async fn get_user_permissions_handler(
     Path(user_id): Path<Uuid>,
     Extension(current_user): Extension<User>,
 ) -> AppResult<Json<ApiResponse<UserPermissions>>> {
-    // Users can always view their own permissions
-    // Otherwise requires users:read permission (checked by middleware)
     if current_user.id != user_id {
-        // Permission check is handled by middleware
+        require_permission(&state, current_user.id, "users:read").await?;
     }
+    require_user(&state, user_id).await?;
 
     let permissions = state
         .unit_of_work()
@@ -103,30 +106,17 @@ pub async fn assign_user_roles_handler(
     Extension(admin): Extension<User>,
     Json(request): Json<Vec<Uuid>>,
 ) -> AppResult<Json<ApiResponse<()>>> {
-    // First, remove all existing roles
-    let current_roles = state
-        .unit_of_work()
-        .rbac
-        .get_user_permissions(user_id)
-        .await?
-        .roles;
-
-    for role in current_roles {
-        state
-            .unit_of_work()
-            .rbac
-            .remove_user_role(user_id, role.id)
-            .await?;
-    }
-
-    // Then assign the new roles
-    for role_id in request {
-        state
-            .unit_of_work()
-            .rbac
-            .assign_user_role(user_id, role_id, admin.id)
-            .await?;
-    }
+    require_permission(&state, admin.id, "users:manage_roles").await?;
+    crate::handlers::users::UserService::new(&state)
+        .update_user(
+            user_id,
+            crate::handlers::users::UpdateUserParams {
+                role_ids: Some(request),
+                updated_by: admin.id,
+                ..Default::default()
+            },
+        )
+        .await?;
 
     Ok(Json(ApiResponse::success(())))
 }
@@ -140,6 +130,8 @@ pub async fn override_user_permission_handler(
     Extension(admin): Extension<User>,
     Json(request): Json<OverridePermissionRequest>,
 ) -> AppResult<Json<ApiResponse<()>>> {
+    require_permission(&state, admin.id, "users:manage_roles").await?;
+    require_user(&state, user_id).await?;
     state
         .unit_of_work()
         .rbac
@@ -169,4 +161,31 @@ pub async fn get_my_permissions_handler(
         .await?;
 
     Ok(Json(ApiResponse::success(permissions)))
+}
+
+async fn require_permission(
+    state: &AppState,
+    user_id: Uuid,
+    permission: &str,
+) -> AppResult<()> {
+    let permissions = state
+        .unit_of_work()
+        .rbac
+        .get_user_permissions(user_id)
+        .await?;
+    if permissions.has_role("admin") || permissions.has_permission(permission) {
+        Ok(())
+    } else {
+        Err(AppError::forbidden("Insufficient permissions"))
+    }
+}
+
+async fn require_user(state: &AppState, user_id: Uuid) -> AppResult<()> {
+    state
+        .unit_of_work()
+        .users
+        .get_user_by_id(user_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("User not found"))?;
+    Ok(())
 }

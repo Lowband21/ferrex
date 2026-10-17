@@ -62,6 +62,10 @@ pub async fn auth_middleware(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
+    if !user.is_active {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+
     let corpus = state
         .unit_of_work()
         .content_access
