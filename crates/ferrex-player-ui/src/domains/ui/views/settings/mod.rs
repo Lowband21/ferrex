@@ -64,6 +64,30 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
         SettingsSection::Server => workspace::view(state),
     };
 
-    // Wrap in sidebar layout
-    sidebar::build_settings_layout(state, current_section, content)
+    let background =
+        sidebar::build_settings_layout(state, current_section, content);
+    if let Some(dialog) = workspace::confirmation(state) {
+        crate::domains::ui::widgets::modal_scope::modal_scope(
+            background,
+            dialog,
+            |key, modifiers, repeat, composing| {
+                if !repeat
+                    && !composing
+                    && modifiers.is_empty()
+                    && matches!(
+                        key,
+                        iced::keyboard::Key::Named(
+                            iced::keyboard::key::Named::Escape
+                        )
+                    )
+                {
+                    Some(crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(crate::domains::settings::workspace::Message::Cancel).into())
+                } else {
+                    None
+                }
+            },
+        )
+    } else {
+        background
+    }
 }

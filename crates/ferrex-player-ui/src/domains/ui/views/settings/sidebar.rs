@@ -94,25 +94,35 @@ pub fn build_settings_layout<'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .padding(sizes.scale(12.));
-    if viewport.design_width < 820. || viewport.design_height < 500. {
-        column![
-            container(
-                pick_list(sections(state), Some(active), |s| {
-                    SettingsUiMessage::NavigateToSection(s).into()
-                })
-                .text_size(sizes.font.caption)
-                .padding(10)
-                .width(Length::Fill)
-            )
-            .padding([8, 12]),
-            area
-        ]
-        .height(Length::Fill)
+    let compact = viewport.design_width < 820. || viewport.design_height < 500.;
+    // Keep the content at the same tree position while navigation reflows so
+    // Iced retains the form focus and scroll offset across live resizes.
+    let selector: Element<'a, UiMessage> = if compact {
+        container(
+            pick_list(sections(state), Some(active), |s| {
+                SettingsUiMessage::NavigateToSection(s).into()
+            })
+            .text_size(sizes.font.caption)
+            .padding(10)
+            .width(Length::Fill),
+        )
+        .padding([8, 12])
         .into()
     } else {
-        row![build_settings_sidebar(state, active), area]
+        container(iced::widget::Space::new()).height(0).into()
+    };
+    let navigation: Element<'a, UiMessage> = if compact {
+        container(iced::widget::Space::new()).width(0).into()
+    } else {
+        build_settings_sidebar(state, active)
+    };
+    column![
+        selector,
+        row![navigation, area]
             .width(Length::Fill)
             .height(Length::Fill)
-            .into()
-    }
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }

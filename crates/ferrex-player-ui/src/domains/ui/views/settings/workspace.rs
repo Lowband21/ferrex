@@ -157,27 +157,31 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     .spacing(18)
     .padding(12)
     .max_width(820);
-    if w.busy {
-        c = c.push(
-            text("Checking server…")
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        );
+    // Fixed feedback slots prevent an asynchronous status/error from moving
+    // the form's widget-tree position and losing input focus.
+    let mut feedback = column![].spacing(
+        if w.busy || w.error.is_some() || w.notice.is_some() {
+            6
+        } else {
+            0
+        },
+    );
+    for (value, color) in [
+        (
+            w.busy.then_some("Checking server…"),
+            theme::MediaServerTheme::TEXT_SECONDARY,
+        ),
+        (w.error.as_deref(), theme::MediaServerTheme::ERROR),
+        (w.notice.as_deref(), theme::MediaServerTheme::TEXT_SECONDARY),
+    ] {
+        let slot: Element<'_, UiMessage> = if let Some(value) = value {
+            text(value).size(fonts.body).color(color).into()
+        } else {
+            Space::new().height(0).into()
+        };
+        feedback = feedback.push(container(slot));
     }
-    if let Some(e) = &w.error {
-        c = c.push(
-            text(e)
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::ERROR),
-        );
-    }
-    if let Some(n) = &w.notice {
-        c = c.push(
-            text(n)
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        );
-    }
+    c = c.push(feedback);
     match &w.route {
         Route::Profile => {
             c = c.push(
@@ -602,20 +606,45 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             }
         }
     }
-    if let Some(a) = &w.confirm {
-        let title = match a {
-            Action::Save => "Save these changes?",
-            Action::Delete(_) => "Permanently delete this account?",
-            Action::RevokeSession(_) => "Sign out this session?",
-            Action::Override(_, true) => "Allow this permission?",
-            Action::Override(_, false) => "Deny this permission?",
-            Action::RevokeDevice(_, true) => "Forget this device’s trust?",
-            Action::RevokeDevice(_, false) => "Remove this device’s access?",
-            Action::SaveRoles => "Replace this account’s roles?",
-        };
-        c=c.push(container(column![text(title).size(fonts.body_lg),text("The server will verify your authorization. Changes are checked against saved state.").size(fonts.caption),row![action(state,"Cancel",Message::Cancel),action(state,"Confirm",Message::Execute)].spacing(12)].spacing(12)).padding(16).style(theme::Container::Card.style()));
-    }
     container(c).width(Length::Fill).into()
+}
+
+pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
+    let a = state.domains.settings.workspace.confirm.as_ref()?;
+    let fonts = state.domains.ui.state.size_provider.font;
+    let title = match a {
+        Action::Save => "Save these changes?",
+        Action::Delete(_) => "Permanently delete this account?",
+        Action::RevokeSession(_) => "Sign out this session?",
+        Action::Override(_, true) => "Allow this permission?",
+        Action::Override(_, false) => "Deny this permission?",
+        Action::RevokeDevice(_, true) => "Forget this device’s trust?",
+        Action::RevokeDevice(_, false) => "Remove this device’s access?",
+        Action::SaveRoles => "Replace this account’s roles?",
+    };
+    let body = column![
+        text(title).size(fonts.body_lg),
+        text("Changes are checked against saved state.").size(fonts.caption),
+        row![
+            action(state, "Cancel", Message::Cancel),
+            action(state, "Confirm", Message::Execute)
+        ]
+        .spacing(12)
+    ]
+    .spacing(16);
+    Some(
+        container(
+            container(iced::widget::scrollable(body).height(Length::Shrink))
+                .padding(20)
+                .max_width(state.domains.ui.state.size_provider.scale(520.))
+                .style(theme::Container::Card.style()),
+        )
+        .padding(16)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(theme::Container::ModalOverlay.style())
+        .into(),
+    )
 }
 trait ValueExt {
     fn string(&self) -> Option<&str>;

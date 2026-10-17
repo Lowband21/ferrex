@@ -92,6 +92,7 @@ impl SettingsDomain {
     ) -> Task<DomainMessage> {
         match event {
             CrossDomainEvent::UserAuthenticated(_user, permissions) => {
+                self.current_section = SettingsSection::Profile;
                 self.workspace = Default::default();
                 self.user_permissions = Some(permissions.clone());
                 Task::none()

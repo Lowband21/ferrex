@@ -166,11 +166,14 @@ pub fn allowed(state: &State, permission: &str) -> bool {
         .is_some_and(|p| p.has_permission(permission))
 }
 pub fn enter(state: &mut State, route: Route) -> DomainUpdateResult {
-    if !state.domains.settings.workspace.busy {
+    let was_busy = state.domains.settings.workspace.busy;
+    let result = update(state, Message::Open(route));
+    // Opening a section is a root entry even if identity validation reset the
+    // workspace while handling Open. Nested pages use Message::Open directly.
+    if !was_busy {
         state.domains.settings.workspace.stack.clear();
-        state.domains.settings.workspace.route = route.clone();
     }
-    update(state, Message::Open(route))
+    result
 }
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     let account = state
@@ -873,5 +876,132 @@ impl std::fmt::Debug for Workspace {
             .field("route", &self.route)
             .field("busy", &self.busy)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    async fn fixture(
+        responses: Vec<(u16, Value)>,
+    ) -> (AdminSession, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = ferrex_player_api::ApiClient::new(format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        ));
+        let thread = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut bytes = [0u8; 8192];
+                let n = socket.read(&mut bytes).unwrap();
+                requests.push(
+                    String::from_utf8_lossy(&bytes[..n])
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                );
+                let body = body.to_string();
+                write!(socket,"HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            }
+            requests
+        });
+        client
+            .set_token(Some(ferrex_core::player_prelude::AuthToken {
+                access_token: "fixture".into(),
+                refresh_token: "fixture".into(),
+                expires_in: 3600,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        (client.admin_session().unwrap(), thread)
+    }
+
+    #[tokio::test]
+    async fn rejected_self_password_does_not_sign_out_or_retry() {
+        let (session, server) = fixture(vec![(
+            400,
+            json!({"error":"Current password is incorrect"}),
+        )])
+        .await;
+        let draft = Draft {
+            fields: BTreeMap::from([("display_name".into(), "QA".into())]),
+            ..Default::default()
+        };
+        let result = mutate(
+            session,
+            Route::Profile,
+            draft,
+            Action::Save,
+            "new-secret".into(),
+            "wrong-secret".into(),
+            false,
+            false,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(e) if e.contains("Current password is incorrect"))
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec!["PUT /api/v1/users/me HTTP/1.1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn content_conflict_reads_latest_without_replaying_draft() {
+        let account = Uuid::new_v4();
+        let library = Uuid::new_v4();
+        let (session, server) = fixture(vec![
+            (409,json!({"error":"revision changed"})),
+            (200,json!({"status":"success","data":{"revision":8,"all_libraries":true,"library_ids":[]}})),
+            (200,json!({"status":"success","data":[]})),
+        ]).await;
+        let draft = Draft {
+            fields: BTreeMap::from([("all_libraries".into(), "false".into())]),
+            selected: BTreeSet::from([library]),
+            revision: 7,
+        };
+        let out = mutate(
+            session,
+            Route::Content(account),
+            draft.clone(),
+            Action::Save,
+            String::new(),
+            String::new(),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(out.conflict && !out.verified);
+        let mut workspace = Workspace {
+            route: Route::Content(account),
+            drafts: BTreeMap::from([(Route::Content(account), draft)]),
+            ..Default::default()
+        };
+        seed(&mut workspace, &out.loaded);
+        assert_eq!(workspace.draft().revision, 7);
+        assert_eq!(workspace.draft().selected, BTreeSet::from([library]));
+        assert_eq!(out.loaded.data["revision"], 8);
+        assert_eq!(
+            server
+                .join()
+                .unwrap()
+                .iter()
+                .filter(|r| r.starts_with("PUT "))
+                .count(),
+            1
+        );
     }
 }
