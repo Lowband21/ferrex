@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -140,37 +141,16 @@ fun TvDiagnosticsScreen(
         verticalArrangement = Arrangement.Top,
         scrollable = true,
     ) {
-        TvTitle("Settings & Diagnostics", "Export a redacted bundle or clear diagnostics/logs without touching auth, server, cache, or playback data.")
+        Text("Diagnostics", style = MaterialTheme.typography.headlineMedium, color = com.ferrex.android.ui.theme.ModernBrowseTheme.Text)
+        Spacer(Modifier.height(12.dp))
         Text(
-            text = "Safe summaries only: raw tokens, passwords, PIN proofs, session IDs, local device IDs, private keys, and playback tickets are never rendered here.",
-            style = MaterialTheme.typography.titleMedium,
+            text = "Export a redacted report or clear local diagnostic logs.",
+            style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
         DiagnosticsActionStatusRow(panelState.exportStatus)
         DiagnosticsActionStatusRow(panelState.clearStatus)
-        if (diagnostics == null) {
-            DiagnosticsStatusRow(
-                DiagnosticsSummaryRow(
-                    label = "Diagnostics unavailable",
-                    value = "This build did not provide the diagnostics core. Back and recovery exits remain available.",
-                ),
-            )
-        }
-        val currentSnapshot = snapshot
-        if (currentSnapshot == null) {
-            DiagnosticsStatusRow(
-                DiagnosticsSummaryRow(
-                    label = "Loading diagnostics summary",
-                    value = "Preparing safe local summaries without rendering raw credentials or device identifiers.",
-                ),
-            )
-        } else {
-            DiagnosticsSummaryPresenter.rows(currentSnapshot, retainedCrashCount).forEach { row ->
-                DiagnosticsStatusRow(row)
-            }
-        }
-        Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
         if (panelState.clearConfirmationVisible) {
             TvActionPanel(
                 title = "Clear diagnostics/logs?",
@@ -188,8 +168,6 @@ fun TvDiagnosticsScreen(
         } else {
             val busy = panelState.exportStatus is DiagnosticsActionStatus.Running || panelState.clearStatus is DiagnosticsActionStatus.Running
             TvActionPanel(
-                title = "Diagnostics actions",
-                supportingText = "After export or clear, focus returns to the last diagnostics action so the D-pad never strands you.",
                 actions = listOf(
                     TvActionPanelAction(
                         key = "export",
@@ -215,6 +193,29 @@ fun TvDiagnosticsScreen(
                 buttonMaxWidth = FerrexDesignTokens.Tv.DiagnosticsActionMaxWidth,
             )
         }
+        if (diagnostics == null) {
+            DiagnosticsStatusRow(
+                DiagnosticsSummaryRow(
+                    label = "Diagnostics unavailable",
+                    value = "This build did not provide the diagnostics core. Back and recovery exits remain available.",
+                ),
+            )
+        }
+        val currentSnapshot = snapshot
+        if (currentSnapshot == null) {
+            DiagnosticsStatusRow(
+                DiagnosticsSummaryRow(
+                    label = "Loading diagnostics summary",
+                    value = "Preparing safe local summaries without rendering raw credentials or device identifiers.",
+                ),
+            )
+        } else {
+            DiagnosticsSummaryPresenter.rows(currentSnapshot, retainedCrashCount).forEach { row ->
+                DiagnosticsStatusRow(row)
+            }
+        }
+        Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
+
     }
 }
 

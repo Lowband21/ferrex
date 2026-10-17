@@ -1,5 +1,6 @@
 package com.ferrex.android.tv.ui
 
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
@@ -139,6 +140,7 @@ fun TvServerConnectScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
+                .tvFormTraversal()
                 .tvSubmitOnEnter(
                     enabled = !busy,
                     includeDpadCenter = serverUrl.isNotBlank(),
@@ -254,6 +256,7 @@ fun TvLoginScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(firstFocus)
+                    .tvFormTraversal()
                     .tvSubmitOnEnter(
                         enabled = !busy,
                         includeDpadCenter = username.isNotBlank(),
@@ -272,6 +275,7 @@ fun TvLoginScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(passwordFocus)
+                    .tvFormTraversal()
                     .tvSubmitOnEnter(
                         enabled = !busy,
                         includeDpadCenter = username.isNotBlank() && password.isNotBlank(),
@@ -429,6 +433,26 @@ private fun TvMessage(message: String?) {
 
 private fun FocusRequester.safeRequestFocus() {
     runCatching { requestFocus() }
+}
+
+@Composable
+private fun Modifier.tvFormTraversal(): Modifier {
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val ime = androidx.compose.foundation.layout.WindowInsets.ime
+    return onPreviewKeyEvent { event ->
+        val direction = when (event.key) {
+            Key.DirectionDown -> androidx.compose.ui.focus.FocusDirection.Next
+            Key.DirectionUp -> androidx.compose.ui.focus.FocusDirection.Previous
+            else -> null
+        }
+        if (direction == null || ime.getBottom(density) > 0) false
+        else when (event.type) {
+            KeyEventType.KeyDown -> focus.moveFocus(direction)
+            KeyEventType.KeyUp -> true
+            else -> false
+        }
+    }
 }
 
 private fun Modifier.tvSubmitOnEnter(

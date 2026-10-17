@@ -237,26 +237,33 @@ internal fun TvFullScreenSurface(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val expandFocusClip = allowCompactFocusOverflow && !paintBackground
-    Surface(
-        modifier = Modifier.fillMaxSize()
-            .then(if (expandFocusClip) Modifier.tvCompactFocusViewport() else Modifier)
-            .then(if (paintBackground) Modifier.background(FerrexDesignTokens.Palette.SlateCanvas) else Modifier),
-        color = if (paintBackground) MaterialTheme.colorScheme.background else androidx.compose.ui.graphics.Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (expandFocusClip) Modifier.padding(TvCompactGeometry.focusViewportInset) else Modifier)
-                .then(if (paintBackground) Modifier.background(FerrexDesignTokens.privateCinemaGradient()) else Modifier)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(contentPadding ?: PaddingValues(
-                    horizontal = FerrexDesignTokens.Space.ScreenTvHorizontal,
-                    vertical = FerrexDesignTokens.Tv.FullScreenVerticalPadding,
-                )),
-            content = content,
-        )
+    val ownBackground = paintBackground && !com.ferrex.android.core.appearance.LocalSelectedBackground.current
+    val surface: @Composable () -> Unit = {
+        Surface(
+            modifier = Modifier.fillMaxSize()
+                .then(if (expandFocusClip) Modifier.tvCompactFocusViewport() else Modifier),
+            color = androidx.compose.ui.graphics.Color.Transparent,
+            contentColor = com.ferrex.android.ui.theme.ModernBrowseTheme.Text,
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (expandFocusClip) Modifier.padding(TvCompactGeometry.focusViewportInset) else Modifier)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(contentPadding ?: PaddingValues(
+                        horizontal = FerrexDesignTokens.Space.ScreenTvHorizontal,
+                        vertical = FerrexDesignTokens.Tv.FullScreenVerticalPadding,
+                    )),
+                content = content,
+            )
+        }
     }
+    if (ownBackground) {
+        com.ferrex.android.core.appearance.SelectedBackgroundHost(
+            enabled = !androidx.compose.ui.platform.LocalInspectionMode.current,
+            modifier = Modifier.background(com.ferrex.android.ui.theme.ModernBrowseTheme.Canvas),
+        ) { surface() }
+    } else surface()
 }
 
 internal fun TvActionRole.toFocusableStyle(): TvFocusableStyle = when (this) {

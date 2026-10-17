@@ -1,7 +1,6 @@
 package com.ferrex.android.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -346,11 +345,5 @@ object FerrexDesignTokens {
         }
     }
 
-    fun privateCinemaGradient(): Brush = Brush.horizontalGradient(
-        listOf(
-            Palette.PrivateVioletDim,
-            Palette.SlateCanvas,
-            Palette.SlateBlack,
-        ),
-    )
+
 }

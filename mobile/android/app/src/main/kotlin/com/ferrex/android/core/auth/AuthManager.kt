@@ -121,6 +121,14 @@ class AuthManager(
             stored.sessionId!!, stored.deviceSessionId!!, stored.localDeviceId!!)
     }
 
+    /** Open only this current login's durable possession key; never rotate mismatched material. */
+    internal suspend fun enrollmentProof(expected: AuthenticatedDeviceIdentity): TvLocalProofIdentity? {
+        if (authenticatedDeviceIdentity() != expected) return null
+        val store = tvProofStore ?: return null
+        val proof = withContext(Dispatchers.IO) { store.open(expected.clientDeviceId) }
+        return proof.takeIf { authenticatedDeviceIdentity() == expected && it.deviceId == expected.clientDeviceId }
+    }
+
     private fun advance(invalidateTv: Boolean = true) {
         revision++
         commandGeneration++

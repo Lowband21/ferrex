@@ -193,6 +193,8 @@ internal class AndroidAuthDependencies(
 
     internal val tvAuthorization = com.ferrex.android.navigation.TvAuthorizationCoordinator(
         authManager, authInterceptor, authScope, deviceName, BuildConfig.VERSION_NAME,
+        enrollmentStore = com.ferrex.android.core.auth.enrollment.FileEnrollmentStore(
+            java.io.File(context.filesDir, "auth/enrollment-recovery.json")),
     )
 
     val playbackSessions = com.ferrex.android.core.playback.PlaybackSessionDependencies(

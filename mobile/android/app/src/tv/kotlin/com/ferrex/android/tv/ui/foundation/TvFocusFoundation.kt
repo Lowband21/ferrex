@@ -199,37 +199,45 @@ fun TvScaffold(
     paintBackground: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(
-        modifier = modifier.fillMaxSize().then(if (paintBackground) Modifier.background(FerrexDesignTokens.Palette.SlateCanvas) else Modifier),
-        color = if (paintBackground) MaterialTheme.colorScheme.background else androidx.compose.ui.graphics.Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onBackground,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(if (paintBackground) Modifier.background(FerrexDesignTokens.privateCinemaGradient()) else Modifier)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = horizontalPadding, vertical = verticalPadding),
-            contentAlignment = Alignment.Center,
+    val ownBackground = paintBackground && !com.ferrex.android.core.appearance.LocalSelectedBackground.current
+    val surface: @Composable () -> Unit = {
+        Surface(
+            modifier = modifier.fillMaxSize(),
+            color = androidx.compose.ui.graphics.Color.Transparent,
+            contentColor = com.ferrex.android.ui.theme.ModernBrowseTheme.Text,
         ) {
-            val columnModifier = if (scrollable) {
-                Modifier
-                    .widthIn(max = contentMaxWidth)
+            Box(
+                modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(retainedScrollState ?: rememberScrollState())
-            } else {
-                Modifier
-                    .widthIn(max = contentMaxWidth)
-                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                val columnModifier = if (scrollable) {
+                    Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxSize()
+                        .verticalScroll(retainedScrollState ?: rememberScrollState())
+                } else {
+                    Modifier
+                        .widthIn(max = contentMaxWidth)
+                        .fillMaxWidth()
+                }
+                Column(
+                    modifier = columnModifier,
+                    horizontalAlignment = horizontalAlignment,
+                    verticalArrangement = verticalArrangement,
+                    content = content,
+                )
             }
-            Column(
-                modifier = columnModifier,
-                horizontalAlignment = horizontalAlignment,
-                verticalArrangement = verticalArrangement,
-                content = content,
-            )
         }
     }
+    if (ownBackground) {
+        com.ferrex.android.core.appearance.SelectedBackgroundHost(
+            enabled = !androidx.compose.ui.platform.LocalInspectionMode.current,
+            modifier = Modifier.background(com.ferrex.android.ui.theme.ModernBrowseTheme.Canvas),
+        ) { surface() }
+    } else surface()
 }
 
 @Composable

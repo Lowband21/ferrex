@@ -42,6 +42,7 @@ fun PhoneTvAuthorizationScreen(
     modifier: Modifier = Modifier,
     initialCode: String? = null,
     differentServer: Boolean = false,
+    onEnrollPhone: (() -> Unit)? = null,
 ) {
     var code by rememberSaveable(identity.binding, initialCode) { mutableStateOf(initialCode.orEmpty()) }
     // A fresh Account entry after a settled request, or a newly matched QR, starts
@@ -99,7 +100,8 @@ fun PhoneTvAuthorizationScreen(
                     differentServer -> PhoneAction("Back to account", onBack)
                     entry -> PhoneAction("Review TV", ::reviewEnteredCode, canAct && normalizeTvCode(code) != null)
                     state.stage == TvPhoneStage.Unavailable && state.failure == TvFailure.Denied -> {
-                        PhoneAction("Enter a new code", { enterNewCode = true }, canAct)
+                        onEnrollPhone?.let { PhoneAction("Set up this phone", it, canAct) }
+                        PhoneAction("Enter a new code", { enterNewCode = true }, canAct, secondary = true)
                         PhoneAction("Back to account", onBack, secondary = true)
                     }
                     state.stage == TvPhoneStage.Review -> {
@@ -162,7 +164,7 @@ private fun phoneBody(stage: TvPhoneStage, entry: Boolean, differentServer: Bool
 private fun phoneFailure(failure: TvFailure?): String = when (failure) {
     TvFailure.NotFound -> "The code was not found or is no longer available. Check the code and selected server."
     TvFailure.AuthenticationRequired -> "Sign in on this phone before reviewing the TV."
-    TvFailure.Denied -> "This phone needs server-approved device enrollment before it can approve a TV. Enrollment is not available here yet. On the TV, choose Use username and password to sign in."
+    TvFailure.Denied -> "Enroll this phone with your account PIN before approving a TV. You may first need to verify your password. You can also choose Use username and password on the TV."
     TvFailure.RateLimited -> "Wait a moment before trying again."
     TvFailure.StaleScope -> "The account or server changed. Open TV sign-in from the current account."
     else -> "Check your connection and try again."

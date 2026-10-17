@@ -117,6 +117,7 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
     implementation(libs.tink.android)
+    implementation("org.bouncycastle:bcprov-jdk18on:1.86") // Argon2id client PIN proof; lightweight API only.
     implementation("com.google.zxing:core:3.5.4")
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

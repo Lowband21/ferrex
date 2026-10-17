@@ -3,6 +3,7 @@ package com.ferrex.android.navigation
 import com.ferrex.android.core.api.*
 import com.ferrex.android.core.auth.*
 import com.ferrex.android.core.auth.tv.*
+import com.ferrex.android.core.auth.enrollment.*
 import com.ferrex.android.ui.auth.tv.TvSignInAction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -112,6 +113,37 @@ class TvAuthorizationCoordinatorTest {
         }
     }
 
+    @Test fun unregisteredPhoneEntersExplicitPasswordStepAndRetainsPendingCodeAcrossBack() = runTest {
+        val account = "20000000-0000-0000-0000-000000000001"
+        withFixture(this, beforeInitialize = { f ->
+            f.storage.accessToken = "access"; f.storage.refreshToken = "refresh"
+            f.storage.sessionId = "40000000-0000-0000-0000-000000000001"
+            f.storage.userId = account; f.storage.username = "fixture"; f.storage.loginGeneration = "logical-login"
+            f.api.currentUserResult = ApiResult.Success(CurrentUser(account, "fixture"))
+        }) { f ->
+            f.server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) =
+                if (request.path!!.endsWith("/capabilities")) json(f.capabilities)
+                else MockResponse().setResponseCode(403).setBody("""{"error":"authorization_denied"}""") }
+            f.root.openPhone(); val entry = f.root.phone.first { it.binding != null }
+            f.root.review(entry, "0123ABCD")
+            val denied = f.root.phone.first { it.feature.failure == TvFailure.Denied }
+            f.root.startEnrollment(denied)
+            val enrollment = f.root.phone.first { it.enrollment.stage == EnrollmentStage.Password }
+            assertEquals("0123ABCD", enrollment.enrollment.code)
+            f.root.closePhone(); f.root.phone.first { !it.visible }
+            f.root.finishEnrollment(enrollment); f.root.submitEnrollment(enrollment, "2580".toCharArray(), charArrayOf()); runCurrent()
+            f.root.openPhone(); val reopened = f.root.phone.first { it.visible }
+            assertEquals(EnrollmentStage.Password, reopened.enrollment.stage)
+            assertEquals("0123ABCD", reopened.enrollment.code)
+            assertEquals(0, f.api.rememberedCalls)
+            f.root.leaveEnrollment(reopened)
+            val returned = f.root.phone.first { !it.enrollmentActive }
+            assertEquals(TvPhoneStage.EnterCode, returned.feature.stage); assertEquals("0123ABCD", returned.initialCode)
+            f.root.rememberPhone(reopened, "password"); runCurrent(); assertEquals(0, f.api.rememberedCalls)
+            assertEquals(2, f.server.requestCount) // Discovery and original review only.
+        }
+    }
+
     @Test fun rootDisposalImmediatelyFencesBoundTransportAndOldButtons() = runTest {
         withFixture(this) { f ->
             f.root.openTv(); val frame = f.root.tv.first { it.binding != null }
@@ -196,7 +228,13 @@ class TvAuthorizationCoordinatorTest {
         val authenticator = TokenRefreshAuthenticator(config, interceptor)
         val auth = AuthManager(api, storage, config, interceptor, authenticator, "Fixture TV", "test",
             durability = durability, reconnectScope = scope, tvProofStore = TvAuthorizationProofStore { TvProofTestPreferences().instance })
-        val root = TvAuthorizationCoordinator(auth, interceptor, scope, "Fixture TV", "test", clock)
+        val root = TvAuthorizationCoordinator(auth, interceptor, scope, "Fixture TV", "test", clock,
+            object : EnrollmentStore {
+                var saved: EnrollmentRecovery? = null
+                override fun read() = saved
+                override fun write(value: EnrollmentRecovery) { saved = value }
+                override fun clear() { saved = null }
+            })
         init { server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) = json(capabilities) } }
         fun status(state: TvState, revision: String) = TvStatus("10000000-0000-0000-0000-000000000010", state, revision,
             Instant.ofEpochMilli(clock.wall + 300000).toString(), poll_interval_seconds = 5)

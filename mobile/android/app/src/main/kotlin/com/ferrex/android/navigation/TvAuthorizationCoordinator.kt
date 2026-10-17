@@ -5,6 +5,7 @@ import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.auth.tv.*
+import com.ferrex.android.core.auth.enrollment.*
 import com.ferrex.android.ui.auth.tv.TvSignInAction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -17,6 +18,7 @@ internal data class PhoneTvAuthorizationRootState(
     val binding: TvPhoneBinding? = null, val serverName: String = "", val accountName: String = "",
     val feature: TvPhoneApprovalState = TvPhoneApprovalState(), val initialCode: String? = null,
     val differentServer: Boolean = false, val nowMillis: Long = 0,
+    val enrollmentActive: Boolean = false, val enrollment: EnrollmentState = EnrollmentState(),
     val remembering: Boolean = false, val rememberError: String? = null, val reviewedCode: String? = null,
 ) { override fun toString() = "PhoneTvAuthorizationRootState(redacted)" }
 internal data class TvAuthorizationRootState(
@@ -36,6 +38,7 @@ internal class TvAuthorizationCoordinator(
         override fun epochMillis() = System.currentTimeMillis()
         override fun elapsedMillis() = SystemClock.elapsedRealtime()
     },
+    private val enrollmentStore: EnrollmentStore? = null,
 ) : AutoCloseable {
     private val scope = CoroutineScope(parent.coroutineContext + Dispatchers.Main.immediate)
     private val closed = AtomicBoolean()
@@ -88,12 +91,30 @@ internal class TvAuthorizationCoordinator(
     private val phoneController = TvPhoneApprovalController(transport, clock)
     private val tvController = TvSignInController(transport, TvSessionAdmission(auth::admitTvAuthorization), clock)
 
+    private var enrollmentBinding: EnrollmentBinding? = null
+    private val enrollment = enrollmentStore?.let { store -> EnrollmentController(OkHttpEnrollmentTransport { binding ->
+        synchronized(interceptor) {
+            if (!binding.current()) null else runCatching {
+                val captured = interceptor.bindAuthRequest(binding.owner.origin)
+                captured.bearer?.let { bearer -> TvPhoneCredentials(bearer) {
+                    binding.current() && interceptor.isCurrent(captured)
+                } }
+            }.getOrNull()
+        }
+    }, store, clock::epochMillis) }
+
     init {
+        enrollment?.let { controller -> scope.launch {
+            controller.state.collect { value ->
+                if (phoneMutable.value.enrollmentActive) phoneMutable.value = phoneMutable.value.copy(enrollment = value)
+            }
+        } }
         scope.launch {
             combine(auth.sessionState, auth.serverAuthSessionId) { session, _ -> session }.collect {
                 val context = phoneContext.get()
                 if (context != null && !currentPhone(context)) {
                     phoneEntry++; phoneContext.set(null); phoneController.bind(null)
+                    enrollmentBinding = null; enrollment?.bind(null)
                     phoneMutable.value = PhoneTvAuthorizationRootState()
                 }
                 val location = tvLocation
@@ -178,12 +199,16 @@ internal class TvAuthorizationCoordinator(
             serverName = authority.origin, accountName = user.displayName ?: user.username,
             feature = phoneController.state.value, initialCode = link?.takeIf { it.matches(server) }?.code,
             differentServer = link != null && !link.matches(server), nowMillis = clock.elapsedMillis())
+        val saved = withContext(Dispatchers.IO) { runCatching { enrollmentStore?.read() } }
+        if (currentPhone(binding) && entry == phoneEntry && !phoneMutable.value.differentServer &&
+            (saved.isFailure || saved.getOrNull() != null)) beginEnrollment(phoneMutable.value)
     }
     fun rememberPhone(frame: PhoneTvAuthorizationRootState, password: String) {
         if (password.isBlank()) return
         scope.launch {
             if (!currentPhoneFrame(frame) || frame.differentServer || phoneMutable.value.remembering ||
-                frame.feature.stage != TvPhoneStage.Unavailable || frame.feature.failure != TvFailure.Denied) return@launch
+                !(frame.enrollmentActive && frame.enrollment.stage == EnrollmentStage.Password ||
+                    frame.feature.stage == TvPhoneStage.Unavailable && frame.feature.failure == TvFailure.Denied)) return@launch
             val expected = auth.sessionState.value as? SessionState.Authenticated ?: return@launch
             val request = ++rememberRequest
             phoneMutable.value = phoneMutable.value.copy(remembering = true, rememberError = null)
@@ -195,7 +220,9 @@ internal class TvAuthorizationCoordinator(
                 // New session gets a fresh review. Never carry an old review handle or approve automatically.
                 openPhoneBound(null)
                 if (phoneMutable.value.visible && phoneMutable.value.binding?.accountId == expected.user.id) {
-                    phoneMutable.value = phoneMutable.value.copy(initialCode = frame.reviewedCode, reviewedCode = frame.reviewedCode)
+                    val code = frame.enrollment.code ?: frame.reviewedCode
+                    phoneMutable.value = phoneMutable.value.copy(initialCode = code, reviewedCode = code)
+                    if (frame.enrollmentActive) beginEnrollment(phoneMutable.value)
                 }
             } else if (phoneMutable.value.visible && phoneMutable.value.binding == frame.binding &&
                 frame.binding?.let(::currentPhone) == true) {
@@ -204,6 +231,70 @@ internal class TvAuthorizationCoordinator(
             }
         }
     }
+    fun startEnrollment(frame: PhoneTvAuthorizationRootState) { scope.launch {
+        if (currentPhoneFrame(frame) && !frame.differentServer &&
+            frame.feature.stage == TvPhoneStage.Unavailable && frame.feature.failure == TvFailure.Denied) beginEnrollment(frame)
+    } }
+    private suspend fun beginEnrollment(frame: PhoneTvAuthorizationRootState) {
+        val controller = enrollment
+        if (!currentPhoneFrame(frame) || frame.differentServer) return
+        phoneMutable.value = phoneMutable.value.copy(enrollmentActive = true,
+            enrollment = EnrollmentState(EnrollmentStage.Loading, code = frame.reviewedCode))
+        val identity = auth.authenticatedDeviceIdentity()
+        val server = frame.binding?.server
+        if (controller == null || server == null) {
+            phoneMutable.value = phoneMutable.value.copy(enrollment = EnrollmentState(EnrollmentStage.Unavailable,
+                message = "Phone enrollment is unavailable in this session. Reopen TV sign-in.", code = frame.reviewedCode)); return
+        }
+        if (identity == null) {
+            phoneMutable.value = phoneMutable.value.copy(enrollment = EnrollmentState(EnrollmentStage.Password,
+                message = "Register this phone before enrolling it with your account PIN.", code = frame.reviewedCode)); return
+        }
+        val proof = try { auth.enrollmentProof(identity) } catch (_: Exception) { null }
+        if (!currentPhoneFrame(frame)) return
+        if (proof == null) {
+            phoneMutable.value = phoneMutable.value.copy(enrollment = EnrollmentState(EnrollmentStage.Unavailable,
+                message = "The phone's saved device key could not be opened. Check device storage before retrying.", code = frame.reviewedCode)); return
+        }
+        val owner = EnrollmentOwner(identity.serverUrl.trimEnd('/'), server.serverId, identity.accountId,
+            identity.serverAuthSessionId, identity.deviceSessionId, identity.clientDeviceId,
+            identity.loginGeneration, TvProof.digest(proof.signer.publicKeyBase64.toByteArray()))
+        val bound = EnrollmentBinding(owner, proof.signer) {
+            !closed.get() && auth.authenticatedDeviceIdentity() == identity &&
+                phoneContext.get()?.binding?.server == server
+        }
+        enrollmentBinding = bound; controller.bind(bound); controller.open(frame.reviewedCode)
+    }
+    fun refreshEnrollment(frame: PhoneTvAuthorizationRootState, plain: Boolean = false) { scope.launch {
+        if (!currentPhoneFrame(frame) || !frame.enrollmentActive || frame.enrollment != phoneMutable.value.enrollment || frame.enrollment.busy) return@launch
+        if (enrollmentBinding?.current() == true) enrollment?.refresh(plain) else beginEnrollment(frame)
+    } }
+    fun submitEnrollment(frame: PhoneTvAuthorizationRootState, pin: CharArray, confirmation: CharArray) { scope.launch {
+        try {
+            if (currentPhoneFrame(frame) && frame.enrollmentActive && frame.enrollment == phoneMutable.value.enrollment && enrollmentBinding?.current() == true)
+                enrollment?.submit(pin, confirmation)
+        } finally { pin.fill('\u0000'); confirmation.fill('\u0000') }
+    } }
+    fun leaveEnrollment(frame: PhoneTvAuthorizationRootState) { scope.launch {
+        if (!currentPhoneFrame(frame) || !frame.enrollmentActive || frame.enrollment != phoneMutable.value.enrollment ||
+            frame.enrollment.busy || phoneMutable.value.remembering) return@launch
+        val binding = frame.binding ?: return@launch
+        // Leaving presentation never deletes an uncertain operation's durable receipt.
+        phoneController.bind(null); phoneController.bind(binding)
+        phoneMutable.value = phoneMutable.value.copy(generation = ++phoneEntry, enrollmentActive = false,
+            enrollment = EnrollmentState(), feature = phoneController.state.value, initialCode = frame.enrollment.code,
+            reviewedCode = frame.enrollment.code)
+    } }
+    fun finishEnrollment(frame: PhoneTvAuthorizationRootState) { scope.launch {
+        if (!currentPhoneFrame(frame) || frame.enrollment != phoneMutable.value.enrollment || frame.enrollment.stage != EnrollmentStage.Trusted ||
+            enrollmentBinding?.current() != true || frame.enrollment.status?.trusted != true) return@launch
+        val code = frame.enrollment.code
+        val binding = frame.binding ?: return@launch
+        phoneController.bind(null); phoneController.bind(binding)
+        enrollment?.bind(null); enrollmentBinding = null
+        phoneMutable.value = phoneMutable.value.copy(generation = ++phoneEntry, enrollmentActive = false,
+            enrollment = EnrollmentState(), feature = phoneController.state.value, initialCode = code, reviewedCode = code)
+    } }
     fun closePhone() { scope.launch { rememberRequest++; phoneEntry++; phoneMutable.value = phoneMutable.value.copy(visible = false) } }
     private fun currentPhoneFrame(frame: PhoneTvAuthorizationRootState) = frame.visible && phoneMutable.value.visible &&
         frame.generation == phoneMutable.value.generation && frame.binding?.let(::currentPhone) == true && frame.feature == phoneController.state.value
@@ -287,6 +378,7 @@ internal class TvAuthorizationCoordinator(
         if (!closed.compareAndSet(false, true)) return
         tvMutable.value.binding?.let(auth::releaseTvAuthorizationServer)
         phoneContext.set(null); phoneController.bind(null); tvController.bind(null)
+        enrollmentBinding = null; enrollment?.bind(null)
         pendingLink = null; tvExit = null
         phoneMutable.value = PhoneTvAuthorizationRootState()
         tvMutable.value = TvAuthorizationRootState()
