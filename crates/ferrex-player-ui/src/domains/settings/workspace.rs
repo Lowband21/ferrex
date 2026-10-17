@@ -1,0 +1,877 @@
+//! Account-bound desktop administration. This is the single state owner for all entries.
+use crate::{
+    common::messages::{DomainMessage, DomainUpdateResult},
+    domains::ui::settings_ui::SettingsUiMessage,
+    state::State,
+};
+use ferrex_core::{
+    api::types::{
+        content_access::UpdateContentAccessRequest,
+        users_admin::{CreateUserRequest, UpdateUserRequest},
+    },
+    domain::users::rbac::{OverridePermissionRequest, Role, UserPermissions},
+    domain::users::user::{UserSession, UserUpdateRequest},
+    player_prelude::User,
+};
+use ferrex_player_api::admin::{AdminSession, ManagedUser};
+use iced::Task;
+use reqwest::Method;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+static NEXT_REQUEST: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+fn next_request() -> u64 {
+    NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Route {
+    #[default]
+    Profile,
+    Users,
+    User(Option<Uuid>),
+    Roles,
+    Content(Uuid),
+    Permissions(Uuid),
+    Sessions(Option<Uuid>),
+    Devices,
+    Policy,
+}
+#[derive(Debug, Clone, Default)]
+pub struct Draft {
+    pub fields: BTreeMap<String, String>,
+    pub selected: BTreeSet<Uuid>,
+    pub revision: i64,
+}
+impl Draft {
+    pub fn text(&self, key: &str) -> &str {
+        self.fields.get(key).map(String::as_str).unwrap_or("")
+    }
+    pub fn flag(&self, key: &str) -> bool {
+        self.text(key) == "true"
+    }
+}
+#[derive(Debug, Clone)]
+pub enum Action {
+    Save,
+    Delete(Uuid),
+    RevokeSession(Uuid),
+    Override(String, bool),
+    RevokeDevice(Uuid, bool),
+    SaveRoles,
+}
+#[derive(Clone)]
+pub enum Message {
+    PrepareScan(ferrex_model::LibraryId),
+    ConfirmPrepareScan,
+    CancelPrepareScan,
+    Open(Route),
+    Back,
+    Refresh,
+    Edit(String, String),
+    Select(Uuid, bool),
+    Password(String),
+    ConfirmPassword(String),
+    CurrentPassword(String),
+    Search(String),
+    Ask(Action),
+    Cancel,
+    Execute,
+    Reconcile(bool),
+    Loaded(u64, Result<Loaded, String>),
+    Finished(u64, Result<Outcome, String>),
+}
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountWorkspaceMessage(<redacted>)")
+    }
+}
+#[derive(Debug, Clone, Default)]
+pub struct Loaded {
+    pub users: Vec<ManagedUser>,
+    pub roles: Vec<Role>,
+    pub permissions: Option<UserPermissions>,
+    pub data: Value,
+    pub libraries: Vec<Value>,
+    pub trusted: Vec<Value>,
+}
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub loaded: Loaded,
+    pub notice: String,
+    pub route: Route,
+    pub conflict: bool,
+    pub sign_in: bool,
+    pub verified: bool,
+}
+#[derive(Default)]
+pub struct Workspace {
+    pub scan_confirmation: Option<ferrex_model::LibraryId>,
+    pub route: Route,
+    pub stack: Vec<Route>,
+    pub drafts: BTreeMap<Route, Draft>,
+    pub loaded: Loaded,
+    pub identity: Option<Uuid>,
+    pub session: Option<AdminSession>,
+    pub generation: u64,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub confirm: Option<Action>,
+    pub password: String,
+    pub current_password: String,
+    pub confirm_password: String,
+    pub search: String,
+    pub conflict: bool,
+}
+impl Workspace {
+    pub fn draft(&self) -> Draft {
+        self.drafts.get(&self.route).cloned().unwrap_or_default()
+    }
+    pub fn clear_secrets(&mut self) {
+        self.password.clear();
+        self.current_password.clear();
+        self.confirm_password.clear();
+    }
+}
+fn message(m: Message) -> DomainMessage {
+    DomainMessage::Ui(SettingsUiMessage::Workspace(m).into())
+}
+pub fn broad_admin(state: &State) -> bool {
+    state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_ref()
+        .is_some_and(|p| {
+            p.has_role("admin")
+                || p.has_all_permissions(&[
+                    "users:create",
+                    "users:read",
+                    "users:update",
+                    "users:delete",
+                    "users:manage_roles",
+                ])
+        })
+}
+pub fn allowed(state: &State, permission: &str) -> bool {
+    state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_ref()
+        .is_some_and(|p| p.has_permission(permission))
+}
+pub fn enter(state: &mut State, route: Route) -> DomainUpdateResult {
+    if !state.domains.settings.workspace.busy {
+        state.domains.settings.workspace.stack.clear();
+        state.domains.settings.workspace.route = route.clone();
+    }
+    update(state, Message::Open(route))
+}
+pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
+    let account = state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_ref()
+        .map(|p| p.user_id);
+    let stale = state.domains.settings.workspace.identity != account
+        || state
+            .domains
+            .settings
+            .workspace
+            .session
+            .as_ref()
+            .is_some_and(|s| !s.is_current());
+    if stale {
+        let generation = next_request();
+        state.domains.settings.workspace = Workspace {
+            identity: account,
+            generation,
+            ..Default::default()
+        };
+    }
+    if state.domains.settings.workspace.session.is_none() {
+        state.domains.settings.workspace.session =
+            state.companion_api.admin_session().ok();
+    }
+    let can_roles = allowed(state, "users:manage_roles");
+    let broad = broad_admin(state);
+    let w = &mut state.domains.settings.workspace;
+    match msg {
+        Message::PrepareScan(id) => w.scan_confirmation = Some(id),
+        Message::CancelPrepareScan => w.scan_confirmation = None,
+        Message::ConfirmPrepareScan => {
+            let Some(id) = w.scan_confirmation.take() else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            if let Some(key) = super::scan_intents::key(state, id) {
+                if let Err(error) = super::scan_intents::prepare(&key) {
+                    state.domains.ui.state.error_message = Some(error);
+                }
+            }
+            return DomainUpdateResult::task(Task::none());
+        }
+
+        Message::Loaded(g, result) if g == w.generation => {
+            w.busy = false;
+            match result {
+                Ok(data) => {
+                    seed(w, &data);
+                    w.loaded = data;
+                }
+                Err(e) => w.error = Some(e),
+            }
+        }
+        Message::Finished(g, result) if g == w.generation => {
+            w.busy = false;
+            match result {
+                Ok(out) => {
+                    if !out.verified
+                        && w.route != out.route
+                        && let Some(draft) = w.drafts.get(&w.route).cloned()
+                    {
+                        w.drafts.insert(out.route.clone(), draft);
+                    }
+                    w.route = out.route;
+                    w.conflict = out.conflict;
+                    w.notice = Some(out.notice);
+                    if out.verified {
+                        w.drafts.remove(&w.route);
+                    }
+                    seed(w, &out.loaded);
+                    w.loaded = out.loaded;
+                    if out.sign_in {
+                        return DomainUpdateResult::task(Task::done(DomainMessage::Auth(crate::domains::auth::messages::AuthMessage::Logout)));
+                    }
+                }
+                Err(e) => w.error = Some(e),
+            }
+        }
+        Message::Loaded(..) | Message::Finished(..) => {}
+        _ if w.busy => {}
+        Message::Open(route) => {
+            if w.route != route {
+                w.stack.push(w.route.clone());
+                w.route = route;
+            }
+            w.clear_secrets();
+            w.confirm = None;
+            w.error = None;
+            w.notice = None;
+            w.conflict = false;
+            return load(state, can_roles, broad);
+        }
+        Message::Back => {
+            if w.stack.is_empty() {
+                w.clear_secrets();
+                return DomainUpdateResult::task(Task::done(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack.into())));
+            }
+            w.route = w.stack.pop().unwrap_or_default();
+            w.clear_secrets();
+            w.confirm = None;
+            w.error = None;
+            w.notice = None;
+            w.conflict = false;
+            return load(state, can_roles, broad);
+        }
+        Message::Refresh => {
+            w.error = None;
+            return load(state, can_roles, broad);
+        }
+        Message::Edit(key, value) => {
+            w.drafts
+                .entry(w.route.clone())
+                .or_default()
+                .fields
+                .insert(key, value);
+            w.notice = None;
+        }
+        Message::Select(id, on) => {
+            let d = w.drafts.entry(w.route.clone()).or_default();
+            if on {
+                d.selected.insert(id);
+            } else {
+                d.selected.remove(&id);
+            }
+            w.notice = None;
+        }
+        Message::Password(s) => w.password = s,
+        Message::CurrentPassword(s) => w.current_password = s,
+        Message::ConfirmPassword(s) => w.confirm_password = s,
+        Message::Search(s) => w.search = s,
+        Message::Ask(action) => {
+            w.error = None;
+            w.confirm = Some(action);
+        }
+        Message::Cancel => w.confirm = None,
+        Message::Reconcile(keep) => {
+            if !keep {
+                w.drafts.remove(&w.route);
+                let data = w.loaded.clone();
+                seed(w, &data);
+            } else if let Some(d) = w.drafts.get_mut(&w.route) {
+                d.revision =
+                    w.loaded.data["revision"].as_i64().unwrap_or(d.revision);
+            }
+            w.conflict = false;
+            w.notice = Some(
+                "Latest access reviewed. Save to apply your selection.".into(),
+            );
+        }
+        Message::Execute => {
+            let Some(action) = w.confirm.take() else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            if matches!(action, Action::Save)
+                && !w.password.is_empty()
+                && w.password != w.confirm_password
+            {
+                w.error = Some("Passwords do not match.".into());
+                return DomainUpdateResult::task(Task::none());
+            }
+            let Some(session) = w.session.clone() else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let route = w.route.clone();
+            let draft = w.draft();
+            let password = std::mem::take(&mut w.password);
+            let current = std::mem::take(&mut w.current_password);
+            w.confirm_password.clear();
+            w.busy = true;
+            w.generation = next_request();
+            let g = w.generation;
+            return DomainUpdateResult::task(Task::perform(
+                mutate(
+                    session, route, draft, action, password, current,
+                    can_roles, broad,
+                ),
+                move |r| message(Message::Finished(g, r)),
+            ));
+        }
+    }
+    DomainUpdateResult::task(Task::none())
+}
+fn load(state: &mut State, roles: bool, broad: bool) -> DomainUpdateResult {
+    let w = &mut state.domains.settings.workspace;
+    let Some(session) = w.session.clone() else {
+        w.error = Some("Sign in again with your password.".into());
+        return DomainUpdateResult::task(Task::none());
+    };
+    w.busy = true;
+    w.generation = next_request();
+    let g = w.generation;
+    let route = w.route.clone();
+    DomainUpdateResult::task(Task::perform(
+        read(session, route, roles, broad),
+        move |r| message(Message::Loaded(g, r)),
+    ))
+}
+async fn get<T: serde::de::DeserializeOwned>(
+    s: &AdminSession,
+    path: &str,
+) -> Result<T, String> {
+    s.request(Method::GET, path, None)
+        .await
+        .map_err(|e| e.message)
+}
+async fn read(
+    s: AdminSession,
+    route: Route,
+    roles: bool,
+    broad: bool,
+) -> Result<Loaded, String> {
+    let mut out = Loaded::default();
+    match route {
+        Route::Profile => {
+            out.data = get(&s, "/api/v1/users/me").await?;
+        }
+        Route::Users => out.users = s.users().await.map_err(|e| e.message)?,
+        Route::User(id) => {
+            if roles {
+                let v: Value = get(&s, "/api/v1/roles").await?;
+                out.roles = serde_json::from_value(v["roles"].clone())
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(id) = id {
+                out.users = s.users().await.map_err(|e| e.message)?;
+                if roles {
+                    out.permissions = Some(
+                        get(&s, &format!("/api/v1/users/{id}/permissions"))
+                            .await?,
+                    );
+                }
+            }
+        }
+        Route::Roles => {
+            let v: Value = get(&s, "/api/v1/roles").await?;
+            out.data = v.clone();
+            out.roles = serde_json::from_value(v["roles"].clone())
+                .map_err(|e| e.to_string())?;
+        }
+        Route::Content(id) => {
+            if !broad {
+                return Err("Administrator access is required for library access policies.".into());
+            }
+            out.data =
+                get(&s, &format!("/api/v1/admin/users/{id}/content-access"))
+                    .await?;
+            out.libraries = get(&s, "/api/v1/libraries").await?;
+        }
+        Route::Permissions(id) => {
+            out.permissions = Some(
+                get(&s, &format!("/api/v1/users/{id}/permissions")).await?,
+            );
+            out.data = get(&s, "/api/v1/permissions").await?;
+        }
+        Route::Sessions(id) => {
+            out.data = get(&s, &session_path(id)).await?;
+        }
+        Route::Devices => {
+            out.data = get(&s, "/api/v1/auth/device/list").await?;
+            out.trusted = get(&s, "/api/v1/auth/device/trusted").await?;
+        }
+        Route::Policy => {
+            if !broad {
+                return Err(
+                    "Administrator access is required for server security."
+                        .into(),
+                );
+            }
+            out.data =
+                get(&s, "/api/v1/admin/security/password-policy").await?;
+        }
+    }
+    Ok(out)
+}
+fn session_path(id: Option<Uuid>) -> String {
+    id.map(|id| format!("/api/v1/admin/users/{id}/sessions"))
+        .unwrap_or("/api/v1/users/sessions".into())
+}
+fn seed(w: &mut Workspace, data: &Loaded) {
+    if w.drafts.contains_key(&w.route) {
+        return;
+    }
+    let mut d = Draft::default();
+    match w.route {
+        Route::Profile => {
+            d.fields.insert(
+                "display_name".into(),
+                data.data["display_name"].as_str().unwrap_or("").into(),
+            );
+        }
+        Route::User(id) => {
+            d.fields.insert("is_active".into(), "true".into());
+            if let Some(u) = data.users.iter().find(|u| Some(u.id) == id) {
+                for (key, value) in [
+                    ("username", u.username.as_str()),
+                    ("display_name", u.display_name.as_str()),
+                    ("email", u.email.as_deref().unwrap_or("")),
+                    ("avatar_url", u.avatar_url.as_deref().unwrap_or("")),
+                ] {
+                    d.fields.insert(key.into(), value.into());
+                }
+                d.fields.insert("is_active".into(), u.is_active.to_string());
+                if let Some(p) = &data.permissions {
+                    d.selected = p.roles.iter().map(|r| r.id).collect();
+                }
+            }
+        }
+        Route::Content(_) => {
+            d.revision = data.data["revision"].as_i64().unwrap_or(0);
+            d.fields.insert(
+                "all_libraries".into(),
+                data.data["all_libraries"]
+                    .as_bool()
+                    .unwrap_or(false)
+                    .to_string(),
+            );
+            d.selected = data.data["library_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str()?.parse().ok())
+                .collect();
+        }
+        Route::Policy => flatten_policy("", &data.data, &mut d.fields),
+        _ => {}
+    }
+    w.drafts.insert(w.route.clone(), d);
+}
+pub fn flatten_policy(
+    prefix: &str,
+    v: &Value,
+    out: &mut BTreeMap<String, String>,
+) {
+    if let Some(map) = v.as_object() {
+        for (k, v) in map {
+            flatten_policy(&format!("{prefix}/{k}"), v, out)
+        }
+    } else if v.is_boolean() || v.is_number() {
+        out.insert(prefix.into(), v.to_string());
+    }
+}
+async fn mutate(
+    s: AdminSession,
+    route: Route,
+    d: Draft,
+    action: Action,
+    password: String,
+    current: String,
+    roles: bool,
+    broad: bool,
+) -> Result<Outcome, String> {
+    let password_changed = !password.is_empty();
+    let mut target = route.clone();
+    let mut conflict = false;
+    let mut sign_in = false;
+    let mut verified = false;
+    let mut notice = String::new();
+    let write: Result<Value, ferrex_player_api::admin::AdminError> =
+        match action.clone() {
+            Action::Delete(id) => {
+                target = Route::Users;
+                s.request(Method::DELETE, &format!("/api/v1/users/{id}"), None)
+                    .await
+            }
+            Action::RevokeSession(id) => {
+                s.request(
+                    Method::DELETE,
+                    &format!(
+                        "{}/{}",
+                        session_path(if let Route::Sessions(id) = route {
+                            id
+                        } else {
+                            None
+                        }),
+                        id
+                    ),
+                    None,
+                )
+                .await
+            }
+            Action::Override(permission, granted) => {
+                let Route::Permissions(id) = route else {
+                    return Err("Select an account first.".into());
+                };
+                s.request(
+                    Method::POST,
+                    &format!("/api/v1/users/{id}/permissions/override"),
+                    Some(
+                        serde_json::to_value(OverridePermissionRequest {
+                            user_id: id,
+                            permission,
+                            granted,
+                            reason: Some(d.text("reason").into()),
+                        })
+                        .unwrap(),
+                    ),
+                )
+                .await
+            }
+            Action::RevokeDevice(id, trust) => {
+                s.request(
+                    Method::POST,
+                    if trust {
+                        "/api/v1/auth/device/revoke-trust"
+                    } else {
+                        "/api/v1/auth/device/revoke"
+                    },
+                    Some(json!({"device_id":id})),
+                )
+                .await
+            }
+            Action::SaveRoles => {
+                let Route::User(Some(id)) = route else {
+                    return Err("Select an account first.".into());
+                };
+                s.request(
+                    Method::PUT,
+                    &format!("/api/v1/users/{id}/roles"),
+                    Some(json!(d.selected)),
+                )
+                .await
+            }
+            Action::Save => match route {
+                Route::Profile => {
+                    if d.text("display_name").trim().is_empty() {
+                        return Err("Display name is required.".into());
+                    }
+                    sign_in = !password.is_empty();
+                    let body = UserUpdateRequest {
+                        display_name: Some(
+                            d.text("display_name").trim().into(),
+                        ),
+                        current_password: (!password.is_empty())
+                            .then_some(current),
+                        new_password: (!password.is_empty())
+                            .then_some(password),
+                    };
+                    s.request(
+                        Method::PUT,
+                        "/api/v1/users/me",
+                        Some(serde_json::to_value(body).unwrap()),
+                    )
+                    .await
+                }
+                Route::User(id) => {
+                    if d.text("display_name").trim().is_empty() {
+                        return Err("Display name is required.".into());
+                    }
+                    let body = if id.is_some() {
+                        serde_json::to_value(UpdateUserRequest {
+                            display_name: Some(d.text("display_name").into()),
+                            email: Some(d.text("email").into()),
+                            avatar_url: Some(d.text("avatar_url").into()),
+                            is_active: Some(d.flag("is_active")),
+                            role_ids: roles
+                                .then(|| d.selected.iter().copied().collect()),
+                            new_password: (!password.is_empty())
+                                .then_some(password),
+                        })
+                        .unwrap()
+                    } else {
+                        if s.users().await.map_err(|e| e.message)?.iter().any(
+                            |u| {
+                                u.username
+                                    == d.text("username").trim().to_lowercase()
+                            },
+                        ) {
+                            return Err("That username already exists. Open the existing account to review its saved state.".into());
+                        }
+                        if password.is_empty() {
+                            return Err(
+                                "A password is required for a new account."
+                                    .into(),
+                            );
+                        }
+                        serde_json::to_value(CreateUserRequest {
+                            username: d.text("username").trim().to_lowercase(),
+                            display_name: d.text("display_name").into(),
+                            email: Some(d.text("email").into()),
+                            avatar_url: Some(d.text("avatar_url").into()),
+                            is_active: d.flag("is_active"),
+                            role_ids: d.selected.iter().copied().collect(),
+                            password,
+                        })
+                        .unwrap()
+                    };
+                    s.request(
+                        if id.is_some() {
+                            Method::PUT
+                        } else {
+                            Method::POST
+                        },
+                        &id.map(|id| format!("/api/v1/users/{id}"))
+                            .unwrap_or("/api/v1/users".into()),
+                        Some(body),
+                    )
+                    .await
+                }
+                Route::Content(id) => {
+                    let body = UpdateContentAccessRequest {
+                        expected_revision: d.revision,
+                        all_libraries: d.flag("all_libraries"),
+                        library_ids: d
+                            .selected
+                            .iter()
+                            .map(|id| ferrex_model::LibraryId(*id))
+                            .collect(),
+                    };
+                    s.request(
+                        Method::PUT,
+                        &format!("/api/v1/admin/users/{id}/content-access"),
+                        Some(serde_json::to_value(body).unwrap()),
+                    )
+                    .await
+                }
+                Route::Policy => {
+                    let mut body: Value =
+                        get(&s, "/api/v1/admin/security/password-policy")
+                            .await?;
+                    for (k, v) in &d.fields {
+                        if let Some(slot) = body.pointer_mut(k) {
+                            *slot = serde_json::from_str(v).map_err(|_| {
+                                format!(
+                                    "Invalid value for {}",
+                                    k.replace('/', " ")
+                                )
+                            })?;
+                        }
+                    }
+                    s.request(
+                        Method::PUT,
+                        "/api/v1/admin/security/password-policy",
+                        Some(body),
+                    )
+                    .await
+                }
+                _ => return Err("This page has no pending changes.".into()),
+            },
+        };
+    if sign_in {
+        if let Err(error) = &write {
+            if !error.uncertain && error.status != Some(401) {
+                return Err(format!(
+                    "{} The password was cleared; enter it again only after correcting the request.",
+                    error.message
+                ));
+            }
+        }
+        return Ok(Outcome {
+            loaded: Loaded::default(),
+            notice: if write.is_ok() {
+                "Password changed. Sign in again.".into()
+            } else {
+                "Password outcome is unconfirmed. Sign in with your intended password; no retry was sent.".into()
+            },
+            route: target,
+            conflict: false,
+            sign_in: true,
+            verified: false,
+        });
+    }
+    if let Route::User(None) = route {
+        let users = s.users().await.map_err(|e| e.message)?;
+        if let Some(u) = users
+            .iter()
+            .find(|u| u.username == d.text("username").trim().to_lowercase())
+        {
+            target = Route::User(Some(u.id));
+        }
+    }
+    let loaded=read(s,target.clone(),roles,broad).await.map_err(|e|format!("Saved outcome is unconfirmed: {e} Your non-secret draft is retained; refresh before retrying."))?;
+    match action {
+        Action::Delete(id) => {
+            verified = !loaded.users.iter().any(|u| u.id == id)
+        }
+        Action::RevokeSession(id) => {
+            let sessions: Vec<UserSession> =
+                serde_json::from_value(loaded.data.clone())
+                    .map_err(|e| e.to_string())?;
+            verified = !sessions.iter().any(|s| s.id == id);
+        }
+        Action::Override(name, granted) => {
+            verified = loaded
+                .permissions
+                .as_ref()
+                .and_then(|p| p.permissions.get(&name))
+                .copied()
+                == Some(granted)
+        }
+        Action::RevokeDevice(id, trust) => {
+            verified = if trust {
+                !loaded
+                    .trusted
+                    .iter()
+                    .any(|v| v["device_id"].as_str() == Some(&id.to_string()))
+            } else {
+                !loaded.data.as_array().into_iter().flatten().any(|v| {
+                    v["id"].as_str() == Some(&id.to_string())
+                        && v["status"].as_str() != Some("revoked")
+                })
+            }
+        }
+        Action::SaveRoles => {
+            verified = loaded.permissions.as_ref().is_some_and(|p| {
+                p.roles.iter().map(|r| r.id).collect::<BTreeSet<_>>()
+                    == d.selected
+            })
+        }
+        Action::Save => match &route {
+            Route::Profile => {
+                let u: User = serde_json::from_value(loaded.data.clone())
+                    .map_err(|e| e.to_string())?;
+                verified = u.display_name == d.text("display_name").trim();
+            }
+            Route::User(_) => {
+                if let Route::User(Some(id)) = target {
+                    verified =
+                        loaded.users.iter().find(|u| u.id == id).is_some_and(
+                            |u| {
+                                u.display_name == d.text("display_name")
+                                    && u.email.as_deref().unwrap_or("")
+                                        == d.text("email")
+                                    && u.avatar_url.as_deref().unwrap_or("")
+                                        == d.text("avatar_url")
+                                    && u.is_active == d.flag("is_active")
+                            },
+                        ) && (!roles
+                            || (matches!(route, Route::User(None))
+                                && d.selected.is_empty())
+                            || loaded.permissions.as_ref().is_some_and(|p| {
+                                p.roles
+                                    .iter()
+                                    .map(|r| r.id)
+                                    .collect::<BTreeSet<_>>()
+                                    == d.selected
+                            }));
+                }
+            }
+            Route::Content(_) => {
+                conflict =
+                    write.as_ref().err().is_some_and(|e| e.status == Some(409));
+                let ids: BTreeSet<Uuid> = loaded.data["library_ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str()?.parse().ok())
+                    .collect();
+                verified = write.is_ok()
+                    && loaded.data["all_libraries"].as_bool()
+                        == Some(d.flag("all_libraries"))
+                    && (d.flag("all_libraries") || ids == d.selected);
+            }
+            Route::Policy => {
+                verified = d.fields.iter().all(|(k, v)| {
+                    loaded
+                        .data
+                        .pointer(k)
+                        .is_some_and(|actual| actual.to_string() == *v)
+                })
+            }
+            _ => {}
+        },
+    }
+    if conflict {
+        notice="Library access changed elsewhere. Your selection is retained. Review the latest policy before saving.".into();
+    } else if verified {
+        notice = "Saved and verified.".into();
+        if let Err(e) = &write {
+            notice = format!(
+                "Saved state verified after a request error. {}",
+                e.message
+            );
+        }
+    } else if let Err(e) = &write {
+        notice = format!("{} Your draft is retained.", e.message);
+    } else {
+        notice="The server has not confirmed the requested state. Your draft is retained; refresh before trying again.".into();
+    }
+    if password_changed && write.is_err() {
+        verified = false;
+        notice.push_str(" Password outcome is unconfirmed. The password was cleared and will not be retried.");
+    }
+    Ok(Outcome {
+        loaded,
+        notice,
+        route: target,
+        conflict,
+        sign_in: false,
+        verified,
+    })
+}
+
+impl std::fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountWorkspace")
+            .field("route", &self.route)
+            .field("busy", &self.busy)
+            .finish_non_exhaustive()
+    }
+}

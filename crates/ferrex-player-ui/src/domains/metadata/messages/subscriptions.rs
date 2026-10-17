@@ -7,11 +7,17 @@ use std::sync::Arc;
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     let mut subs = Vec::new();
 
-    if !state.server_url.is_empty() {
+    if state.is_authenticated
+        && let Some(scope) =
+            crate::domains::library::startup::SessionScope::capture(state)
+        && let Ok(fence) = state.companion_api.admin_session()
+    {
         subs.push(
             super::image_events_subscription::image_events(
                 state.server_url.clone(),
                 Arc::clone(&state.api_service),
+                scope,
+                fence,
             )
             .map(DomainMessage::Metadata),
         );

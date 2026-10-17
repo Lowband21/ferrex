@@ -115,7 +115,7 @@ pub struct ApiClient {
 pub(crate) struct NativeLineage {
     generation: u64,
     owner: Arc<AtomicU64>,
-    client: Client,
+    pub(crate) client: Client,
 }
 impl NativeLineage {
     pub(crate) fn same(&self, other: &Self) -> bool {
@@ -343,7 +343,9 @@ impl ApiClient {
             .danger_accept_invalid_certs(cfg!(debug_assertions))
             .build()
             .map_err(|_| {
-                crate::history::HistoryError::local(crate::history::HistoryFailure::Unavailable)
+                crate::history::HistoryError::local(
+                    crate::history::HistoryFailure::Unavailable,
+                )
             })?;
         Ok(NativeLineage {
             generation,
@@ -363,8 +365,16 @@ impl ApiClient {
         body: Option<&[u8]>,
         mutation: bool,
     ) -> crate::channels::PersonalResult<T> {
-        self.personal_request_bounded(lineage, method, path, query, body, mutation, 1024 * 1024)
-            .await
+        self.personal_request_bounded(
+            lineage,
+            method,
+            path,
+            query,
+            body,
+            mutation,
+            1024 * 1024,
+        )
+        .await
     }
 
     pub(crate) async fn personal_request_bounded<T: DeserializeOwned>(
@@ -377,7 +387,9 @@ impl ApiClient {
         mutation: bool,
         response_limit: usize,
     ) -> crate::channels::PersonalResult<T> {
-        use crate::channels::{PersonalChannelCode, PersonalChannelError, PersonalDelivery};
+        use crate::channels::{
+            PersonalChannelCode, PersonalChannelError, PersonalDelivery,
+        };
         let after_dispatch = if mutation {
             PersonalDelivery::Uncertain
         } else {
@@ -389,8 +401,11 @@ impl ApiClient {
             status,
         };
         let current = || {
-            self.check_native_lineage(lineage, crate::history::Delivery::NotDispatched)
-                .is_ok()
+            self.check_native_lineage(
+                lineage,
+                crate::history::Delivery::NotDispatched,
+            )
+            .is_ok()
         };
         let store = self.token_store.read().await;
         if !current() {
@@ -422,14 +437,14 @@ impl ApiClient {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(bytes.to_vec());
         }
-        let request = builder
-            .build()
-            .map_err(|_| PersonalChannelError::protocol(PersonalDelivery::NotDispatched))?;
+        let request = builder.build().map_err(|_| {
+            PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+        })?;
         let send = lineage.client.execute(request);
         drop(store);
-        let mut response = send
-            .await
-            .map_err(|_| failure(PersonalChannelCode::Transport, after_dispatch, None))?;
+        let mut response = send.await.map_err(|_| {
+            failure(PersonalChannelCode::Transport, after_dispatch, None)
+        })?;
         if !current() {
             return Err(failure(
                 PersonalChannelCode::Authentication,
@@ -464,8 +479,8 @@ impl ApiClient {
             ));
         }
         if !status.is_success() {
-            let payload: serde_json::Value =
-                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            let payload: serde_json::Value = serde_json::from_slice(&bytes)
+                .unwrap_or(serde_json::Value::Null);
             if let Some(code) = payload
                 .get("error")
                 .and_then(|error| error.get("code"))
@@ -2139,31 +2154,72 @@ mod tests {
     #[tokio::test]
     async fn artwork_raw_upload_and_null_delete_keep_captured_auth() {
         use crate::artwork::*;
-        let upload_id=Uuid::new_v4();
-        let iid=Uuid::new_v4();
-        let (url,server)=fake_server(3,move |request| {
-            assert!(request.to_ascii_lowercase().contains("authorization: bearer artwork-test"));
+        let upload_id = Uuid::new_v4();
+        let iid = Uuid::new_v4();
+        let (url, server) = fake_server(3, move |request| {
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer artwork-test")
+            );
             if request.starts_with("GET /api/v1/native-capabilities") {
-                ("200 OK","application/json",r#"{"status":"success","data":{"schema_version":1,"server_id":"00000000-0000-0000-0000-000000000001","artwork":{"version":1}}}"#)
+                (
+                    "200 OK",
+                    "application/json",
+                    r#"{"status":"success","data":{"schema_version":1,"server_id":"00000000-0000-0000-0000-000000000001","artwork":{"version":1}}}"#,
+                )
             } else if request.starts_with("POST ") {
-                assert!(request.contains(&format!("/api/v1/artwork/uploads/{upload_id}")));
-                assert!(request.to_ascii_lowercase().contains("content-type: application/octet-stream"));
+                assert!(
+                    request.contains(&format!(
+                        "/api/v1/artwork/uploads/{upload_id}"
+                    ))
+                );
+                assert!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("content-type: application/octet-stream")
+                );
                 assert!(request.ends_with("raw-image-body"));
-                let response=format!(r#"{{"status":"success","data":{{"upload_id":"{upload_id}","iid":"{iid}","width":40,"height":20,"expires_at":"2030-01-01T00:00:00Z"}}}}"#);
-                ("200 OK","application/json",Box::leak(response.into_boxed_str()))
+                let response = format!(
+                    r#"{{"status":"success","data":{{"upload_id":"{upload_id}","iid":"{iid}","width":40,"height":20,"expires_at":"2030-01-01T00:00:00Z"}}}}"#
+                );
+                (
+                    "200 OK",
+                    "application/json",
+                    Box::leak(response.into_boxed_str()),
+                )
             } else {
                 assert!(request.starts_with("DELETE "));
-                ("200 OK","application/json",r#"{"status":"success","data":null}"#)
+                (
+                    "200 OK",
+                    "application/json",
+                    r#"{"status":"success","data":null}"#,
+                )
             }
         });
-        let client=ApiClient::new(url); client.set_token(Some(fake_token("artwork-test"))).await;
-        let session=client.artwork_session().await.unwrap();
-        assert_eq!(session.upload(upload_id,b"raw-image-body").await.unwrap().iid,iid);
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("artwork-test"))).await;
+        let session = client.artwork_session().await.unwrap();
+        assert_eq!(
+            session
+                .upload(upload_id, b"raw-image-body")
+                .await
+                .unwrap()
+                .iid,
+            iid
+        );
         session.cancel(upload_id).await.unwrap();
         server.join().unwrap();
         client.set_token(None).await;
         assert!(!session.current());
-        assert_eq!(session.read(ArtworkEntity::Collection,Uuid::new_v4()).await.unwrap_err().delivery,crate::history::Delivery::NotDispatched);
+        assert_eq!(
+            session
+                .read(ArtworkEntity::Collection, Uuid::new_v4())
+                .await
+                .unwrap_err()
+                .delivery,
+            crate::history::Delivery::NotDispatched
+        );
     }
 
     #[tokio::test]
@@ -2662,9 +2718,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(structured.code, PersonalChannelCode::PreviewStale);
         assert_eq!(structured.delivery, PersonalDelivery::Uncertain);
-        let rejected = client.personal_request::<String>(
-            &lineage, reqwest::Method::POST, "/api/v1/rejected", &[], Some(body), true,
-        ).await.unwrap_err();
+        let rejected = client
+            .personal_request::<String>(
+                &lineage,
+                reqwest::Method::POST,
+                "/api/v1/rejected",
+                &[],
+                Some(body),
+                true,
+            )
+            .await
+            .unwrap_err();
         assert_eq!(rejected.code, PersonalChannelCode::PreviewStale);
         assert_eq!(rejected.delivery, PersonalDelivery::Rejected);
         let text_only = client

@@ -406,7 +406,7 @@ impl State {
             "[Architecture] TabManager created for independent tab state management"
         );
 
-        Self {
+        let mut state = Self {
             endpoint: Default::default(),
             companion_api: api_client.clone(),
             live_target: crate::live_target::Owner::new(api_client.clone()),
@@ -434,7 +434,9 @@ impl State {
             interface_mode,
             design_preview: None,
             ordinary_playback: Default::default(),
-        }
+        };
+        crate::domains::settings::persistence::restore(&mut state);
+        state
     }
 
     /// Helper method to access UI state (commonly accessed)

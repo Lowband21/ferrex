@@ -131,10 +131,12 @@ impl<'a> Context<'a> {
         let event = message.clone();
         let action_id = super::action_id(&event);
         let label = self.label(title, 15.0);
-        let label = if enabled {
-            label
-        } else {
+        let label = if !enabled {
             label.color(Color { a: 0.45, ..p.muted })
+        } else if primary {
+            label.color(Color::BLACK)
+        } else {
+            label
         };
         let control = button(label)
             .padding([self.scale(9.0), self.scale(13.0)])

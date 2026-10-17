@@ -13,7 +13,16 @@ use crate::infra::{
 use ferrex_player_metadata::constants::memory_usage;
 
 /// Easing function type for animations
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum EasingKind {
     Linear = 0,
     EaseIn = 1,
@@ -54,9 +63,11 @@ impl std::fmt::Display for EasingKind {
 
 /// Runtime configuration with optional overrides for constants.
 /// Fields are None by default, falling back to compiled constants.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RuntimeConfig {
     /// Tracks if any actively-consumed setting was modified since last clear
+    #[serde(skip)]
     pub dirty: bool,
 
     // ========== GRID SCROLLING ==========
@@ -131,8 +142,10 @@ pub struct RuntimeConfig {
 
     // ========== IMAGE CACHE (CPU + DISK) ==========
     /// Hard cap for loaded images held in RAM (bytes).
+    #[serde(with = "optional_bytes")]
     pub image_cache_ram_max_bytes: Option<ByteSize>,
     /// Disk cache maximum size (bytes).
+    #[serde(with = "optional_bytes")]
     pub image_cache_disk_max_bytes: Option<ByteSize>,
     /// Disk cache TTL (days).
     pub image_cache_disk_ttl_days: Option<u64>,
@@ -382,5 +395,21 @@ impl RuntimeConfig {
         // Return positive value, constant stores negative
         self.seek_backward_fine
             .unwrap_or(player::seeking::SEEK_BACKWARD_FINE.abs())
+    }
+}
+
+mod optional_bytes {
+    use super::ByteSize;
+    use serde::{Deserialize, Serialize};
+    pub fn serialize<S: serde::Serializer>(
+        v: &Option<ByteSize>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        v.map(|b| b.as_bytes()).serialize(s)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<ByteSize>, D::Error> {
+        Ok(Option::<u64>::deserialize(d)?.map(ByteSize::from_bytes))
     }
 }

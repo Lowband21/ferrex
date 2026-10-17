@@ -89,6 +89,7 @@ impl From<RuntimeConfigMessage> for UiMessage {
 
 #[derive(Clone)]
 pub enum SettingsUiMessage {
+    Workspace(crate::domains::settings::workspace::Message),
     // Unified settings navigation (new sidebar)
     NavigateToSection(SettingsSection),
 
@@ -238,6 +239,7 @@ impl LibraryMaintenanceAction {
 impl SettingsUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Workspace(_) => "UI::AccountWorkspace",
             // Unified settings navigation
             Self::NavigateToSection(_) => "UI::NavigateToSection",
 
@@ -376,6 +378,9 @@ impl SettingsUiMessage {
 impl std::fmt::Debug for SettingsUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            SettingsUiMessage::Workspace(_) => {
+                write!(f, "UI::AccountWorkspace")
+            }
             SettingsUiMessage::NavigateToSection(section) => {
                 write!(f, "UI::NavigateToSection({:?})", section)
             }

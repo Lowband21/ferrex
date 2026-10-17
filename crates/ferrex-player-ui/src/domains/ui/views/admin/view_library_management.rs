@@ -56,6 +56,10 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
     }
 
     let mut content = column![].spacing(20).padding(20);
+    if state.domains.settings.workspace.scan_confirmation.is_some() {
+        use crate::domains::settings::workspace::Message;
+        content=content.push(container(column![text("Prepare a separate scan?").size(20),text("First check active scans and history. A separate scan is a new request even when the previous start is unconfirmed."),row![button("Cancel").on_press(SettingsUiMessage::Workspace(Message::CancelPrepareScan).into()),button("Prepare separate scan").on_press(SettingsUiMessage::Workspace(Message::ConfirmPrepareScan).into())].spacing(12)].spacing(12)).padding(16).style(theme::Container::Card.style()));
+    }
 
     // Build header with conditional buttons
     let mut header_row =

@@ -31,31 +31,20 @@ pub fn view_library_form<'a>(
     let mut content = column![].spacing(20).padding(20);
     let browser_state = &state.domains.library.state.media_root_browser;
 
-    // Header with back button
+    let sizes = &state.domains.ui.state.size_provider;
     content = content.push(
-        row![
-            button(
-                row![
-                    icon_text(Icon::ArrowLeft),
-                    text(" Back to Library Management")
-                ]
-                .spacing(5)
-                .align_y(iced::Alignment::Center)
-            )
-            .on_press(SettingsUiMessage::HideLibraryForm.into())
-            .style(theme::Button::Secondary.style()),
-            Space::new().width(Length::Fill),
+        column![
+            button(text("Back to Libraries").size(sizes.font.caption))
+                .on_press(SettingsUiMessage::HideLibraryForm.into())
+                .style(theme::Button::Secondary.style()),
             text(if form_data.editing {
-                "Edit Library"
+                "Edit library"
             } else {
-                "Create Library"
+                "Create library"
             })
-            .size(28)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-            Space::new().width(Length::Fill),
-            Space::new().width(Length::Fixed(100.0)), // Balance the back button
+            .size(sizes.font.title)
         ]
-        .align_y(iced::Alignment::Center),
+        .spacing(12),
     );
 
     // Keep a stable widget tree before the form fields to preserve focus when
@@ -74,7 +63,7 @@ pub fn view_library_form<'a>(
                         .iter()
                         .map(|error| {
                             text(error)
-                                .size(14)
+                                .size(sizes.font.caption)
                                 .color(theme::MediaServerTheme::ERROR_COLOR)
                                 .into()
                         })
@@ -96,7 +85,7 @@ pub fn view_library_form<'a>(
     form_content = form_content.push(
         column![
                 text("Library Name")
-                    .size(14)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
                 text_input("Enter library name", &form_data.name)
                     .on_input(
@@ -104,7 +93,7 @@ pub fn view_library_form<'a>(
                     )
                     .id(ids::library_form_name())
                     .padding(10)
-                    .size(16),
+                    .size(sizes.font.body),
             ]
         .spacing(5),
     );
@@ -113,7 +102,7 @@ pub fn view_library_form<'a>(
     form_content = form_content.push(
         column![
             text("Library Type")
-                .size(14)
+                .size(sizes.font.caption)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
             row![
                 radio(
@@ -149,10 +138,10 @@ pub fn view_library_form<'a>(
     form_content = form_content.push(
         column![
             text("Media Paths")
-                .size(14)
+                .size(sizes.font.caption)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
             text("Enter one or more paths separated by commas")
-                .size(12)
+                .size(sizes.font.small)
                 .color(theme::MediaServerTheme::TEXT_DIMMED),
             text_input(
                 "e.g., /media/movies, /mnt/storage/films",
@@ -161,7 +150,7 @@ pub fn view_library_form<'a>(
             .on_input(|s| SettingsUiMessage::UpdateLibraryFormPaths(s).into())
             .id(ids::library_form_paths())
             .padding(10)
-            .size(16),
+            .size(sizes.font.body),
         ]
         .spacing(5),
     );
@@ -175,14 +164,14 @@ pub fn view_library_form<'a>(
         });
     let mut root_info = column![
         text(root_hint)
-            .size(12)
+            .size(sizes.font.small)
             .color(theme::MediaServerTheme::TEXT_DIMMED),
     ]
     .spacing(2);
     if browser_state.visible {
         root_info = root_info.push(
             text(format!("Browsing: {}", browser_state.display_path))
-                .size(12)
+                .size(sizes.font.small)
                 .color(theme::MediaServerTheme::TEXT_DIMMED),
         );
     }
@@ -207,10 +196,10 @@ pub fn view_library_form<'a>(
     form_content = form_content.push(
         column![
             text("Automatic Scan Interval (minutes)")
-                .size(14)
+                .size(sizes.font.caption)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
             text("Minimum 1 minute; disable automatic sweeps with the checkbox below")
-                .size(12)
+                .size(sizes.font.small)
                 .color(theme::MediaServerTheme::TEXT_DIMMED),
             text_input("15", &form_data.scan_interval_minutes)
                 .on_input(|s| {
@@ -218,7 +207,7 @@ pub fn view_library_form<'a>(
                 })
                 .id(ids::library_form_scan_interval())
                 .padding(10)
-                .size(16),
+                .size(sizes.font.body),
         ]
         .spacing(5),
     );
@@ -230,7 +219,7 @@ pub fn view_library_form<'a>(
             .label("Enabled")
             .style(theme::Checkbox::style())
             .spacing(8)
-            .text_size(16),
+            .text_size(sizes.font.body),
     );
 
     form_content = form_content.push(
@@ -239,7 +228,7 @@ pub fn view_library_form<'a>(
             .label("Run automatic maintenance scans")
             .style(theme::Checkbox::style())
             .spacing(8)
-            .text_size(16),
+            .text_size(sizes.font.body),
     );
 
     form_content = form_content.push(
@@ -250,7 +239,7 @@ pub fn view_library_form<'a>(
             .label("Watch for filesystem changes")
             .style(theme::Checkbox::style())
             .spacing(8)
-            .text_size(16),
+            .text_size(sizes.font.body),
     );
 
     if !form_data.editing {
@@ -262,7 +251,7 @@ pub fn view_library_form<'a>(
                 .label("Start scan immediately")
                 .style(theme::Checkbox::style())
                 .spacing(8)
-                .text_size(16),
+                .text_size(sizes.font.body),
         );
     }
 

@@ -33,6 +33,15 @@ pub fn update_settings(
     state: &mut State,
     message: SettingsMessage,
 ) -> DomainUpdateResult {
+    let persist = matches!(
+        &message,
+        SettingsMessage::SetUserScale(_)
+            | SettingsMessage::SetScalePreset(_)
+            | SettingsMessage::Display(_)
+            | SettingsMessage::Playback(_)
+            | SettingsMessage::Theme(_)
+            | SettingsMessage::Performance(_)
+    );
     if let SettingsMessage::AutoLoginToggled(result) = &message {
         sync_auto_login_auth_state(state, result);
     }
@@ -57,7 +66,12 @@ pub fn update_settings(
         )
     };
 
-    apply_settings_update(state, update)
+    let result = apply_settings_update(state, update);
+    if persist && let Err(error) = super::persistence::save(state) {
+        state.domains.settings.preferences.error =
+            Some(format!("Settings applied but could not be saved: {error}"));
+    }
+    result
 }
 
 pub(crate) fn apply_settings_update(

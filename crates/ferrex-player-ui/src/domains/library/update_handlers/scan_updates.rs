@@ -39,14 +39,24 @@ pub fn handle_scan_library(
         return Task::none();
     }
 
-    let api_service = state.api_service.clone();
+    let Some(key) =
+        crate::domains::settings::scan_intents::key(state, library_id)
+    else {
+        return Task::none();
+    };
+    let Ok(session) = state.companion_api.admin_session() else {
+        return Task::none();
+    };
+    let fence = session.clone();
     Task::perform(
-        async move {
-            server::scan::start_library_scan(api_service, library_id, None)
-                .await
-                .map_err(|e| e.to_string())
-        },
-        move |result| match result {
+        crate::domains::settings::scan_intents::start(session, key, library_id),
+        |r| r,
+    )
+    .then(move |result| {
+        if !fence.is_current() {
+            return Task::none();
+        }
+        Task::done(match result {
             Ok(response) => LibraryMessage::ScanStarted {
                 library_id,
                 response,
@@ -55,8 +65,8 @@ pub fn handle_scan_library(
                 library_id: Some(library_id),
                 error,
             },
-        },
-    )
+        })
+    })
 }
 
 pub fn handle_pause_scan(
@@ -64,21 +74,7 @@ pub fn handle_pause_scan(
     library_id: LibraryId,
     scan_id: Uuid,
 ) -> Task<LibraryMessage> {
-    let api_service = state.api_service.clone();
-    Task::perform(
-        async move {
-            server::scan::pause_library_scan(api_service, library_id, scan_id)
-                .await
-                .map_err(|e| e.to_string())
-        },
-        move |result| match result {
-            Ok(_) => LibraryMessage::FetchActiveScans,
-            Err(error) => LibraryMessage::ScanCommandFailed {
-                library_id: Some(library_id),
-                error,
-            },
-        },
-    )
+    command_once(state, library_id, scan_id, "pause")
 }
 
 pub fn handle_resume_scan(
@@ -86,21 +82,7 @@ pub fn handle_resume_scan(
     library_id: LibraryId,
     scan_id: Uuid,
 ) -> Task<LibraryMessage> {
-    let api_service = state.api_service.clone();
-    Task::perform(
-        async move {
-            server::scan::resume_library_scan(api_service, library_id, scan_id)
-                .await
-                .map_err(|e| e.to_string())
-        },
-        move |result| match result {
-            Ok(_) => LibraryMessage::FetchActiveScans,
-            Err(error) => LibraryMessage::ScanCommandFailed {
-                library_id: Some(library_id),
-                error,
-            },
-        },
-    )
+    command_once(state, library_id, scan_id, "resume")
 }
 
 pub fn handle_cancel_scan(
@@ -108,21 +90,7 @@ pub fn handle_cancel_scan(
     library_id: LibraryId,
     scan_id: Uuid,
 ) -> Task<LibraryMessage> {
-    let api_service = state.api_service.clone();
-    Task::perform(
-        async move {
-            server::scan::cancel_library_scan(api_service, library_id, scan_id)
-                .await
-                .map_err(|e| e.to_string())
-        },
-        move |result| match result {
-            Ok(_) => LibraryMessage::FetchActiveScans,
-            Err(error) => LibraryMessage::ScanCommandFailed {
-                library_id: Some(library_id),
-                error,
-            },
-        },
-    )
+    command_once(state, library_id, scan_id, "cancel")
 }
 
 pub fn handle_fetch_active_scans(state: &mut State) -> Task<LibraryMessage> {
@@ -492,4 +460,23 @@ mod tests {
         assert_eq!(updated.reason_details, frame.reason_details);
         assert!(progress_frame_has_recovery_affordance(&frame));
     }
+}
+
+fn command_once(
+    state: &State,
+    library_id: LibraryId,
+    scan_id: Uuid,
+    command: &'static str,
+) -> Task<LibraryMessage> {
+    let Ok(session) = state.companion_api.admin_session() else {
+        return Task::none();
+    };
+    let fence = session.clone();
+    Task::perform(async move {
+        let write:Result<serde_json::Value,_>=session.request(reqwest::Method::POST,&format!("/api/v1/libraries/{library_id}/scans:{command}"),Some(serde_json::to_value(ferrex_core::player_prelude::ScanCommandRequest{scan_id}).unwrap())).await;
+        let scans=crate::domains::settings::scan_intents::scans(&session).await?;
+        let status=scans.iter().find(|v|v["scan_id"].as_str()==Some(&scan_id.to_string())).and_then(|v|v["status"].as_str());
+        let verified=match command{"pause"=>status==Some("paused"),"resume"=>matches!(status,Some("running"|"pending"|"completed")),"cancel"=>matches!(status,Some("cancelled"|"canceled")),_=>false};
+        if verified{Ok(())}else{Err(write.err().map(|e|e.message).unwrap_or("Request accepted; the requested scan state is not confirmed yet. Refresh progress.".into()))}
+    },|r|r).then(move|r|if fence.is_current(){Task::done(match r{Ok(())=>LibraryMessage::FetchActiveScans,Err(error)=>LibraryMessage::ScanCommandFailed{library_id:Some(library_id),error}})}else{Task::none()})
 }

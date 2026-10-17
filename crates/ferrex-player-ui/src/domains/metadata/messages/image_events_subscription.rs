@@ -21,11 +21,14 @@ use tokio::sync::mpsc;
 struct ImageEventsId {
     server_url: String,
     api: Arc<dyn ApiService>,
+    scope: crate::domains::library::startup::SessionScope,
+    fence: ferrex_player_api::admin::AdminSession,
 }
 
 impl PartialEq for ImageEventsId {
     fn eq(&self, other: &Self) -> bool {
-        self.server_url == other.server_url
+        self.scope == other.scope
+            && self.server_url == other.server_url
             && Arc::ptr_eq(&self.api, &other.api)
     }
 }
@@ -34,6 +37,7 @@ impl Eq for ImageEventsId {}
 
 impl Hash for ImageEventsId {
     fn hash<H: Hasher>(&self, state: &mut H) {
+        self.scope.hash(state);
         self.server_url.hash(state);
         Arc::as_ptr(&self.api).hash(state);
     }
@@ -43,11 +47,15 @@ impl Hash for ImageEventsId {
 pub fn image_events(
     server_url: String,
     api_service: Arc<dyn ApiService>,
+    scope: crate::domains::library::startup::SessionScope,
+    fence: ferrex_player_api::admin::AdminSession,
 ) -> Subscription<MetadataMessage> {
     Subscription::run_with(
         ImageEventsId {
             server_url: server_url.clone(),
             api: Arc::clone(&api_service),
+            scope,
+            fence,
         },
         build_image_events_stream,
     )
@@ -59,7 +67,7 @@ fn build_image_events_stream(
     let server_url = id.server_url.clone();
     let api = Arc::clone(&id.api);
     Box::pin(stream::unfold(
-        ImageEventState::new(server_url.to_owned(), api),
+        ImageEventState::new(server_url.to_owned(), api, id.fence.clone()),
         |mut state| async move {
             state.next_event().await.map(|message| (message, state))
         },
@@ -79,24 +87,31 @@ struct ImageEventState {
     event_receiver: Option<mpsc::UnboundedReceiver<ImageSseEvent>>,
     task_handle: Option<tokio::task::JoinHandle<()>>,
     retry_count: u32,
-    max_retries: u32,
+    fence: ferrex_player_api::admin::AdminSession,
     api_service: Arc<dyn ApiService>,
 }
 
 impl ImageEventState {
-    fn new(server_url: String, api_service: Arc<dyn ApiService>) -> Self {
+    fn new(
+        server_url: String,
+        api_service: Arc<dyn ApiService>,
+        fence: ferrex_player_api::admin::AdminSession,
+    ) -> Self {
         Self {
             server_url,
             event_receiver: None,
             task_handle: None,
             retry_count: 0,
-            max_retries: 10,
+            fence,
             api_service,
         }
     }
 
     async fn next_event(&mut self) -> Option<MetadataMessage> {
         loop {
+            if !self.fence.is_current() {
+                return None;
+            }
             if self.event_receiver.is_none() {
                 self.create_event_source().await;
             }
@@ -109,6 +124,9 @@ impl ImageEventState {
                         continue;
                     }
                     Some(ImageSseEvent::Message(msg)) => {
+                        if !self.fence.is_current() {
+                            return None;
+                        }
                         if let Some(message) = self.handle_sse_message(msg) {
                             return Some(message);
                         }
@@ -152,7 +170,11 @@ impl ImageEventState {
         self.event_receiver = Some(rx);
 
         let api = Arc::clone(&self.api_service);
+        let fence = self.fence.clone();
         let task_handle = tokio::spawn(async move {
+            if !fence.is_current() {
+                return;
+            }
             let client = reqwest::Client::new();
             let mut request = client.get(&url);
             if let Some(token) = api.get_token().await {
@@ -169,7 +191,19 @@ impl ImageEventState {
                             Ok(reqwest_eventsource::Event::Message(msg)) => {
                                 ImageSseEvent::Message(msg)
                             }
-                            Err(e) => ImageSseEvent::Error(e.to_string()),
+                            Err(e) => {
+                                // Refresh via the existing authenticated read path; the next
+                                // connection captures its current bearer, never reuses this one.
+                                if matches!(&e, reqwest_eventsource::Error::InvalidStatusCode(status, _) if *status == reqwest::StatusCode::UNAUTHORIZED)
+                                    && fence.is_current()
+                                {
+                                    let _ = api
+                                        .fetch_content_access_snapshot()
+                                        .await;
+                                }
+                                event_source.close();
+                                ImageSseEvent::Error(e.to_string())
+                            }
                         };
                         if tx.send(sse_event).is_err() {
                             break;
@@ -187,9 +221,8 @@ impl ImageEventState {
     }
 
     fn handle_connection_error(&mut self) -> bool {
-        self.retry_count += 1;
-        if self.retry_count >= self.max_retries {
-            log::error!("Max retries exceeded for image events SSE");
+        self.retry_count = self.retry_count.saturating_add(1).min(6);
+        if !self.fence.is_current() {
             return true;
         }
         self.event_receiver = None;
@@ -227,4 +260,12 @@ fn decode_image_ready_event(payload: &str) -> Result<ImageReadyEvent, String> {
         .map_err(|e| format!("base64 decode: {e}"))?;
     from_bytes::<ImageReadyEvent, RkyvError>(&decoded)
         .map_err(|e| format!("rkyv decode: {e}"))
+}
+
+impl Drop for ImageEventState {
+    fn drop(&mut self) {
+        if let Some(handle) = self.task_handle.take() {
+            handle.abort();
+        }
+    }
 }

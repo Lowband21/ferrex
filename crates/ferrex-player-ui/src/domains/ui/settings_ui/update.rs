@@ -32,8 +32,16 @@ pub fn update_settings_ui(
     message: SettingsUiMessage,
 ) -> DomainUpdateResult {
     match message {
+        SettingsUiMessage::Workspace(message) => crate::domains::settings::workspace::update(state, message),
         // Unified settings navigation (new sidebar)
         SettingsUiMessage::NavigateToSection(section) => {
+            use crate::domains::settings::{SettingsSection, workspace::{self,Route}};
+            if state.domains.settings.workspace.busy { return DomainUpdateResult::task(Task::none()); }
+            state.domains.settings.current_section = section;
+            let account_route = match section { SettingsSection::Profile=>Some(Route::Profile), SettingsSection::Users=>Some(Route::Users),SettingsSection::Server=>Some(Route::Policy),SettingsSection::Devices=>Some(Route::Devices),_=>None };
+            if let Some(route)=account_route { return workspace::enter(state,route); }
+            if section==SettingsSection::Libraries { return DomainUpdateResult::task(Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans))); }
+
             // Check if any in-use setting was modified and show toast
             let was_dirty = state.runtime_config.take_dirty();
             let nav_task = Task::done(DomainMessage::Settings(
@@ -52,8 +60,15 @@ pub fn update_settings_ui(
         }
 
         SettingsUiMessage::ShowAdminDashboard => {
-            state.domains.ui.state.view = ViewState::AdminDashboard;
-            DomainUpdateResult::task(Task::none())
+            state.domains.ui.state.navigation_history.push(state.domains.ui.state.view.clone());
+            state.domains.ui.state.view = ViewState::UserSettings;
+            if crate::domains::settings::workspace::allowed(state,"users:create") || crate::domains::settings::workspace::allowed(state,"users:update") || crate::domains::settings::workspace::allowed(state,"users:manage_roles") || crate::domains::settings::workspace::allowed(state,"users:delete") {
+                state.domains.settings.current_section = crate::domains::settings::SettingsSection::Users;
+                crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users)
+            } else {
+                state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
+                DomainUpdateResult::task(Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)))
+            }
         }
         SettingsUiMessage::HideAdminDashboard => {
             state.domains.ui.state.view = ViewState::Library;
@@ -70,7 +85,8 @@ pub fn update_settings_ui(
                 .push(state.domains.ui.state.view.clone());
 
             state.domains.library.state.library_form_success = None;
-            state.domains.ui.state.view = ViewState::LibraryManagement;
+            state.domains.ui.state.view = ViewState::UserSettings;
+            state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
             state.domains.library.state.show_library_management = true;
 
             let fetch_scans_task = Task::done(DomainMessage::Library(
@@ -105,9 +121,7 @@ pub fn update_settings_ui(
             }
         }
         SettingsUiMessage::HideLibraryManagement => {
-            // Return to Admin Dashboard
-            state.domains.ui.state.view = ViewState::AdminDashboard;
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(Task::done(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack.into())))
         }
         SettingsUiMessage::ShowSettings => {
                 // Save current view to navigation history
@@ -119,6 +133,10 @@ pub fn update_settings_ui(
                     .push(state.domains.ui.state.view.clone());
 
                 state.domains.ui.state.view = ViewState::UserSettings;
+
+                if matches!(state.domains.settings.current_section, crate::domains::settings::SettingsSection::Profile) {
+                    return crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Profile);
+                }
 
                 // Load auto-login preference when showing settings
                 let svc = state.domains.auth.state.auth_service.clone();
@@ -136,21 +154,9 @@ pub fn update_settings_ui(
                 )
             }
         SettingsUiMessage::ShowUserManagement => {
-            // Save current view to navigation history
-            state
-                .domains
-                .ui
-                .state
-                    .navigation_history
-                    .push(state.domains.ui.state.view.clone());
-
-            state.domains.ui.state.view = ViewState::AdminUsers;
-
-            // Trigger load of users from the user management domain
-            let task = Task::done(DomainMessage::UserManagement(
-                crate::domains::user_management::messages::UserManagementMessage::LoadUsers,
-            ));
-            DomainUpdateResult::task(task)
+            state.domains.ui.state.view = ViewState::UserSettings;
+            state.domains.settings.current_section = crate::domains::settings::SettingsSection::Users;
+            crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users)
         }
         SettingsUiMessage::HideUserManagement => {
             state.domains.ui.state.view = ViewState::Library;
@@ -220,7 +226,8 @@ pub fn update_settings_ui(
                 DomainUpdateResult::task(task)
             }
         SettingsUiMessage::ShowChangePassword => {
-                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::ShowChangePassword)
+                state.domains.settings.current_section = crate::domains::settings::SettingsSection::Profile;
+                crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Profile)
             }
         SettingsUiMessage::UpdatePasswordCurrent(value) => {
                 crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordCurrent(value))
@@ -727,5 +734,9 @@ fn update_runtime_config(
         config.mark_dirty();
     }
 
+    if let Err(error) = crate::domains::settings::persistence::save(state) {
+        state.domains.settings.preferences.error =
+            Some(format!("Settings could not be saved: {error}"));
+    }
     DomainUpdateResult::task(Task::none())
 }

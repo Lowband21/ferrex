@@ -51,6 +51,7 @@ fn update_library_request(library: &Library) -> UpdateLibraryRequest {
         "watch_for_changes": library.watch_for_changes,
         "analyze_on_scan": library.analyze_on_scan,
         "max_retry_attempts": library.max_retry_attempts,
+        "movie_ref_batch_size": library.movie_ref_batch_size.get(),
     }))
     .expect("serialized library update request must match API schema")
 }
@@ -61,22 +62,14 @@ pub fn handle_create_library(
     start_scan: bool,
     _server_url: String,
 ) -> Task<LibraryMessage> {
-    let req = create_library_request(&library, start_scan);
-
-    let api = state.api_service.clone();
-    Task::perform(
-        async move { api.create_library(req).await.map_err(|e| e.to_string()) },
-        |result| match result {
-            Ok(_id) => LibraryMessage::LibraryCreated(Ok(library)),
-            Err(e) => LibraryMessage::LibraryCreated(Err(e)),
-        },
-    )
+    save_library_task(state, library, false, start_scan)
 }
 
 pub fn handle_library_created(
     state: &mut State,
     result: Result<Library, String>,
 ) -> Task<LibraryMessage> {
+    state.domains.settings.workspace.busy = false;
     match result {
         Ok(library) => {
             log::info!("Created library successfully; refreshing libraries");
@@ -118,23 +111,14 @@ pub fn handle_update_library(
     library: Library,
     _server_url: String,
 ) -> Task<LibraryMessage> {
-    let req = update_library_request(&library);
-
-    let api = state.api_service.clone();
-    let id = library.id;
-    Task::perform(
-        async move { api.update_library(id, req).await.map_err(|e| e.to_string()) },
-        move |result| match result {
-            Ok(()) => LibraryMessage::LibraryUpdated(Ok(library)),
-            Err(e) => LibraryMessage::LibraryUpdated(Err(e)),
-        },
-    )
+    save_library_task(state, library, true, false)
 }
 
 pub fn handle_library_updated(
     state: &mut State,
     result: Result<Library, String>,
 ) -> Task<LibraryMessage> {
+    state.domains.settings.workspace.busy = false;
     match result {
         Ok(library) => {
             log::info!(
@@ -178,18 +162,42 @@ pub fn handle_delete_library(
     state.domains.ui.state.error_message = None;
     state.domains.library.state.library_form_errors.clear();
     state.domains.library.state.library_form_success = None;
-    let api = state.api_service.clone();
+    let Ok(session) = state.companion_api.admin_session() else {
+        return Task::none();
+    };
+    let fence = session.clone();
     Task::perform(
         async move {
-            api.delete_library(library_id)
+            let write: Result<serde_json::Value, _> = session
+                .request(
+                    reqwest::Method::DELETE,
+                    &format!("/api/v1/libraries/{library_id}"),
+                    None,
+                )
+                .await;
+            let libraries: Vec<Library> = session
+                .request(reqwest::Method::GET, "/api/v1/libraries", None)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| {
+                    format!("Delete outcome unconfirmed: {}", e.message)
+                })?;
+            if libraries.iter().any(|l| l.id == library_id) {
+                return Err(write.err().map(|e| e.message).unwrap_or(
+                    "The library is still present. Refresh before retrying."
+                        .into(),
+                ));
+            }
+            Ok(library_id)
         },
-        move |result| match result {
-            Ok(()) => LibraryMessage::LibraryDeleted(Ok(library_id)),
-            Err(e) => LibraryMessage::LibraryDeleted(Err(e)),
-        },
+        |r| r,
     )
+    .then(move |result| {
+        if fence.is_current() {
+            Task::done(LibraryMessage::LibraryDeleted(result))
+        } else {
+            Task::none()
+        }
+    })
 }
 
 pub fn handle_library_deleted(
@@ -296,6 +304,9 @@ pub fn handle_show_library_form(
 }
 
 pub fn handle_hide_library_form(state: &mut State) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     state.domains.library.state.library_form_data = None;
     state.domains.library.state.library_form_errors.clear();
     Task::none()
@@ -341,6 +352,9 @@ pub fn handle_update_library_form_type(
     state: &mut State,
     library_type: String,
 ) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     if let Some(ref mut form_data) =
         state.domains.library.state.library_form_data
     {
@@ -353,6 +367,9 @@ pub fn handle_update_library_form_paths(
     state: &mut State,
     paths: String,
 ) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     if let Some(ref mut form_data) =
         state.domains.library.state.library_form_data
     {
@@ -365,6 +382,9 @@ pub fn handle_update_library_form_scan_interval(
     state: &mut State,
     interval: String,
 ) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     if let Some(ref mut form_data) =
         state.domains.library.state.library_form_data
     {
@@ -376,6 +396,9 @@ pub fn handle_update_library_form_scan_interval(
 pub fn handle_toggle_library_form_enabled(
     state: &mut State,
 ) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     if let Some(ref mut form_data) =
         state.domains.library.state.library_form_data
     {
@@ -387,6 +410,9 @@ pub fn handle_toggle_library_form_enabled(
 pub fn handle_toggle_library_form_auto_scan(
     state: &mut State,
 ) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     if let Some(ref mut form_data) =
         state.domains.library.state.library_form_data
     {
@@ -398,6 +424,9 @@ pub fn handle_toggle_library_form_auto_scan(
 pub fn handle_toggle_library_form_watch_for_changes(
     state: &mut State,
 ) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     if let Some(ref mut form_data) =
         state.domains.library.state.library_form_data
     {
@@ -409,6 +438,9 @@ pub fn handle_toggle_library_form_watch_for_changes(
 pub fn handle_toggle_library_form_start_scan(
     state: &mut State,
 ) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
     if let Some(ref mut form_data) =
         state.domains.library.state.library_form_data
     {
@@ -501,50 +533,144 @@ pub fn handle_submit_library_form(state: &mut State) -> Task<LibraryMessage> {
             media: None,
             auto_scan: form_data.auto_scan,
             watch_for_changes: form_data.watch_for_changes,
-            analyze_on_scan: true,
-            max_retry_attempts: 3,
-            movie_ref_batch_size: MovieReferenceBatchSize::default(),
+            analyze_on_scan: state
+                .domains
+                .library
+                .state
+                .libraries
+                .iter()
+                .find(|l| l.id == form_data.id)
+                .map_or(true, |l| l.analyze_on_scan),
+            max_retry_attempts: state
+                .domains
+                .library
+                .state
+                .libraries
+                .iter()
+                .find(|l| l.id == form_data.id)
+                .map_or(3, |l| l.max_retry_attempts),
+            movie_ref_batch_size: state
+                .domains
+                .library
+                .state
+                .libraries
+                .iter()
+                .find(|l| l.id == form_data.id)
+                .map_or_else(MovieReferenceBatchSize::default, |l| {
+                    l.movie_ref_batch_size
+                }),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
 
-        if form_data.editing {
-            // Update existing library
-            let api = state.api_service.clone();
-            Task::perform(
-                async move {
-                    let req = update_library_request(&library);
-                    api.update_library(library.id, req).await.map(|_| library)
-                },
-                |result| match result {
-                    Ok(updated_library) => {
-                        LibraryMessage::LibraryUpdated(Ok(updated_library))
-                    }
-                    Err(e) => {
-                        LibraryMessage::LibraryUpdated(Err(e.to_string()))
-                    }
-                },
-            )
-        } else {
-            // Create new library
-            let api = state.api_service.clone();
-            let start_scan = form_data.start_scan;
-            Task::perform(
-                async move {
-                    let req = create_library_request(&library, start_scan);
-                    api.create_library(req).await.map(|_| library)
-                },
-                |result| match result {
-                    Ok(created_library) => {
-                        LibraryMessage::LibraryCreated(Ok(created_library))
-                    }
-                    Err(e) => {
-                        LibraryMessage::LibraryCreated(Err(e.to_string()))
-                    }
-                },
-            )
-        }
+        let editing = form_data.editing;
+        let start_scan = form_data.start_scan;
+        save_library_task(state, library, editing, start_scan)
     } else {
         Task::none()
     }
+}
+
+fn save_library_task(
+    state: &mut State,
+    library: Library,
+    editing: bool,
+    start_scan: bool,
+) -> Task<LibraryMessage> {
+    if state.domains.settings.workspace.busy {
+        return Task::none();
+    }
+    let Ok(session) = state.companion_api.admin_session() else {
+        return Task::none();
+    };
+    state.domains.settings.workspace.busy = true;
+    let fence = session.clone();
+    Task::perform(
+        save_library_once(session, library, editing, start_scan),
+        |r| r,
+    )
+    .then(move |result| {
+        if !fence.is_current() {
+            return Task::none();
+        }
+        Task::done(if editing {
+            LibraryMessage::LibraryUpdated(result)
+        } else {
+            LibraryMessage::LibraryCreated(result)
+        })
+    })
+}
+async fn save_library_once(
+    session: ferrex_player_api::admin::AdminSession,
+    library: Library,
+    editing: bool,
+    start_scan: bool,
+) -> Result<Library, String> {
+    use reqwest::Method;
+    let before: Vec<Library> = session
+        .request(Method::GET, "/api/v1/libraries", None)
+        .await
+        .map_err(|e| e.message)?;
+    if !editing
+        && before.iter().any(|l| {
+            l.name == library.name
+                && l.paths == library.paths
+                && l.library_type == library.library_type
+        })
+    {
+        return Err("A matching library is already saved. Return to Libraries and open it before creating another.".into());
+    }
+    let body = if editing {
+        serde_json::to_value(update_library_request(&library)).unwrap()
+    } else {
+        serde_json::to_value(create_library_request(&library, start_scan))
+            .unwrap()
+    };
+    let path = if editing {
+        format!("/api/v1/libraries/{}", library.id)
+    } else {
+        "/api/v1/libraries".into()
+    };
+    let write: Result<serde_json::Value, _> = session
+        .request(
+            if editing { Method::PUT } else { Method::POST },
+            &path,
+            Some(body),
+        )
+        .await;
+    let after:Vec<Library>=session.request(Method::GET,"/api/v1/libraries",None).await.map_err(|e|format!("Save outcome is unconfirmed: {}. Your draft is retained. Refresh Libraries before retrying.",e.message))?;
+    let matches: Vec<_> = after
+        .into_iter()
+        .filter(|l| {
+            if editing {
+                l.id == library.id
+            } else {
+                l.name == library.name
+                    && l.paths == library.paths
+                    && l.library_type == library.library_type
+            }
+        })
+        .collect();
+    if matches.len() != 1 {
+        return Err("The saved library could not be identified uniquely. Refresh Libraries and review before retrying.".into());
+    }
+    let actual = matches.into_iter().next().unwrap();
+    if actual.name != library.name
+        || actual.paths != library.paths
+        || actual.enabled != library.enabled
+        || actual.auto_scan != library.auto_scan
+        || actual.watch_for_changes != library.watch_for_changes
+        || actual.scan_interval_minutes != library.scan_interval_minutes
+        || actual.analyze_on_scan != library.analyze_on_scan
+        || actual.max_retry_attempts != library.max_retry_attempts
+    {
+        return Err("Saved configuration differs from this draft. Your draft is retained.".into());
+    }
+    if let Err(e) = write {
+        return Err(format!(
+            "Configuration is saved as {} but the library service reported: {}. Open the saved library to retry applying its configuration.",
+            actual.id, e.message
+        ));
+    }
+    Ok(actual)
 }

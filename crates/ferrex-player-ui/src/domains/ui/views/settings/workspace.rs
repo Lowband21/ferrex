@@ -1,0 +1,637 @@
+//! Production account and delegated user-management presentation.
+use crate::{
+    domains::{
+        settings::workspace::{self, Action, Draft, Message, Route},
+        ui::{messages::UiMessage, settings_ui::SettingsUiMessage, theme},
+    },
+    state::State,
+};
+use iced::{
+    Element, Length,
+    widget::{
+        Space, button, checkbox, column, container, row, text, text_input,
+    },
+};
+use uuid::Uuid;
+fn msg(m: Message) -> UiMessage {
+    SettingsUiMessage::Workspace(m).into()
+}
+fn action<'a>(
+    state: &State,
+    label: impl Into<String>,
+    m: Message,
+) -> Element<'a, UiMessage> {
+    let b = button(
+        text(label.into())
+            .size(state.domains.ui.state.size_provider.font.caption),
+    )
+    .padding([10, 14])
+    .style(theme::Button::Secondary.style());
+    if state.domains.settings.workspace.busy {
+        b.into()
+    } else {
+        b.on_press(msg(m)).into()
+    }
+}
+fn field<'a>(
+    state: &State,
+    d: &Draft,
+    key: &str,
+    label: &str,
+) -> Element<'a, UiMessage> {
+    let key = key.to_owned();
+    let input = text_input(label, d.text(&key))
+        .size(state.domains.ui.state.size_provider.font.body)
+        .padding(10);
+    let input = if state.domains.settings.workspace.busy {
+        input
+    } else {
+        input.on_input(move |v| msg(Message::Edit(key.clone(), v)))
+    };
+    column![
+        text(label.to_owned())
+            .size(state.domains.ui.state.size_provider.font.caption),
+        input
+    ]
+    .spacing(6)
+    .into()
+}
+fn flag<'a>(
+    state: &State,
+    d: &Draft,
+    key: &str,
+    label: impl Into<String>,
+) -> Element<'a, UiMessage> {
+    let key = key.to_owned();
+    let c = checkbox(d.flag(&key))
+        .label(label.into())
+        .text_size(state.domains.ui.state.size_provider.font.body)
+        .style(theme::Checkbox::style());
+    if state.domains.settings.workspace.busy {
+        c.into()
+    } else {
+        c.on_toggle(move |v| msg(Message::Edit(key.clone(), v.to_string())))
+            .into()
+    }
+}
+fn secret<'a>(
+    state: &State,
+    label: &str,
+    value: &str,
+    kind: u8,
+) -> Element<'a, UiMessage> {
+    let input = text_input(label, value)
+        .secure(true)
+        .size(state.domains.ui.state.size_provider.font.body)
+        .padding(10);
+    let input = if state.domains.settings.workspace.busy {
+        input
+    } else {
+        input.on_input(move |s| {
+            msg(match kind {
+                0 => Message::Password(s),
+                1 => Message::ConfirmPassword(s),
+                _ => Message::CurrentPassword(s),
+            })
+        })
+    };
+    column![
+        text(label.to_owned())
+            .size(state.domains.ui.state.size_provider.font.caption),
+        input
+    ]
+    .spacing(6)
+    .into()
+}
+fn roles<'a>(state: &State, d: &Draft) -> Element<'a, UiMessage> {
+    let w = &state.domains.settings.workspace;
+    let mut c = column![
+        text("Roles").size(state.domains.ui.state.size_provider.font.body_lg)
+    ]
+    .spacing(8);
+    for role in &w.loaded.roles {
+        let id = role.id;
+        let ch = checkbox(d.selected.contains(&id))
+            .label(role.name.clone())
+            .text_size(state.domains.ui.state.size_provider.font.body)
+            .style(theme::Checkbox::style());
+        c = c.push(if w.busy {
+            ch
+        } else {
+            ch.on_toggle(move |v| msg(Message::Select(id, v)))
+        });
+    }
+    c.into()
+}
+pub fn view(state: &State) -> Element<'_, UiMessage> {
+    let w = &state.domains.settings.workspace;
+    let d = w.draft();
+    let fonts = state.domains.ui.state.size_provider.font;
+    let title = match &w.route {
+        Route::Profile => "Profile".into(),
+        Route::Users => "Users".into(),
+        Route::User(None) => "Create account".into(),
+        Route::User(Some(id)) => w
+            .loaded
+            .users
+            .iter()
+            .find(|u| u.id == *id)
+            .map(|u| u.display_name.clone())
+            .unwrap_or("Account".into()),
+        Route::Roles => "Roles".into(),
+        Route::Content(_) => "Library access".into(),
+        Route::Permissions(_) => "Permission overrides".into(),
+        Route::Sessions(_) => "Sessions".into(),
+        Route::Devices => "Devices".into(),
+        Route::Policy => "Server security".into(),
+    };
+    let mut c = column![
+        row![
+            action(state, "Back", Message::Back),
+            Space::new().width(Length::Fill),
+            action(state, "Refresh", Message::Refresh)
+        ]
+        .spacing(8),
+        text(title).size(fonts.title)
+    ]
+    .spacing(18)
+    .padding(12)
+    .max_width(820);
+    if w.busy {
+        c = c.push(
+            text("Checking server…")
+                .size(fonts.body)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
+    if let Some(e) = &w.error {
+        c = c.push(
+            text(e)
+                .size(fonts.body)
+                .color(theme::MediaServerTheme::ERROR),
+        );
+    }
+    if let Some(n) = &w.notice {
+        c = c.push(
+            text(n)
+                .size(fonts.body)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
+    match &w.route {
+        Route::Profile => {
+            c = c.push(
+                text(
+                    w.loaded.data["username"]
+                        .as_str()
+                        .unwrap_or("Your account")
+                        .to_owned(),
+                )
+                .size(fonts.body)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+            );
+            c = c.push(field(state, &d, "display_name", "Display name"));
+            c = c.push(text("Change password (optional)").size(fonts.body_lg));
+            c = c
+                .push(secret(state, "Current password", &w.current_password, 2))
+                .push(secret(state, "New password", &w.password, 0))
+                .push(secret(
+                    state,
+                    "Confirm new password",
+                    &w.confirm_password,
+                    1,
+                ));
+            c=c.push(text("Changing your password signs out your sessions. Passwords are cleared after submission.").size(fonts.caption).color(theme::MediaServerTheme::TEXT_SECONDARY));
+            c = c
+                .push(action(state, "Save profile", Message::Ask(Action::Save)))
+                .push(action(
+                    state,
+                    "Sessions",
+                    Message::Open(Route::Sessions(None)),
+                ));
+            c = c.push(
+                button(text("Log out").size(fonts.caption))
+                    .style(theme::Button::Destructive.style())
+                    .on_press(SettingsUiMessage::Logout.into()),
+            );
+        }
+        Route::Users => {
+            let mut tools = row![].spacing(8);
+            if workspace::allowed(state, "users:create") {
+                tools = tools.push(action(
+                    state,
+                    "Create account",
+                    Message::Open(Route::User(None)),
+                ));
+            }
+            if workspace::allowed(state, "users:manage_roles") {
+                tools = tools.push(action(
+                    state,
+                    "Roles",
+                    Message::Open(Route::Roles),
+                ));
+            }
+            c = c.push(tools);
+            c = c.push(
+                text_input("Search accounts", &w.search)
+                    .size(fonts.body)
+                    .padding(10)
+                    .on_input(|s| msg(Message::Search(s))),
+            );
+            if w.loaded.users.is_empty() && !w.busy {
+                c = c.push(text("No accounts to display.").size(fonts.body));
+            }
+            for u in w.loaded.users.iter().filter(|u| {
+                format!("{} {}", u.username, u.display_name)
+                    .to_lowercase()
+                    .contains(&w.search.to_lowercase())
+            }) {
+                c = c.push(
+                    container(
+                        column![
+                            text(u.display_name.clone()).size(fonts.body_lg),
+                            text(format!(
+                                "{} · {} · {}",
+                                u.username,
+                                u.roles.join(", "),
+                                if u.is_active { "Active" } else { "Inactive" }
+                            ))
+                            .size(fonts.caption)
+                            .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                            action(
+                                state,
+                                "Open account",
+                                Message::Open(Route::User(Some(u.id)))
+                            )
+                        ]
+                        .spacing(8),
+                    )
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(theme::Container::Card.style()),
+                );
+            }
+        }
+        Route::User(id) => {
+            let can_edit = workspace::allowed(
+                state,
+                if id.is_some() {
+                    "users:update"
+                } else {
+                    "users:create"
+                },
+            );
+            if can_edit {
+                if id.is_none() {
+                    c = c.push(field(state, &d, "username", "Username"));
+                } else {
+                    c = c.push(
+                        text(d.text("username").to_owned()).size(fonts.caption),
+                    );
+                }
+                c = c
+                    .push(field(state, &d, "display_name", "Display name"))
+                    .push(field(state, &d, "email", "Email (optional)"))
+                    .push(field(
+                        state,
+                        &d,
+                        "avatar_url",
+                        "Avatar URL (optional)",
+                    ))
+                    .push(flag(state, &d, "is_active", "Account active"));
+                c = c
+                    .push(secret(
+                        state,
+                        if id.is_none() {
+                            "Password"
+                        } else {
+                            "New password (optional)"
+                        },
+                        &w.password,
+                        0,
+                    ))
+                    .push(secret(
+                        state,
+                        "Confirm password",
+                        &w.confirm_password,
+                        1,
+                    ));
+            } else {
+                c = c.push(
+                    text(format!(
+                        "{} · {}",
+                        d.text("username"),
+                        d.text("display_name")
+                    ))
+                    .size(fonts.body),
+                );
+            }
+            if workspace::allowed(state, "users:manage_roles") {
+                c = c.push(roles(state, &d));
+            }
+            if can_edit {
+                c = c.push(action(
+                    state,
+                    "Save account",
+                    Message::Ask(Action::Save),
+                ));
+            } else if id.is_some()
+                && workspace::allowed(state, "users:manage_roles")
+            {
+                c = c.push(action(
+                    state,
+                    "Save roles",
+                    Message::Ask(Action::SaveRoles),
+                ));
+            }
+            if let Some(id) = id {
+                if workspace::broad_admin(state) {
+                    c = c
+                        .push(action(
+                            state,
+                            "Library access",
+                            Message::Open(Route::Content(*id)),
+                        ))
+                        .push(action(
+                            state,
+                            "Sessions",
+                            Message::Open(Route::Sessions(Some(*id))),
+                        ));
+                }
+                if workspace::allowed(state, "users:manage_roles") {
+                    c = c.push(action(
+                        state,
+                        "Permission overrides",
+                        Message::Open(Route::Permissions(*id)),
+                    ));
+                }
+                if workspace::allowed(state, "users:delete")
+                    && Some(*id) != w.identity
+                {
+                    c = c.push(action(
+                        state,
+                        "Delete account",
+                        Message::Ask(Action::Delete(*id)),
+                    ));
+                }
+            }
+        }
+        Route::Roles => {
+            for r in &w.loaded.roles {
+                c = c.push(text(r.name.clone()).size(fonts.body_lg)).push(
+                    text(r.description.clone().unwrap_or_default())
+                        .size(fonts.body),
+                );
+                if let Some(role) =
+                    w.loaded.data["roles"].as_array().and_then(|rs| {
+                        rs.iter().find(|v| {
+                            v["id"].as_str() == Some(&r.id.to_string())
+                        })
+                    })
+                {
+                    if let Some(ps) = role["permissions"].as_array() {
+                        c = c.push(
+                            text(
+                                ps.iter()
+                                    .filter_map(ValueExt::string)
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                            )
+                            .size(fonts.caption)
+                            .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                        );
+                    }
+                }
+            }
+        }
+        Route::Content(_) => {
+            c = c.push(flag(
+                state,
+                &d,
+                "all_libraries",
+                "All libraries, including future libraries",
+            ));
+            for lib in &w.loaded.libraries {
+                if let Some(id) =
+                    lib["id"].as_str().and_then(|s| s.parse::<Uuid>().ok())
+                {
+                    let ch = checkbox(d.selected.contains(&id))
+                        .label(
+                            lib["name"]
+                                .as_str()
+                                .unwrap_or("Library")
+                                .to_owned(),
+                        )
+                        .text_size(fonts.body)
+                        .style(theme::Checkbox::style());
+                    c = c.push(if w.busy || d.flag("all_libraries") {
+                        ch
+                    } else {
+                        ch.on_toggle(move |v| msg(Message::Select(id, v)))
+                    });
+                }
+            }
+            if w.conflict {
+                c=c.push(text(format!("Latest saved revision: {}. Your draft began at revision {}.",w.loaded.data["revision"],d.revision)).size(fonts.caption)).push(action(state,"Keep my selection using latest revision",Message::Reconcile(true))).push(action(state,"Use saved selection",Message::Reconcile(false)));
+            } else {
+                c = c.push(action(
+                    state,
+                    "Save library access",
+                    Message::Ask(Action::Save),
+                ));
+            }
+        }
+        Route::Permissions(_) => {
+            c = c.push(field(state, &d, "reason", "Reason (optional)"));
+            if let Some(ps) = w.loaded.data.as_array() {
+                for p in ps {
+                    if let Some(name) = p["name"].as_str() {
+                        let granted = w
+                            .loaded
+                            .permissions
+                            .as_ref()
+                            .is_some_and(|p| p.has_permission(name));
+                        c = c.push(
+                            column![
+                                text(name.to_owned()).size(fonts.body),
+                                text(
+                                    p["description"]
+                                        .as_str()
+                                        .unwrap_or("")
+                                        .to_owned()
+                                )
+                                .size(fonts.caption),
+                                action(
+                                    state,
+                                    if granted { "Deny" } else { "Allow" },
+                                    Message::Ask(Action::Override(
+                                        name.into(),
+                                        !granted
+                                    ))
+                                )
+                            ]
+                            .spacing(6),
+                        );
+                    }
+                }
+            }
+        }
+        Route::Sessions(_) => {
+            if let Some(sessions) = w.loaded.data.as_array() {
+                if sessions.is_empty() {
+                    c = c.push(text("No active sessions.").size(fonts.body));
+                }
+                for s in sessions {
+                    if let Some(id) =
+                        s["id"].as_str().and_then(|s| s.parse::<Uuid>().ok())
+                    {
+                        c = c.push(
+                            column![
+                                text(
+                                    s["device_name"]
+                                        .as_str()
+                                        .unwrap_or("Session")
+                                        .to_owned()
+                                )
+                                .size(fonts.body_lg),
+                                text(format!(
+                                    "{} · Last active {}",
+                                    s["ip_address"]
+                                        .as_str()
+                                        .unwrap_or("Unknown address"),
+                                    time_label(
+                                        s["last_active"].as_i64().unwrap_or(0)
+                                    )
+                                ))
+                                .size(fonts.caption),
+                                action(
+                                    state,
+                                    "Sign out session",
+                                    Message::Ask(Action::RevokeSession(id))
+                                )
+                            ]
+                            .spacing(8),
+                        );
+                    }
+                }
+            }
+        }
+        Route::Devices => {
+            c = c.push(action(
+                state,
+                "Sessions",
+                Message::Open(Route::Sessions(None)),
+            ));
+            if let Some(devices) = w.loaded.data.as_array() {
+                if devices.is_empty() {
+                    c = c.push(text("No remembered devices.").size(fonts.body));
+                }
+                for device in devices {
+                    if let Some(id) = device["id"]
+                        .as_str()
+                        .and_then(|s| s.parse::<Uuid>().ok())
+                    {
+                        let trusted = w.loaded.trusted.iter().find(|v| {
+                            v["device_id"].as_str() == Some(&id.to_string())
+                        });
+                        let current = trusted.is_some_and(|v| {
+                            v["is_current"].as_bool() == Some(true)
+                        });
+                        c = c
+                            .push(
+                                text(format!(
+                                    "{}{}",
+                                    device["name"].as_str().unwrap_or("Device"),
+                                    if current {
+                                        " · This device"
+                                    } else {
+                                        ""
+                                    }
+                                ))
+                                .size(fonts.body_lg),
+                            )
+                            .push(
+                                text(
+                                    device["status"]
+                                        .as_str()
+                                        .unwrap_or("Unknown")
+                                        .to_owned(),
+                                )
+                                .size(fonts.caption),
+                            );
+                        if device["status"].as_str() != Some("revoked") {
+                            c = c.push(action(
+                                state,
+                                "Remove access",
+                                Message::Ask(Action::RevokeDevice(id, false)),
+                            ));
+                            if trusted.is_some() {
+                                c = c.push(action(
+                                    state,
+                                    "Forget trust",
+                                    Message::Ask(Action::RevokeDevice(
+                                        id, true,
+                                    )),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Route::Policy => {
+            c = c.push(
+                text("Server-wide security policy. Changes affect everyone.")
+                    .size(fonts.body),
+            );
+            for (key, value) in &d.fields {
+                let label =
+                    key.trim_start_matches('/').replace(['_', '/'], " ");
+                if value == "true" || value == "false" {
+                    c = c.push(flag(state, &d, key, label));
+                } else {
+                    c = c.push(field(state, &d, key, &label));
+                }
+            }
+            if workspace::broad_admin(state) {
+                c = c.push(action(
+                    state,
+                    "Save security policy",
+                    Message::Ask(Action::Save),
+                ));
+            }
+        }
+    }
+    if let Some(a) = &w.confirm {
+        let title = match a {
+            Action::Save => "Save these changes?",
+            Action::Delete(_) => "Permanently delete this account?",
+            Action::RevokeSession(_) => "Sign out this session?",
+            Action::Override(_, true) => "Allow this permission?",
+            Action::Override(_, false) => "Deny this permission?",
+            Action::RevokeDevice(_, true) => "Forget this device’s trust?",
+            Action::RevokeDevice(_, false) => "Remove this device’s access?",
+            Action::SaveRoles => "Replace this account’s roles?",
+        };
+        c=c.push(container(column![text(title).size(fonts.body_lg),text("The server will verify your authorization. Changes are checked against saved state.").size(fonts.caption),row![action(state,"Cancel",Message::Cancel),action(state,"Confirm",Message::Execute)].spacing(12)].spacing(12)).padding(16).style(theme::Container::Card.style()));
+    }
+    container(c).width(Length::Fill).into()
+}
+trait ValueExt {
+    fn string(&self) -> Option<&str>;
+}
+impl ValueExt for serde_json::Value {
+    fn string(&self) -> Option<&str> {
+        self.as_str()
+    }
+}
+fn time_label(value: i64) -> String {
+    let seconds = if value > 10_000_000_000 {
+        value / 1000
+    } else {
+        value
+    };
+    chrono::DateTime::from_timestamp(seconds, 0)
+        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or("Unknown".into())
+}

@@ -78,8 +78,9 @@ impl<'a> PermissionChecker<'a> {
 
     /// Check if the user can view admin dashboard
     pub fn can_view_admin_dashboard(&self) -> bool {
-        self.can_view_library_settings()
-            || self.can_view_users()
+        self.can_manage_libraries()
+            || self.can_scan_libraries()
+            || self.can_manage_users()
             || self.can_access_server_settings()
             || self.is_admin()
     }

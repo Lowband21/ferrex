@@ -6,9 +6,12 @@
 //! `ferrex_player::domains::settings::*` imports for UI code and tests.
 
 pub mod messages;
+pub mod persistence;
+pub mod scan_intents;
 pub mod sections;
 pub mod state;
 pub mod update;
+pub mod workspace;
 
 pub use ferrex_player_settings::{
     AccentColorConfig, ColorPoint, HarmonyMode, HsluvColor, ScalePreset,
@@ -38,6 +41,7 @@ use sections::theme::ThemeState;
 pub struct SettingsDomain {
     /// Current section in the unified settings sidebar.
     pub current_section: state::SettingsSection,
+    pub workspace: workspace::Workspace,
     pub security: state::SecurityState,
     pub profile: state::ProfileState,
     pub preferences: state::PreferencesState,
@@ -66,6 +70,7 @@ impl SettingsDomain {
     pub fn new(state: SettingsDomainState) -> Self {
         Self {
             current_section: state.current_section,
+            workspace: Default::default(),
             security: state.security,
             profile: state.profile,
             preferences: state.preferences,
@@ -87,7 +92,13 @@ impl SettingsDomain {
     ) -> Task<DomainMessage> {
         match event {
             CrossDomainEvent::UserAuthenticated(_user, permissions) => {
+                self.workspace = Default::default();
                 self.user_permissions = Some(permissions.clone());
+                Task::none()
+            }
+            CrossDomainEvent::UserLoggedOut => {
+                self.workspace = Default::default();
+                self.user_permissions = None;
                 Task::none()
             }
             _ => Task::none(),

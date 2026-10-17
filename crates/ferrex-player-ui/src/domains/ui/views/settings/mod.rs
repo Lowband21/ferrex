@@ -15,13 +15,7 @@ use iced::Element;
 use crate::{
     domains::{
         settings::state::SettingsSection,
-        ui::{
-            messages::UiMessage,
-            views::{
-                admin::view_library_management,
-                settings::device_management::view_device_management,
-            },
-        },
+        ui::{messages::UiMessage, views::admin::view_library_management},
     },
     state::State,
 };
@@ -29,6 +23,7 @@ use crate::{
 pub mod device_management;
 pub mod sections;
 pub mod sidebar;
+pub mod workspace;
 
 #[cfg(feature = "legacy-settings")]
 pub mod legacy;
@@ -55,7 +50,7 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     // Render the content for the current section
     let content = match current_section {
-        SettingsSection::Profile => sections::view_profile_section(state),
+        SettingsSection::Profile => workspace::view(state),
         SettingsSection::Playback => sections::view_playback_section(state),
         SettingsSection::Display => sections::view_display_section(state),
         SettingsSection::Theme => sections::view_theme_section(state),
@@ -63,10 +58,10 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
             sections::view_performance_section(state)
         }
         SettingsSection::Security => sections::view_security_section(state),
-        SettingsSection::Devices => view_device_management(state),
+        SettingsSection::Devices => workspace::view(state),
         SettingsSection::Libraries => view_library_management(state), //sections::view_libraries_section(state),
-        SettingsSection::Users => sections::view_users_section(state),
-        SettingsSection::Server => sections::view_server_section(state),
+        SettingsSection::Users => workspace::view(state),
+        SettingsSection::Server => workspace::view(state),
     };
 
     // Wrap in sidebar layout
