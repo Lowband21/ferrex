@@ -220,7 +220,16 @@ fn workspace(
     ));
     let entry =
         query_strip(state, Space::new().width(0).into(), field_actions.into());
-    let status = if state.domains.ui.state.exploration.pending().is_some() {
+    let status = if state
+        .domains
+        .ui
+        .state
+        .search_sessions
+        .detail_request
+        .is_some()
+    {
+        Some("Loading title…".to_owned())
+    } else if state.domains.ui.state.exploration.pending().is_some() {
         None
     } else if search.is_discovering {
         Some("Finding suggestions…".to_owned())
@@ -1227,12 +1236,15 @@ pub(crate) fn result_card<'a>(
                 format!("search-reading:{}", result.group_id),
                 scale
             )
-            .height(Length::Shrink)
+            .height(Length::Fill)
         )
+        // Allocate the copy after the intrinsic action rows. Reserving a fixed
+        // copy budget squeezed Keep/Refine into empty strips when facts wrapped.
+        .height(Length::Fill)
         .max_height(if has_episode_section {
             172.0 * scale
         } else {
-            reading_height - (if reviewed { 134.0 } else { 84.0 }) * scale
+            f32::INFINITY
         }),
         actions,
     ]

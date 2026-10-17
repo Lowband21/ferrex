@@ -1216,9 +1216,12 @@ pub fn leave_results(state: &mut State) {
 
 fn show_results(state: &mut State, restore: bool) {
     let e = &state.domains.ui.state.exploration;
-    let Some(proposal) =
-        e.displayed().and_then(|op| op.record.proposal.clone())
-    else {
+    let Some((prompt, proposal)) = e.displayed().and_then(|op| {
+        op.record
+            .proposal
+            .clone()
+            .map(|proposal| (op.rule.prompt.clone(), proposal))
+    }) else {
         return;
     };
     let journal = e.journal.as_ref();
@@ -1249,7 +1252,9 @@ fn show_results(state: &mut State, restore: bool) {
         search.explanation_id = None;
     }
     search.generation = search.generation.wrapping_add(1);
-    search.query = proposal.request.prompt.clone();
+    // The request may encode typed steering. Keep that executable payload on
+    // the proposal; the editable query presents the reviewed rule's intent.
+    search.query = prompt;
     search.discovery_id = Some(proposal.id);
     search.discovery = Some(proposal);
     search.results = results;

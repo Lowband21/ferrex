@@ -18,7 +18,8 @@ pub(super) fn scope<'a>(
     Element::new(HistoryScope {
         content,
         focus: sessions.focused.clone(),
-        modal: sessions.confirm_clear,
+        modal: sessions.confirm_clear || sessions.rename.is_some(),
+        renaming: sessions.rename.is_some(),
         page: sessions.page,
     })
 }
@@ -68,6 +69,7 @@ struct HistoryScope<'a> {
     content: Element<'a, DomainMessage>,
     focus: Option<Focus>,
     modal: bool,
+    renaming: bool,
     page: usize,
 }
 
@@ -86,6 +88,7 @@ struct HistoryLocal {
     composing: bool,
 }
 struct NameFocus {
+    target: Id,
     desired: Option<bool>,
     focused: bool,
 }
@@ -99,7 +102,7 @@ impl Operation for NameFocus {
         _: Rectangle,
         state: &mut dyn operation::Focusable,
     ) {
-        if id != Some(&name_input_id()) {
+        if id != Some(&self.target) {
             return;
         }
         if let Some(desired) = self.desired {
@@ -176,11 +179,19 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
             Layout::new(&node),
             renderer,
             &mut NameFocus {
-                desired: Some(self.focus == Some(Focus::Query)),
+                target: if self.renaming {
+                    Id::from("history-rename-input")
+                } else {
+                    name_input_id()
+                },
+                desired: Some(matches!(
+                    self.focus,
+                    Some(Focus::Query | Focus::RenameQuery)
+                )),
                 focused: false,
             },
         );
-        if self.focus != Some(Focus::Query) {
+        if !matches!(self.focus, Some(Focus::Query | Focus::RenameQuery)) {
             tree.state.downcast_mut::<HistoryLocal>().composing = false;
         }
         if let Some(target) = self
@@ -293,7 +304,8 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
         if !self.modal && !tree.state.downcast_ref::<HistoryLocal>().composing && crate::domains::search::messages::subscriptions::is_search_shortcut(event) {
             shell.publish(message(Message::Fresh));shell.capture_event();return;
         }
-        let editing_name = self.focus == Some(Focus::Query);
+        let editing_name =
+            matches!(self.focus, Some(Focus::Query | Focus::RenameQuery));
         if let Event::InputMethod(event) = event {
             tree.state.downcast_mut::<HistoryLocal>().composing = editing_name
                 && match event {
@@ -320,6 +332,13 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
                 self.focus.as_ref(),
                 self.page,
             ) {
+                let message = if self.renaming
+                    && matches!(key, Key::Named(Named::Escape))
+                {
+                    super::message(Message::RenameCancel)
+                } else {
+                    message
+                };
                 shell.publish(message.into());
                 shell.capture_event();
                 return;
@@ -343,6 +362,11 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
         );
         if matches!(event, Event::Mouse(_) | Event::Touch(_)) {
             let mut focus = NameFocus {
+                target: if self.renaming {
+                    Id::from("history-rename-input")
+                } else {
+                    name_input_id()
+                },
                 desired: None,
                 focused: false,
             };
@@ -353,7 +377,11 @@ impl Widget<DomainMessage, Theme, Renderer> for HistoryScope<'_> {
                 &mut focus,
             );
             if focus.focused && !editing_name {
-                shell.publish(message(Message::Focus(Focus::Query)));
+                shell.publish(message(Message::Focus(if self.renaming {
+                    Focus::RenameQuery
+                } else {
+                    Focus::Query
+                })));
             }
             if self.modal {
                 shell.capture_event();

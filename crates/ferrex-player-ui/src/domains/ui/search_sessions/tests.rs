@@ -477,6 +477,40 @@ async fn history_repair_chronology_does_not_change_when_an_old_entry_is_saved_ag
 }
 
 #[tokio::test]
+async fn typed_refinement_history_label_preserves_checkpoint_identity_and_payload()
+ {
+    use ferrex_core::api::types::semantic_discovery::{
+        DiscoveryRefinementTarget, DiscoverySteering,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("history");
+    let store = history::Store::at(dir.clone()).unwrap();
+    let id = Uuid::new_v4();
+    let mut saved = record(id);
+    saved.search.query = serde_json::json!({
+        "original_intent": "Eighties science fiction",
+        "semantic_steering": [DiscoverySteering {
+            target: DiscoveryRefinementTarget::Results,
+            instruction: "Prefer lighthearted adventures".into(),
+        }],
+    })
+    .to_string();
+    saved.journal =
+        Some(crate::domains::ui::exploration::journal::Journal::new(
+            saved.server_url.clone(),
+            saved.authority.clone(),
+        ));
+    store.save(store.ticket(), saved.clone()).await.unwrap();
+    let reopened = history::Store::at(dir).unwrap();
+    assert_eq!(reopened.summaries()[0].label(), "Eighties science fiction");
+    assert_eq!(reopened.summaries()[0].id, id);
+    let retained = reopened.load(id).await.unwrap();
+    assert_eq!(retained.id, id);
+    assert_eq!(retained.search.query, saved.search.query);
+    assert_eq!(retained.updated_at, saved.updated_at);
+}
+
+#[tokio::test]
 async fn history_repair_readable_label_keeps_the_original_prompt_and_unknown_data()
  {
     let root = tempfile::tempdir().unwrap();
@@ -587,5 +621,93 @@ async fn history_repair_partial_restore_cannot_replace_the_original_checkpoint()
     assert_eq!(
         store.load(id).await.unwrap().search.query,
         "partially restored request"
+    );
+}
+
+#[tokio::test]
+async fn local_rename_survives_checkpoint_save_without_changing_identity_query_or_order()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("history");
+    let store = history::Store::at(path.clone()).unwrap();
+    let id = Uuid::new_v4();
+    let original = record(id);
+    store.save(store.ticket(), original.clone()).await.unwrap();
+    let delayed = store.ticket();
+    let original_time = store.summaries()[0].timestamp();
+    store.rename(id, "  Rainy evening  ".into()).await.unwrap();
+    let mut checkpoint = original.clone();
+    checkpoint.search.scroll_y = 412.0;
+    checkpoint.updated_at += 1000;
+    assert!(store.save(delayed, checkpoint).await.unwrap());
+    let reopened = history::Store::at(path).unwrap();
+    let row = &reopened.summaries()[0];
+    assert_eq!(row.id, id);
+    assert_eq!(row.label(), "Rainy evening");
+    assert_eq!(row.title, original.search.query);
+    assert_eq!(row.timestamp(), original_time);
+    let checkpoint = reopened.load(id).await.unwrap();
+    assert_eq!(checkpoint.search.query, original.search.query);
+    assert_eq!(checkpoint.search.scroll_y, 412.0);
+    reopened.remove(vec![id], false).await.unwrap();
+    assert!(reopened.rename(id, "Delayed rename".into()).await.is_err());
+    assert!(reopened.summaries().is_empty());
+}
+
+#[tokio::test]
+async fn stale_rename_completion_does_not_close_a_reopened_editor() {
+    let root = tempfile::tempdir().unwrap();
+    let store = history::Store::at(root.path().join("history")).unwrap();
+    let id = Uuid::new_v4();
+    store.save(store.ticket(), record(id)).await.unwrap();
+    let mut s = state().await;
+    s.domains.ui.state.search_sessions.rows = store.summaries();
+    s.domains.ui.state.search_sessions.store = Some(store);
+    drop(update(&mut s, Message::Rename(id)));
+    let old_editor = s
+        .domains
+        .ui
+        .state
+        .search_sessions
+        .rename
+        .as_ref()
+        .unwrap()
+        .editor;
+    drop(update(&mut s, Message::RenameCancel));
+    drop(update(&mut s, Message::Rename(id)));
+    drop(update(
+        &mut s,
+        Message::RenameDraft("Unsent new label".into()),
+    ));
+    drop(update(
+        &mut s,
+        Message::Renamed {
+            id,
+            editor: old_editor,
+            result: Ok(()),
+        },
+    ));
+    let rename = s.domains.ui.state.search_sessions.rename.as_ref().unwrap();
+    assert_ne!(rename.editor, old_editor);
+    assert_eq!(rename.draft, "Unsent new label");
+    assert_eq!(
+        s.domains.ui.state.search_sessions.focused,
+        Some(Focus::RenameQuery)
+    );
+    let editor = rename.editor;
+    drop(update(
+        &mut s,
+        Message::Renamed {
+            id,
+            editor,
+            result: Err("Storage unavailable".into()),
+        },
+    ));
+    let rename = s.domains.ui.state.search_sessions.rename.as_ref().unwrap();
+    assert!(!rename.saving);
+    assert_eq!(rename.draft, "Unsent new label");
+    assert_eq!(
+        s.domains.ui.state.search_sessions.error.as_deref(),
+        Some("Storage unavailable")
     );
 }

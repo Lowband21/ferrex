@@ -50,6 +50,7 @@ struct InputState {
     last_tab: Option<SearchMediaTab>,
     synchronized_offset: Option<f32>,
     revealed: Option<usize>,
+    revealed_editor: Option<Id>,
     measured_offset: Option<f32>,
     last_size: Option<Size>,
     row_sizes: Vec<Size>,
@@ -77,6 +78,7 @@ struct MeasureResult {
     pending_scroll: Option<ScrollRegion>,
     ancestors: Vec<ScrollRegion>,
     row_ancestors: Vec<ScrollRegion>,
+    focused_editor: Option<(Id, Rectangle, ScrollRegion)>,
 }
 impl Operation for MeasureResult {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
@@ -102,6 +104,31 @@ impl Operation for MeasureResult {
             if self.ancestors.len() <= 1 {
                 self.rows.push((index, bounds));
             }
+        }
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn operation::Focusable,
+    ) {
+        let Some(id) = id else { return };
+        let inline = [
+            crate::domains::ui::exploration::view::REFINEMENT_INPUT,
+            crate::domains::ui::exploration::view::QUALITY_INPUT,
+            "exploration-failed-prompt",
+        ]
+        .iter()
+        .any(|key| *id == Id::from(*key));
+        if inline
+            && state.is_focused()
+            && let Some(region) = self.ancestors.last()
+            && region.id
+                == Id::from(
+                    crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
+                )
+        {
+            self.focused_editor = Some((id.clone(), bounds, region.clone()));
         }
     }
     fn scrollable(
@@ -249,6 +276,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             pending_scroll: None,
             ancestors: Vec::new(),
             row_ancestors: Vec::new(),
+            focused_editor: None,
         };
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
@@ -298,9 +326,45 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
         }
         let resized = local.last_size.is_some_and(|size| size != node.size());
         local.last_size = Some(node.size());
+        // Opening an inline editor from the pinned footer must reveal the
+        // actual field. Do this only on focus entry or resize: typing and manual
+        // scrolling must not repeatedly snap the viewport back to the editor.
+        let editor = measured
+            .focused_editor
+            .as_ref()
+            .map(|(id, _, _)| id.clone());
+        if (local.revealed_editor != editor || resized)
+            && let Some((_, field, region)) = measured.focused_editor
+        {
+            let maximum =
+                (region.content.height - region.bounds.height).max(0.0);
+            let old = region.translation.y.clamp(0.0, maximum);
+            let top = (field.y - region.content.y).max(0.0);
+            let context = (region.bounds.height - field.height).max(0.0) / 3.0;
+            let offset = if top < old
+                || top + field.height > old + region.bounds.height
+            {
+                (top - context).floor().clamp(0.0, maximum)
+            } else {
+                old
+            };
+            set_scroll(
+                &mut self.content,
+                &mut tree.children[0],
+                Layout::new(&node),
+                renderer,
+                offset,
+            );
+            local.synchronized_offset = Some(offset);
+            local.measured_offset = Some(offset);
+        }
+        local.revealed_editor = editor.clone();
         // Reveal actual laid-out geometry, including wrapped title/metadata
         // heights. A pointer scroll does not reset an unchanged selection.
-        if self.result_mode && (local.revealed != self.selected || resized) {
+        if self.result_mode
+            && editor.is_none()
+            && (local.revealed != self.selected || resized)
+        {
             if let Some(selected) = self.selected {
                 let mut measure = MeasureResult {
                     target: result_id(selected),
@@ -311,6 +375,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     pending_scroll: None,
                     ancestors: Vec::new(),
                     row_ancestors: Vec::new(),
+                    focused_editor: None,
                 };
                 self.content.as_widget_mut().operate(
                     &mut tree.children[0],

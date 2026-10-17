@@ -1,0 +1,457 @@
+use super::*;
+use crate::infra::services::api::ApiService;
+use ferrex_core::api::types::library::SeriesBundleResponse;
+use ferrex_core::player_prelude::*;
+use ferrex_model::{
+    details::ExternalIds, image::MediaImages, titles::SeriesTitle,
+    urls::SeriesURL,
+};
+use ferrex_player_api::testing::TestApiService;
+use ferrex_player_search::types::{SearchMediaTab, SearchResponse};
+use std::sync::Arc;
+use uuid::Uuid;
+
+async fn state() -> State {
+    use ferrex_player_auth::types::{AuthenticationFlow, AuthenticationMode};
+    let mut s = State::new("http://127.0.0.1:9".into());
+    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    let user = api.fetch_current_user().await.unwrap();
+    let id = user.id;
+    s.api_service = api;
+    s.is_authenticated = true;
+    s.domains.auth.state.is_authenticated = true;
+    s.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
+        user,
+        mode: AuthenticationMode::Online,
+    };
+    s.domains.auth.state.user_permissions =
+        Some(ferrex_core::domain::users::rbac::UserPermissions {
+            user_id: id,
+            ..Default::default()
+        });
+    let now = chrono::Utc::now();
+    s.content_access =
+        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            account_id: id,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+    s
+}
+fn stub_series_details(id: u64, name: &str) -> EnhancedSeriesDetails {
+    EnhancedSeriesDetails {
+        episode_run_time: Vec::new(),
+        original_language: None,
+        metadata_coverage: Vec::new(),
+        id,
+        name: name.to_string(),
+        original_name: None,
+        overview: None,
+        first_air_date: None,
+        last_air_date: None,
+        number_of_seasons: None,
+        number_of_episodes: None,
+        available_seasons: None,
+        available_episodes: None,
+        vote_average: None,
+        vote_count: None,
+        popularity: None,
+        content_rating: None,
+        content_ratings: Vec::new(),
+        release_dates: Vec::new(),
+        genres: Vec::new(),
+        networks: Vec::new(),
+        origin_countries: Vec::new(),
+        spoken_languages: Vec::new(),
+        production_companies: Vec::new(),
+        production_countries: Vec::new(),
+        homepage: None,
+        status: None,
+        tagline: None,
+        in_production: None,
+        poster_path: None,
+        backdrop_path: None,
+        logo_path: None,
+        primary_poster_iid: None,
+        primary_backdrop_iid: None,
+        images: MediaImages::default(),
+        cast: Vec::new(),
+        crew: Vec::new(),
+        videos: Vec::new(),
+        keywords: Vec::new(),
+        external_ids: ExternalIds::default(),
+        alternative_titles: Vec::new(),
+        translations: Vec::new(),
+        episode_groups: Vec::new(),
+        recommendations: Vec::new(),
+        similar: Vec::new(),
+    }
+}
+
+fn nested_bundle_fixture(library_id: LibraryId) -> SeriesBundleResponse {
+    use ferrex_core::player_prelude::*;
+    use ferrex_model::{
+        numbers::{EpisodeNumber, SeasonNumber},
+        urls::{EpisodeURL, SeasonURL},
+    };
+    use std::path::PathBuf;
+    fn stub_season_details(id: u64, season_number: u16) -> SeasonDetails {
+        SeasonDetails {
+            id,
+            season_number,
+            name: format!("Season {}", season_number),
+            overview: None,
+            air_date: None,
+            episode_count: 1,
+            poster_path: None,
+            primary_poster_iid: None,
+            runtime: None,
+            external_ids: ExternalIds::default(),
+            images: MediaImages::default(),
+            videos: Vec::new(),
+            keywords: Vec::new(),
+            translations: Vec::new(),
+        }
+    }
+
+    fn stub_episode_details(
+        id: u64,
+        season_number: u16,
+        episode_number: u16,
+    ) -> EpisodeDetails {
+        EpisodeDetails {
+            cast: Vec::new(),
+            metadata_coverage: Vec::new(),
+            id,
+            episode_number,
+            season_number,
+            name: format!("S{:02}E{:02}", season_number, episode_number),
+            overview: None,
+            air_date: None,
+            runtime: None,
+            still_path: None,
+            primary_still_iid: None,
+            vote_average: None,
+            vote_count: None,
+            production_code: None,
+            external_ids: ExternalIds::default(),
+            images: MediaImages::default(),
+            videos: Vec::new(),
+            keywords: Vec::new(),
+            translations: Vec::new(),
+            guest_stars: Vec::new(),
+            crew: Vec::new(),
+            content_ratings: Vec::new(),
+        }
+    }
+
+    let series_uuid = Uuid::now_v7();
+    let series_id = SeriesID(series_uuid);
+    let season_uuid = Uuid::now_v7();
+    let season_id = ferrex_core::player_prelude::SeasonID(season_uuid);
+    let episode_uuid = Uuid::now_v7();
+    let episode_id = ferrex_core::player_prelude::EpisodeID(episode_uuid);
+
+    let series = Series {
+        id: series_id,
+        library_id,
+        tmdb_id: 1,
+        title: SeriesTitle::new("Test Series".to_string())
+            .expect("valid series title"),
+        details: stub_series_details(1, "Test Series"),
+        endpoint: SeriesURL::from_string(format!("/series/{}", series_uuid)),
+        discovered_at: ferrex_model::chrono::Utc::now(),
+        created_at: ferrex_model::chrono::Utc::now(),
+        theme_color: None,
+    };
+
+    let season = SeasonReference {
+        id: season_id,
+        library_id,
+        season_number: SeasonNumber::new(1),
+        series_id,
+        tmdb_series_id: 1,
+        details: stub_season_details(10, 1),
+        endpoint: SeasonURL::from_string(format!("/media/{}", season_uuid)),
+        discovered_at: ferrex_model::chrono::Utc::now(),
+        created_at: ferrex_model::chrono::Utc::now(),
+        theme_color: None,
+    };
+
+    let file = MediaFile {
+        id: Uuid::now_v7(),
+        media_id: MediaID::Episode(episode_id),
+        path: PathBuf::from("/tmp/test.mkv"),
+        filename: "test.mkv".to_string(),
+        size: 123,
+        discovered_at: ferrex_model::chrono::Utc::now(),
+        created_at: ferrex_model::chrono::Utc::now(),
+        media_file_metadata: None,
+        library_id,
+    };
+
+    let episode = EpisodeReference {
+        id: episode_id,
+        library_id,
+        episode_number: EpisodeNumber::new(1),
+        season_number: SeasonNumber::new(1),
+        season_id,
+        series_id,
+        tmdb_series_id: 1,
+        details: stub_episode_details(100, 1, 1),
+        endpoint: EpisodeURL::from_string("/stream/file".to_string()),
+        file,
+        discovered_at: ferrex_model::chrono::Utc::now(),
+        created_at: ferrex_model::chrono::Utc::now(),
+    };
+
+    SeriesBundleResponse {
+        library_id,
+        series_id,
+        series,
+        seasons: vec![season],
+        episodes: vec![episode],
+    }
+}
+
+async fn fixture() -> (State, SeriesBundleResponse, Media) {
+    let mut s = state().await;
+    let libraries = s.api_service.fetch_libraries().await.unwrap();
+    let library = libraries[0].id;
+    s.content_access.as_mut().unwrap().permitted_library_ids = vec![library];
+    *s.media_repo.write() = Some(
+        crate::infra::repository::media_repo::MediaRepo::new(
+            rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
+        )
+        .unwrap(),
+    );
+    let bundle = nested_bundle_fixture(library);
+    let media = Media::Series(Box::new(bundle.series.clone()));
+    let search = &mut s.domains.search.state;
+    search.presentation = SearchPresentation::Overlay;
+    search.query = "original typed query".into();
+    search.media_tab = SearchMediaTab::Series;
+    search.window_scroll_offset = 317.0;
+    search.tab_scroll_offsets = [19.0, 317.0];
+    search.results = vec![SearchResponse {
+        media_ref: Some(media.clone()),
+        title: "Display only".into(),
+        subtitle: None,
+        year: None,
+        poster_url: None,
+        match_label: "Exact".into(),
+        group_id: "series-result".into(),
+        is_episode_match: false,
+        discovery_facts: vec![],
+        discovery_interpretation: None,
+        discovery_selection_rationale: None,
+        match_field: ferrex_core::query::types::SearchField::Title,
+        library_id: Some(library),
+    }];
+    (s, bundle, media)
+}
+fn finish(
+    s: &mut State,
+    media: Media,
+    result: Result<rkyv::util::AlignedVec, String>,
+) {
+    let request = s
+        .domains
+        .ui
+        .state
+        .search_sessions
+        .detail_request
+        .as_ref()
+        .unwrap()
+        .id;
+    let session = s.domains.ui.state.search_sessions.active;
+    let generation = s.domains.search.state.generation;
+    drop(detail_loaded(
+        s, request, session, generation, media, result,
+    ));
+}
+
+#[tokio::test]
+async fn cold_search_detail_installs_canonical_hierarchy_and_retains_typed_origin()
+ {
+    let (mut s, bundle, media) = fixture().await;
+    drop(inspect_result(&mut s, media.clone()));
+    let request = s
+        .domains
+        .ui
+        .state
+        .search_sessions
+        .detail_request
+        .as_ref()
+        .unwrap()
+        .id;
+    drop(inspect_result(&mut s, media.clone()));
+    assert_eq!(
+        s.domains
+            .ui
+            .state
+            .search_sessions
+            .detail_request
+            .as_ref()
+            .unwrap()
+            .id,
+        request,
+        "same result must not duplicate its in-flight load"
+    );
+    assert!(s.domains.ui.state.search_detail_return.is_none());
+    finish(
+        &mut s,
+        media.clone(),
+        Ok(rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap()),
+    );
+    let access = &s.domains.library.state.repo_accessor;
+    assert!(
+        access
+            .is_series_backed_by_bundle(&bundle.series_id)
+            .unwrap()
+    );
+    assert_eq!(
+        access.get_series_seasons(&bundle.series_id).unwrap()[0].id,
+        bundle.seasons[0].id
+    );
+    assert_eq!(
+        access.get_season_episodes(&bundle.seasons[0].id).unwrap()[0].id,
+        bundle.episodes[0].id
+    );
+    let origin = s.domains.ui.state.search_detail_return.as_ref().unwrap();
+    assert_eq!(origin.media, media);
+    assert_eq!(s.domains.search.state.query, "original typed query");
+    assert_eq!(s.domains.search.state.media_tab, SearchMediaTab::Series);
+    assert_eq!(s.domains.search.state.tab_scroll_offsets, [19.0, 317.0]);
+    assert_eq!(s.domains.search.state.window_scroll_offset, 317.0);
+    assert_eq!(s.domains.search.state.selected_index, Some(0));
+    assert_eq!(
+        s.domains.search.state.presentation,
+        SearchPresentation::Hidden
+    );
+}
+
+#[tokio::test]
+async fn failed_search_detail_load_is_retryable_without_changing_episode_identity()
+ {
+    let (mut s, bundle, _) = fixture().await;
+    let media = Media::Episode(Box::new(bundle.episodes[0].clone()));
+    s.domains.search.state.results[0].media_ref = Some(media.clone());
+    drop(inspect_result(&mut s, media.clone()));
+    let request = s
+        .domains
+        .ui
+        .state
+        .search_sessions
+        .detail_request
+        .as_ref()
+        .unwrap()
+        .id;
+    finish(&mut s, media.clone(), Err("transport failed".into()));
+    assert!(s.domains.ui.state.search_sessions.detail_request.is_none());
+    assert!(s.domains.ui.state.search_detail_return.is_none());
+    assert!(s.domains.search.state.presentation.is_open());
+    assert!(
+        s.domains
+            .search
+            .state
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Try Details again")
+    );
+    drop(inspect_result(&mut s, media.clone()));
+    assert_ne!(
+        s.domains
+            .ui
+            .state
+            .search_sessions
+            .detail_request
+            .as_ref()
+            .unwrap()
+            .id,
+        request
+    );
+    assert!(s.domains.search.state.error.is_none());
+    finish(
+        &mut s,
+        media.clone(),
+        Ok(rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap()),
+    );
+    assert_eq!(
+        s.domains
+            .ui
+            .state
+            .search_detail_return
+            .as_ref()
+            .unwrap()
+            .media,
+        media,
+        "episode match must still navigate to the episode after its parent bundle loads"
+    );
+}
+
+#[tokio::test]
+async fn stale_search_detail_callbacks_cannot_install_or_navigate() {
+    for replacement in ["route", "account", "session", "query", "closed"] {
+        let (mut s, bundle, media) = fixture().await;
+        drop(inspect_result(&mut s, media.clone()));
+        let request = s
+            .domains
+            .ui
+            .state
+            .search_sessions
+            .detail_request
+            .as_ref()
+            .unwrap()
+            .id;
+        let session = s.domains.ui.state.search_sessions.active;
+        let generation = s.domains.search.state.generation;
+        match replacement {
+            "route" => s.focus.synchronize_input_scene("another route".into()),
+            "account" => {
+                s.content_access.as_mut().unwrap().policy_revision += 1
+            }
+            "session" => {
+                s.domains.ui.state.search_sessions.active = Uuid::new_v4()
+            }
+            "query" => s.domains.search.state.generation += 1,
+            "closed" => {
+                s.domains.search.state.presentation = SearchPresentation::Hidden
+            }
+            _ => unreachable!(),
+        }
+        if matches!(replacement, "route" | "account" | "closed") {
+            reconcile_detail_request(&mut s);
+            assert!(
+                s.domains.ui.state.search_sessions.detail_request.is_none(),
+                "revoked loading status must clear even if ContentScoped drops the callback"
+            );
+        }
+        drop(detail_loaded(
+            &mut s,
+            request,
+            session,
+            generation,
+            media,
+            Ok(rkyv::to_bytes::<rkyv::rancor::Error>(&bundle).unwrap()),
+        ));
+        assert!(
+            !s.domains
+                .library
+                .state
+                .repo_accessor
+                .is_series_backed_by_bundle(&bundle.series_id)
+                .unwrap(),
+            "stale {replacement} callback installed canonical data"
+        );
+        assert!(
+            s.domains.ui.state.search_detail_return.is_none(),
+            "stale {replacement} callback navigated"
+        );
+    }
+}

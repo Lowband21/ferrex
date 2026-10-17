@@ -49,8 +49,19 @@ impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
         );
         let gap = 8.0 * self.scale;
         let height = right.size().height.max(50.0 * self.scale);
+        // Measure the selector before allocating the remaining width. Its
+        // nested scrollable otherwise accepts a 96-unit viewport and clips the
+        // second library beside the count, even though the outer row can scroll.
+        let intrinsic_left = self.children[0].as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &Limits::new(Size::ZERO, Size::new(f32::INFINITY, height)),
+        );
+        // Scrollable itself fills the unconstrained width; its content carries
+        // the finite intrinsic measure of all library choices.
+        let selector_width = intrinsic_left.children()[0].size().width;
         let left_width =
-            (self.width - right.size().width - gap).max(96.0 * self.scale);
+            (self.width - right.size().width - gap).max(selector_width);
         let left = self.children[0].as_widget_mut().layout(
             &mut tree.children[0],
             renderer,

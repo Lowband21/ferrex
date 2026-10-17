@@ -101,12 +101,22 @@ pub struct Sessions {
     pub loading: bool,
     pub error: Option<String>,
     pub confirm_clear: bool,
+    pub rename: Option<Rename>,
+    pub(crate) detail_request: Option<super::search_surface::DetailRequest>,
     pub page: usize,
     pub focused: Option<Focus>,
     pub generation: u64,
     pending_restore: Option<Uuid>,
     cursor: Option<SearchCheckpoint>,
     history_return: Option<HistoryReturn>,
+}
+
+#[derive(Debug)]
+pub struct Rename {
+    id: Uuid,
+    editor: Uuid,
+    draft: String,
+    saving: bool,
 }
 
 #[derive(Debug)]
@@ -130,6 +140,8 @@ impl Default for Sessions {
             loading: false,
             error: None,
             confirm_clear: false,
+            rename: None,
+            detail_request: None,
             page: 0,
             focused: None,
             generation: 0,
@@ -163,6 +175,11 @@ pub enum Focus {
     Back,
     Open(Uuid),
     Delete(Uuid),
+    Rename(Uuid),
+    RenameQuery,
+    RenameSave,
+    RenameCancel,
+    Retry,
     History,
     Clear,
     Previous,
@@ -186,6 +203,23 @@ pub enum Message {
     Back,
     Resume(Uuid),
     Delete(Uuid),
+    Rename(Uuid),
+    RenameDraft(String),
+    RenameSave,
+    RenameCancel,
+    Renamed {
+        id: Uuid,
+        editor: Uuid,
+        result: Result<(), String>,
+    },
+    Retry,
+    DetailLoaded {
+        request: Uuid,
+        session: Uuid,
+        generation: u64,
+        media: crate::infra::api_types::Media,
+        result: Result<rkyv::util::AlignedVec, String>,
+    },
     AskClear,
     CancelClear,
     Clear,
@@ -388,6 +422,7 @@ fn activate_memory(state: &mut State, id: Uuid) -> bool {
     true
 }
 fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
+    state.domains.ui.state.search_sessions.rename = None;
     if state.interface_mode.is_tenfoot()
         && route.session().is_some()
         && !matches!(state.domains.ui.state.view, ViewState::Search(_))
@@ -427,6 +462,7 @@ fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
 }
 /// Start a fresh editor without dropping a running operation or its identity.
 pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
+    state.domains.ui.state.search_sessions.detail_request = None;
     state.domains.ui.state.search_sessions.history_return = None;
     cancel_restore(state);
     let saved = remember(state);
@@ -456,6 +492,7 @@ pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
     ]))
 }
 pub fn before_query_edit(state: &mut State, query: &str) {
+    state.domains.ui.state.search_sessions.detail_request = None;
     if state
         .domains
         .ui
@@ -509,6 +546,7 @@ pub fn result_route(state: &mut State, requested: bool) -> Task<DomainMessage> {
 }
 /// The primary route owns visibility; changing tabs immediately leaves Search.
 pub fn reconcile(state: &mut State) -> Task<DomainMessage> {
+    super::search_surface::reconcile_detail_request(state);
     use crate::domains::search::types::SearchPresentation;
     if let ViewState::Search(route) = state.domains.ui.state.view {
         if state.domains.search.state.presentation
@@ -577,6 +615,7 @@ fn resume(state: &mut State, id: Uuid) -> DomainUpdateResult {
     ]))
 }
 pub fn back(state: &mut State) -> DomainUpdateResult {
+    state.domains.ui.state.search_sessions.detail_request = None;
     if matches!(
         state.domains.ui.state.view,
         ViewState::Search(Route::History)
@@ -669,6 +708,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::Fresh => fresh(state, None),
         Message::Back => back(state),
         Message::History => {
+            state.domains.ui.state.search_sessions.detail_request = None;
             cancel_restore(state);
             if !matches!(
                 state.domains.ui.state.view,
@@ -698,6 +738,111 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             DomainUpdateResult::task(Task::batch([task, presented, refresh]))
         }
         Message::Resume(id) => resume(state, id),
+        Message::Rename(id) => {
+            let s = &mut state.domains.ui.state.search_sessions;
+            if let Some(row) = s.rows.iter().find(|row| row.id == id) {
+                s.rename = Some(Rename {
+                    id,
+                    editor: Uuid::new_v4(),
+                    draft: row.label().into_owned(),
+                    saving: false,
+                });
+                s.focused = Some(Focus::RenameQuery);
+                s.error = None;
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        Message::RenameDraft(draft) => {
+            if let Some(rename) =
+                &mut state.domains.ui.state.search_sessions.rename
+                && !rename.saving
+            {
+                rename.draft = draft;
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        Message::RenameCancel => {
+            let s = &mut state.domains.ui.state.search_sessions;
+            if let Some(rename) = s.rename.take() {
+                s.focused = Some(Focus::Rename(rename.id));
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        Message::RenameSave => {
+            let Some((scope, _)) = authority(state) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let s = &mut state.domains.ui.state.search_sessions;
+            let Some(rename) = &mut s.rename else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            if rename.saving {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let Some(store) = s.store.clone() else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let id = rename.id;
+            let editor = rename.editor;
+            let name = rename.draft.clone();
+            rename.saving = true;
+            s.error = None;
+            DomainUpdateResult::task(Task::perform(
+                async move { store.rename(id, name).await },
+                move |result| DomainMessage::ContentScoped {
+                    authority: scope.clone(),
+                    message: Box::new(message(Message::Renamed {
+                        id,
+                        editor,
+                        result,
+                    })),
+                },
+            ))
+        }
+        Message::Renamed { id, editor, result } => {
+            let s = &mut state.domains.ui.state.search_sessions;
+            if let Some(store) = &s.store {
+                s.rows = history::present(
+                    store.summaries(),
+                    s.sync.snapshot.as_deref(),
+                );
+            }
+            if s.rename.as_ref().is_some_and(|rename| {
+                rename.id == id && rename.editor == editor
+            }) {
+                match result {
+                    Ok(()) => {
+                        s.rename = None;
+                        s.focused = Some(Focus::Rename(id));
+                    }
+                    Err(error) => {
+                        s.rename.as_mut().unwrap().saving = false;
+                        s.error = Some(error);
+                    }
+                }
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        Message::DetailLoaded {
+            request,
+            session,
+            generation,
+            media,
+            result,
+        } => super::search_surface::detail_loaded(
+            state, request, session, generation, media, result,
+        ),
+        Message::Retry => {
+            let s = &mut state.domains.ui.state.search_sessions;
+            if s.loading {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if let Some(store) = s.store.take() {
+                store.invalidate();
+            }
+            s.error = None;
+            DomainUpdateResult::task(initialize_local(state))
+        }
         Message::AskClear => {
             state.domains.ui.state.search_sessions.confirm_clear = true;
             state.domains.ui.state.search_sessions.focused =
@@ -715,7 +860,13 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             s.focused = Some(Focus::Back);
             DomainUpdateResult::task(Task::none())
         }
-        Message::Delete(id) => remove(state, vec![id], false),
+        Message::Delete(id) => {
+            // Pointer activation supersedes an older keyboard target. Otherwise
+            // shrinking the list can reveal an unrelated, previously named row.
+            state.domains.ui.state.search_sessions.focused =
+                Some(Focus::Delete(id));
+            remove(state, vec![id], false)
+        }
         Message::Clear => {
             let ids = state
                 .domains

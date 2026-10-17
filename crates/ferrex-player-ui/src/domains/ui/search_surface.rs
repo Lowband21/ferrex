@@ -1,3 +1,4 @@
+use ferrex_core::player_prelude::MediaOps;
 use iced::{Task, window};
 
 use crate::{
@@ -15,6 +16,34 @@ pub(crate) struct SearchDetailReturn {
     generation: u64,
     authority: crate::common::messages::ContentTaskAuthority,
     origin: super::collection_save::OriginContext,
+}
+
+#[derive(Debug)]
+pub(crate) struct DetailRequest {
+    id: uuid::Uuid,
+    media: ferrex_model::MediaID,
+    input_generation: u64,
+    authority: crate::common::messages::ContentTaskAuthority,
+}
+
+/// Retire a visible loading state even when the outer content-authority fence
+/// drops its callback. The request itself may finish, but cannot navigate later.
+pub(crate) fn reconcile_detail_request(state: &mut State) {
+    if state
+        .domains
+        .ui
+        .state
+        .search_sessions
+        .detail_request
+        .as_ref()
+        .is_some_and(|request| {
+            !request.authority.is_current(state)
+                || request.input_generation != state.focus.input_generation()
+                || !state.domains.search.state.presentation.is_open()
+        })
+    {
+        state.domains.ui.state.search_sessions.detail_request = None;
+    }
 }
 
 /// Search cards are authorized server responses, but need not be in a loaded
@@ -88,6 +117,66 @@ pub fn inspect_result(
     else {
         return DomainUpdateResult::task(Task::none());
     };
+    if let Some((library, series)) = series_parent(&media)
+        && !state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .is_series_backed_by_bundle(&series)
+            .unwrap_or(false)
+    {
+        if state
+            .domains
+            .ui
+            .state
+            .search_sessions
+            .detail_request
+            .as_ref()
+            .is_some_and(|pending| {
+                pending.media == media.media_id()
+                    && pending.input_generation
+                        == state.focus.input_generation()
+                    && pending.authority.is_current(state)
+            })
+        {
+            return DomainUpdateResult::task(Task::none());
+        }
+        let request = uuid::Uuid::new_v4();
+        let session = state.domains.ui.state.search_sessions.active;
+        let generation = state.domains.search.state.generation;
+        state.domains.ui.state.search_sessions.detail_request =
+            Some(DetailRequest {
+                id: request,
+                media: media.media_id(),
+                input_generation: state.focus.input_generation(),
+                authority: authority.clone(),
+            });
+        state.domains.search.state.error = None;
+        let api = state.api_service.clone();
+        return DomainUpdateResult::task(Task::perform(
+            async move {
+                api.fetch_series_bundle(library, series)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            move |result| DomainMessage::ContentScoped {
+                authority: authority.clone(),
+                message: Box::new(DomainMessage::Ui(
+                    super::messages::UiMessage::SearchSession(
+                        super::search_sessions::Message::DetailLoaded {
+                            request,
+                            session,
+                            generation,
+                            media: media.clone(),
+                            result,
+                        },
+                    ),
+                )),
+            },
+        ));
+    }
+    state.domains.ui.state.search_sessions.detail_request = None;
     state.domains.search.state.selected_index = Some(index);
     state.domains.search.state.escape_pending = true;
     let Some(origin) = super::collection_save::capture_origin(state, None)
@@ -115,6 +204,91 @@ pub fn inspect_result(
             )),
         })),
     ]))
+}
+
+fn series_parent(
+    media: &crate::infra::api_types::Media,
+) -> Option<(ferrex_model::LibraryId, ferrex_model::SeriesID)> {
+    use crate::infra::api_types::Media;
+    match media {
+        Media::Series(series) => Some((series.library_id, series.id)),
+        Media::Season(season) => Some((season.library_id, season.series_id)),
+        Media::Episode(episode) => {
+            Some((episode.library_id, episode.series_id))
+        }
+        Media::Movie(_) => None,
+    }
+}
+
+/// Only the still-open selected result can install its bounded canonical series
+/// hierarchy and navigate. Closing, editing, or starting another session revokes
+/// the request; ContentScoped independently fences account/policy changes.
+pub(crate) fn detail_loaded(
+    state: &mut State,
+    request: uuid::Uuid,
+    session: uuid::Uuid,
+    generation: u64,
+    media: crate::infra::api_types::Media,
+    result: Result<rkyv::util::AlignedVec, String>,
+) -> DomainUpdateResult {
+    let sessions = &mut state.domains.ui.state.search_sessions;
+    if sessions.detail_request.as_ref().map(|pending| pending.id)
+        != Some(request)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let pending = sessions.detail_request.take().unwrap();
+    if sessions.active != session
+        || state.domains.search.state.generation != generation
+        || pending.media != media.media_id()
+        || pending.input_generation != state.focus.input_generation()
+        || !pending.authority.is_current(state)
+        || !state.domains.search.state.presentation.is_open()
+        || !state
+            .domains
+            .search
+            .state
+            .results
+            .iter()
+            .any(|r| r.media_ref.as_ref() == Some(&media))
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let Some((library, series)) = series_parent(&media) else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    if !pending.authority.snapshot.as_ref().is_some_and(|snapshot| {
+        snapshot.permitted_library_ids.contains(&library)
+    }) {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let installed = result.and_then(|bytes| {
+        state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .install_series_bundle(library, series, bytes)
+            .map_err(|error| error.to_string())
+    });
+    match installed {
+        Ok(outcome) => {
+            state
+                .domains
+                .ui
+                .state
+                .series_yoke_cache
+                .remove(&outcome.series_id);
+            inspect_result(state, media)
+        }
+        Err(error) => {
+            log::warn!("Could not load selected Search series bundle: {error}");
+            state.domains.search.state.error = Some(
+                "This title could not be loaded. Try Details again.".into(),
+            );
+            DomainUpdateResult::task(Task::none())
+        }
+    }
 }
 
 pub fn return_from_detail(state: &mut State) -> Option<DomainUpdateResult> {
@@ -217,6 +391,7 @@ pub fn pop_out(state: &mut State) -> DomainUpdateResult {
 }
 
 pub fn close(state: &mut State) -> DomainUpdateResult {
+    state.domains.ui.state.search_sessions.detail_request = None;
     if matches!(
         state.domains.ui.state.view,
         super::types::ViewState::Search(_)
@@ -257,3 +432,6 @@ pub fn close(state: &mut State) -> DomainUpdateResult {
         DomainUpdateResult::task(task)
     }
 }
+
+#[cfg(test)]
+mod tests;

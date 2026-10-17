@@ -573,6 +573,13 @@ async fn review_refine_apply_and_lost_save_ack_preserve_exact_rule_and_decisions
     refined.rule.filters.exclude_media_ids = vec![ids[1]];
     refined.rule.steering = vec![request.steering.clone()];
     refined.refinement = Some(request.clone());
+    let executable_prompt = serde_json::json!({
+        "original_intent": refined.rule.prompt,
+        "semantic_steering": refined.rule.steering,
+    })
+    .to_string();
+    refined.record.proposal.as_mut().unwrap().request.prompt =
+        executable_prompt.clone();
     api.set_reviewed_operation(refined.clone());
     drain(&mut state, task).await;
     assert_eq!(
@@ -588,6 +595,19 @@ async fn review_refine_apply_and_lost_save_ack_preserve_exact_rule_and_decisions
         first.request_id
     );
     assert!(state.domains.ui.state.exploration.preview.is_some());
+    assert_eq!(state.domains.search.state.query, refined.rule.prompt);
+    assert_eq!(
+        state
+            .domains
+            .search
+            .state
+            .discovery
+            .as_ref()
+            .unwrap()
+            .request
+            .prompt,
+        executable_prompt
+    );
     act(&mut state, Message::Cancel).await;
     assert!(state.domains.ui.state.exploration.preview.is_none());
     assert_eq!(
@@ -615,6 +635,33 @@ async fn review_refine_apply_and_lost_save_ack_preserve_exact_rule_and_decisions
         .unwrap()
         .preview_request = Some(refined.request_id);
     act(&mut state, Message::Apply).await;
+    assert_eq!(state.domains.search.state.query, refined.rule.prompt);
+    assert_eq!(
+        state
+            .domains
+            .search
+            .state
+            .discovery
+            .as_ref()
+            .unwrap()
+            .request
+            .prompt,
+        executable_prompt
+    );
+    restart(&mut state, &path).await;
+    assert_eq!(state.domains.search.state.query, refined.rule.prompt);
+    assert_eq!(
+        state
+            .domains
+            .search
+            .state
+            .discovery
+            .as_ref()
+            .unwrap()
+            .request
+            .prompt,
+        executable_prompt
+    );
     act(&mut state, Message::ReviewSave).await;
     act(&mut state, Message::SaveTitle("Evening mysteries".into())).await;
     act(&mut state, Message::SaveMember(ids[3])).await;

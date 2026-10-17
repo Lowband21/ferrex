@@ -61,6 +61,13 @@ pub(super) fn focus_order(state: &State) -> Vec<Focus> {
     if s.confirm_clear {
         return vec![Focus::Cancel, Focus::Confirm];
     }
+    if let Some(rename) = &s.rename {
+        let mut order = vec![Focus::RenameQuery, Focus::RenameCancel];
+        if !rename.saving && !rename.draft.trim().is_empty() {
+            order.push(Focus::RenameSave);
+        }
+        return order;
+    }
     let mut items = if full(state) {
         vec![Focus::Back, Focus::New]
     } else {
@@ -73,8 +80,15 @@ pub(super) fn focus_order(state: &State) -> Vec<Focus> {
     if full(state) && !s.rows.is_empty() {
         items.push(Focus::Clear);
     }
+    if s.error.is_some() && !s.loading {
+        items.push(Focus::Retry);
+    }
     for entry in rows(state) {
-        items.extend([Focus::Open(entry.id), Focus::Delete(entry.id)]);
+        items.push(Focus::Open(entry.id));
+        if full(state) {
+            items.push(Focus::Rename(entry.id));
+        }
+        items.push(Focus::Delete(entry.id));
     }
     if full(state) {
         if s.page > 0 {
@@ -90,13 +104,17 @@ pub(super) fn focus_order(state: &State) -> Vec<Focus> {
 }
 pub(super) fn activation(f: &Focus) -> Option<DomainMessage> {
     Some(match f {
-        Focus::Query => return None,
+        Focus::Query | Focus::RenameQuery => return None,
         Focus::New => message(Session::Fresh),
         Focus::Lookup => DomainMessage::Search(SearchMessage::ExecuteSearch),
         Focus::Discover => DomainMessage::Search(SearchMessage::Discover),
         Focus::Back => message(Session::Back),
         Focus::Open(id) => message(Session::Resume(*id)),
         Focus::Delete(id) => message(Session::Delete(*id)),
+        Focus::Rename(id) => message(Session::Rename(*id)),
+        Focus::RenameSave => message(Session::RenameSave),
+        Focus::RenameCancel => message(Session::RenameCancel),
+        Focus::Retry => message(Session::Retry),
         Focus::History => message(Session::History),
         Focus::Clear => message(Session::AskClear),
         Focus::Cancel => message(Session::CancelClear),
@@ -174,13 +192,28 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             },
             open.id(),
             activation(&open),
-            Some(icon(
-                state,
-                delete.clone(),
-                Icon::X,
-                &format!("Delete {} from history", entry.title),
-                activation(&delete),
-            )),
+            Some({
+                let mut actions = row![].spacing(4.0 * scale);
+                if full(state) {
+                    let rename = Focus::Rename(entry.id);
+                    actions = actions.push(icon(
+                        state,
+                        rename.clone(),
+                        Icon::Pencil,
+                        "Rename on this device",
+                        activation(&rename),
+                    ));
+                }
+                actions
+                    .push(icon(
+                        state,
+                        delete.clone(),
+                        Icon::X,
+                        &format!("Delete {} from history", entry.label()),
+                        activation(&delete),
+                    ))
+                    .into()
+            }),
             control(state, &open),
             sizes,
         );
@@ -226,11 +259,19 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         copy = copy.push(text("Loading history…").size(16.0 * scale));
     }
     if let Some(error) = &s.error {
-        copy = copy.push(
-            text(error)
-                .size(14.0 * scale)
-                .color(Color::from_rgb8(225, 166, 144)),
-        );
+        copy = copy
+            .push(
+                text(error)
+                    .size(14.0 * scale)
+                    .color(Color::from_rgb8(225, 166, 144)),
+            )
+            .push(icon(
+                state,
+                Focus::Retry,
+                Icon::RotateCcw,
+                "Retry history storage",
+                (!s.loading).then(|| message(Session::Retry)),
+            ));
     }
     if full(state) && s.rows.is_empty() && !s.loading {
         copy = copy
@@ -264,10 +305,10 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         );
     }
     let body = scrollable(
-        container(container(copy).width(520.0 * scale))
+        container(container(copy).width(Length::Fill).max_width(620.0 * scale))
             .padding(
                 iced::Padding::ZERO
-                    .top(72.0 * scale)
+                    .top((bounds.height * 0.1).min(72.0 * scale))
                     .bottom(24.0 * scale)
                     .left(24.0 * scale)
                     .right(24.0 * scale),
@@ -353,7 +394,85 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         } else {
             material_surface(content, material(MaterialStyle::atmosphere()))
         };
-    let content = if s.confirm_clear {
+    let modal: Option<Element<'_, DomainMessage>> = if let Some(rename) =
+        &s.rename
+    {
+        let input = widget::text_input("Exploration name", &rename.draft)
+            .id("history-rename-input")
+            .font(iced::Font::with_name("Inter"))
+            .size(18.0 * scale)
+            .padding(12.0 * scale)
+            .on_input(|value| message(Session::RenameDraft(value)))
+            .on_submit(message(Session::RenameSave));
+        let input = crate::common::editable_input::editable(
+            input,
+            &rename.draft,
+            widget::Id::from("history-rename-input"),
+        );
+        let mut panel =
+            column![text("Name on this device").size(23.0 * scale), input,]
+                .spacing(16.0 * scale);
+        if let Some(error) = &s.error {
+            panel = panel.push(
+                text(error)
+                    .size(14.0 * scale)
+                    .color(Color::from_rgb8(225, 166, 144)),
+            );
+        }
+        panel = panel.push(
+            row![
+                icon(
+                    state,
+                    Focus::RenameCancel,
+                    Icon::X,
+                    "Cancel rename",
+                    Some(message(Session::RenameCancel))
+                ),
+                Space::new().width(Length::Fill),
+                icon(
+                    state,
+                    Focus::RenameSave,
+                    Icon::Check,
+                    if rename.saving {
+                        "Saving…"
+                    } else {
+                        "Save name"
+                    },
+                    (!rename.saving && !rename.draft.trim().is_empty())
+                        .then(|| message(Session::RenameSave))
+                ),
+            ]
+            .align_y(Alignment::Center),
+        );
+        let dialog = container(scrollable(panel).height(Length::Shrink))
+            .padding(24.0 * scale)
+            .width(Length::Fill)
+            .max_width(560.0 * scale)
+            .max_height((bounds.height - 32.0 * scale).max(1.0))
+            .style(|_| container::Style {
+                background: Some(Color::from_rgb8(38, 40, 51).into()),
+                border: iced::Border {
+                    color: Color::from_rgb8(56, 80, 90),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+        Some(
+            widget::mouse_area(
+                container(dialog)
+                    .padding(16.0 * scale)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Color::BLACK.scale_alpha(0.6).into()),
+                        ..Default::default()
+                    }),
+            )
+            .on_press(message(Session::RenameCancel))
+            .into(),
+        )
+    } else if s.confirm_clear {
         use crate::domains::ui::views::components::primitives::{
             ConfirmationAction, confirmation_panel,
         };
@@ -374,27 +493,30 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             },
             sizes,
         );
-        // The mouse area captures the scrim; the entry view underneath is inert.
-        widget::Stack::new()
-            .push(content)
-            .push(
-                widget::mouse_area(
-                    container(dialog)
-                        .padding(24.0 * scale)
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill)
-                        .style(|_| container::Style {
-                            background: Some(
-                                Color::BLACK.scale_alpha(0.6).into(),
-                            ),
-                            ..Default::default()
-                        }),
-                )
-                .on_press(message(Session::CancelClear)),
+        Some(
+            widget::mouse_area(
+                container(dialog)
+                    .padding(24.0 * scale)
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Color::BLACK.scale_alpha(0.6).into()),
+                        ..Default::default()
+                    }),
             )
-            .into()
+            .on_press(message(Session::CancelClear))
+            .into(),
+        )
     } else {
-        content
+        None
     };
+    // Keep the history tree and scroll anchor, but suppress its input and
+    // tooltip overlays for the lifetime of either dialog.
+    let content =
+        crate::domains::ui::widgets::modal_scope::optional_modal_scope(
+            content,
+            modal,
+            |_, _, _, _| None,
+        );
     super::input::scope(content, state)
 }

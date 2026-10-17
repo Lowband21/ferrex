@@ -20,6 +20,8 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub struct Summary {
     pub id: Uuid,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    display_name: Option<String>,
     pub discover: bool,
     pub updated_at: i64,
     /// First local record time. Older indexes retain their last known timestamp.
@@ -34,18 +36,35 @@ impl Summary {
     }
 
     pub fn label(&self) -> std::borrow::Cow<'_, str> {
+        if let Some(name) = &self.display_name {
+            return name.as_str().into();
+        }
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct DiscoveryIntent {
             original_intent: String,
-            semantic_steering: Vec<String>,
+            semantic_steering: Vec<SteeringLabel>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SteeringLabel {
+            Typed(
+                ferrex_core::api::types::semantic_discovery::DiscoverySteering,
+            ),
+            Legacy(String),
         }
         if self.discover
             && let Ok(prompt) =
                 serde_json::from_str::<DiscoveryIntent>(&self.title)
             && !prompt.original_intent.trim().is_empty()
         {
-            let _ = prompt.semantic_steering;
+            // Decode the historical envelope without rewriting its bytes.
+            for steering in prompt.semantic_steering {
+                match steering {
+                    SteeringLabel::Typed(value) => drop(value),
+                    SteeringLabel::Legacy(value) => drop(value),
+                }
+            }
             return prompt.original_intent.into();
         }
         self.title.as_str().into()
@@ -223,11 +242,16 @@ impl Store {
             .get(&record.id)
             .map(Summary::timestamp)
             .unwrap_or(record.updated_at);
+        let display_name = index
+            .entries
+            .get(&record.id)
+            .and_then(|entry| entry.display_name.clone());
         let old = index.entries.insert(
             record.id,
             Summary {
                 id: record.id,
                 title: record.search.query.clone(),
+                display_name,
                 discover: record.journal.is_some(),
                 updated_at: record.updated_at,
                 recorded_at: Some(recorded_at),
@@ -249,6 +273,37 @@ impl Store {
             let _ = fs::remove_file(self.root.join(old.checkpoint));
         }
         Ok(true)
+    }
+    /// A label belongs to the local index, never to the submitted query or
+    /// immutable checkpoint. Later cursor saves retain it under the same lock.
+    pub async fn rename(&self, id: Uuid, name: String) -> Result<(), String> {
+        let name = name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 160 {
+            return Err("Use a name between 1 and 160 characters.".into());
+        }
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut index = this.index.lock().unwrap();
+            if !this.active.load(Ordering::Acquire) {
+                return Err("History access changed.".into());
+            }
+            let entry = index
+                .entries
+                .get_mut(&id)
+                .ok_or("This history entry was removed.")?;
+            entry.display_name = Some(name);
+            let ticket = this.ticket();
+            index.sequence = index.sequence.max(ticket);
+            if let Err(error) = this.publish(&index) {
+                this.invalidate();
+                return Err(error);
+            }
+            *this.rows.lock().unwrap() = Self::rows(&index);
+            this.source.publish(ticket, index.sequence);
+            Ok(())
+        })
+        .await
+        .map_err(|_| "History renaming was interrupted.".to_owned())?
     }
     pub async fn load(&self, id: Uuid) -> Result<Checkpoint, String> {
         let this = self.clone();
