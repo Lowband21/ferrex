@@ -68,53 +68,57 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
     artwork: (@Composable (Modifier) -> Unit)? = null,
 ) {
     CompanionTheme {
-        Column(modifier.fillMaxSize().background(T.Canvas).verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp).testTag("phone-now-playing"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            TextButton(onChooseDestination, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 8.dp)) {
-                CompanionIcon(presentation.deviceIcon(), tint = T.Teal)
-                Spacer(Modifier.width(10.dp))
-                Text(presentation.destination, modifier = Modifier.weight(1f), color = T.Teal, maxLines = 2)
-                CompanionIcon("down", tint = T.Teal)
-            }
-            val artModifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))
-            if (artwork != null) artwork(artModifier) else Box(artModifier.background(T.Drawer), contentAlignment = Alignment.Center) {
-                CompanionIcon("media", Modifier.size(48.dp), T.Muted)
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(presentation.identity(), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                Text(presentation.status, color = T.Muted, fontSize = 13.sp)
-                if (presentation.status == "Last observed") presentation.observationAgeMillis?.let {
-                    Text("${(it / 1000).coerceAtLeast(0)}s ago", color = T.Muted, fontSize = 12.sp)
+        Box(modifier.fillMaxSize().background(T.Canvas), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().fillMaxHeight().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp).testTag("phone-now-playing"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                TextButton(onChooseDestination, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    CompanionIcon(presentation.deviceIcon(), tint = T.Teal)
+                    Spacer(Modifier.width(10.dp))
+                    Text(presentation.destination, modifier = Modifier.weight(1f), color = T.Teal, maxLines = 2)
+                    CompanionIcon("down", tint = T.Teal)
                 }
-            }
-            ObservedSeek(presentation, onCommand)
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                PlaybackButton(presentation, onCommand, large = true)
-                val nextCapability = when (presentation.next) {
-                    CompanionNext.Episode -> CompanionCapability.NextEpisode
-                    CompanionNext.Item -> CompanionCapability.NextItem
-                    CompanionNext.Turn -> CompanionCapability.NextTurn
-                    null -> null
-                }
-                if (nextCapability != null && nextCapability in presentation.supportedControls) {
-                    Spacer(Modifier.width(16.dp))
-                    CompanionIconButton("next", presentation.nextLabel ?: "Next", nextCapability in presentation.controls) {
-                        presentation.next?.let { presentation.dispatch(CompanionCommand.Next(it), onCommand) }
+                if (presentation.sessionId != null || presentation.title != null) {
+                    val artModifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(6.dp))
+                    if (artwork != null) artwork(artModifier) else Box(artModifier.background(T.Drawer), contentAlignment = Alignment.Center) {
+                        CompanionIcon("media", Modifier.size(48.dp), T.Muted)
                     }
                 }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(presentation.identity(), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                    Text(presentation.status, color = T.Muted, fontSize = 13.sp)
+                    if (presentation.status == "Last observed") presentation.observationAgeMillis?.let {
+                        Text("${(it / 1000).coerceAtLeast(0)}s ago", color = T.Muted, fontSize = 12.sp)
+                    }
+                }
+                if (presentation.sessionId != null) ObservedSeek(presentation, onCommand)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                    PlaybackButton(presentation, onCommand, large = true)
+                    val nextCapability = when (presentation.next) {
+                        CompanionNext.Episode -> CompanionCapability.NextEpisode
+                        CompanionNext.Item -> CompanionCapability.NextItem
+                        CompanionNext.Turn -> CompanionCapability.NextTurn
+                        null -> null
+                    }
+                    if (nextCapability != null && nextCapability in presentation.supportedControls) {
+                        Spacer(Modifier.width(16.dp))
+                        CompanionIconButton("next", presentation.nextLabel ?: "Next", nextCapability in presentation.controls) {
+                            presentation.next?.let { presentation.dispatch(CompanionCommand.Next(it), onCommand) }
+                        }
+                    }
+                }
+                ObservedVolume(presentation, onCommand)
+                if (CompanionCapability.AudioTrack in presentation.supportedControls) CompanionLeafRow("Audio",
+                    presentation.audioTracks.firstOrNull { it.selected }?.label ?: "No selected track", onAudioTracks)
+                if (CompanionCapability.SubtitleTrack in presentation.supportedControls) CompanionLeafRow("Subtitles",
+                    presentation.subtitleTracks.firstOrNull { it.selected }?.label ?: "Off", onSubtitleTracks)
+                if (presentation.oneOffs.isNotEmpty() || presentation.continuation != null || presentation.queueBoundaryPending ||
+                    CompanionCapability.PlayNext in presentation.supportedControls)
+                    CompanionLeafRow("Up next", presentation.continuation?.phoneLabel() ?: "${presentation.oneOffs.size} queued", onOpenQueue)
+                if (CompanionCapability.Transfer in presentation.supportedControls) CompanionLeafRow("Transfer playback", null, onOpenTransfer)
+                CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus)
+                presentation.problem?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
+                Spacer(Modifier.height(8.dp))
             }
-            ObservedVolume(presentation, onCommand)
-            if (CompanionCapability.AudioTrack in presentation.supportedControls) CompanionLeafRow("Audio",
-                presentation.audioTracks.firstOrNull { it.selected }?.label ?: "No selected track", onAudioTracks)
-            if (CompanionCapability.SubtitleTrack in presentation.supportedControls) CompanionLeafRow("Subtitles",
-                presentation.subtitleTracks.firstOrNull { it.selected }?.label ?: "Off", onSubtitleTracks)
-            if (presentation.oneOffs.isNotEmpty() || presentation.continuation != null || presentation.queueBoundaryPending ||
-                CompanionCapability.PlayNext in presentation.supportedControls)
-                CompanionLeafRow("Up next", presentation.continuation?.phoneLabel() ?: "${presentation.oneOffs.size} queued", onOpenQueue)
-            if (CompanionCapability.Transfer in presentation.supportedControls) CompanionLeafRow("Transfer playback", null, onOpenTransfer)
-            CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus)
-            presentation.problem?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
-            Spacer(Modifier.height(8.dp))
         }
     }
 }

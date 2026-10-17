@@ -62,7 +62,7 @@ data class PhoneCompanionPresentation(
                     CompanionPlaybackStatus.Paused -> "Paused"
                     CompanionPlaybackStatus.Ended -> "Finished"
                     CompanionPlaybackStatus.Failed -> "Playback unavailable"
-                    null -> "No playback observed"
+                    null -> if (state.destination == null) "Choose a running device to see playback." else "No playback observed"
                 },
                 o?.positionMillis, o?.let { (now - it.observedAtMillis).coerceAtLeast(0) }, controls,
                 when (o?.next) { CompanionNext.Episode -> "Next episode"; CompanionNext.Item -> "Next item"; CompanionNext.Turn -> "Next turn"; null -> null },
