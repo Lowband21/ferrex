@@ -147,7 +147,7 @@ object FerrexDesignTokens {
         val TextSecondary get() = FerrexDesignPreviewTokens.color("color.text.secondary", Color(0xFFCBD5E1))
         val TextMuted = Color(0xFF94A3B8)
 
-        val SignalCyan get() = FerrexDesignPreviewTokens.color("color.accent", Color(0xFF67E8F9))
+        val SignalCyan get() = FerrexDesignPreviewTokens.color("color.accent", Color(0xFF85C6C8))
         val SignalCyanDim = Color(0xFF164E63)
         val SignalBlue = Color(0xFF38BDF8)
         val PrivateViolet = Color(0xFFA78BFA)

@@ -875,7 +875,7 @@ fun FerrexDetailStage(
     phoneComposition: PhoneDetailComposition? = null,
     header: (@Composable () -> Unit)? = null,
 ) {
-    if (phoneComposition != null && interactionMode == DetailSurfaceInteractionMode.PhoneTouch) {
+    if (phoneComposition != null && interactionMode != DetailSurfaceInteractionMode.TvDpad) {
         PhoneCompactDetail(page, phoneComposition, imageResolutions, imageLoader, serverUrl, callbacks, modifier)
         return
     }

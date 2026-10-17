@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -134,74 +135,77 @@ internal fun PhoneCollectionMemberEditLibrary(
     val original = plan.snapshot.items.associateBy { it.item_key }
     var selectedKey by rememberSaveable(plan.snapshot.state.collection_id, plan.snapshot.state.definition_revision, feature.authoring.generation) { mutableStateOf(plan.orderKeys.firstOrNull()) }
     val selected = selectedKey?.takeIf { it in plan.orderKeys } ?: plan.orderKeys.firstOrNull()
-    val columns = if (layout == CollectionViewMode.Wide) 1 else if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
-    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            CollectionViewMode.entries.forEach { mode -> PhoneViewSwitch(mode.name, mode == layout) { onLayout(mode) } }
-            TextButton(enabled = actionsCurrent(), onClick = onAdd) { Text("Add") }
-            TextButton(enabled = actionsCurrent(), onClick = onRename) { Text("Rename") }
-        }
-        HorizontalDivider(color = PhoneMediaColors.Line)
-        PhoneCollectionLibraryContext(feature)
-        if (selected != null) {
-            Column(Modifier.fillMaxWidth().background(Color(0xFF193339)).padding(horizontal = 8.dp)) {
-                val selectedItem = original[selected]
-                val selectedAddition = plan.additions.firstOrNull { it.clientKey == selected }?.mediaId?.let(stagedFor)
-                Text(if (selectedItem?.availability == "restricted") "Unavailable title" else selectedItem?.title ?: selectedAddition?.title ?: "Selected title",
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-                FlowRow(Modifier.fillMaxWidth()) {
-                    val enabled = actionsCurrent() && feature.authoring.pending == null && !feature.authoring.busy && !feature.authoring.draftNeedsReload
-                    TextButton(enabled = enabled && plan.orderKeys.firstOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, -1) }) { Text("Earlier") }
-                    TextButton(enabled = enabled && plan.orderKeys.lastOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, 1) }) { Text("Later") }
-                    TextButton(enabled = enabled, onClick = { if (actionsCurrent()) controller.remove(draft.id, selected) }) { Text("Remove") }
-                }
+    BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
+        val columns = policy.columns(wide = layout == CollectionViewMode.Wide)
+        Column(Modifier.fillMaxSize()) {
+            FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                CollectionViewMode.entries.forEach { mode -> PhoneViewSwitch(mode.name, mode == layout) { onLayout(mode) } }
+                TextButton(enabled = actionsCurrent(), onClick = onAdd) { Text("Add") }
+                TextButton(enabled = actionsCurrent(), onClick = onRename) { Text("Rename") }
             }
-        }
-        LazyVerticalGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            items(plan.orderKeys, key = { it }) { key ->
-                val item = original[key] ?: plan.additions.firstOrNull { it.clientKey == key }?.let {
-                    CollectionEditableItem(key, plan.orderKeys.indexOf(key), it.mediaId, null, "available")
-                } ?: return@items
-                val available = item.availability == "available" && item.media_id != null
-                val activatable = available && canActivate(item)
-                val added = item.media_id?.takeIf { plan.additions.any { addition -> addition.clientKey == key } }?.let(stagedFor)
-                val card = if (available) cardFor(item) ?: added?.let { source ->
-                    LibraryMediaCard("collection-edit:$key", source.title, source.subtitle, "",
-                        MediaRouteArgs(BrowseMediaType.fromApi(source.sourceId.type.routeSegment), source.sourceId.id,
-                            source.libraryId, BrowseSourceSurface.Search), source.imageKey, source.publicFallbackPath, null)
-                } else null
-                val title = if (item.availability == "restricted") "Unavailable title" else item.title ?: card?.title ?: "Unavailable title"
-                val poster = MediaArtObject.forCategory(BrowseImageCategory.Poster,
-                    request = card?.imageKey?.let { MediaArtRequest(it, card.publicFallbackPath) }, fallbackLabel = "No poster",
-                    targetIdentity = MediaArtTargetIdentity("collection-edit:${plan.snapshot.state.collection_id}", key, title))
-                Column {
-                    if (layout == CollectionViewMode.Wide) {
-                        FerrexMobileWideMediaCard(title, card?.let(presentationFor), card?.subtitle, poster,
-                            MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card?.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
-                            card?.imageKey?.let(imageResolutions::get), card?.backdropKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,
-                            onDetails = if (activatable) ({ if (actionsCurrent()) onDetails(item) }) else null,
-                            onPlay = if (activatable) ({ if (actionsCurrent()) onPlay(item) }) else null,
-                            availability = if (!available) item.availability else if (!activatable) "Details not loaded" else null, modifier = Modifier.clickable(enabled = actionsCurrent(), role = Role.Button, onClickLabel = "Select title for editing") { selectedKey = key }.semantics { this.selected = key == selected },
-                            testTag = "collection-edit-$key", imageScope = scope,
-                            backdropKnown = card != null && available)
-                    } else {
-                        FerrexMobileMediaCard(title, card?.subtitle, item.availability.takeUnless { available }, poster,
-                            card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid,
-                            state = MobileMediaCardState(), onClick = { if (actionsCurrent()) selectedKey = key },
-                            modifier = Modifier.semantics { this.selected = key == selected },
-                            testTag = "collection-edit-$key")
+            HorizontalDivider(color = PhoneMediaColors.Line)
+            PhoneCollectionLibraryContext(feature)
+            if (selected != null) {
+                Column(Modifier.fillMaxWidth().background(Color(0xFF193339)).padding(horizontal = 8.dp)) {
+                    val selectedItem = original[selected]
+                    val selectedAddition = plan.additions.firstOrNull { it.clientKey == selected }?.mediaId?.let(stagedFor)
+                    Text(if (selectedItem?.availability == "restricted") "Unavailable title" else selectedItem?.title ?: selectedAddition?.title ?: "Selected title",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                    FlowRow(Modifier.fillMaxWidth()) {
+                        val enabled = actionsCurrent() && feature.authoring.pending == null && !feature.authoring.busy && !feature.authoring.draftNeedsReload
+                        TextButton(enabled = enabled && plan.orderKeys.firstOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, -1) }) { Text("Earlier") }
+                        TextButton(enabled = enabled && plan.orderKeys.lastOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, 1) }) { Text("Later") }
+                        TextButton(enabled = enabled, onClick = { if (actionsCurrent()) controller.remove(draft.id, selected) }) { Text("Remove") }
                     }
                 }
             }
-        }
-        Row(Modifier.fillMaxWidth().background(Color(0xFF10232B)).padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            TextButton(enabled = !feature.authoring.busy, onClick = feature.onCancelMembers, modifier = Modifier.weight(1f)) { Text("Cancel") }
-            TextButton(enabled = actionsCurrent() && draft.undoPlans.isNotEmpty(),
-                onClick = { if (actionsCurrent()) controller.undo(draft.id) }, modifier = Modifier.weight(1f)) { Text("Undo") }
-            Button(enabled = feature.canSaveMembers, onClick = feature.onSaveMembers,
-                modifier = Modifier.weight(1.7f).heightIn(min = 48.dp).testTag("phone-collection-save-members")) { Text(if (feature.authoring.busy) "Saving…" else "Save changes") }
+            LazyVerticalGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                items(plan.orderKeys, key = { it }) { key ->
+                    val item = original[key] ?: plan.additions.firstOrNull { it.clientKey == key }?.let {
+                        CollectionEditableItem(key, plan.orderKeys.indexOf(key), it.mediaId, null, "available")
+                    } ?: return@items
+                    val available = item.availability == "available" && item.media_id != null
+                    val activatable = available && canActivate(item)
+                    val added = item.media_id?.takeIf { plan.additions.any { addition -> addition.clientKey == key } }?.let(stagedFor)
+                    val card = if (available) cardFor(item) ?: added?.let { source ->
+                        LibraryMediaCard("collection-edit:$key", source.title, source.subtitle, "",
+                            MediaRouteArgs(BrowseMediaType.fromApi(source.sourceId.type.routeSegment), source.sourceId.id,
+                                source.libraryId, BrowseSourceSurface.Search), source.imageKey, source.publicFallbackPath, null)
+                    } else null
+                    val title = if (item.availability == "restricted") "Unavailable title" else item.title ?: card?.title ?: "Unavailable title"
+                    val poster = MediaArtObject.forCategory(BrowseImageCategory.Poster,
+                        request = card?.imageKey?.let { MediaArtRequest(it, card.publicFallbackPath) }, fallbackLabel = "No poster",
+                        targetIdentity = MediaArtTargetIdentity("collection-edit:${plan.snapshot.state.collection_id}", key, title))
+                    Column {
+                        if (layout == CollectionViewMode.Wide) {
+                            FerrexMobileWideMediaCard(title, card?.let(presentationFor), card?.subtitle, poster,
+                                MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card?.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
+                                card?.imageKey?.let(imageResolutions::get), card?.backdropKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,
+                                onDetails = if (activatable) ({ if (actionsCurrent()) onDetails(item) }) else null,
+                                onPlay = if (activatable) ({ if (actionsCurrent()) onPlay(item) }) else null,
+                                availability = if (!available) item.availability else if (!activatable) "Details not loaded" else null, modifier = Modifier.clickable(enabled = actionsCurrent(), role = Role.Button, onClickLabel = "Select title for editing") { selectedKey = key }.semantics { this.selected = key == selected },
+                                testTag = "collection-edit-$key", imageScope = scope,
+                                backdropKnown = card != null && available)
+                        } else {
+                            FerrexMobileMediaCard(title, card?.subtitle, item.availability.takeUnless { available }, poster,
+                                card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid,
+                                state = MobileMediaCardState(), onClick = { if (actionsCurrent()) selectedKey = key },
+                                modifier = Modifier.semantics { this.selected = key == selected },
+                                testTag = "collection-edit-$key")
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().background(Color(0xFF10232B)).padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                TextButton(enabled = !feature.authoring.busy, onClick = feature.onCancelMembers, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                TextButton(enabled = actionsCurrent() && draft.undoPlans.isNotEmpty(),
+                    onClick = { if (actionsCurrent()) controller.undo(draft.id) }, modifier = Modifier.weight(1f)) { Text("Undo") }
+                Button(enabled = feature.canSaveMembers, onClick = feature.onSaveMembers,
+                    modifier = Modifier.weight(1.7f).heightIn(min = 48.dp).testTag("phone-collection-save-members")) { Text(if (feature.authoring.busy) "Saving…" else "Save changes") }
+            }
         }
     }
 }

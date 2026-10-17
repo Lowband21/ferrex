@@ -3,8 +3,11 @@ package com.ferrex.android.ui.home
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -76,6 +80,7 @@ import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 /** Library preference is retained by the root independently of Collections. */
 internal enum class PhoneLibraryViewMode { Wide, Posters }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LibraryDestinationContent(
     contentPadding: PaddingValues,
@@ -120,68 +125,74 @@ internal fun LibraryDestinationContent(
 ) {
     var showStatus by remember { mutableStateOf(false) }
     var showRecovery by remember { mutableStateOf(false) }
-    val columns = if (layout == PhoneLibraryViewMode.Wide) 1 else if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
     val activeCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
     val activeInfo = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val fullCachedCount = movieLibraries.firstOrNull { it.library.id == activeInfo?.id }?.accessor?.movieCount ?: 0
     val summary = libraryQueryStatusSummary(selectedTab, activeInfo?.name, freshness, browseQuery)
-    Column(Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = 16.dp).testTag(FerrexQaTags.Phone.Libraries)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(FerrexQaTags.Phone.LibraryTabs), verticalAlignment = Alignment.CenterVertically) {
-            PhoneLibraryViewMode.entries.forEach { mode ->
-                PhoneViewSwitch(mode.name, layout == mode) { onLayout(mode) }
-            }
-            Spacer(Modifier.weight(1f))
-            PhoneToolbarAction("Sort/filter", "☷", FerrexQaTags.Phone.libraryControl("sort"), badge = browseQuery.activeFilterCount) { browseQuery.onOpenEditor() }
-            PhoneToolbarAction("Library status", "ⓘ", FerrexQaTags.Phone.LibraryIndexStatus) { showStatus = true }
-            PhoneToolbarAction("Library recovery", "⋯", FerrexQaTags.Phone.LibraryRecovery) { showRecovery = true }
-        }
-        androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
-        contextContent?.invoke()
-        if (selectedTab == HomeLibraryTab.Series && (seriesMetadataLoading || seriesMetadataError != null)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(seriesMetadataError ?: "Loading series artwork and summaries…", style = MaterialTheme.typography.bodySmall,
-                    color = PhoneMediaColors.Secondary, modifier = Modifier.weight(1f))
-                if (seriesMetadataError != null) TextButton(onClick = onSyncSelected) { Text("Retry") }
-            }
-        }
-        val queryOrder = browseQuery.currentOrder
-        if (queryOrder == null) {
-            Box(Modifier.fillMaxWidth().weight(1f).padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                Text(browseQuery.state.error ?: if (browseQuery.state.loading) "Updating Browse…" else "Browse results not ready",
-                    color = PhoneMediaColors.Secondary)
-            }
-        } else if (queryOrder.counts.matched == 0) {
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                Text("No ${selectedTab.label.lowercase()} match the applied filters in ${activeInfo?.name.orEmpty()}.", color = PhoneMediaColors.Secondary)
-            }
-        } else if (activeCards.isEmpty()) {
-            LibraryEmptyStatePanel(selectedTab, activeInfo?.name, freshness, selectedLibraryId, summary,
-                FerrexStageDensityFamily.Compact, Modifier.weight(1f), onSyncSelected, onClearSelected,
-                onChangeServer, onResetConnection, onOpenDiagnostics)
-        } else {
-            androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
-                columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f).testTag(FerrexQaTags.Phone.LibraryGrid),
-                contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
-                    PhoneBrowseAppliedSummary(activeInfo?.name ?: selectedTab.label, browseQuery)
+    BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = 16.dp).testTag(FerrexQaTags.Phone.Libraries)) {
+        val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
+        val columns = policy.columns(wide = layout == PhoneLibraryViewMode.Wide)
+        Column(Modifier.fillMaxSize()) {
+            FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(FerrexQaTags.Phone.LibraryTabs), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row {
+                PhoneLibraryViewMode.entries.forEach { mode ->
+                    PhoneViewSwitch(mode.name, layout == mode) { onLayout(mode) }
                 }
-                items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
-                    val card = activeCards[index]
-                    if (layout == PhoneLibraryViewMode.Wide) {
-                        FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
-                            mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                            MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
-                            card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                            onDetails = { onSelect(card) }, onPlay = onPlay?.let { play -> { play(card) } },
-                            availability = if (onPlay == null) "Open Details to choose playback" else null,
-                            testTag = "browse-member-${card.stableKey}", imageScope = scope)
-                    } else {
-                        FerrexMobileMediaCard(card.title, card.subtitle, null,
-                            mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                            card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                            layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(), onClick = { onSelect(card) },
-                            testTag = "browse-member-${card.stableKey}")
+                }
+                Row {
+                PhoneToolbarAction("Sort/filter", "☷", FerrexQaTags.Phone.libraryControl("sort"), badge = browseQuery.activeFilterCount) { browseQuery.onOpenEditor() }
+                PhoneToolbarAction("Library status", "ⓘ", FerrexQaTags.Phone.LibraryIndexStatus) { showStatus = true }
+                PhoneToolbarAction("Library recovery", "⋯", FerrexQaTags.Phone.LibraryRecovery) { showRecovery = true }
+                }
+            }
+            androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
+            contextContent?.invoke()
+            if (selectedTab == HomeLibraryTab.Series && (seriesMetadataLoading || seriesMetadataError != null)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(seriesMetadataError ?: "Loading series artwork and summaries…", style = MaterialTheme.typography.bodySmall,
+                        color = PhoneMediaColors.Secondary, modifier = Modifier.weight(1f))
+                    if (seriesMetadataError != null) TextButton(onClick = onSyncSelected) { Text("Retry") }
+                }
+            }
+            val queryOrder = browseQuery.currentOrder
+            if (queryOrder == null) {
+                Box(Modifier.fillMaxWidth().weight(1f).padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                    Text(browseQuery.state.error ?: if (browseQuery.state.loading) "Updating Browse…" else "Browse results not ready",
+                        color = PhoneMediaColors.Secondary)
+                }
+            } else if (queryOrder.counts.matched == 0) {
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("No ${selectedTab.label.lowercase()} match the applied filters in ${activeInfo?.name.orEmpty()}.", color = PhoneMediaColors.Secondary)
+                }
+            } else if (activeCards.isEmpty()) {
+                LibraryEmptyStatePanel(selectedTab, activeInfo?.name, freshness, selectedLibraryId, summary,
+                    FerrexStageDensityFamily.Compact, Modifier.weight(1f), onSyncSelected, onClearSelected,
+                    onChangeServer, onResetConnection, onOpenDiagnostics)
+            } else {
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f).testTag(FerrexQaTags.Phone.LibraryGrid),
+                    contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
+                        PhoneBrowseAppliedSummary(activeInfo?.name ?: selectedTab.label, browseQuery)
+                    }
+                    items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
+                        val card = activeCards[index]
+                        if (layout == PhoneLibraryViewMode.Wide) {
+                            FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
+                                mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                                MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
+                                card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                                onDetails = { onSelect(card) }, onPlay = onPlay?.let { play -> { play(card) } },
+                                availability = if (onPlay == null) "Open Details to choose playback" else null,
+                                testTag = "browse-member-${card.stableKey}", imageScope = scope)
+                        } else {
+                            FerrexMobileMediaCard(card.title, card.subtitle, null,
+                                mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                                card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                                layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(), onClick = { onSelect(card) },
+                                testTag = "browse-member-${card.stableKey}")
+                        }
                     }
                 }
             }

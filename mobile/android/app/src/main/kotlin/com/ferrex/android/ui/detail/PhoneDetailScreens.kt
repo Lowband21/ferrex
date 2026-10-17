@@ -199,8 +199,8 @@ internal fun PhoneDetailScreen(
                     },
                 )
 
-                val compactPhone = interactionMode == DetailSurfaceInteractionMode.PhoneTouch &&
-                    (page.kind == DetailPageKind.Movie || page.kind == DetailPageKind.Series)
+                // One mobile composition retains expanded sections and scroll through window reflow.
+                val compactPhone = page.kind == DetailPageKind.Movie || page.kind == DetailPageKind.Series
                 val phoneComposition = if (compactPhone) PhoneDetailComposition(
                     callerLabel = callerLabel,
                     genres = when (detailResult) {

@@ -26,6 +26,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
+import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,8 +76,10 @@ internal fun PhoneCompactDetail(
         ?: secondary.firstOrNull { it.kind in setOf(DetailPageActionKind.MarkWatched, DetailPageActionKind.MarkUnwatched) }
     val overflowActions = secondary.filterNot { it === watchAction }
     var expanded by rememberSaveable(page.stableKey) { mutableStateOf(false) }
+    BoxWithConstraints(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing), contentAlignment = Alignment.TopCenter) {
+    val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
     LazyColumn(
-        modifier = modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).testTag("phone-compact-detail"),
+        modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().testTag("phone-compact-detail"),
         contentPadding = PaddingValues(bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -90,20 +94,36 @@ internal fun PhoneCompactDetail(
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = ModernBrowseTheme.Drawer.copy(alpha = .84f),
                 shadowElevation = 2.dp, border = BorderStroke(1.dp, Color(0xFF293C44))) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                    val poster: @Composable () -> Unit = {
                         val art = page.hero.foreground ?: page.hero.background
                         val media = if (page.hero.foreground != null) presentation.heroMedia.getOrNull(1) ?: presentation.heroMedia.first() else presentation.heroMedia.first()
                         FerrexDetailMediaObject(
-                            art = art, presentation = media.copy(sizing = DetailMediaSizing(112.dp, 168.dp, 168.dp, 2f / 3f), badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
+                            art = art, presentation = media.copy(sizing = DetailMediaSizing(policy.detailPosterWidth, policy.detailPosterWidth * 1.5f, policy.detailPosterWidth * 1.5f, 2f / 3f), badges = emptyList(), contentDescription = "${page.title} poster", fallbackLabel = "No poster"),
                             imageResolutions = imageResolutions, imageLoader = imageLoader, serverUrl = serverUrl,
-                            modifier = Modifier.width(112.dp).clip(RoundedCornerShape(8.dp)),
+                            modifier = Modifier.width(policy.detailPosterWidth).clip(RoundedCornerShape(8.dp)),
                             showPlaceholderText = false,
                         )
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    }
+                    val identity: @Composable () -> Unit = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(page.title, style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp), modifier = Modifier.testTag("phone-detail-title"))
                             val metadata = page.metadata.filter { it.kind != DetailMetadataKind.Recovery && it.kind != DetailMetadataKind.WatchState }.map { it.label }.distinct()
                             if (metadata.isNotEmpty()) Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp), modifier = Modifier.testTag("phone-detail-metadata"))
                             if (composition.genres.isNotEmpty()) Text(composition.genres.joinToString(" · "), style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), modifier = Modifier.testTag("phone-detail-genres"))
+                            if (policy.inlineSynopsis) page.overview?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.widthIn(max = 720.dp).testTag("phone-detail-synopsis"))
+                            }
+                        }
+                    }
+                    if (policy.stackDetailIdentity) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            poster()
+                            identity()
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                            poster()
+                            Box(Modifier.weight(1f)) { identity() }
                         }
                     }
                     PhoneDetailActions(page.stableKey, playback, watchAction, overflowActions, composition, callbacks)
@@ -113,8 +133,8 @@ internal fun PhoneCompactDetail(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .30f))
         }
-        page.overview?.takeIf { it.isNotBlank() }?.let { synopsis ->
-            item(key = "synopsis") { Text(synopsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 12.dp).testTag("phone-detail-synopsis")) }
+        page.overview?.takeIf { it.isNotBlank() && !policy.inlineSynopsis }?.let { synopsis ->
+            item(key = "synopsis") { Text(synopsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.widthIn(max = 720.dp).padding(horizontal = 12.dp).testTag("phone-detail-synopsis")) }
         }
         // Seasons, episodes and other media rails are user content, not diagnostics.
         page.rails.filter { it.items.isNotEmpty() }.forEach { rail ->
@@ -154,6 +174,7 @@ internal fun PhoneCompactDetail(
             }
         }
     }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -180,8 +201,10 @@ private fun PhoneDetailActions(
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         playback?.let { action ->
-            FerrexActionButton(label = action.label, role = FerrexActionRole.Primary, onClick = { callbacks.onAction(action) },
-                enabled = canPlay, testTag = "phone-detail-playback", modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+            MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(primary = ModernBrowseTheme.PlayAction)) {
+                FerrexActionButton(label = action.label, role = FerrexActionRole.Primary, onClick = { callbacks.onAction(action) },
+                    enabled = canPlay, testTag = "phone-detail-playback", modifier = Modifier.weight(1f).heightIn(min = 48.dp))
+            }
         }
         composition.onSave?.let { save ->
             if (!canPlay) FerrexActionButton(label = "Save", role = FerrexActionRole.Primary, onClick = save,

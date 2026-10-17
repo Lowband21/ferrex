@@ -14,6 +14,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.ferrex.android.ui.collections.PhoneCollectionNameSheet
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -123,6 +125,18 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
                             AlertDialog(onDismissRequest = { action = null }, title = { Text("Authored callback") },
                                 text = { Text("$callback\n\nCallback recorded. No authentication check, network action or playback occurred.") },
                                 confirmButton = { TextButton(onClick = { action = null }) { Text("Return") } })
+                        }
+                        if (scene == "naming-sheet") {
+                            var draft by rememberSaveable { mutableStateOf("Restored international favourites") }
+                            var open by rememberSaveable { mutableStateOf(true) }
+                            if (open) PhoneCollectionNameSheet(
+                                heading = "Name collection", title = draft,
+                                error = if (variant == "long") "A collection with this name already exists. Choose another name to keep this selection." else null,
+                                canEdit = true, canConfirm = draft.isNotBlank(), message = null,
+                                confirmLabel = "Save collection", onChange = { draft = it },
+                                onConfirm = { onAction("Save collection: $draft"); open = false },
+                                onCancel = { open = false },
+                            )
                         }
                         if (scene == "browse-editor") {
                             AuthoredBrowseEditorDialog(legacy = intent.getStringExtra("dialog_measurement") == "legacy") { values ->

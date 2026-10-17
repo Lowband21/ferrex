@@ -10,7 +10,7 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.ExperimentalTextApi
 import com.ferrex.android.R
 
-/** Approved043/044 opt-in composition roles; detail/player/auth keep their existing theme. */
+/** Shared approved Inter/teal identity; copper is reserved for explicit playback actions. */
 @OptIn(ExperimentalTextApi::class)
 object ModernBrowseTheme {
     // The resource-font overload without variationSettings registers labels only.
@@ -28,7 +28,7 @@ object ModernBrowseTheme {
     val Drawer = Color(0xFF102129)
     val Text = Color(0xFFF2F2EB)
     val Muted = Color(0xFFB3C0C2)
-    val Teal = Color(0xFF85C6C8)
+    val Teal get() = FerrexDesignTokens.Palette.SignalCyan
     val PlayAction = Color(0xFFB77A53)
     val DetailsAction = Color(0xFF1B343C)
     val Copper = PlayAction // Compatibility alias for the approved044 Play role.

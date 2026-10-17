@@ -24,10 +24,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.appearance.LocalSelectedBackground
@@ -103,6 +105,7 @@ internal fun HomeDestinationContent(
 ) {
     val onDetails = actions?.onDetails ?: onSelectHome
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
+        val availableHeight = maxHeight
         val viewport = remember(maxWidth, maxHeight) { TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value) }
         val density = FerrexStageDensityFamily.forViewport(viewport)
         val stageContext = remember(viewport, connectionStatus.health, freshness.label) { homeStageSourceContext(viewport, connectionStatus, freshness) }
@@ -149,7 +152,7 @@ internal fun HomeDestinationContent(
                             action = actions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }?.let { open ->
                                 HomeStageAction("See all", FerrexActionRole.Secondary) { open(row.key) }
                             })
-                        else -> HomeShelfSection(row, imageResolutions, imageLoaderAvailable, imageLoader, scope, density,
+                        else -> HomeShelfSection(row, imageResolutions, imageLoaderAvailable, imageLoader, scope, density, availableHeight = availableHeight,
                             onSelect = { onDetails(row.key, it.card.stableKey) },
                             onOpenRow = actions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }?.let { open -> { open(row.key) } })
                     }
@@ -298,12 +301,12 @@ internal fun HomeShelfSection(
     imageLoader: coil.ImageLoader?,
     scope: ServerCacheScope,
     density: FerrexStageDensityFamily,
+    availableHeight: Dp,
     onSelect: (HomeFeatureCard) -> Unit,
     onOpenRow: (() -> Unit)? = null,
 ) {
     BoxWithConstraints {
-        val columns = if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
-        val cardWidth = (maxWidth - 10.dp * (columns - 1)) / columns
+        val cardWidth = FerrexLayoutPolicy(maxWidth, availableHeight, LocalDensity.current.fontScale).railCardWidth()
         FerrexMobileMediaRail(shelf.key, shelf.title, shelf.items, { it.card.stableKey }, density,
             headerActionLabel = "See all", onHeaderAction = onOpenRow) { item, identity ->
             val card = item.card
