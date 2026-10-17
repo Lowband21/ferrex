@@ -26,6 +26,16 @@ private fun ferrexAndroidColors() = darkColorScheme(
     onSurface = FerrexDesignTokens.Palette.TextPrimary,
     surfaceVariant = FerrexDesignTokens.Palette.SlateElevated,
     onSurfaceVariant = FerrexDesignTokens.Palette.TextSecondary,
+    // Material 3 dialogs, menus and sheets use these roles rather than surface.
+    // Define the full elevation range so they share the approved teal canvas.
+    surfaceDim = ModernBrowseTheme.Canvas,
+    surfaceBright = ModernBrowseTheme.DetailsAction,
+    surfaceContainerLowest = ModernBrowseTheme.Canvas,
+    surfaceContainerLow = ModernBrowseTheme.Drawer,
+    surfaceContainer = ModernBrowseTheme.Drawer,
+    surfaceContainerHigh = ModernBrowseTheme.DetailsAction,
+    surfaceContainerHighest = ModernBrowseTheme.DetailsAction,
+    surfaceTint = ModernBrowseTheme.Teal,
     error = FerrexDesignTokens.Palette.Error,
     onError = FerrexDesignTokens.Palette.SlateBlack,
     errorContainer = FerrexDesignTokens.Palette.ErrorDim,

@@ -146,7 +146,8 @@ internal fun AccountServerDestinationContent(
     if (adminTransport != null) {
         com.ferrex.android.ui.admin.PhoneAccountWorkspace(state, adminTransport, contentPadding,
             onSignOut, onChangeServer, onResetConnection, onRetryConnection, onRetryLibrary,
-            onClearSelected, selectedLibraryId, onOpenDiagnostics, onOpenTvAuthorization)
+            onClearSelected, selectedLibraryId, onOpenDiagnostics, onOpenTvAuthorization,
+            connectionStatus, freshness)
     } else {
         Column(Modifier.fillMaxSize().padding(contentPadding).padding(20.dp)) {
             Text("Account", style = MaterialTheme.typography.headlineMedium)

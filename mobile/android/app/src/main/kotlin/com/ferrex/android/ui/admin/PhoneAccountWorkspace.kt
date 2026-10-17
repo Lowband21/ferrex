@@ -27,6 +27,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.admin.*
 import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.auth.AuthenticatedConnectionUi
+import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import kotlinx.serialization.json.*
 
@@ -45,6 +47,8 @@ internal fun PhoneAccountWorkspace(
     selectedLibraryId: String?,
     onOpenDiagnostics: () -> Unit,
     onOpenTvAuthorization: (() -> Unit)?,
+    connectionStatus: AuthenticatedConnectionUi,
+    freshness: LibraryFreshness,
 ) {
     val identity = remember(state.serverUrl, state.user.id, state.sessionKey) { AdminIdentity(state.serverUrl, state.user.id, state.sessionKey) }
     val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity) } })
@@ -128,13 +132,21 @@ internal fun PhoneAccountWorkspace(
                             model.route == "settings" -> {
                                 item { SectionLabel("On this device"); Text("Ferrex ${BuildConfig.VERSION_NAME}"); Text("Text size follows Android display settings.") }
                                 item { AccountLink("Display settings", "Adjust text and display size") { runCatching { context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) } } }
-                                item { SectionLabel("Connection"); Text(state.serverUrl) }
+                                item {
+                                    SectionLabel("Connection")
+                                    Text(state.serverUrl)
+                                    Text(if (connectionStatus.visible) connectionStatus.message else "Connected", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                                 item { AccountLink("Retry connection", "Check the server now", onRetryConnection) }
                                 item { AccountLink("Change server", "Choose another Ferrex server") { ask("Change server?", "You will leave this account and choose a server.", onChangeServer) } }
                                 item { AccountLink("Reset connection", "Remove this saved connection") { ask("Reset connection?", "You will need to enter the server address and sign in again.", onResetConnection) } }
-                                item { SectionLabel("Library data") }
+                                item {
+                                    SectionLabel("Library data")
+                                    Text(accountLibraryStatus(freshness), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (freshness == LibraryFreshness.Syncing || (freshness is LibraryFreshness.SeriesCacheIncomplete && freshness.syncInProgress)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                }
                                 item { AccountLink("Refresh library", "Download current library information", onRetryLibrary) }
-                                if (selectedLibraryId != null) item { AccountLink("Clear downloaded library data", "Reload the selected library from the server") { ask("Clear downloaded library data?", "Saved collections and server media stay on the server.", onClearSelected) } }
+                                if (selectedLibraryId != null) item { AccountLink("Clear downloaded library data", "Remove this library’s downloaded information from this device") { ask("Clear downloaded library data?", "Saved collections and server media stay on the server. Use Refresh library to download the information again.", onClearSelected) } }
                                 item { AccountLink("Diagnostics", "Connection and playback information", onOpenDiagnostics) }
                             }
                             model.route == "users" -> {
@@ -292,6 +304,19 @@ internal fun PhoneAccountWorkspace(
 }
 
 private data class AccountConfirmation(val title: String, val body: String, val action: () -> Unit)
+private fun accountLibraryStatus(freshness: LibraryFreshness): String = when (freshness) {
+    LibraryFreshness.Empty -> "No library information downloaded for this selection."
+    LibraryFreshness.Syncing -> "Downloading library information…"
+    is LibraryFreshness.Fresh -> "${freshness.itemCount} titles downloaded."
+    is LibraryFreshness.StaleOffline -> "Offline — downloaded library information remains available. Refresh after reconnecting."
+    is LibraryFreshness.SeriesCacheIncomplete -> "${freshness.completedBundles} of ${freshness.expectedBundles} series downloaded. " + when {
+        freshness.syncInProgress -> "Download in progress…"
+        freshness.paused -> "Download paused. Refresh to continue."
+        else -> "Refresh to finish downloading."
+    }
+    is LibraryFreshness.CorruptRebuilding -> "Downloaded library information needs repair. Refresh to try again."
+    is LibraryFreshness.ErrorRetryable -> "Library information could not be refreshed. Try again or open Diagnostics."
+}
 private fun accountTitle(route: String) = when (route.substringBefore(':')) { "account" -> "Account"; "profile" -> "Profile"; "settings" -> "App & connection"; "users" -> "Users"; "user" -> if (route.endsWith(":new")) "Create user" else "Edit account"; "content" -> "Library access"; "permissions" -> "Permission overrides"; "roles" -> "Roles & permissions"; "devices" -> "Devices"; "sessions" -> "Sessions"; "libraries" -> "Libraries & scans"; "library" -> if (route.endsWith(":new")) "Add library" else "Library settings"; "folders" -> "Choose folder"; "scans" -> "Scans"; "security" -> "Security"; else -> "Account" }
 private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
 
