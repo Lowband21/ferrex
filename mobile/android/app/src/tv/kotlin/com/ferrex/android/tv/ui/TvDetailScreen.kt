@@ -6,6 +6,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import com.ferrex.android.ui.theme.ModernBrowseTypography
+import com.ferrex.android.tv.ui.foundation.TvFocusableSurface
+import com.ferrex.android.tv.ui.foundation.TvActionRole
+import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
@@ -131,6 +144,7 @@ fun TvMediaDetailScreen(
     retainedFocusRestorer: TvFocusRestorer? = null,
     retainedScrollState: ScrollState? = null,
     retainedRailStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState>? = null,
+    restoreFocus: Boolean = true,
 ) {
     BackHandler(onBack = onBack)
 
@@ -156,11 +170,15 @@ fun TvMediaDetailScreen(
     val focusPageKey = page?.stableKey ?: detailResult?.route?.stableKey ?: "loading"
     val localRestorer = rememberTvFocusRestorer(TvDetailFocusPolicy.screen(focusPageKey))
     val focusRestorer = retainedFocusRestorer ?: localRestorer
+    com.ferrex.android.tv.ui.foundation.RememberTvFocusEntry(focusRestorer)
     val localRailStates = rememberTvHomeRailStates(scope to focusRestorer.screen)
     val railStates = retainedRailStates ?: localRailStates
     val stagePresentation = remember(page) { page?.let { DetailPrimitivePresenter.stage(it, DetailSurfaceInteractionMode.TvDpad) } }
     val initialBackTarget = TvDetailFocusPolicy.initialDetailTarget(focusPageKey)
-    val lastFocusTarget = focusRestorer.state.lastTarget(focusRestorer.screen)
+    val lastFocusTarget = focusRestorer.restorationState.lastTarget(focusRestorer.screen)
+    androidx.compose.runtime.SideEffect {
+        lastFocusTarget?.let { focusRestorer.currentFocusEntry?.expect(it) }
+    }
     val backButton = TvDetailButton(
         key = initialBackTarget.item,
         label = "Back",
@@ -189,15 +207,25 @@ fun TvMediaDetailScreen(
     val shouldAutoFocusBack = preferredSurface == initialBackTarget.surface
     val shouldAutoFocusConnection = preferredSurface == TvDetailFocusPolicy.SURFACE_CONNECTION
 
+    androidx.compose.runtime.CompositionLocalProvider(LocalTvFocusAllowed provides (LocalTvFocusAllowed.current && restoreFocus)) {
+    ModernBrowseTypography {
+    Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas)) {
+        if (page != null && stagePresentation != null) {
+            FerrexDetailMediaObject(page.hero.background, stagePresentation.heroMedia.first(), imageResolutions,
+                imageLoader, scope.canonicalServerUrl, Modifier.fillMaxWidth().alpha(.20f), showPlaceholderText = false)
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, ModernBrowseTheme.Canvas))))
+        }
     TvScaffold(
+        paintBackground = false,
         modifier = Modifier.testTag(FerrexQaTags.Tv.Detail),
         contentMaxWidth = FerrexDesignTokens.Tv.DetailMaxWidth,
-        horizontalPadding = FerrexDesignTokens.Space.ScreenTvHorizontal,
-        verticalPadding = FerrexDesignTokens.Tv.DetailVerticalPadding,
+        horizontalPadding = TvCompactGeometry.horizontalMargin,
+        verticalPadding = 20.dp,
         verticalArrangement = Arrangement.Top,
         scrollable = true,
         retainedScrollState = retainedScrollState,
     ) {
+        Spacer(Modifier.height(5.dp))
         key(focusPageKey) {
             TvDetailActionShelf(
                 buttons = listOf(backButton) + listOfNotNull(onSave?.let { save -> TvDetailButton(
@@ -206,7 +234,7 @@ fun TvMediaDetailScreen(
                 surfaceKey = TvDetailFocusPolicy.SURFACE_BACK,
                 focusRestorer = focusRestorer,
                 autoFocus = shouldAutoFocusBack,
-                title = "Navigation",
+                title = null,
                 contentDescription = "TV detail navigation actions",
             )
             TvDetailActionShelf(
@@ -214,7 +242,7 @@ fun TvMediaDetailScreen(
                 surfaceKey = TvDetailFocusPolicy.SURFACE_CONNECTION,
                 focusRestorer = focusRestorer,
                 autoFocus = shouldAutoFocusConnection,
-                title = "Connection recovery",
+                title = null,
                 contentDescription = "TV detail connection recovery actions",
             )
         }
@@ -256,13 +284,16 @@ fun TvMediaDetailScreen(
                 },
                 onRailItemActivated = { rail, item ->
                     when (rail.activationPolicy) {
-                        DetailRailActivationPolicy.Play -> item.playbackContract?.let(onPlaybackContract)
+                        DetailRailActivationPolicy.Play -> item.route?.let(onOpenDetail) ?: item.playbackContract?.let(onPlaybackContract)
                         DetailRailActivationPolicy.Navigate -> item.route?.let(onOpenDetail)
                         DetailRailActivationPolicy.Disabled -> Unit
                     }
                 },
             )
         }
+    }
+    }
+    }
     }
 }
 
@@ -305,21 +336,21 @@ private fun TvDetailConnectionAndNotice(
 private fun TvDetailLoadingState(onRetryCacheSync: () -> Unit, autoFocus: Boolean) {
     TvDetailStatusSurface(
         title = "Details loading",
-        body = "Library cache is resolving the selected media.",
+        body = "Loading the selected title.",
         loading = true,
         tone = FerrexStageSurfaceTone.Cache,
         testTag = FerrexQaTags.namespaced("tv", "theater-plate", "status", "loading"),
-        contentDescription = "Details loading. Library cache is resolving the selected media.",
+        contentDescription = "Details loading.",
     )
     TvDetailActionShelf(
         buttons = listOf(
             TvDetailButton(
                 key = "retry-cache",
-                label = "Retry cache sync",
+                label = "Retry",
                 role = DetailActionRole.Retry,
                 enabled = true,
                 testTag = FerrexQaTags.Tv.action("detail-loading", "retry-cache"),
-                contentDescription = "Retry cache sync",
+                contentDescription = "Retry loading details",
                 onSelect = onRetryCacheSync,
             ),
         ),
@@ -396,20 +427,7 @@ private fun TvDetailPageContent(
             .semantics { contentDescription = presentation.contentDescription },
         verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Lg),
     ) {
-        FerrexDetailHero(
-            page = page,
-            presentation = presentation,
-            imageResolutions = imageResolutions,
-            imageLoader = imageLoader,
-            serverUrl = scope.canonicalServerUrl,
-            interactionMode = interactionMode,
-        )
-        if (presentation.metadataBand.chips.isNotEmpty()) {
-            FerrexDetailMetadataBand(
-                presentation = presentation.metadataBand,
-                interactionMode = interactionMode,
-            )
-        }
+        TvDetailHero(page, presentation, imageResolutions, imageLoader, scope)
         if (page.actions.isNotEmpty()) {
             TvDetailPageActionShelf(
                 actions = page.actions,
@@ -418,12 +436,12 @@ private fun TvDetailPageContent(
                 focusRestorer = focusRestorer,
                 autoFocus = preferredSurface == TvDetailFocusPolicy.SURFACE_ACTIONS,
                 onAction = onAction,
-                title = "Playback and watch actions",
+                title = null,
                 testTag = presentation.actionShelf.testTag,
                 contentDescription = presentation.actionShelf.contentDescription,
             )
         }
-        presentation.slabs.forEach { slab ->
+        tvDetailVisibleSlabs(page, presentation).forEach { slab ->
             val sourceActions = if (slab.actions.isEmpty()) emptyList() else page.recovery.actions
             TvDetailStatusSlab(
                 slab = slab,
@@ -451,6 +469,35 @@ private fun TvDetailPageContent(
     }
 }
 
+@Composable
+private fun TvDetailHero(page: DetailPageModel, presentation: DetailStagePresentation,
+    images: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?, scope: ServerCacheScope) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val art = page.hero.foreground ?: page.hero.background
+        val media = if (page.hero.foreground != null) presentation.heroMedia.getOrElse(1) { presentation.heroMedia.first() } else presentation.heroMedia.first()
+        val artWidth = if (art.role == com.ferrex.android.core.detail.DetailArtRole.Poster) 144.dp else 230.dp
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.Top) {
+            FerrexDetailMediaObject(art, media.copy(sizing = media.sizing.copy(width = artWidth, minHeight = 0.dp, maxHeight = 230.dp), badges = emptyList()),
+                images, loader, scope.canonicalServerUrl, Modifier.width(artWidth), showPlaceholderText = false)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(page.title, fontSize = 27.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, color = ModernBrowseTheme.Text)
+                page.subtitle?.takeIf { it.isNotBlank() }?.let { TvCompactText(it, TvCompactTextRole.WideTitle) }
+                page.metadata.filter { it.kind in setOf(com.ferrex.android.core.detail.DetailMetadataKind.Descriptive, com.ferrex.android.core.detail.DetailMetadataKind.AudienceRating) }
+                    .joinToString(" · ") { it.label }.takeIf { it.isNotBlank() }?.let { TvCompactText(it, TvCompactTextRole.Control) }
+                page.overview?.takeIf { it.isNotBlank() }?.let { Text(it, color = ModernBrowseTheme.Muted, fontSize = 14.sp, lineHeight = 21.sp) }
+                page.facts.filter { it.value.isNotBlank() && it.label !in setOf("Target file", "TMDB", "TMDB series", "Episode key") }.joinToString(" · ") { "${it.label}: ${it.value}" }
+                    .takeIf { it.isNotBlank() }?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
+                page.watchState?.let { watch -> TvCompactText(when (watch.state) {
+                    com.ferrex.android.core.detail.DetailWatchStateKind.InProgress -> "In progress · ${(watch.progress * 100).toInt()}%"
+                    com.ferrex.android.core.detail.DetailWatchStateKind.Watched -> "Watched"
+                    com.ferrex.android.core.detail.DetailWatchStateKind.Unwatched -> "Not watched"
+                    else -> "Watch status unavailable"
+                }, TvCompactTextRole.Metadata) }
+            }
+        }
+    }
+}
+
 private fun List<Pair<DetailPageAction, DetailActionPresentation>>.tvRenderableActionPairs(): List<Pair<DetailPageAction, DetailActionPresentation>> =
     filterNot { (action, _) -> action.kind == DetailPageActionKind.Back }
 
@@ -462,7 +509,7 @@ private fun TvDetailPageActionShelf(
     focusRestorer: TvFocusRestorer,
     autoFocus: Boolean,
     onAction: (DetailPageAction) -> Unit,
-    title: String,
+    title: String?,
     testTag: String,
     contentDescription: String,
 ) {
@@ -476,6 +523,7 @@ private fun TvDetailPageActionShelf(
                 testTag = presentation.testTag,
                 contentDescription = presentation.contentDescription,
                 disabledReason = presentation.disabledReason,
+                playback = action.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume, DetailPageActionKind.StartOver),
                 onSelect = { onAction(action) },
             )
         },
@@ -556,24 +604,12 @@ private fun TvDetailRail(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onRailItemActivated: (DetailRail, DetailRailItem) -> Unit,
 ) {
-    FerrexStageSurface(
-        variant = FerrexStageSurfaceVariant.RailBand,
-        density = DetailSurfaceInteractionMode.TvDpad.density,
-        tone = if (rail.state == DetailRailState.Unavailable) FerrexStageSurfaceTone.Warning else FerrexStageSurfaceTone.Neutral,
-        modifier = Modifier.fillMaxWidth(),
-        contentDescription = presentation.contentDescription,
-        testTag = presentation.testTag,
-    ) {
+    Column(Modifier.fillMaxWidth().testTag(presentation.testTag)) {
         Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-                TheaterPlateText(
-                    text = presentation.title,
-                    role = TheaterPlateTypographyRole.RailTitle,
-                    densityRole = TheaterPlateDensityRole.Tv1080p,
-                )
-                TvDetailTextBadge(presentation.stateLabel)
-                TvDetailTextBadge(presentation.activationPolicyLabel)
-                TvDetailTextBadge(presentation.containmentLabel)
+                TvCompactText(presentation.title, TvCompactTextRole.Section)
+
+
             }
             presentation.emptyOrUnavailableMessage?.let { message ->
                 TheaterPlateText(
@@ -601,7 +637,7 @@ private fun TvDetailRail(
                         .fillMaxWidth()
                         .focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
-                    contentPadding = PaddingValues(vertical = FerrexDesignTokens.Space.Xs),
+                    contentPadding = PaddingValues(7.dp),
                 ) {
                     items(
                         items = pairs,
@@ -610,7 +646,9 @@ private fun TvDetailRail(
                         TvDetailRailItemCard(
                             rail = rail,
                             item = item,
-                            presentation = itemPresentation,
+                            presentation = if (rail.activationPolicy == DetailRailActivationPolicy.Play && item.route != null)
+                                itemPresentation.copy(activationLabel = "Open episode details", contentDescription = "${item.title}. Open episode details.")
+                                else itemPresentation,
                             imageResolutions = imageResolutions,
                             imageLoader = imageLoader,
                             serverUrl = serverUrl,
@@ -637,85 +675,26 @@ private fun TvDetailRailItemCard(
     onFocused: () -> Unit,
     onActivate: () -> Unit,
 ) {
+    val poster = item.art.role == com.ferrex.android.core.detail.DetailArtRole.Poster
+    val profile = item.art.role == com.ferrex.android.core.detail.DetailArtRole.Profile
+    val width = if (poster) 132.dp else if (profile) 100.dp else 208.dp
+    val media = presentation.media.copy(sizing = presentation.media.sizing.copy(width = width,
+        minHeight = 0.dp, maxHeight = if (poster) 198.dp else if (profile) 150.dp else 117.dp), badges = emptyList())
     var focused by remember { mutableStateOf(false) }
-    val focusTreatment = FerrexDesignTokens.Focus.tvTreatment(TvFocusTreatmentRole.MediaArt)
-    val scale by animateFloatAsState(
-        targetValue = if (focused) focusTreatment.focusedScale else focusTreatment.restingScale,
-        animationSpec = tween(FerrexDesignTokens.Motion.FocusMillis),
-        label = "tvDetailRailFocusScale",
-    )
-    val borderColor = when {
-        focused -> MaterialTheme.colorScheme.primary
-        presentation.activatable -> MaterialTheme.colorScheme.outline.copy(alpha = 0.42f)
-        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
-    }
-    Surface(
-        modifier = Modifier
-            .width(presentation.media.sizing.width)
-            .scale(scale)
-            .testTag(presentation.testTag)
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) onFocused()
-            }
-            .tvDetailRemoteActivation(presentation.activatable, onActivate)
-            .detailRailItemSemantics(presentation, onActivate)
-            .focusable(),
-        shape = FerrexDesignTokens.Shapes.FocusSurface,
-        color = Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            width = if (focused) focusTreatment.focusedBorder else focusTreatment.restingBorder,
-            color = borderColor,
-        ),
-        tonalElevation = if (focused) focusTreatment.focusedElevation else FerrexDesignTokens.Space.None,
-        shadowElevation = FerrexDesignTokens.Space.None,
-    ) {
-        FerrexStageSurface(
-            variant = FerrexStageSurfaceVariant.ProjectionShelf,
-            density = DetailSurfaceInteractionMode.TvDpad.density,
-            tone = if (presentation.activatable) FerrexStageSurfaceTone.Neutral else FerrexStageSurfaceTone.StaleOffline,
-            modifier = Modifier.fillMaxWidth(),
-            contentDescription = null,
-            testTag = null,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
-                FerrexDetailMediaObject(
-                    art = item.art,
-                    presentation = presentation.media,
-                    imageResolutions = imageResolutions,
-                    imageLoader = imageLoader,
-                    serverUrl = serverUrl,
-                    extraBadges = presentation.badges,
-                )
-                TheaterPlateText(
-                    text = item.title,
-                    role = TheaterPlateTypographyRole.RailTitle,
-                    densityRole = TheaterPlateDensityRole.Tv1080p,
-                    maxLines = 2,
-                )
-                item.subtitle?.let {
-                    TheaterPlateText(
-                        text = it,
-                        role = TheaterPlateTypographyRole.RailSubtitle,
-                        densityRole = TheaterPlateDensityRole.Tv1080p,
-                        maxLines = 2,
-                    )
-                }
-                item.progress?.let { progress ->
-                    TvDetailProgressBar(progress = progress, label = presentation.progressLabel ?: "${item.title} progress")
-                }
-                if (!presentation.activatable) {
-                    Text(
-                        text = rail.activationPolicy.disabledHint(),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+    Surface(modifier = Modifier.width(width).testTag(presentation.testTag)
+        .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+        .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
+        .tvDetailRemoteActivation(presentation.activatable, onActivate)
+        .detailRailItemSemantics(presentation, onActivate)
+        .focusable(LocalTvFocusAllowed.current),
+        shape = TvCompactGeometry.artShape, color = Color.Transparent,
+        border = if (focused) BorderStroke(1.5.dp, ModernBrowseTheme.Teal) else null) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FerrexDetailMediaObject(item.art, media, imageResolutions, imageLoader, serverUrl,
+                showPlaceholderText = false)
+            TvCompactText(item.title, TvCompactTextRole.CardTitle, maxLines = 2)
+            item.subtitle?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
+            item.progress?.let { TvDetailProgressBar(it, presentation.progressLabel ?: "${item.title} progress") }
         }
     }
 }
@@ -769,57 +748,21 @@ private fun TvDetailActionShelf(
             runCatching { requesters[restoredKey]?.requestFocus() }
         }
     }
-    FerrexStageSurface(
-        variant = FerrexStageSurfaceVariant.ControlShelf,
-        density = DetailSurfaceInteractionMode.TvDpad.density,
-        tone = if (buttons.any { it.role == DetailActionRole.Primary }) FerrexStageSurfaceTone.Primary else FerrexStageSurfaceTone.Neutral,
-        modifier = modifier.fillMaxWidth(),
-        contentDescription = contentDescription,
-        testTag = testTag,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-            title?.let {
-                TheaterPlateText(
-                    text = it,
-                    role = TheaterPlateTypographyRole.SectionTitle,
-                    densityRole = TheaterPlateDensityRole.Tv1080p,
-                )
-            }
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusGroup(),
-                horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
-                contentPadding = PaddingValues(vertical = FerrexDesignTokens.Space.Xs),
-            ) {
-                items(buttons, key = { it.key }) { button ->
-                    TvFocusableButton(
-                        label = button.label,
-                        onClick = button.onSelect,
-                        enabled = button.enabled,
-                        style = button.role.focusableStyle(),
-                        tone = button.role.statusTone(),
-                        focusRequester = requesters[button.key],
-                        contentDescription = button.contentDescription,
-                        testTag = button.testTag,
-                        onFocused = { focusRestorer?.record(surfaceKey, button.key) },
-                        modifier = Modifier.widthIn(
-                            min = FerrexDesignTokens.Tv.ActionMinWidth,
-                            max = FerrexDesignTokens.Tv.ActionMaxWidth,
-                        ),
-                    ) {
-                        Text(button.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-            disabledReasons.forEach { reason ->
-                TheaterPlateText(
-                    text = reason,
-                    role = TheaterPlateTypographyRole.ActionSubtitle,
-                    densityRole = TheaterPlateDensityRole.Tv1080p,
-                )
+    Column(modifier.fillMaxWidth().testTag(testTag), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        title?.let { TvCompactText(it, TvCompactTextRole.Section) }
+        LazyRow(Modifier.fillMaxWidth().tvCompactFocusViewport().focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(5.dp)) {
+            items(buttons, key = { it.key }) { button ->
+                val playback = button.playback
+                TvCompactButton(button.label, button.onSelect, enabled = button.enabled,
+                    focusRequester = requesters[button.key], contentDescription = button.contentDescription,
+                    testTag = button.testTag, onFocused = { focusRestorer?.record(surfaceKey, button.key) },
+                    containerColor = if (playback) ModernBrowseTheme.PlayAction else ModernBrowseTheme.DetailsAction,
+                    contentColor = if (playback) ModernBrowseTheme.Canvas else ModernBrowseTheme.Text,
+                    modifier = Modifier.widthIn(min = 92.dp, max = 250.dp))
             }
         }
+        disabledReasons.forEach { TvCompactText(it, TvCompactTextRole.Metadata) }
     }
 }
 
@@ -979,5 +922,6 @@ private data class TvDetailButton(
     val testTag: String,
     val contentDescription: String,
     val disabledReason: String? = null,
+    val playback: Boolean = false,
     val onSelect: () -> Unit,
 )

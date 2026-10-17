@@ -55,3 +55,37 @@ internal fun RestoreTvHomeRailFocus(owner: Any, keys: List<String>, target: Stri
         currentRequest(target)
     }
 }
+
+/** Home keeps only stable focus identities and viewport positions across recreation. */
+internal class TvHomeVisitRetention {
+    val focus = com.ferrex.android.tv.ui.foundation.TvFocusRestorer(com.ferrex.android.core.tvfocus.TvHomeFocusPolicy.SCREEN_HOME)
+    var scroll = androidx.compose.foundation.ScrollState(0)
+    val rails = mutableMapOf<String, LazyListState>()
+
+    companion object {
+        fun saver(authority: String) = androidx.compose.runtime.saveable.Saver<TvHomeVisitRetention, android.os.Bundle>(save = { visit ->
+            android.os.Bundle().apply {
+                putString("authority", authority)
+                val target = visit.focus.state.lastTarget(visit.focus.screen)
+                putString("surface", target?.surface); putString("item", target?.item)
+                putInt("scroll", visit.scroll.value)
+                putBundle("rails", android.os.Bundle().apply {
+                    visit.rails.entries.take(32).forEach { (key, state) ->
+                        putIntArray(key, intArrayOf(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset))
+                    }
+                })
+            }
+        }, restore = { saved ->
+            if (saved.getString("authority") != authority) null else TvHomeVisitRetention().apply {
+                val surface = saved.getString("surface"); val item = saved.getString("item")
+                if (surface != null && item != null) focus.record(surface, item)
+                scroll = androidx.compose.foundation.ScrollState(saved.getInt("scroll").coerceAtLeast(0))
+                saved.getBundle("rails")?.let { rows -> rows.keySet().forEach { key ->
+                    rows.getIntArray(key)?.takeIf { it.size == 2 }?.let {
+                        rails[key] = LazyListState(it[0].coerceAtLeast(0), it[1].coerceAtLeast(0))
+                    }
+                } }
+            }
+        })
+    }
+}

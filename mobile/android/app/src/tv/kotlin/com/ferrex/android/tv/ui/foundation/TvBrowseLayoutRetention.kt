@@ -69,4 +69,46 @@ internal class TvBrowseLayoutRetention(private val maxQueries: Int = 16) {
             if (next == BrowseViewMode.Wide) "browse-wide" else "browse-posters")
         pending = Intent(next, intentRevision)
     }
+
+    companion object {
+        fun saver(authority: String) = androidx.compose.runtime.saveable.Saver<TvBrowseLayoutRetention, android.os.Bundle>(save = { retained ->
+            android.os.Bundle().apply {
+                putString("authority", authority)
+                putLong("next", retained.nextVisit)
+                retained.visits.entries.forEachIndexed { i, (query, visit) ->
+                    putBundle("visit:$i", android.os.Bundle().apply {
+                        putStringArray("query", arrayOf(query.tab, query.library, query.sort, query.filter))
+                        putLong("id", visit.id); putString("last", visit.lastLayout?.name)
+                        visit.layouts.forEach { (mode, layout) ->
+                            putBundle(mode.name, android.os.Bundle().apply {
+                                putInt("index", layout.grid.firstVisibleItemIndex)
+                                putInt("offset", layout.grid.firstVisibleItemScrollOffset)
+                                val target = layout.focus.restorationState.lastTarget(layout.focus.screen)
+                                putString("surface", target?.surface); putString("item", target?.item)
+                            })
+                        }
+                    })
+                }
+            }
+        }, restore = { saved ->
+            if (saved.getString("authority") != authority) null else TvBrowseLayoutRetention().apply {
+                nextVisit = saved.getLong("next")
+                saved.keySet().filter { it.startsWith("visit:") }.sorted().take(maxQueries).forEach { key ->
+                    val bundle = saved.getBundle(key) ?: return@forEach
+                    val q = bundle.getStringArray("query")?.takeIf { it.size == 4 } ?: return@forEach
+                    val query = TvBrowseQuery(q[0] ?: return@forEach, q[1], q[2] ?: return@forEach, q[3] ?: return@forEach)
+                    visits[query] = Visit(bundle.getLong("id")).apply {
+                        lastLayout = BrowseViewMode.entries.firstOrNull { it.name == bundle.getString("last") }
+                        BrowseViewMode.entries.forEach { mode -> bundle.getBundle(mode.name)?.let { b ->
+                            val focus = TvFocusRestorer("${TvGridFocusPolicy.SCREEN_GRID}:$id:${mode.name}")
+                            val surface = b.getString("surface"); val item = b.getString("item")
+                            if (surface != null && item != null) focus.record(surface, item)
+                            layouts[mode] = TvBrowseLayoutState(focus, LazyGridState(b.getInt("index").coerceAtLeast(0), b.getInt("offset").coerceAtLeast(0)))
+                        } }
+                    }
+                }
+            }
+        })
+    }
+
 }

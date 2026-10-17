@@ -13,7 +13,7 @@ internal fun tvDetailPreferredSurface(page: DetailPageModel?, presentation: Deta
         if (connectionEnabled) add(TvDetailFocusPolicy.SURFACE_CONNECTION)
         if (page?.actions?.zip(presentation?.actionShelf?.actions.orEmpty())?.any { (action, rendered) ->
                 action.kind != DetailPageActionKind.Back && rendered.enabled } == true) add(TvDetailFocusPolicy.SURFACE_ACTIONS)
-        presentation?.slabs?.forEach { slab ->
+        presentation?.let { tvDetailVisibleSlabs(page, it) }?.forEach { slab ->
             if (page?.recovery?.actions?.zip(slab.actions)?.any { (action, rendered) ->
                     action.kind != DetailPageActionKind.Back && rendered.enabled } == true)
                 add(TvDetailFocusPolicy.recoverySurface(slab.testTag))
@@ -21,4 +21,18 @@ internal fun tvDetailPreferredSurface(page: DetailPageModel?, presentation: Deta
         page?.rails?.filter { it.items.isNotEmpty() }?.forEach { add(TvDetailFocusPolicy.railSurface(it.stableKey)) }
     }
     return last?.takeIf { it in available } ?: TvDetailFocusPolicy.SURFACE_BACK
+}
+
+/** Healthy local bookkeeping is not a recovery destination; real errors keep their actions. */
+internal fun tvDetailVisibleSlabs(page: DetailPageModel?, presentation: DetailStagePresentation) = presentation.slabs.filter { slab ->
+    val freshness = page?.recovery?.freshness
+    val loaded = page != null && page.emptyState == null
+    val healthyCache = loaded && freshness?.kind in setOf(
+        com.ferrex.android.core.detail.DetailFreshnessKind.Fresh,
+        com.ferrex.android.core.detail.DetailFreshnessKind.Empty,
+        com.ferrex.android.core.detail.DetailFreshnessKind.Syncing,
+    ) && slab.title == freshness?.title
+    !healthyCache && (slab.actions.isNotEmpty() || page?.emptyState != null ||
+        slab.tone == com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone.Warning ||
+        slab.tone == com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone.StaleOffline)
 }

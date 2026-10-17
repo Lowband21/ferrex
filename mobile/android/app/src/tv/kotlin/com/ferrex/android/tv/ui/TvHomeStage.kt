@@ -156,7 +156,8 @@ internal fun TvHomeContent(
                     ContinueWatchingSection(row.continueState, entries, imageResolutions, imageLoader, scope,
                         focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
                             if (entry.playbackLabel != null) homeActions?.onPlay?.invoke(row.key, entry.stableKey) else onDetails(entry)
-                        }, listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
+                        }, listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() },
+                        onBrowse = { onOpenGrid(selectedTab) })
                 } else {
                     // Only the actual collection destination can expose See all; no fixture route is promoted.
                     TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
@@ -229,21 +230,23 @@ internal fun ContinueWatchingSection(
     onRetry: () -> Unit,
     onSelect: (TvPosterEntry) -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    onBrowse: (() -> Unit)? = null,
 ) {
     TvSectionHeader("Continue Watching")
     when (val status = continueState.status) {
         ContinueWatchingStatus.Idle,
         ContinueWatchingStatus.Loading -> TvStateCopy(
             title = "Loading Continue Watching",
-            body = "Loading this server Home row.",
+            body = "Your next watch is on its way.",
             loading = status == ContinueWatchingStatus.Loading,
             compact = true,
         )
         ContinueWatchingStatus.Empty -> TvCompactActionPanel(
             title = "Nothing in progress",
             supportingText = "Start playback on a movie or episode and it will appear here.",
-            actions = listOf(
-                TvActionPanelAction("retry-continue", "Retry", TvActionRole.Retry, onSelect = onRetry),
+            actions = listOfNotNull(
+                onBrowse?.let { TvActionPanelAction("browse", "Browse library", TvActionRole.Primary, onSelect = it) },
+                TvActionPanelAction("retry-continue", "Refresh", TvActionRole.Retry, onSelect = onRetry),
             ),
             focusRestorer = focusRestorer,
             surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,

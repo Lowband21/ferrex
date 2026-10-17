@@ -154,7 +154,8 @@ internal fun TvHomeScreen(
     var collectionActionBusy by remember { mutableStateOf(false) }
     var collectionActionError by remember { mutableStateOf<String?>(null) }
     var collectionActionRetry by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var hydratedDetail by remember { mutableStateOf<DetailLoadResult?>(null) }
+    var hydratedDetail by remember(collectionAuthority) { mutableStateOf<DetailLoadResult?>(null) }
+    val detailHydrations = remember(collectionAuthority) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
     var browseEditorVisit by remember { mutableStateOf<TvBrowseEditorVisit?>(null) }
     var browseRestoreOpener by remember { mutableStateOf(false) }
     val headerFocus = remember { FocusRequester() }
@@ -168,20 +169,23 @@ internal fun TvHomeScreen(
     var modalFocus by remember { mutableStateOf("") }
     val inspectionOrigins = remember(collectionAuthority) { mutableMapOf<String,TvHomeChild?>() }
     val collectionLayouts = remember(collectionAuthority) { CollectionLayoutRetention<TvCollectionLayoutState>(collectionAuthority) }
-    val detailFocus = remember { mutableMapOf<String,TvFocusRestorer>() }
-    val detailScroll = remember { mutableMapOf<String,ScrollState>() }
-    val detailRailStates = remember(scope) { mutableMapOf<String, MutableMap<String, androidx.compose.foundation.lazy.LazyListState>>() }
+    val visitAuthority = listOf(state.serverUrl, state.user.id, state.loginGeneration, collectionAuthority?.contentAccessKey, collectionAuthority?.contentAccessEpoch).joinToString("|")
+    val detailVisits = rememberSaveable(visitAuthority, saver = TvDetailVisitRetention.saver(visitAuthority)) { TvDetailVisitRetention() }
+    val detailFocus = detailVisits.focus
+    val detailScroll = detailVisits.scroll
+    val detailRailStates = detailVisits.rails
     val directoryFocus = rememberTvFocusRestorer("collection-directory")
     val routePersistenceScope = remember(state.serverUrl, state.user.id) {
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id)
     }
-    val homeStageScroll = remember(scope) { ScrollState(0) }
-    val homeRailStates = rememberTvHomeRailStates(scope)
-    val homeFocusRestorer = rememberTvFocusRestorer(TvHomeFocusPolicy.SCREEN_HOME)
+    val homeVisit = rememberSaveable(visitAuthority, saver = TvHomeVisitRetention.saver(visitAuthority)) { TvHomeVisitRetention() }
+    val homeStageScroll = homeVisit.scroll
+    val homeRailStates = homeVisit.rails
+    val homeFocusRestorer = homeVisit.focus
     val searchFocusRestorer = rememberTvFocusRestorer(TvSearchFocusPolicy.SCREEN_SEARCH)
 
 
-    val childNavigation = remember {
+    val childNavigation = rememberSaveable(visitAuthority, saver = tvNavigationSaver(visitAuthority)) {
         val source = playbackSession?.activeRoute?.sourceDetailRoute?.let(com.ferrex.android.core.playback.MediaRoutePersistence::decodeRouteString)
         val caller = when (playbackSession?.returnSurface ?: ordinaryPlayback?.returnSurface(playbackSession?.activeRoute)) {
             com.ferrex.android.ui.player.PlaybackReturnSurface.Search -> TvReturnTarget.Search
@@ -365,7 +369,7 @@ internal fun TvHomeScreen(
     val browseBinding = indexBinding?.route
     val appliedBrowseQuery = queryOwner.state.applied
     val browseQuery = TvBrowseQuery(browseTab.name, activeBrowseLibrary?.id, appliedBrowseQuery.identityKey, "query-v1")
-    val browseLayouts = remember(browseBinding) { TvBrowseLayoutRetention() }
+    val browseLayouts = rememberSaveable(visitAuthority, saver = TvBrowseLayoutRetention.saver(visitAuthority)) { TvBrowseLayoutRetention() }
     val browsePreference = layoutPreferenceState.takeIf { layoutBinding != null && layoutBinding == browseBinding }
     val browseFallback = BrowseViewMode.valueOf(browsePreference?.choices?.mode(LayoutView.Browse)?.name ?: "Posters")
     val browseMode = browseLayouts.mode(browseFallback, browsePreference?.intentRevision)
@@ -471,9 +475,31 @@ internal fun TvHomeScreen(
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
 
     val detailScreen = childScreen as? TvHomeChild.Detail
-    val detailResult = remember(repositoryState, detailScreen?.route, hydratedDetail) {
-        detailScreen?.route?.let { route -> hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
+    val resolvedDetail = detailScreen?.route?.let { route ->
+        detailHydrations[route] ?: hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route)
     }
+    var detailHydrationRetry by remember(detailScreen?.focusScope, collectionAuthority) { mutableStateOf(0) }
+    var detailHydrationFailed by remember(detailScreen?.focusScope, collectionAuthority) { mutableStateOf(false) }
+    val needsDetailHydration = detailScreen != null && resolvedDetail is DetailLoadResult.Missing &&
+        collectionOccurrenceResolver != null && collectionAuthority != null && detailConnectionUi.networkActionsEnabled
+    val detailLoading = needsDetailHydration && !detailHydrationFailed
+    LaunchedEffect(detailScreen?.focusScope, collectionAuthority, needsDetailHydration, detailHydrationRetry) {
+        if (needsDetailHydration) {
+            val captured = detailScreen ?: return@LaunchedEffect
+            val authority = collectionAuthority ?: return@LaunchedEffect
+            val visit = childNavigation.visit
+            val result = collectionOccurrenceResolver?.resolve(authority,
+                CollectionMediaId(captured.route.mediaType.routeValue, captured.route.mediaId))
+            if (childNavigation.visit !== visit || childScreen != captured ||
+                CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != authority)
+                return@LaunchedEffect
+            if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
+                if (detailHydrations.size >= 24) detailHydrations.remove(detailHydrations.keys.first())
+                detailHydrations[captured.route] = result.data.tvWithRoute(captured.route)
+            } else detailHydrationFailed = true
+        }
+    }
+    val detailResult = if (detailLoading) null else resolvedDetail
     LaunchedEffect(detailResult, watchRepository) {
         when (val detail = detailResult) {
             is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
@@ -654,7 +680,7 @@ internal fun TvHomeScreen(
         ) {
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
-                val caller = when (val target = (childScreen as? TvHomeChild.Detail)?.returnTo) {
+                val caller = when (val target = (childScreen as? TvHomeChild.Detail)?.returnTo?.rootTarget()) {
                     TvReturnTarget.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
                     TvReturnTarget.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
                     is TvReturnTarget.Grid -> if (target.tab == HomeLibraryTab.Movies) com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
@@ -1082,6 +1108,7 @@ internal fun TvHomeScreen(
         )
         is TvHomeChild.Detail -> TvMediaDetailScreen(
             detailResult = detailResult,
+            restoreFocus = !detailLoading,
             onSave = if (collectionSaveController != null && CollectionMediaId.saveTarget(screen.route) != null) { { saveDetail(screen) } } else null,
             retainedFocusRestorer = currentDetailFocus,
             retainedScrollState = currentDetailScroll,
@@ -1095,7 +1122,7 @@ internal fun TvHomeScreen(
             connectionStatus = detailConnectionUi,
             onBack = { childScreen = screen.returnTo.toChild(state.connectionHealth) },
             onRetryConnection = onRetryConnection,
-            onRetryCacheSync = { retryDetailCacheSync(screen.route) },
+            onRetryCacheSync = { if (needsDetailHydration) { detailHydrationFailed = false; detailHydrationRetry++ } else retryDetailCacheSync(screen.route) },
             onClearSelectedCache = { screen.route.libraryId?.let { libraryRepository?.clearSelectedCache(scope, it) } },
             onClearAllCache = { libraryRepository?.clearAllCache(scope) },
             onChangeServer = onChangeServer,
@@ -1106,7 +1133,7 @@ internal fun TvHomeScreen(
             onMarkEpisodeWatched = { mediaId, watched -> runNetworkAction { watchRepository?.markEpisodeWatched(mediaId, watched) } },
             onMarkSeriesWatched = { tmdbId, watched -> runNetworkAction { watchRepository?.markSeriesWatched(tmdbId, watched) } },
             onPlaybackContract = { launchPlayback(it) },
-            onOpenDetail = { openDetail(it, screen.returnTo) },
+            onOpenDetail = { openDetail(it, TvReturnTarget.Detail(screen)) },
             onOpenDiagnostics = onOpenDiagnostics,
         )
         null -> TvHomeContent(

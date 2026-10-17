@@ -292,7 +292,6 @@ private fun TvBrowseQueryDialogContent(
                                     onFocused = { focused(action.key) },
                                     containerColor = when (action.key) {
                                         "clear-filters", "any" -> Color.Transparent
-                                        "apply", "done" -> ModernBrowseTheme.Copper.copy(alpha = if (action.enabled) 1f else .38f)
                                         else -> ModernBrowseTheme.DetailsAction
                                     })
                                 if (index == 0 && action.key in listOf("clear-filters", "any")) Spacer(Modifier.weight(1f))
@@ -328,9 +327,10 @@ private fun QueryChoice(action: QueryAction, requester: FocusRequester, surfaceK
                 }
                 Spacer(Modifier.width(8.dp))
             }
-            TvCompactText(action.label, TvCompactTextRole.Control, modifier = if (action.value != null) Modifier.width(124.dp) else Modifier.weight(1f), maxLines = 1,
+            TvCompactText(action.label, TvCompactTextRole.Control, modifier = Modifier.weight(1f), maxLines = 1,
                 color = if (!action.enabled) ModernBrowseTheme.Muted.copy(alpha = .4f) else if (action.selected == true) ModernBrowseTheme.Teal else ModernBrowseTheme.Text)
             action.value?.let {
+                Spacer(Modifier.width(12.dp))
                 TvCompactText(it, TvCompactTextRole.Control, Modifier.weight(1f), maxLines = 1, color = ModernBrowseTheme.Muted)
                 Spacer(Modifier.width(8.dp))
                 TvCompactText("›", TvCompactTextRole.Control, color = ModernBrowseTheme.Muted)

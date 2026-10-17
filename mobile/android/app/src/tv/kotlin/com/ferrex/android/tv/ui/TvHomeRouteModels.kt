@@ -8,7 +8,7 @@ import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.browse.MovieFilterMode
 import com.ferrex.android.core.browse.MovieSortMode
 
-internal fun TvReturnTarget.toChild(connectionHealth: AuthConnectionHealth): TvHomeChild? = if (this == TvReturnTarget.Channels) TvHomeChild.Channels else if (this == TvReturnTarget.Collections) TvHomeChild.Collections else when (
+internal fun TvReturnTarget.toChild(connectionHealth: AuthConnectionHealth): TvHomeChild? = if (this is TvReturnTarget.Detail) parent else if (this == TvReturnTarget.Channels) TvHomeChild.Channels else if (this == TvReturnTarget.Collections) TvHomeChild.Collections else when (
     AuthenticatedHomeBackPolicy.detailBackDestination(connectionHealth, toDetailBackDestination())
 ) {
     AuthenticatedDetailBackDestination.Home -> null
@@ -18,6 +18,7 @@ internal fun TvReturnTarget.toChild(connectionHealth: AuthConnectionHealth): TvH
 }
 
 internal fun TvReturnTarget.toDetailBackDestination(): AuthenticatedDetailBackDestination = when (this) {
+    is TvReturnTarget.Detail -> parent.returnTo.toDetailBackDestination()
     TvReturnTarget.Home -> AuthenticatedDetailBackDestination.Home
     TvReturnTarget.Search -> AuthenticatedDetailBackDestination.Search
     TvReturnTarget.Collections -> AuthenticatedDetailBackDestination.Home
@@ -38,6 +39,7 @@ internal sealed interface TvHomeChild {
 }
 
 internal sealed interface TvReturnTarget {
+    data class Detail(val parent: TvHomeChild.Detail) : TvReturnTarget
     data object Channels : TvReturnTarget
     data object Collections : TvReturnTarget
     data object Home : TvReturnTarget
@@ -59,3 +61,9 @@ internal sealed interface MovieIndexUiState {
 
 internal const val GRID_IMAGE_PREFETCH_LIMIT = 96
 internal const val GRID_IMAGE_OVERSCAN_ITEMS = 32
+
+/** Playback stores the origin surface while the live detail chain retains each exact visit. */
+internal tailrec fun TvReturnTarget.rootTarget(): TvReturnTarget = when (this) {
+    is TvReturnTarget.Detail -> parent.returnTo.rootTarget()
+    else -> this
+}

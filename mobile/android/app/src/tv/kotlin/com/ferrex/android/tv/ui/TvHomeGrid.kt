@@ -385,8 +385,10 @@ private fun TvGridEmptyState(
             else -> "Browse results not ready"
         },
         supportingText = query.state.error ?: if (query.currentOrder?.counts?.matched == 0)
-            "No titles match the applied query. Open Sort & filter to edit it." else "Retry the selected library or inspect its status.",
-        actions = gridRecoveryActions(
+            "Try a different title or change your filters." else if (query.state.loading) "Loading your library results." else "Retry the selected library or inspect its status.",
+        actions = if (query.state.loading) emptyList() else if (query.state.error == null && query.currentOrder?.counts?.matched == 0)
+            listOf(TvActionPanelAction("edit-query", "Sort & filter", TvActionRole.Primary, onSelect = query.onOpen))
+            else gridRecoveryActions(
             selectedId = selectedId,
             retryAllLabel = retryAllLabel,
             onSyncSelected = onSyncSelected,
