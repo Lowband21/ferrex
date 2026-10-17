@@ -227,6 +227,22 @@ impl ImageService {
         svc
     }
 
+    /// Custom assets are already decoded and committed. Existing SSE filtering
+    /// still checks current image authority before announcing their readiness.
+    pub fn announce_entity_artwork(&self, iid: Uuid, token: String) {
+        for imz in [
+            ImageSize::poster(),
+            ImageSize::backdrop(),
+            ImageSize::thumbnail(),
+        ] {
+            let _ = self.image_events.send(ImageReadyEvent {
+                iid,
+                imz,
+                token: token.clone(),
+            });
+        }
+    }
+
     pub fn subscribe_image_events(
         &self,
     ) -> broadcast::Receiver<ImageReadyEvent> {

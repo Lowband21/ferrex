@@ -1,9 +1,9 @@
-pub(crate) mod channel_source;
 pub(crate) mod atomic_edits;
 mod authoring;
-mod authoring_resolution;
 mod authoring_reads;
+mod authoring_resolution;
 mod browse_query;
+pub(crate) mod channel_source;
 mod current_rules;
 use std::collections::{HashMap, HashSet};
 
@@ -275,7 +275,7 @@ impl PostgresCollectionRepository {
                     page:
                         crate::api::types::collections::CollectionPagination {
                             cursor: None,
-                            limit: 1,
+                            limit: super::artwork::AUTOMATIC_CANDIDATES,
                         },
                     availability: None,
                 },
@@ -283,6 +283,30 @@ impl PostgresCollectionRepository {
             )
             .await?,
         };
+        let stored =
+            super::artwork::PostgresArtworkRepository::collection_presentation(
+                &summary.artwork,
+            );
+        let presentation =
+            super::artwork::PostgresArtworkRepository::new(self.pool.clone())
+                .project_from_media(
+                    corpus,
+                    stored,
+                    projection
+                        .items
+                        .iter()
+                        .take(usize::from(super::artwork::AUTOMATIC_CANDIDATES))
+                        .map(|item| *item.media_id.as_uuid())
+                        .collect(),
+                )
+                .await?;
+        summary.artwork.poster_iid =
+            presentation.poster.as_ref().map(|v| v.iid);
+        summary.artwork.backdrop_iid =
+            presentation.backdrop.as_ref().map(|v| v.iid);
+        summary.artwork.thumbnail_iid =
+            presentation.thumbnail.as_ref().map(|v| v.iid);
+        summary.artwork.presentation = Some(presentation);
         summary.item_count = projection.page.total as u32;
         summary.materialization = projection.materialization;
         summary.materialization.item_count = summary.item_count;
@@ -363,6 +387,11 @@ impl PostgresCollectionRepository {
         let duplicate_policy =
             Self::encode_duplicate_policy(request.duplicate_policy);
         let media_scope = Self::to_json(&request.media_scope, "media scope")?;
+        if request.artwork.presentation.is_some() {
+            return Err(MediaError::InvalidMedia(
+                "use_artwork_api_for_presentation".into(),
+            ));
+        }
         let artwork = Self::to_json(&request.artwork, "collection artwork")?;
         let theme = Self::to_json(&request.theme, "collection theme")?;
         let provenance = Self::provenance_for_request(
@@ -2408,8 +2437,6 @@ impl PostgresCollectionRepository {
 
         Ok(())
     }
-
-
 }
 
 #[async_trait]
@@ -2524,6 +2551,15 @@ impl CollectionRepository for PostgresCollectionRepository {
         request: UpdateCollectionRequest,
     ) -> Result<CollectionDetail> {
         self.require_legacy_owner(id).await?;
+        if request
+            .artwork
+            .as_ref()
+            .is_some_and(|art| art.presentation.is_some())
+        {
+            return Err(MediaError::InvalidMedia(
+                "use_artwork_api_for_presentation".into(),
+            ));
+        }
         let title = request
             .title
             .as_deref()
@@ -2568,7 +2604,7 @@ impl CollectionRepository for PostgresCollectionRepository {
                 presentation = COALESCE($5::varchar, presentation),
                 media_scope = COALESCE($6::jsonb, media_scope),
                 duplicate_policy = COALESCE($7::varchar, duplicate_policy),
-                artwork = COALESCE($8::jsonb, artwork),
+                artwork = CASE WHEN $8::jsonb IS NULL THEN artwork ELSE $8::jsonb || CASE WHEN artwork ? 'presentation' THEN jsonb_build_object('presentation', artwork->'presentation') ELSE '{}'::jsonb END END,
                 theme = COALESCE($9::jsonb, theme),
                 revision = revision + 1,
                 etag = concat('collection:', id::text, ':v', revision + 1),
@@ -2576,6 +2612,7 @@ impl CollectionRepository for PostgresCollectionRepository {
             WHERE id = $1
               AND deleted_at IS NULL
               AND ($10::bigint IS NULL OR revision = $10)
+              AND ($8::jsonb IS NULL OR NOT (artwork ? 'presentation'))
               AND NOT EXISTS(SELECT 1 FROM live_collection_heads h WHERE h.collection_id=$1
                   AND (($4::varchar IS NOT NULL AND $4<>visibility)
                     OR ($6::jsonb IS NOT NULL AND $6<>media_scope)
@@ -2774,7 +2811,9 @@ impl CollectionRepository for PostgresCollectionRepository {
         id: CollectionId,
         limit: Option<u16>,
     ) -> Result<Option<CollectionSourceSnapshot>> {
-        if self.is_browse(id).await? { return self.browse_home(corpus,id,limit).await; }
+        if self.is_browse(id).await? {
+            return self.browse_home(corpus, id, limit).await;
+        }
         use crate::api::types::collections::CollectionVisibility;
         use crate::application::lab_selection::canonical_hash;
         use crate::database::repository_ports::content_access::ContentAccessRepository;
@@ -2944,7 +2983,7 @@ impl CollectionRepository for PostgresCollectionRepository {
                                 limit: if request.include_items_preview {
                                     CollectionPagination::default().limit
                                 } else {
-                                    1
+                                    super::artwork::AUTOMATIC_CANDIDATES
                                 },
                                 cursor: None,
                             },
@@ -3164,7 +3203,7 @@ impl CollectionRepository for PostgresCollectionRepository {
                         ListCollectionItemsRequest {
                             page: CollectionPagination {
                                 cursor: None,
-                                limit: 1,
+                                limit: super::artwork::AUTOMATIC_CANDIDATES,
                             },
                             availability: None,
                         },

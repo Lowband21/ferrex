@@ -440,6 +440,8 @@ pub enum CollectionArtworkSource {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct CollectionArtwork {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<super::artwork::ArtworkPresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poster_iid: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop_iid: Option<Uuid>,

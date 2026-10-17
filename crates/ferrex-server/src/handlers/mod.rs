@@ -41,3 +41,5 @@ pub mod collection_authoring;
 
 // Shared typed target boundary for JSON and stream watch progress.
 mod watch_target;
+
+pub mod artwork;

@@ -18,6 +18,8 @@ pub struct HistoryCapability {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork: Option<NativeServiceVersion>,
     pub schema_version: u32,
     pub server_id: Uuid,
     pub home: Option<HomeServiceCapabilities>,

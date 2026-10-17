@@ -71,6 +71,7 @@ use crate::{
 
 /// Create all v1 API routes
 pub fn create_v1_router(state: AppState) -> Router<AppState> {
+    crate::handlers::artwork::start_cleanup(&state);
     // Combine all routes
     Router::new()
         .merge(auth::tv_authorization::public_routes())
@@ -468,6 +469,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         )
         .merge(crate::handlers::home::routes(std::sync::Arc::new(ferrex_core::domain::home::HomeCatalog::production())))
         // Account-scoped portable history; shares the authenticated corpus layer.
+        .route(v1::artwork::ENTITY, get(crate::handlers::artwork::get).put(crate::handlers::artwork::put))
+        .route(v1::artwork::UPLOAD, post(crate::handlers::artwork::upload).delete(crate::handlers::artwork::cancel).layer(axum::extract::DefaultBodyLimit::max(ferrex_core::api::types::artwork::ARTWORK_MAX_UPLOAD_BYTES)))
         .route(v1::native::CAPABILITIES, get(crate::handlers::native_capabilities::get))
         .route(v1::native::HISTORY, get(crate::handlers::history::list))
         .route(v1::native::HISTORY_ITEM, get(crate::handlers::history::reopen).put(crate::handlers::history::put).delete(crate::handlers::history::delete))

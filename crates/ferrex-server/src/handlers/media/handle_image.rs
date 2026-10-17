@@ -230,6 +230,11 @@ async fn image_manifest_status(
     iid: Uuid,
     imz: ImageSize,
 ) -> ImageManifestStatus {
+    match ferrex_core::database::repositories::artwork::PostgresArtworkRepository::new(state.postgres().pool().clone()).manifest(iid).await {
+        Ok(Some((token, byte_len))) => return ImageManifestStatus::Ready { token, byte_len },
+        Ok(None) => {},
+        Err(_) => return ImageManifestStatus::Missing { reason: "Image lookup failed".into() },
+    }
     #[cfg(feature = "demo")]
     {
         if matches!(
@@ -361,6 +366,11 @@ pub async fn get_image_blob_handler(
     {
         Ok(true) => {}
         Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+    match ferrex_core::database::repositories::artwork::PostgresArtworkRepository::new(state.postgres().pool().clone()).blob(corpus.account_id(), &token).await {
+        Ok(Some(bytes)) => return ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, BLOB_CACHE_CONTROL)], bytes).into_response(),
+        Ok(None) => {},
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
     let etag = format!("\"{token}\"");

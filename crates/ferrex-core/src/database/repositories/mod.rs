@@ -35,3 +35,5 @@ pub mod live_collections;
 pub mod history;
 pub mod companion;
 pub mod home;
+
+pub mod artwork;

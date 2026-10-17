@@ -152,3 +152,5 @@ pub mod tv_authorization;
 pub mod collection_authoring;
 
 pub mod media_references;
+
+pub mod artwork;

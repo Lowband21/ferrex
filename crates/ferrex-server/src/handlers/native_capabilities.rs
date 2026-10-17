@@ -7,6 +7,9 @@ pub async fn get(
     Extension(c): Extension<AuthorizedCorpus>,
 ) -> Json<ApiResponse<NativeCapabilities>> {
     Json(ApiResponse::success(NativeCapabilities {
+        artwork: Some(NativeServiceVersion {
+            version: ferrex_core::api::types::artwork::ARTWORK_VERSION,
+        }),
         schema_version: 1,
         server_id: c.server_id(),
         home: Some(HomeServiceCapabilities {

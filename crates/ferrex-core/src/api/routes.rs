@@ -6,6 +6,10 @@ macro_rules! v1_path {
 
 /// Versioned API route definitions shared across Ferrex services
 pub mod v1 {
+    pub mod artwork {
+        pub const ENTITY: &str = v1_path!("/artwork/{kind}/{id}");
+        pub const UPLOAD: &str = v1_path!("/artwork/uploads/{id}");
+    }
     pub mod channels {
         pub const COLLECTION_PREVIEW: &str =
             "/api/v1/channels/collection-preview";
