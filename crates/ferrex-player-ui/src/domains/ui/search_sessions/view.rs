@@ -450,7 +450,7 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             .max_width(560.0 * scale)
             .max_height((bounds.height - 32.0 * scale).max(1.0))
             .style(|_| container::Style {
-                background: Some(Color::from_rgb8(38, 40, 51).into()),
+                background: Some(Color::from_rgb8(17, 27, 35).into()),
                 border: iced::Border {
                     color: Color::from_rgb8(56, 80, 90),
                     width: 1.0,
