@@ -1760,9 +1760,6 @@ pub(crate) fn with_playback_recovery<'a>(
 
 pub fn view(state: &State) -> Element<'_, UiMessage> {
     if let Some(editor) = super::artwork::editor_view(state) { return editor; }
-    if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) {
-        return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
-    }
     if !state.interface_mode.is_tenfoot()
         && !state.domains.ui.state.channels.personal_finite
     {
@@ -1797,6 +1794,12 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             }
         }
         return view;
+    }
+    // Personal channels read their directory, board and pickers through the
+    // authorized server API; missing catalogue art already has a placeholder.
+    // Only the finite editor requires the full local catalogue to operate.
+    if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) {
+        return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
     }
     if let Some(view) = presentation::view(state) {
         if !state.interface_mode.is_tenfoot()

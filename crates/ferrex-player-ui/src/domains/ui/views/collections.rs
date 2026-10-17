@@ -419,12 +419,15 @@ fn collections_header(state: &State) -> Element<'_, UiMessage> {
             ]
             .spacing(6),
             Space::new().width(Length::Fill),
-            button("New collection")
+            button(text("New collection").size(fonts.body))
                 .on_press(CollectionsMessage::ToggleCreateForm.into())
                 .style(theme::Button::Primary.style()),
-            button(if loading { "Refreshing…" } else { "Refresh" })
-                .on_press(CollectionsMessage::Refresh.into())
-                .style(theme::Button::Secondary.style()),
+            button(
+                text(if loading { "Refreshing…" } else { "Refresh" })
+                    .size(fonts.body)
+            )
+            .on_press(CollectionsMessage::Refresh.into())
+            .style(theme::Button::Secondary.style()),
         ]
         .spacing(12)
         .align_y(iced::Alignment::Center)
@@ -438,11 +441,14 @@ fn collection_create_form<'a>(
     form: &'a CollectionCreateFormState,
     fonts: &crate::infra::design_tokens::fonts::FontTokens,
 ) -> Element<'a, UiMessage> {
-    let mut submit = button(if form.submitting {
-        "Creating…"
-    } else {
-        "Create collection"
-    })
+    let mut submit = button(
+        text(if form.submitting {
+            "Creating…"
+        } else {
+            "Create collection"
+        })
+        .size(fonts.body),
+    )
     .style(theme::Button::Primary.style());
     if !form.submitting {
         submit = submit.on_press(CollectionsMessage::SubmitCreate.into());

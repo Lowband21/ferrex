@@ -9,7 +9,7 @@ use ferrex_model::{ImageSize, MediaID, SeriesID};
 use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::{
     Border, Color, Element, Font, Length, Theme,
-    widget::{self, button, column, container, row, text},
+    widget::{self, button, column, container, row, scrollable, text},
 };
 use rkyv::option::ArchivedOption;
 
@@ -56,29 +56,42 @@ impl<'a> Context<'a> {
             },
         }
     }
+    pub fn inset(self) -> f32 {
+        self.scale(if self.bounds.height < self.scale(600.0) {
+            14.0
+        } else {
+            28.0
+        })
+    }
     pub fn split(
         self,
         left: Element<'a, Message>,
         right: Element<'a, Message>,
+        source_scroll: Option<iced::widget::Id>,
     ) -> Element<'a, Message> {
+        let scroll = |content, id: Option<iced::widget::Id>| {
+            let view = scrollable(content).height(Length::Fill);
+            match id {
+                Some(id) => view.id(id).on_scroll(|v| {
+                    Message::SourcesScrolled(v.absolute_offset().y)
+                }),
+                None => view,
+            }
+        };
         if self.bounds.width < self.scale(820.0) {
-            column![
-                container(left)
-                    .width(Length::Fill)
-                    .height(Length::FillPortion(3)),
-                container(right)
-                    .width(Length::Fill)
-                    .height(Length::FillPortion(2))
-            ]
-            .spacing(self.scale(14.0))
-            .height(Length::Fill)
+            // One body keeps each editor control usable on short windows.
+            // Nested proportional viewports leave only a few text lines visible.
+            scroll(
+                column![left, right].spacing(self.scale(24.0)).into(),
+                source_scroll,
+            )
             .into()
         } else {
             row![
-                container(left)
+                container(scroll(left, source_scroll))
                     .width(Length::FillPortion(3))
                     .height(Length::Fill),
-                container(right)
+                container(scroll(right, None))
                     .width(Length::FillPortion(2))
                     .height(Length::Fill)
             ]

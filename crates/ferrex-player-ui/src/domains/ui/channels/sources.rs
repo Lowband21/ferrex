@@ -156,23 +156,18 @@ fn sources<'a>(
             visual::header(c, "Sources and forecast", true),
             visual::errors(state, c),
             c.split(
-                scrollable(list)
-                    .id(iced::widget::Id::from(format!(
-                        "personal-sources:{:?}",
-                        draft.id
-                    )))
-                    .on_scroll(|v| Message::SourcesScrolled(
-                        v.absolute_offset().y
-                    ))
-                    .height(Length::Fill)
-                    .into(),
+                list.into(),
                 preview,
+                Some(iced::widget::Id::from(format!(
+                    "personal-sources:{:?}",
+                    draft.id
+                ))),
             ),
             footer,
         ]
         .spacing(c.scale(18.0)),
     )
-    .padding(c.scale(28.0))
+    .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| p.panel(p.background))
@@ -311,7 +306,7 @@ fn preview<'a>(
             15.0,
         ));
     }
-    scrollable(content).height(Length::Fill).into()
+    content.into()
 }
 fn source_settings<'a>(
     state: &'a PersonalState,
@@ -421,10 +416,7 @@ fn source_settings<'a>(
     container(
         column![
             visual::header(c, "Source settings", false),
-            c.split(
-                scrollable(settings).height(Length::Fill).into(),
-                preview(state, c)
-            ),
+            c.split(settings.into(), preview(state, c), None,),
             row![
                 c.action("Done", Message::SettingsDone, true, true),
                 c.action("Cancel", Message::SettingsCancel, true, false)
@@ -433,7 +425,7 @@ fn source_settings<'a>(
         ]
         .spacing(c.scale(20.0)),
     )
-    .padding(c.scale(28.0))
+    .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| p.panel(p.background))
@@ -501,10 +493,7 @@ fn turn_settings<'a>(
     container(
         column![
             visual::header(c, "Turn settings", false),
-            c.split(
-                scrollable(settings).height(Length::Fill).into(),
-                preview(state, c)
-            ),
+            c.split(settings.into(), preview(state, c), None,),
             row![
                 c.action("Done", Message::SettingsDone, true, true),
                 c.action("Cancel", Message::SettingsCancel, true, false)
@@ -513,7 +502,7 @@ fn turn_settings<'a>(
         ]
         .spacing(c.scale(20.0)),
     )
-    .padding(c.scale(28.0))
+    .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| p.panel(p.background))
@@ -536,7 +525,7 @@ pub(super) fn watch_record<'a>(
         false,
     ));
     container(content)
-        .padding(c.scale(28.0))
+        .padding(c.inset())
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| p.panel(p.background))

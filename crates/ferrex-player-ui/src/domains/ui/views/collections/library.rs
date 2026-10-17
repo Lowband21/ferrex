@@ -135,17 +135,19 @@ fn collection_content_at<'a>(
         bounds,
     );
     let context = workspace.and_then(|w| w.context_text());
-    let gap: Element<'a, UiMessage> = if let Some(context) = context {
-        container(
-            text(context)
+    let context: Element<'a, UiMessage> = context.map_or_else(
+        || Space::new().into(),
+        |value| {
+            text(value)
                 .font(iced::Font::with_name("Inter"))
-                .size(14.0 * scale),
-        )
-        .height(56.0 * scale)
-        .center_y(56.0 * scale)
-        .into()
+                .size(14.0 * scale)
+                .into()
+        },
+    );
+    let art_height = if bounds.height < 600.0 * scale {
+        36.0
     } else {
-        Space::new().height(8.0 * scale).into()
+        72.0
     };
     use crate::domains::ui::artwork::{self, Entity, Variant};
     let identity = Entity::Collection(id.0);
@@ -154,8 +156,8 @@ fn collection_content_at<'a>(
         identity,
         Variant::Poster,
         detail.summary.artwork.poster_iid,
-        48.0 * scale,
-        72.0 * scale,
+        art_height * 2.0 / 3.0 * scale,
+        art_height * scale,
     );
     let artwork_controls = row![
         art,
@@ -165,11 +167,13 @@ fn collection_content_at<'a>(
             &detail.summary.title,
             artwork::can_edit_collection(state, &detail.summary)
                 && workspace.is_none_or(|w| !w.is_editing())
-        )
+        ),
+        context,
     ]
     .spacing(12.0 * scale)
     .align_y(iced::Alignment::Center);
-    column![bar, artwork_controls, gap, content]
+    column![bar, artwork_controls, content]
+        .spacing(8.0 * scale)
         .height(Length::Fill)
         .into()
 }
