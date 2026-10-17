@@ -1,6 +1,7 @@
 package com.ferrex.android.navigation
 
 import androidx.activity.compose.BackHandler
+import com.ferrex.android.ui.auth.tv.TvAuthorizationSurface
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -21,11 +22,12 @@ import com.ferrex.android.ui.auth.tv.PhoneTvAuthorizationScreen
             onReviewCode = { owner.review(state, it) }, onDecision = { owner.decide(state, it) },
             onCheckDecision = { owner.checkDecision(state) }, onBack = owner::closePhone,
             initialCode = state.initialCode, differentServer = state.differentServer)
-    } else Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+    } else TvAuthorizationSurface { Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
         if (state.connecting) CircularProgressIndicator()
         Text(if (state.connecting) "Connecting to TV sign-in…" else "TV sign-in could not be reached")
         if (state.failed) TextButton(onClick = owner::openPhone) { Text("Retry") }
         TextButton(onClick = owner::closePhone) { Text("Back to Account") }
+    }
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
@@ -42,10 +43,10 @@ fun PhoneTvAuthorizationScreen(
     initialCode: String? = null,
     differentServer: Boolean = false,
 ) {
-    var code by remember(identity.binding, initialCode) { mutableStateOf(initialCode.orEmpty()) }
+    var code by rememberSaveable(identity.binding, initialCode) { mutableStateOf(initialCode.orEmpty()) }
     // A fresh Account entry after a settled request, or a newly matched QR, starts
     // the existing code-entry view. Stage updates keep the result of the current request visible.
-    var enterNewCode by remember(identity.binding, initialCode) {
+    var enterNewCode by rememberSaveable(identity.binding, initialCode) {
         mutableStateOf(initialCode != null || state.stage in setOf(TvPhoneStage.Approved, TvPhoneStage.Rejected, TvPhoneStage.Expired, TvPhoneStage.Unavailable))
     }
     val acceptedWorkPending = state.stage in setOf(TvPhoneStage.Loading, TvPhoneStage.Submitting, TvPhoneStage.DecisionUnknown)
@@ -59,11 +60,11 @@ fun PhoneTvAuthorizationScreen(
     }
     BackHandler(onBack = onBack)
     TvAuthorizationSurface(modifier) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
+        Column(Modifier.widthIn(max = 720.dp).fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().padding(horizontal = 24.dp, vertical = 16.dp)) {
             TextButton(onClick = onBack, modifier = Modifier.testTag("phone-tv-auth-back")) { Text("‹  Account", color = ModernBrowseTheme.Text) }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 Spacer(Modifier.height(20.dp))
-                Text(phoneTitle(state.stage, entry, differentServer), style = MaterialTheme.typography.headlineLarge,
+                Text(if (!entry && !differentServer && state.failure == TvFailure.Denied) "Phone enrollment required" else phoneTitle(state.stage, entry, differentServer), style = MaterialTheme.typography.headlineLarge,
                     modifier = Modifier.semantics { heading() })
                 Text(phoneBody(state.stage, entry, differentServer), style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -97,6 +98,10 @@ fun PhoneTvAuthorizationScreen(
                 when {
                     differentServer -> PhoneAction("Back to account", onBack)
                     entry -> PhoneAction("Review TV", ::reviewEnteredCode, canAct && normalizeTvCode(code) != null)
+                    state.stage == TvPhoneStage.Unavailable && state.failure == TvFailure.Denied -> {
+                        PhoneAction("Enter a new code", { enterNewCode = true }, canAct)
+                        PhoneAction("Back to account", onBack, secondary = true)
+                    }
                     state.stage == TvPhoneStage.Review -> {
                         PhoneAction("Approve sign-in", { onDecision(true) }, canAct)
                         PhoneAction("Reject request", { onDecision(false) }, canAct, secondary = true)
@@ -157,7 +162,7 @@ private fun phoneBody(stage: TvPhoneStage, entry: Boolean, differentServer: Bool
 private fun phoneFailure(failure: TvFailure?): String = when (failure) {
     TvFailure.NotFound -> "The code was not found or is no longer available. Check the code and selected server."
     TvFailure.AuthenticationRequired -> "Sign in on this phone before reviewing the TV."
-    TvFailure.Denied -> "This phone session cannot approve the request."
+    TvFailure.Denied -> "This phone needs server-approved device enrollment before it can approve a TV. Enrollment is not available here yet. On the TV, choose Use username and password to sign in."
     TvFailure.RateLimited -> "Wait a moment before trying again."
     TvFailure.StaleScope -> "The account or server changed. Open TV sign-in from the current account."
     else -> "Check your connection and try again."
@@ -166,14 +171,19 @@ private fun phoneFailure(failure: TvFailure?): String = when (failure) {
 /** Shared published background and existing Inter/button primitives; no feature-owned image worker. */
 @Composable
 internal fun TvAuthorizationSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val colors = MaterialTheme.colorScheme.copy(primary = Color(0xFF285E68), onPrimary = ModernBrowseTheme.Text,
+    val colors = MaterialTheme.colorScheme.copy(primary = ModernBrowseTheme.Teal, onPrimary = ModernBrowseTheme.Canvas,
+        background = ModernBrowseTheme.Canvas, surface = ModernBrowseTheme.Canvas,
         primaryContainer = ModernBrowseTheme.DetailsAction, secondary = ModernBrowseTheme.Teal,
         onSurface = ModernBrowseTheme.Text, onBackground = ModernBrowseTheme.Text, onSurfaceVariant = ModernBrowseTheme.Muted,
         outline = ModernBrowseTheme.Teal)
     MaterialTheme(colorScheme = colors) {
         ModernBrowseTypography {
-            Box(modifier.fillMaxSize().background(ModernBrowseTheme.Canvas)) {
-                SelectedBackgroundHost(enabled = !LocalInspectionMode.current) { content() }
+            CompositionLocalProvider(LocalContentColor provides ModernBrowseTheme.Text) {
+                Box(modifier.fillMaxSize().background(ModernBrowseTheme.Canvas), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+                    SelectedBackgroundHost(enabled = !LocalInspectionMode.current) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) { content() }
+                    }
+                }
             }
         }
     }

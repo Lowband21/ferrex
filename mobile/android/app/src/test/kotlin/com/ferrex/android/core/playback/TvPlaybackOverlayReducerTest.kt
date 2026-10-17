@@ -5,15 +5,22 @@ import org.junit.Test
 
 class TvPlaybackOverlayReducerTest {
     @Test
-    fun backShowsHiddenControlsBeforeExiting() {
-        val hidden = TvPlaybackOverlayUiState(controlsVisible = false, isPlaying = true)
+    fun backExitsWithVisibleOrAutoHiddenControls() {
+        for (visible in listOf(true, false)) {
+            val state = TvPlaybackOverlayUiState(controlsVisible = visible, isPlaying = true)
+            val (_, effect) = TvPlaybackOverlayReducer.reduce(state, TvPlaybackOverlayEvent.Back)
+            assertEquals(TvPlaybackOverlayEffect.ExitPlayback, effect)
+        }
+    }
 
-        val (shown, firstEffect) = TvPlaybackOverlayReducer.reduce(hidden, TvPlaybackOverlayEvent.Back)
-        val (_, secondEffect) = TvPlaybackOverlayReducer.reduce(shown, TvPlaybackOverlayEvent.Back)
-
-        assertEquals(true, shown.controlsVisible)
+    @Test
+    fun backAfterPickerDismissalStillExitsIfAutoHideRunsBetweenPresses() {
+        val picker = TvPlaybackOverlayUiState(picker = TvTrackPickerKind.Audio, isPlaying = true)
+        val (dismissed, firstEffect) = TvPlaybackOverlayReducer.reduce(picker, TvPlaybackOverlayEvent.Back)
+        val (hidden, _) = TvPlaybackOverlayReducer.reduce(dismissed, TvPlaybackOverlayEvent.AutoHideTimeout)
+        val (_, finalEffect) = TvPlaybackOverlayReducer.reduce(hidden, TvPlaybackOverlayEvent.Back)
         assertEquals(TvPlaybackOverlayEffect.RestoreSafeFocus, firstEffect)
-        assertEquals(TvPlaybackOverlayEffect.ExitPlayback, secondEffect)
+        assertEquals(TvPlaybackOverlayEffect.ExitPlayback, finalEffect)
     }
 
     @Test

@@ -1016,7 +1016,7 @@ internal fun TvHomeScreen(
         TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.connectionHealth.name,
             onRetryConnection, { syncSelectedLibrary(selectedTab) },
             { (if(selectedTab == HomeLibraryTab.Movies) selectedMovieInfo?.id else selectedSeriesInfo?.id)?.let { libraryRepository?.clearSelectedCache(scope,it) } },
-            { libraryRepository?.clearAllCache(scope) }, onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{childScreen=null})
+            { libraryRepository?.clearAllCache(scope) }, onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{childScreen=null}, requiresPinSetup = state.requiresPinSetup)
         TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
             onInspect=::inspectCollection,onMemberOccurrence={ resolveCollectionMember(it,false) },onBack=::closeCollection,
             cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},

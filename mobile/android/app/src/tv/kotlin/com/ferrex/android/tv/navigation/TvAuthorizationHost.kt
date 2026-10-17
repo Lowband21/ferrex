@@ -1,6 +1,7 @@
 package com.ferrex.android.tv.navigation
 
 import androidx.activity.compose.BackHandler
+import com.ferrex.android.ui.auth.tv.TvAuthorizationSurface
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -28,7 +29,7 @@ import com.ferrex.android.tv.ui.foundation.TvFocusableButton
         TvPhoneSignInScreen(TvPhoneSignInIdentity(binding, state.serverName, state.deviceName), state.feature,
             onAction = { owner.tvAction(state, it) }, qrContent = { payload, modifier -> TvAuthorizationQr(payload, modifier) },
             actionsEnabled = !state.preparing)
-    } else Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(48.dp),
+    } else TvAuthorizationSurface { Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(48.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
         if (state.connecting) CircularProgressIndicator()
         Text(if (state.connecting) "Connecting to phone sign-in…" else "Phone sign-in could not be reached")
@@ -37,5 +38,6 @@ import com.ferrex.android.tv.ui.foundation.TvFocusableButton
         })
         TvFocusableButton("Use username and password", focusRequester = if (!state.failed) firstFocus else null,
             onClick = { owner.tvAction(state, TvSignInAction.UsePassword) })
+    }
     }
 }

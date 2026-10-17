@@ -59,6 +59,8 @@ data class DevicePasswordLoginRequest(
     val password: String,
     @SerialName("device_info") val deviceInfo: DeviceInfo,
     @SerialName("remember_device") val rememberDevice: Boolean = false,
+    @SerialName("device_public_key") val devicePublicKey: String? = null,
+    @SerialName("device_key_alg") val deviceKeyAlgorithm: String? = null,
 )
 
 @Serializable

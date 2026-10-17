@@ -474,6 +474,72 @@ class AuthManagerTest {
         assertEquals(false, loginCall.rememberDevice)
     }
 
+    private suspend fun rememberFixture(proofMismatch: Boolean = false): Fixture {
+        val preferences = TvProofTestPreferences()
+        val proofStore = TvAuthorizationProofStore { preferences.instance }
+        if (proofMismatch) proofStore.open("10000000-0000-0000-0000-000000000099")
+        val f = Fixture(tvProofStore = proofStore)
+        f.storage.serverUrl = "http://ferrex.local"
+        f.storage.localDeviceId = "018f5f8d-0000-7000-8000-000000000001"
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        check(f.manager.loginWithPassword(testUser.username, "initial-password") is LoginResult.Success)
+        return f
+    }
+
+    @Test fun rememberedPhoneRequiresExplicitPasswordAndUsesStableDeviceProof() = runTest {
+        val f = rememberFixture()
+        val before = f.manager.sessionState.value as SessionState.Authenticated
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Success)
+        val after = f.manager.sessionState.value as SessionState.Authenticated
+        assertTrue(before.loginGeneration != after.loginGeneration)
+        assertEquals(listOf(false, true), f.api.loginCalls.map { it.rememberDevice })
+        assertEquals(f.storage.localDeviceId, f.api.loginCalls.last().deviceInfo.deviceId)
+        val public = f.api.rememberedKeys.single()
+        assertEquals(32, java.util.Base64.getDecoder().decode(public).size)
+        f.api.currentUserResults += ApiResult.Success(testUser)
+        assertTrue(f.manager.rememberDeviceWithPassword("verify-password", after) is LoginResult.Success)
+        assertEquals(listOf(public, public), f.api.rememberedKeys)
+    }
+
+    @Test fun deniedRememberPasswordKeepsExistingSessionAndCanRetry() = runTest {
+        val f = rememberFixture()
+        val before = f.manager.sessionState.value as SessionState.Authenticated
+        f.api.loginResults += ApiResult.HttpError(401, "wrong password")
+        assertTrue(f.manager.rememberDeviceWithPassword("wrong", before) is LoginResult.Error)
+        assertEquals(before, f.manager.sessionState.value)
+        assertEquals("login-access", f.interceptor.accessToken)
+        assertEquals(before.loginGeneration, f.storage.loginGeneration)
+    }
+
+    @Test fun mismatchedProofOwnerCannotRememberDeviceOrReplaceItsKey() = runTest {
+        val f = rememberFixture(proofMismatch = true)
+        val before = f.manager.sessionState.value as SessionState.Authenticated
+        assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Error)
+        assertTrue(f.api.rememberedKeys.isEmpty())
+        assertEquals(before, f.manager.sessionState.value)
+        assertEquals("login-access", f.interceptor.accessToken)
+    }
+
+    @Test fun staleRememberPageCannotDispatchAfterSignOut() = runTest {
+        val f = rememberFixture()
+        val before = f.manager.sessionState.value as SessionState.Authenticated
+        f.manager.signOut(); f.drain()
+        assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Error)
+        assertTrue(f.api.rememberedKeys.isEmpty())
+        assertNull(f.storage.accessToken)
+    }
+
+    @Test fun changeServerDuringRememberedLoginFencesReturnedCredentials() = runTest {
+        val f = rememberFixture()
+        val before = f.manager.sessionState.value as SessionState.Authenticated
+        f.api.afterLogin = { f.manager.changeServer() }
+        assertTrue(f.manager.rememberDeviceWithPassword("verify-password", before) is LoginResult.Error)
+        f.drain()
+        assertNull(f.storage.accessToken)
+        assertTrue(f.manager.sessionState.value is SessionState.NoServer)
+    }
+
     @Test
     fun passwordLoginRegeneratesBlankLocalDeviceId() = runTest {
         assertPasswordLoginRegeneratesLocalDeviceId("   ")
@@ -798,6 +864,7 @@ class AuthManagerTest {
         val refreshResults = ArrayDeque<ApiResult<AuthTokens>>()
         val currentUserResults = ArrayDeque<ApiResult<CurrentUser>>()
         val loginCalls = mutableListOf<PasswordLoginCall>()
+        val rememberedKeys = mutableListOf<String>()
         var refreshCalls = 0
         var currentUserCalls = 0
         val currentUserBindings = mutableListOf<AuthRequestBinding>()
@@ -827,6 +894,12 @@ class AuthManagerTest {
             }
             afterLogin()
             return result
+        }
+
+        override suspend fun rememberedDevicePasswordLogin(username: String, password: String, deviceInfo: DeviceInfo,
+            publicKey: String, binding: AuthRequestBinding): ApiResult<AuthTokens> {
+            rememberedKeys += publicKey
+            return devicePasswordLogin(username, password, deviceInfo, true, binding)
         }
 
         override suspend fun requestPinChallenge(deviceId: String): ApiResult<PinChallengeResponse> =

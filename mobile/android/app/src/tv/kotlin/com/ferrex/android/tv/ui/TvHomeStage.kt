@@ -133,7 +133,6 @@ internal fun TvHomeContent(
                 actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
                     enabled = connectionStatus.retryEnabled, onSelect = onRetryConnection)), focusRestorer = focusRestorer,
                 surfaceKey = "home-connection", autoFocus = preferred == "home-connection")
-            if (state.requiresPinSetup) TvCompactText("PIN setup required", TvCompactTextRole.Section)
             playbackNotice?.let { TvCompactText(it) }
             if (statusVisible) TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
                 actions = listOf(TvActionPanelAction("retry-home", "Retry", TvActionRole.Retry, onSelect = onRetryContinueWatching)),

@@ -1,6 +1,13 @@
 package com.ferrex.android.tv.ui
 
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import com.ferrex.android.ui.auth.tv.TvAuthorizationSurface
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -51,8 +59,25 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
 
 @Composable
+private fun TvAccessScaffold(content: @Composable ColumnScope.() -> Unit) {
+    TvAuthorizationSurface {
+        TvScaffold(contentMaxWidth = 620.dp, scrollable = true, paintBackground = false, verticalArrangement = Arrangement.Top, content = content)
+    }
+}
+
+@Composable
+private fun TvAccessTitle(title: String, subtitle: String) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineMedium, color = ModernBrowseTheme.Text, textAlign = TextAlign.Center)
+        Text(subtitle, style = MaterialTheme.typography.bodyLarge, color = ModernBrowseTheme.Muted, textAlign = TextAlign.Center)
+    }
+    Spacer(Modifier.height(16.dp))
+}
+
+@Composable
 fun TvLoadingScreen() {
-    TvScaffold {
+    TvAccessScaffold {
         CircularProgressIndicator()
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
         Text(
@@ -106,8 +131,8 @@ fun TvServerConnectScreen(
         }
     }
 
-    TvScaffold {
-        TvTitle("Connect to Ferrex", serverSubcopy(state.reason))
+    TvAccessScaffold {
+        TvAccessTitle("Connect to Ferrex", serverSubcopy(state.reason))
         state.previousServerUrl?.let { Text("Current server: $it", style = MaterialTheme.typography.bodyLarge) }
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
         OutlinedTextField(
@@ -163,13 +188,14 @@ fun TvLoginScreen(
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onPhoneSignIn: (() -> Unit)? = null,
 ) {
     val isFatal = state.reason == LoginRequiredReason.SetupRequired ||
         state.reason == LoginRequiredReason.RegistrationClosed
     val firstFocus = remember { FocusRequester() }
     val passwordFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    var username by remember { mutableStateOf("") }
+    var username by rememberSaveable(state.serverUrl) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var message by remember(state.reason) { mutableStateOf<String?>(loginReasonCopy(state.reason)) }
     var busy by remember { mutableStateOf(false) }
@@ -216,11 +242,11 @@ fun TvLoginScreen(
         }
     }
 
-    TvScaffold {
-        TvTitle(if (isFatal) "Server action required" else "Sign in", "Current server: ${state.serverUrl}")
+    TvAccessScaffold {
+        TvAccessTitle(if (isFatal) "Server action required" else "Sign in", "Current server: ${state.serverUrl}")
         Text(
-            text = if (isFatal) setupCopy(state.reason) else "Use Ferrex device password sign-in. PIN requirements are reported without showing fake setup routes.",
-            style = MaterialTheme.typography.titleLarge,
+            text = if (isFatal) setupCopy(state.reason) else "Use your Ferrex username and password.",
+            style = MaterialTheme.typography.bodyLarge,
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxxl))
         if (!isFatal) {
@@ -279,6 +305,10 @@ fun TvLoginScreen(
                 Text("Sign in", style = MaterialTheme.typography.titleMedium)
             }
         }
+        onPhoneSignIn?.let { action ->
+            Spacer(Modifier.height(12.dp))
+            TvFocusableButton("Sign in with your phone", onClick = action, modifier = Modifier.fillMaxWidth())
+        }
         TvRecoveryActions(
             screenKey = "login",
             includeRetry = true,
@@ -302,8 +332,8 @@ fun TvRecoverableScreen(
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
-    TvScaffold {
-        TvTitle(if (state.storageError != null) "Sign-in changes not saved" else recoverableTitle(state.reason), "Current server: ${state.serverUrl}")
+    TvAccessScaffold {
+        TvAccessTitle(if (state.storageError != null) "Sign-in changes not saved" else recoverableTitle(state.reason), "Current server: ${state.serverUrl}")
         Text(state.storageError ?: recoverableCopy(state.reason), style = MaterialTheme.typography.titleLarge)
         TvRecoveryActions(
             screenKey = "recovery",
@@ -445,7 +475,7 @@ private fun loginReasonCopy(reason: LoginRequiredReason): String? = when (reason
 
 private fun setupCopy(reason: LoginRequiredReason): String = when (reason) {
     LoginRequiredReason.SetupRequired -> "Complete setup through the supported server path, then retry. This TV app does not create an admin account."
-    LoginRequiredReason.RegistrationClosed -> "An administrator must create or enable an account. This TV app does not show a fake registration route."
+    LoginRequiredReason.RegistrationClosed -> "Ask your server administrator to create or enable an account."
     else -> "Sign in is unavailable until the server is ready."
 }
 

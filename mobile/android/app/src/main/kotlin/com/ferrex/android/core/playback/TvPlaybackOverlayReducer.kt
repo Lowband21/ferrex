@@ -42,7 +42,6 @@ object TvPlaybackOverlayReducer {
     ): Pair<TvPlaybackOverlayUiState, TvPlaybackOverlayEffect> = when (event) {
         TvPlaybackOverlayEvent.Back -> when {
             state.picker != null -> state.copy(picker = null, controlsVisible = true) to TvPlaybackOverlayEffect.RestoreSafeFocus
-            !state.controlsVisible -> state.copy(controlsVisible = true) to TvPlaybackOverlayEffect.RestoreSafeFocus
             else -> state to TvPlaybackOverlayEffect.ExitPlayback
         }
 

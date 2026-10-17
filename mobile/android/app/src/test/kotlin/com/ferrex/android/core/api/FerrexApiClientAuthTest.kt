@@ -68,6 +68,24 @@ class FerrexApiClientAuthTest {
         }
     }
 
+    @Test fun rememberedPasswordLoginSendsExplicitTrustAndPublicProof() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody(
+                """{"status":"success","data":{"access_token":"access","refresh_token":"refresh"}}"""))
+            server.start()
+            val public = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
+            val result = client(server).rememberedDevicePasswordLogin("name", "password", deviceInfo(), public,
+                AuthRequestBinding(server.url("/").toString().trimEnd('/'), 0L, 0L, null))
+            assertTrue(result is ApiResult.Success)
+            val request = server.takeRequest()
+            assertEquals("/api/v1/auth/device/login", request.path)
+            val body = Json.parseToJsonElement(request.body.readUtf8()).jsonObject
+            assertEquals("true", body.getValue("remember_device").jsonPrimitive.content)
+            assertEquals(public, body.getValue("device_public_key").jsonPrimitive.content)
+            assertEquals("ed25519", body.getValue("device_key_alg").jsonPrimitive.content)
+        }
+    }
+
     @Test
     fun knownDeviceUsersPostsAndroidPlatformMetadata() = runTest {
         MockWebServer().use { server ->

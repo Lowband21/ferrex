@@ -83,6 +83,35 @@ class TvAuthorizationCoordinatorTest {
             } finally { release.countDown(); observer.cancel() }
         }
     }
+    @Test fun rememberedPhoneHookRejectsClosedStaleAndMismatchedServerFrames() = runTest {
+        val account = "20000000-0000-0000-0000-000000000001"
+        withFixture(this, beforeInitialize = { f ->
+            f.storage.accessToken = "access"; f.storage.refreshToken = "refresh"
+            f.storage.sessionId = "40000000-0000-0000-0000-000000000001"
+            f.storage.userId = account; f.storage.username = "fixture"; f.storage.loginGeneration = "logical-login"
+            f.api.currentUserResult = ApiResult.Success(CurrentUser(account, "fixture"))
+        }) { f ->
+            f.server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest) =
+                if (request.path!!.endsWith("/capabilities")) json(f.capabilities)
+                else MockResponse().setResponseCode(403).setBody("""{"error":"authorization_denied"}""") }
+            f.root.openPhone(); val entry = f.root.phone.first { it.binding != null }
+            f.root.review(entry, "0123ABCD")
+            val denied = f.root.phone.first { it.feature.failure == TvFailure.Denied }
+            assertEquals("0123ABCD", denied.reviewedCode)
+            f.root.rememberPhone(denied.copy(differentServer = true), "password"); runCurrent()
+            assertEquals(0, f.api.rememberedCalls)
+            f.root.closePhone(); runCurrent()
+            f.root.rememberPhone(denied, "password"); runCurrent()
+            assertEquals(0, f.api.rememberedCalls)
+            f.root.openPhone(); val reopened = f.root.phone.first { it.visible }
+            f.root.rememberPhone(denied, "password"); runCurrent()
+            assertEquals(0, f.api.rememberedCalls)
+            f.root.rememberPhone(reopened, "password")
+            f.root.phone.first { it.rememberError != null }
+            assertEquals(1, f.api.rememberedCalls)
+        }
+    }
+
     @Test fun rootDisposalImmediatelyFencesBoundTransportAndOldButtons() = runTest {
         withFixture(this) { f ->
             f.root.openTv(); val frame = f.root.tv.first { it.binding != null }
@@ -196,6 +225,11 @@ class TvAuthorizationCoordinatorTest {
         override var loginGeneration: String? = null
     }
     private class Api : FerrexApi {
+        var rememberedCalls = 0
+        override suspend fun rememberedDevicePasswordLogin(username: String, password: String, deviceInfo: DeviceInfo,
+            publicKey: String, binding: AuthRequestBinding): ApiResult<AuthTokens> {
+            rememberedCalls++; return ApiResult.NetworkError("fixture unavailable")
+        }
         var currentUserResult: ApiResult<CurrentUser> = ApiResult.NetworkError("unused")
         override suspend fun getSetupStatus(serverUrl: String): ApiResult<SetupStatus> = ApiResult.NetworkError("unused")
         override suspend fun knownDeviceUsers(deviceInfo: DeviceInfo): ApiResult<KnownDeviceProfilesResponse> = ApiResult.NetworkError("unused")

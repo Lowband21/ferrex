@@ -17,6 +17,7 @@ internal data class PhoneTvAuthorizationRootState(
     val binding: TvPhoneBinding? = null, val serverName: String = "", val accountName: String = "",
     val feature: TvPhoneApprovalState = TvPhoneApprovalState(), val initialCode: String? = null,
     val differentServer: Boolean = false, val nowMillis: Long = 0,
+    val remembering: Boolean = false, val rememberError: String? = null, val reviewedCode: String? = null,
 ) { override fun toString() = "PhoneTvAuthorizationRootState(redacted)" }
 internal data class TvAuthorizationRootState(
     val generation: Long = 0,
@@ -44,6 +45,7 @@ internal class TvAuthorizationCoordinator(
     private val phoneContext = AtomicReference<PhoneContext?>(null)
     private var phoneGeneration = 0L
     private var phoneEntry = 0L
+    private var rememberRequest = 0L
     private var pendingLink: TvAuthorizationLink? = null
     private var tvEntry = 0L
     private var tvLocation: TvServerLocation? = null
@@ -147,6 +149,7 @@ internal class TvAuthorizationCoordinator(
         }
     }
     private suspend fun openPhoneBound(link: TvAuthorizationLink?) {
+        rememberRequest++
         val authority = phoneAuthority() ?: return
         val entry = ++phoneEntry
         val existing = phoneContext.get()?.takeIf { it.authority == authority && currentPhone(it) && it.binding != null }
@@ -176,10 +179,41 @@ internal class TvAuthorizationCoordinator(
             feature = phoneController.state.value, initialCode = link?.takeIf { it.matches(server) }?.code,
             differentServer = link != null && !link.matches(server), nowMillis = clock.elapsedMillis())
     }
-    fun closePhone() { scope.launch { phoneEntry++; phoneMutable.value = phoneMutable.value.copy(visible = false) } }
+    fun rememberPhone(frame: PhoneTvAuthorizationRootState, password: String) {
+        if (password.isBlank()) return
+        scope.launch {
+            if (!currentPhoneFrame(frame) || frame.differentServer || phoneMutable.value.remembering ||
+                frame.feature.stage != TvPhoneStage.Unavailable || frame.feature.failure != TvFailure.Denied) return@launch
+            val expected = auth.sessionState.value as? SessionState.Authenticated ?: return@launch
+            val request = ++rememberRequest
+            phoneMutable.value = phoneMutable.value.copy(remembering = true, rememberError = null)
+            val result = auth.rememberDeviceWithPassword(password, expected)
+            if (closed.get() || request != rememberRequest) return@launch
+            val active = auth.sessionState.value as? SessionState.Authenticated
+            if (result is com.ferrex.android.core.auth.LoginResult.Success && active?.user?.id == expected.user.id &&
+                active.serverUrl == expected.serverUrl) {
+                // New session gets a fresh review. Never carry an old review handle or approve automatically.
+                openPhoneBound(null)
+                if (phoneMutable.value.visible && phoneMutable.value.binding?.accountId == expected.user.id) {
+                    phoneMutable.value = phoneMutable.value.copy(initialCode = frame.reviewedCode, reviewedCode = frame.reviewedCode)
+                }
+            } else if (phoneMutable.value.visible && phoneMutable.value.binding == frame.binding &&
+                frame.binding?.let(::currentPhone) == true) {
+                phoneMutable.value = phoneMutable.value.copy(remembering = false,
+                    rememberError = (result as? com.ferrex.android.core.auth.LoginResult.Error)?.message ?: "Sign-in could not be verified. Try again.")
+            }
+        }
+    }
+    fun closePhone() { scope.launch { rememberRequest++; phoneEntry++; phoneMutable.value = phoneMutable.value.copy(visible = false) } }
     private fun currentPhoneFrame(frame: PhoneTvAuthorizationRootState) = frame.visible && phoneMutable.value.visible &&
         frame.generation == phoneMutable.value.generation && frame.binding?.let(::currentPhone) == true && frame.feature == phoneController.state.value
-    fun review(frame: PhoneTvAuthorizationRootState, code: String) { scope.launch { if (currentPhoneFrame(frame)) phoneController.reviewCode(code) } }
+    fun review(frame: PhoneTvAuthorizationRootState, code: String) { scope.launch {
+        if (currentPhoneFrame(frame) && !frame.differentServer && !phoneMutable.value.remembering) {
+            val normalized = normalizeTvCode(code) ?: return@launch
+            phoneMutable.value = phoneMutable.value.copy(reviewedCode = normalized)
+            phoneController.reviewCode(normalized)
+        }
+    } }
     fun decide(frame: PhoneTvAuthorizationRootState, approve: Boolean) { scope.launch { if (currentPhoneFrame(frame)) phoneController.decide(approve) } }
     fun checkDecision(frame: PhoneTvAuthorizationRootState) { scope.launch { if (currentPhoneFrame(frame)) phoneController.checkDecision() } }
 

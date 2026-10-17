@@ -417,19 +417,34 @@ class AuthManager(
         return authCommand { intent -> passwordLoginCommand(username, password, intent) }
     }
 
-    private suspend fun passwordLoginCommand(username: String, password: String, intent: CommandIntent): LoginResult {
+    /** Explicit consent only; a stale approval page cannot remember a different account or server. */
+    suspend fun rememberDeviceWithPassword(password: String, expected: SessionState.Authenticated): LoginResult {
+        if (password.isBlank()) return LoginResult.Error("Enter your password.")
+        return authCommand { intent -> passwordLoginCommand(expected.user.username, password, intent, expected) }
+    }
+
+    private suspend fun passwordLoginCommand(username: String, password: String, intent: CommandIntent,
+        rememberExpected: SessionState.Authenticated? = null): LoginResult {
         if (username.isBlank() || password.isBlank()) return LoginResult.Error("Enter a username and password.")
         if (!load()) return LoginResult.Error(STORAGE_MESSAGE)
         val a = synchronized(lock) {
             if (!current(intent)) return LoginResult.Error("Sign-in request is no longer current.")
             if (pendingClear) return LoginResult.Error(STORAGE_MESSAGE)
+            if (rememberExpected != null) {
+                val active = _sessionState.value as? SessionState.Authenticated
+                if (active == null || active.serverUrl != rememberExpected.serverUrl || active.user.id != rememberExpected.user.id ||
+                    active.loginGeneration == null || active.loginGeneration != rememberExpected.loginGeneration ||
+                    active.sessionKey != rememberExpected.sessionKey) return LoginResult.Error("The account or server changed. Open TV sign-in again.")
+            }
             val url = record!!.serverUrl?.let(ServerConfig::normalize).orEmpty()
             if (url.isBlank()) return LoginResult.Error("Connect to a Ferrex server before signing in.")
             serverConfig.setUrl(url)
             advance()
             reconnectCoordinator.cancel()
-            authInterceptor.clearAccessToken()
-            _sessionState.value = SessionState.NeedsLogin(url)
+            if (rememberExpected == null) {
+                authInterceptor.clearAccessToken()
+                _sessionState.value = SessionState.NeedsLogin(url)
+            }
             attempt()
         }
         // Reset clears the ordinary connection UUID but deliberately retains the proof key.
@@ -448,7 +463,15 @@ class AuthManager(
             if (!current(a)) return LoginResult.Error("Sign-in request is no longer current.")
             DeviceInfo(deviceId = record!!.localDeviceId!!, deviceName = deviceName, appVersion = appVersion)
         }
-        val result = api.devicePasswordLogin(username.trim(), password, device, false, binding)
+        val proof = if (rememberExpected != null) {
+            try { withContext(Dispatchers.IO) { tvProofStore?.open(device.deviceId) } }
+            catch (_: Exception) { null }
+                ?: return LoginResult.Error("This phone’s secure device key could not be opened. Try again.")
+        } else null
+        if (!synchronized(lock) { current(a) }) return LoginResult.Error("Sign-in request is no longer current.")
+        val result = if (proof != null) api.rememberedDevicePasswordLogin(username.trim(), password, device,
+            proof.signer.publicKeyBase64, binding)
+        else api.devicePasswordLogin(username.trim(), password, device, false, binding)
         synchronized(lock) {
             if (!current(a)) return LoginResult.Error("Sign-in request is no longer current.")
             if (result !is ApiResult.Success) {
@@ -462,6 +485,9 @@ class AuthManager(
             }
         }
         result as ApiResult.Success
+        if (rememberExpected != null && result.data.userId != rememberExpected.user.id) {
+            return LoginResult.Error("The server returned a different account. Sign-in was not changed.")
+        }
         val generation = UUID.randomUUID().toString()
         if (!persist(a, { it.withoutAuthentication().withTokens(result.data).copy(username = username.trim(), loginGeneration = generation) }) {
                 authInterceptor.setAccessToken(it.accessToken)
@@ -469,6 +495,10 @@ class AuthManager(
         val userBinding = binding(a) ?: return LoginResult.Error("Sign-in request is no longer current.")
         val user = api.currentUser(userBinding)
         if (user is ApiResult.Success) {
+            if (rememberExpected != null && user.data.id != rememberExpected.user.id) {
+                synchronized(lock) { if (current(a)) invalidateLocalSession(LoginRequiredReason.SessionRevoked) }
+                return LoginResult.Error("The verified account did not match. Sign in again.")
+            }
             return if (persistValidatedUser(a, user.data, true)) LoginResult.Success(result.data.requiresPinSetup)
             else LoginResult.Error("Sign-in validation did not complete.")
         }

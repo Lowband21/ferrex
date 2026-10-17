@@ -3,13 +3,15 @@ package com.ferrex.android.tv.navigation
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.ferrex.android.core.auth.serverUrlOrNull
+import com.ferrex.android.ui.auth.tv.TvAuthorizationSurface
 import com.ferrex.android.navigation.TvAuthorizationCoordinator
 import com.ferrex.android.navigation.TvAuthorizationRootState
-import com.ferrex.android.tv.ui.foundation.TvFocusableButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,18 +75,15 @@ internal fun TvFerrexNavGraph(
 ) {
     val sessionState by authManager.sessionState.collectAsState()
     val retryScope = rememberCoroutineScope()
-    var diagnosticsOpen by remember { mutableStateOf(false) }
+    val authenticated = sessionState as? SessionState.Authenticated
+    // Keep the caller composed, but never retain a diagnostic visit across authority changes.
+    var diagnosticsOpen by remember(
+        sessionState::class, sessionState.serverUrlOrNull, authenticated?.user?.id,
+        authenticated?.sessionKey, authenticated?.loginGeneration,
+    ) { mutableStateOf(false) }
     val tvAuthState by tvAuthorization?.tv?.collectAsState() ?: remember { mutableStateOf(TvAuthorizationRootState()) }
     LaunchedEffect(tvAuthorization, sessionState is SessionState.NeedsLogin, tvAuthState.passwordSelected) {
         if (sessionState is SessionState.NeedsLogin && !tvAuthState.passwordSelected) tvAuthorization?.openTv()
-    }
-
-    if (diagnosticsOpen) {
-        TvDiagnosticsScreen(
-            diagnostics = diagnostics,
-            onBack = { diagnosticsOpen = false },
-        )
-        return
     }
 
     BackHandler(enabled = TvAuthRecoveryPolicy.consumesBack(sessionState)) {
@@ -101,9 +100,7 @@ internal fun TvFerrexNavGraph(
         )
         is SessionState.NeedsLogin -> if (tvAuthorization != null && !tvAuthState.passwordSelected) {
             if (tvAuthState.visible) TvAuthorizationHost(tvAuthorization, tvAuthState) else TvLoadingScreen()
-        } else Column(Modifier.fillMaxSize()) {
-            tvAuthorization?.let { owner -> TvFocusableButton("Sign in with your phone", onClick = owner::openTv) }
-            Box(Modifier.weight(1f)) { TvLoginScreen(
+        } else TvLoginScreen(
             state = state,
             onLogin = authManager::loginWithPassword,
             onRetry = { retryScope.launch { authManager.retryRestoredSession() } },
@@ -111,9 +108,8 @@ internal fun TvFerrexNavGraph(
             onChangeServer = authManager::changeServer,
             onResetConnection = authManager::resetConnection,
             onOpenDiagnostics = { diagnosticsOpen = true },
+            onPhoneSignIn = tvAuthorization?.let { owner -> owner::openTv },
         )
-            }
-        }
         is SessionState.RecoverableFailure -> TvRecoverableScreen(
             state = state,
             onRetry = { retryScope.launch { authManager.retryRestoredSession() } },
@@ -153,6 +149,21 @@ internal fun TvFerrexNavGraph(
             onPlaybackSessionInvalidated = authManager::invalidateSessionFromPlayback,
             onOpenDiagnostics = { diagnosticsOpen = true },
             )
+        }
+    }
+
+    if (diagnosticsOpen) {
+        // A separate full-screen window owns focus/input while the exact caller stays alive.
+        Dialog(
+            onDismissRequest = { diagnosticsOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            TvAuthorizationSurface {
+                TvDiagnosticsScreen(
+                    diagnostics = diagnostics,
+                    onBack = { diagnosticsOpen = false },
+                )
+            }
         }
     }
 }

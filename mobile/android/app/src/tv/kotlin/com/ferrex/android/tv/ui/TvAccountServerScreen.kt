@@ -20,6 +20,7 @@ internal fun TvAccountServerScreen(
     onResetConnection: () -> Unit,
     onDiagnostics: () -> Unit,
     onBack: () -> Unit,
+    requiresPinSetup: Boolean = false,
 ) {
     BackHandler(onBack = onBack)
     TvFullScreenSurface(contentPadding = contentPadding) {
@@ -33,6 +34,6 @@ internal fun TvAccountServerScreen(
             TvActionPanelAction("diagnostics", "Diagnostics", TvActionRole.Recovery, onSelect = onDiagnostics),
             TvActionPanelAction("signout", "Sign out", TvActionRole.SettingsExit, onSelect = onSignOut),
             TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = onBack),
-        ), supportingText = connectionLabel, presentation = TvControlPresentation.Compact)
+        ), supportingText = if (requiresPinSetup) "$connectionLabel · Password sign-in is active. PIN sign-in is not set up for this TV." else connectionLabel, presentation = TvControlPresentation.Compact)
     }
 }
