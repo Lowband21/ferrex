@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.tv.ui.channels.TvCollectionLayoutState
+
 import com.ferrex.android.core.appearance.SelectedBackgroundHost
 
 import androidx.compose.runtime.getValue
@@ -98,7 +100,6 @@ import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.home.*
 import okhttp3.OkHttpClient
 
-private data class TvCollectionLayoutState(val focus: TvFocusRestorer, val grid: LazyGridState)
 
 @Composable
 internal fun TvHomeScreen(
@@ -109,6 +110,7 @@ internal fun TvHomeScreen(
     imageRepository: ImageRepository? = null,
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
+    artworkTransport: com.ferrex.android.core.artwork.ArtworkTransport? = null,
     homeController: com.ferrex.android.core.home.HomeController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
@@ -153,6 +155,9 @@ internal fun TvHomeScreen(
     val observedCollectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
     val collectionAuthority = CollectionAuthority.fromVerifiedSession(state.serverUrl,state.user.id,state.sessionKey)
     val collectionState = observedCollectionState.takeIf { collectionAuthority != null && it.authority == collectionAuthority } ?: CollectionSaveState()
+    val artworkController = com.ferrex.android.tv.ui.channels.rememberTvArtworkController(collectionAuthority, artworkTransport)
+    val artworkDemand = remember(collectionAuthority) { androidx.compose.runtime.mutableStateMapOf<com.ferrex.android.core.image.ImageRequestKey, Int>() }
+    val artworkImageKeys = artworkDemand.keys.take(96).toSet()
     var collectionActionId by remember { mutableStateOf<String?>(null) }
     var collectionActionBusy by remember { mutableStateOf(false) }
     var collectionActionError by remember { mutableStateOf<String?>(null) }
@@ -164,6 +169,7 @@ internal fun TvHomeScreen(
     val headerFocus = remember { FocusRequester() }
     val emptyLayoutState = remember { mutableStateOf(com.ferrex.android.core.browse.LayoutPreferenceState()) }
     val layoutPreferenceState by layoutPreferences?.state?.collectAsState() ?: emptyLayoutState
+    val collectionDirectoryList = rememberSaveable(collectionAuthority, saver = androidx.compose.foundation.lazy.LazyListState.Saver) { androidx.compose.foundation.lazy.LazyListState() }
     var collectionDirectoryVisit by rememberSaveable(collectionAuthority) { mutableStateOf(java.util.UUID.randomUUID().toString()) }
     var collectionVisitModes by rememberSaveable(collectionAuthority) { mutableStateOf(hashMapOf<String, String>()) }
     var savedLayoutAdmission by rememberSaveable { mutableStateOf(arrayListOf<String?>()) }
@@ -171,13 +177,15 @@ internal fun TvHomeScreen(
         collectionAuthority?.contentAccessKey, collectionAuthority?.contentAccessEpoch?.toString())
     var modalFocus by remember { mutableStateOf("") }
     val inspectionOrigins = remember(collectionAuthority) { mutableMapOf<String,TvHomeChild?>() }
-    val collectionLayouts = remember(collectionAuthority) { CollectionLayoutRetention<TvCollectionLayoutState>(collectionAuthority) }
+    val curationViews: com.ferrex.android.tv.ui.channels.TvCurationViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val collectionViews = curationViews.collections(collectionAuthority)
+    val collectionLayouts = collectionViews.layouts
     val visitAuthority = listOf(state.serverUrl, state.user.id, state.loginGeneration, collectionAuthority?.contentAccessKey, collectionAuthority?.contentAccessEpoch).joinToString("|")
     val detailVisits = rememberSaveable(visitAuthority, saver = TvDetailVisitRetention.saver(visitAuthority)) { TvDetailVisitRetention() }
     val detailFocus = detailVisits.focus
     val detailScroll = detailVisits.scroll
     val detailRailStates = detailVisits.rails
-    val directoryFocus = rememberTvFocusRestorer("collection-directory")
+    val directoryFocus = collectionViews.directoryFocus
     val routePersistenceScope = remember(state.serverUrl, state.user.id) {
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id)
     }
@@ -185,7 +193,7 @@ internal fun TvHomeScreen(
     val homeStageScroll = homeVisit.scroll
     val homeRailStates = homeVisit.rails
     val homeFocusRestorer = homeVisit.focus
-    val searchFocusRestorer = rememberTvFocusRestorer(TvSearchFocusPolicy.SCREEN_SEARCH)
+    val searchFocusRestorer = com.ferrex.android.tv.ui.search.rememberTvSearchFocus(collectionAuthority)
 
 
     val childNavigation = rememberSaveable(visitAuthority, saver = tvNavigationSaver(visitAuthority)) {
@@ -393,22 +401,57 @@ internal fun TvHomeScreen(
     }
     val channelVisible = childScreen == TvHomeChild.Channels && playbackSession?.activeRoute == null && !modalVisible
     val channelViewVisit = childNavigation.visit
+    fun openDetail(route: MediaRouteArgs, returnTo: TvReturnTarget) {
+        browsePlayRequest = null
+        playbackNotice = null
+        childScreen = TvHomeChild.Detail(route, returnTo)
+    }
+
+    fun openChannelItem(intent: com.ferrex.android.tv.ui.channels.TvChannelItemIntent) {
+        val resolver = collectionOccurrenceResolver ?: return
+        val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
+        fun itemCurrent(): Boolean {
+            val live = channelFeature?.feature?.snapshot() ?: return false
+            val turn = live.board?.board?.current ?: return false
+            return childNavigation.visit === channelViewVisit && childScreen == TvHomeChild.Channels &&
+                playbackSession?.activeRoute == null && live.fence == intent.fence && turn.key == intent.turnKey &&
+                turn.items.any { it.key == intent.item.key && it.mediaId == intent.item.mediaId } &&
+                CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority
+        }
+        if (!itemCurrent()) return
+        val request = java.util.UUID.randomUUID().toString()
+        collectionActionId = request; collectionActionBusy = true; collectionActionError = null
+        collectionActionRetry = { openChannelItem(intent) }
+        coroutineScope.launch {
+            val result = resolver.resolve(authority, intent.item.mediaId)
+            if (collectionActionId != request) return@launch
+            if (!itemCurrent()) { collectionActionId = null; collectionActionBusy = false; return@launch }
+            if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
+                hydratedDetail = result.data
+                collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
+                openDetail(result.data.route, TvReturnTarget.Channels)
+            } else {
+                collectionActionBusy = false
+                collectionActionError = if (result is com.ferrex.android.core.api.ApiResult.HttpError && result.code == 404)
+                    "This media is unavailable on this server." else "Couldn't load media. Check the connection and Retry."
+            }
+        }
+    }
     val channelPresentation = channelFeature?.let { feature ->
-        com.ferrex.android.tv.ui.channels.tvChannelPresentation(feature) {
+        val detailFeature = if (collectionOccurrenceResolver != null) feature.copy(details = ::openChannelItem) else feature
+        com.ferrex.android.tv.ui.channels.tvChannelPresentation(detailFeature) {
             childNavigation.visit === channelViewVisit && childScreen == TvHomeChild.Channels && playbackSession?.activeRoute == null && !modalVisible &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
                 collectionSaveController?.state?.value?.chooser == null &&
                 collectionSaveController?.state?.value?.visibleOperation == null && collectionActionId == null
         }
     }
-    val channelFocusStates = remember(channelFeature, admittedChannels.binding) { mutableMapOf<String,TvFocusRestorer>() }
+    val channelViews = curationViews.channels(admittedChannels.binding)
     val channelSceneKey = "${admittedChannels.scene.surface}:${admittedChannels.scene.channelId}"
-    val channelFocus = channelFocusStates.getOrPut(channelSceneKey) { TvFocusRestorer("channels:$channelSceneKey") }
-    val channelDirectoryList = remember(channelFeature, admittedChannels.binding) { androidx.compose.foundation.lazy.LazyListState() }
-    val channelForecastLists = remember(channelFeature, admittedChannels.binding) { mutableMapOf<String,androidx.compose.foundation.lazy.LazyListState>() }
-    val channelForecastList = channelForecastLists.getOrPut(admittedChannels.scene.channelId.orEmpty()) { androidx.compose.foundation.lazy.LazyListState() }
-    val channelCurrentScrolls = remember(channelFeature, admittedChannels.binding) { mutableMapOf<String,ScrollState>() }
-    val channelCurrentScroll = channelCurrentScrolls.getOrPut(admittedChannels.scene.channelId.orEmpty()) { ScrollState(0) }
+    val channelFocus = channelViews.focus(channelSceneKey)
+    val channelDirectoryList = channelViews.directory
+    val channelForecastList = channelViews.forecast(admittedChannels.scene.channelId.orEmpty())
+    val channelCurrentScroll = channelViews.current(admittedChannels.scene.channelId.orEmpty())
     LaunchedEffect(channelFeature, admittedChannels.scene, admittedChannels.binding, admittedChannels.selected, channelVisible) {
         channelFeature?.feature?.controller?.setForecastVisible(channelVisible && admittedChannels.selected is com.ferrex.android.core.channels.ChannelDocument.Personal)
     }
@@ -550,9 +593,9 @@ internal fun TvHomeScreen(
             !modalVisible && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
             collectionSaveController?.state?.value?.chooser == null && collectionSaveController?.state?.value?.visibleOperation == null },
         onImageDemand = { homeChannelImageKeys = it }, onReloadHome = { coroutineScope.launch { homeController?.load()?.await() } })
-    val imageKeys = remember(homeFeature, gridCardsForImages, collectionCards, detailResult, channelImageKeys, homeChannelImageKeys) {
+    val imageKeys = remember(homeFeature, gridCardsForImages, collectionCards, detailResult, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
         BrowseViewportDemand.imageKeys(homeFeature.cards) + BrowseViewportDemand.imageKeys(gridCardsForImages) +
-            BrowseViewportDemand.imageKeys(collectionCards) + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys
+            BrowseViewportDemand.imageKeys(collectionCards) + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys + artworkImageKeys
     }
     val visibleImageState = rememberVisibleImageResolutionState(
         scope = scope,
@@ -560,12 +603,6 @@ internal fun TvHomeScreen(
         visibleKeys = imageKeys,
     )
     val imageResolutions = visibleImageState.resolutions
-
-    fun openDetail(route: MediaRouteArgs, returnTo: TvReturnTarget) {
-        browsePlayRequest = null
-        playbackNotice = null
-        childScreen = TvHomeChild.Detail(route, returnTo)
-    }
 
     suspend fun syncLibrary(library: LibraryInfo) {
         when (library.kind) {
@@ -987,12 +1024,17 @@ internal fun TvHomeScreen(
             }
         }
     }
-    val controlledSearch = searchPresentationProvider?.invoke(scope, searchQuery, { searchQuery = it },
-        childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible) { target ->
+    val searchVisible = childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible
+    val openSearchResult: (com.ferrex.android.core.search.SearchDetailTarget) -> Unit = { target ->
         if(childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible &&
             com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope))
             target.toMediaRouteArgs()?.let { openDetail(it, TvReturnTarget.Search) }
     }
+    val controlledSearch = searchPresentationProvider?.invoke(scope, searchQuery, { searchQuery = it }, searchVisible, openSearchResult)
+        ?: com.ferrex.android.tv.ui.search.rememberTvSearchPresentation(
+            state, scope, searchRepository, imageRepository, imageLoader, searchQuery, { searchQuery = it }, searchVisible,
+            viewCurrent = { childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible &&
+                com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) }, onOpen = openSearchResult)
     val currentDetail = childScreen as? TvHomeChild.Detail
     val currentDetailFocus = currentDetail?.let { detailFocus.getOrPut(it.focusScope) { TvFocusRestorer("detail:${it.focusScope}") } }
     val currentDetailScroll = currentDetail?.let { detailScroll.getOrPut(it.focusScope) { ScrollState(0) } }
@@ -1001,6 +1043,7 @@ internal fun TvHomeScreen(
     val navigation = listOf(when(val c=childScreen) { is TvHomeChild.Detail -> "detail:${c.route.mediaType.routeValue}:${c.route.mediaId}"; is TvHomeChild.Grid -> "grid:${c.tab.name}"; TvHomeChild.Collections -> if(inspection!=null) "gallery:${inspection.collectionId}" else "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Channels -> "channels"; TvHomeChild.Account -> "account"; null -> "home" },
         target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}","${currentCollectionGrid.firstVisibleItemIndex},${currentCollectionGrid.firstVisibleItemScrollOffset}","${currentDetailScroll?.value ?: 0}",appliedBrowseQuery.identityKey,"query-v1",if (modalVisible) modalFocus else "").joinToString("|")
     SideEffect { onCollectionNavigationObserved(navigation) }
+    com.ferrex.android.tv.ui.channels.TvArtworkReadHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections) {
     Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focus)) {
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
@@ -1010,7 +1053,7 @@ internal fun TvHomeScreen(
         headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(inspection != null && childScreen == TvHomeChild.Collections) ::closeCollection else null,
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
-        modernTypography = (childScreen == TvHomeChild.Search && controlledSearch != null) || childScreen == TvHomeChild.Channels,
+        modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
         homeStageNavigation = childScreen == null) { rootPadding ->
     when (val screen = childScreen) {
         TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.connectionHealth.name,
@@ -1020,7 +1063,7 @@ internal fun TvHomeScreen(
         TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
             onInspect=::inspectCollection,onMemberOccurrence={ resolveCollectionMember(it,false) },onBack=::closeCollection,
             cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},
-            directoryPreview=collectionState.preview,
+            directoryPreview=collectionState.preview,directoryList=collectionDirectoryList,directoryRestorer=directoryFocus,
             onPreview={id,_ -> if(admittedCollectionAuthority()!=null && childScreen==TvHomeChild.Collections) controller.preview(id)},
             memberPresentation=cachedBrowse::presentation,onPlayOccurrence={resolveCollectionMember(it,true)},onFocusHeader={runCatching {headerFocus.requestFocus();true}.getOrDefault(false)},showHeader=false) }
         TvHomeChild.Channels -> channelPresentation?.let { p -> com.ferrex.android.tv.ui.channels.TvChannelsScreen(p,
@@ -1035,27 +1078,11 @@ internal fun TvHomeScreen(
                 }
             },contentPadding=rootPadding,showHeader=false,directoryList=channelDirectoryList,
             forecastList=channelForecastList,directoryAutoFocus=true,currentScroll=channelCurrentScroll) }
-        TvHomeChild.Search -> if(controlledSearch != null) com.ferrex.android.tv.ui.search.TvSearchPanel(
+        TvHomeChild.Search -> com.ferrex.android.tv.ui.search.TvSearchPanel(
             com.ferrex.android.tv.ui.search.tvSearchPresentation(controlledSearch),searchFocusRestorer,
             onBack={ if(childScreen == TvHomeChild.Search && playbackSession?.activeRoute == null && !modalVisible &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)) childScreen=null },
             onDiagnostics=onOpenDiagnostics,contentPadding=rootPadding,showHeader=false)
-        else TvSearchScreen(
-            scope = scope,
-            searchRepository = searchRepository,
-            imageRepository = imageRepository,
-            imagePipeline = imagePipeline,
-            query = searchQuery,
-            onQueryChange = { searchQuery = it },
-            focusRestorer = searchFocusRestorer,
-            onOpenResult = { target ->
-                target.toMediaRouteArgs()?.let { openDetail(it, TvReturnTarget.Search) }
-            },
-            onBack = { childScreen = null },
-            onOpenDiagnostics = onOpenDiagnostics,
-            contentPadding = rootPadding,
-            showHeader = false,
-        )
         is TvHomeChild.Grid -> TvLibraryGridScreen(
             tab = screen.tab,
             selectedMovieInfo = selectedMovieInfo,
@@ -1219,6 +1246,7 @@ internal fun TvHomeScreen(
             viewCurrent={ playbackSession?.activeRoute == null &&
                 com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
                 admittedCollectionAuthority() == collectionState.authority })
+    }
     }
     }
     }

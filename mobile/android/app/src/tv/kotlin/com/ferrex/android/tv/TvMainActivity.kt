@@ -66,6 +66,7 @@ class TvMainActivity : ComponentActivity() {
                     libraryIndexTransport = dependencies.libraryIndexTransport,
                     imageRepository = dependencies.imageRepository,
                     imagePipeline = dependencies.imagePipeline,
+                    artworkTransport = dependencies.artworkTransport,
                     searchRepository = dependencies.searchRepository,
                     homeController = dependencies.homeController,
                     continueWatchingRepository = dependencies.continueWatchingRepository,

@@ -28,6 +28,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import com.ferrex.android.core.artwork.ArtworkEntity
+import com.ferrex.android.ui.artwork.EntityArtwork
 
 /** Approved003 finite/personal TV viewing over the single retained shared feature. */
 @Composable
@@ -87,7 +89,7 @@ internal fun TvChannelsScreen(
 @Composable
 private fun Directory(p: TvChannelPresentation, focus: TvFocusRestorer, list: LazyListState, autoFocus: Boolean, modifier: Modifier) {
     if (p.state.status == ChannelFeatureStatus.Loading) TvCompactText("Loading channels…")
-    if (p.model.directory?.items.orEmpty().isEmpty() && p.state.status == ChannelFeatureStatus.Ready) TvCompactText("No channels")
+    if (p.model.directory?.items.orEmpty().isEmpty() && p.state.status == ChannelFeatureStatus.Ready) TvCompactText("No channels yet. Create one from a collection on your phone or desktop.")
     val keys = p.model.directory?.items.orEmpty().map { it.id }
     val target = keys.firstOrNull()?.let { focus.restoreItem("channel-directory", keys, it) }
     val allowed = LocalTvFocusAllowed.current
@@ -106,8 +108,12 @@ private fun Directory(p: TvChannelPresentation, focus: TvFocusRestorer, list: La
                 contentDescription = "${definition.title}, ${if (definition.kind == ChannelProgramKind.Finite) "finite" else "personal"} channel",
                 onFocused = { focus.record("channel-directory", definition.id) },
                 testTag = "tv-channel:${definition.id}") {
-                TvCompactText(definition.title, TvCompactTextRole.Control, modifier = Modifier.weight(1f), maxLines = 1)
-                TvCompactText(if (definition.kind == ChannelProgramKind.Finite) "Finite" else "Personal", TvCompactTextRole.Metadata)
+                EntityArtwork(ArtworkEntity("channel", definition.id), definition.title, Modifier.width(88.dp).height(50.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TvCompactText(definition.title, TvCompactTextRole.Section, maxLines = 2)
+                    TvCompactText(if (definition.kind == ChannelProgramKind.Finite) "Collection channel" else "Personal channel", TvCompactTextRole.Metadata)
+                }
+                TvCompactText("Open", TvCompactTextRole.Control)
             }
         }
     }
@@ -188,7 +194,7 @@ private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentati
 private fun PlaybackActions(p: TvChannelPresentation, focus: TvFocusRestorer, nextLabel: String, preferred: String?) {
     TvButtonRow(listOf(
         TvButtonAction("play", when (p.board?.localPlay?.action) {
-            ChannelLocalPlayAction.Start -> "Play"
+            ChannelLocalPlayAction.Start -> "Start"
             ChannelLocalPlayAction.Resume -> "Resume"
             ChannelLocalPlayAction.Switch -> "Switch here"
             ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry"

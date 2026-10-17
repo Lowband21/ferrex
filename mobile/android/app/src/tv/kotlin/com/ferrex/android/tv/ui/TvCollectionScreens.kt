@@ -4,6 +4,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.Alignment
+import com.ferrex.android.core.artwork.ArtworkEntity
+import com.ferrex.android.ui.artwork.EntityArtwork
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.focusGroup
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,27 +47,41 @@ internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: Col
     SideEffect { onFocusObserved(focused) }
     Dialog(onDismissRequest = presentation.dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
-            Surface(modifier = Modifier.widthIn(max=760.dp).fillMaxWidth().padding(24.dp), color=MaterialTheme.colorScheme.surface) {
-                Column(Modifier.padding(24.dp), verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                    Row(horizontalArrangement=Arrangement.spacedBy(20.dp)) {
-                        cards.firstOrNull { it.route.mediaId==target.mediaId.id && it.route.mediaType.routeValue==target.mediaId.kind }?.let { card ->
-                            Box(Modifier.width(96.dp)) { Poster(card.imageKey,card.title,card.publicFallbackPath,images,imageLoader,scope) }
-                        }
-                        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                            Text(target.title,style=MaterialTheme.typography.headlineSmall)
-                            Text(operation?.destination?.title ?: "Save to collection",style=MaterialTheme.typography.titleMedium)
-                            if (operation != null) Text(operation.tvStatus(),style=MaterialTheme.typography.titleLarge)
-                            if (chooser?.loading == true || operation?.busy == true) CircularProgressIndicator()
-                            chooser?.error?.let { Text("Couldn't load collections") }
+            BoxWithConstraints(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+            Surface(modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth().heightIn(max = maxHeight),
+                color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    TvCompactText(target.title, TvCompactTextRole.Heading, maxLines = 2)
+                    TvCompactText(operation?.destination?.title ?: "Save to collection", TvCompactTextRole.Section, maxLines = 2)
+                    if (operation != null) TvCompactText(operation.tvStatus())
+                    if (chooser?.loading == true || operation?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (chooser?.error != null) TvCompactText("Couldn't load collections. Try again.")
+                    if (chooser != null && !chooser.loading && chooser.error == null && chooser.destinations.isEmpty())
+                        TvCompactText("No collections available. Create one from Browse on your phone or desktop.")
+                    val destinations = presentation.actions.filter { it.id.startsWith("destination:") }
+                    if (destinations.isNotEmpty()) {
+                        val first = remember(presentation.layerId) { FocusRequester() }
+                        LaunchedEffect(presentation.layerId) { runCatching { first.requestFocus() } }
+                        LazyColumn(Modifier.weight(1f, fill = false).tvCompactFocusViewport(),
+                            contentPadding = PaddingValues(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(destinations, key = { it.id }) { action ->
+                                TvCompactButton(action.label, action.select, modifier = Modifier.fillMaxWidth(), enabled = action.enabled,
+                                    focusRequester = first.takeIf { action == destinations.first() },
+                                    onFocused = { restorer.record("modal-destinations", action.id) }, testTag = "tv-collection-${action.id}") {
+                                    TvCompactText(action.label, TvCompactTextRole.Control, maxLines = 2)
+                                }
+                            }
                         }
                     }
-                    TvCollectionActions(presentation.actions,restorer,"modal",true)
+                    TvCollectionActions(presentation.actions.filterNot { it.id.startsWith("destination:") }, restorer, "modal", destinations.isEmpty())
                 }
+            }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TvCollectionActions(actions: List<TvCollectionAction>, restorer: TvFocusRestorer, surface: String, autoFocus: Boolean, modifier: Modifier=Modifier) {
     val keys=actions.filter { it.enabled }.map { it.id }
@@ -70,7 +89,7 @@ internal fun TvCollectionActions(actions: List<TvCollectionAction>, restorer: Tv
     val target=keys.firstOrNull()?.let { restorer.restoreItem(surface,keys,it) }
     val allowed=LocalTvFocusAllowed.current
     LaunchedEffect(allowed,autoFocus,target,keys) { if (allowed && autoFocus && target!=null) requesters[target]?.requestFocus() }
-    Row(modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+    FlowRow(modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
         actions.forEach { a -> TvCompactButton(a.label,a.select,enabled=a.enabled,focusRequester=requesters[a.id],onFocused={restorer.record(surface,a.id)},testTag="tv-collection-${a.id}") }
     }
 }
@@ -87,6 +106,8 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     playable: (CollectionMember) -> Boolean = { it.availability.status == "available" }, playLabel: (CollectionMember) -> String = { "Play" },
     onPlayOccurrence: ((CollectionMember) -> Unit)? = null, onFocusHeader: (() -> Boolean)? = null,
     showHeader: Boolean = true,
+    directoryList: LazyListState = rememberLazyListState(),
+    directoryRestorer: TvFocusRestorer = restorer,
 ) {
     RememberTvFocusEntry(restorer)
     BackHandler(onBack=onBack)
@@ -135,22 +156,28 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             val entries=state.destinations.map { d -> TvCollectionAction("destination:${d.identity.id}",d.title) { if (controller.state.value.authority==state.authority) onInspect(d.identity.id,d.title) } } +
                 state.operations.asReversed().map { op -> TvCollectionAction("receipt:${op.id}","${op.target.title} · ${op.destination.title} · ${op.tvStatus()}") { if (controller.state.value.authority==state.authority) controller.reopen(op.id) } }
             val keys=entries.map { it.id };val req=remember(keys){keys.associateWith{FocusRequester()}}
-            val target=keys.firstOrNull()?.let { restorer.restoreItem("directory",keys,it) };val allowed=LocalTvFocusAllowed.current
+            val target=keys.firstOrNull()?.let { directoryRestorer.restoreItem("directory",keys,it) };val allowed=LocalTvFocusAllowed.current
             LaunchedEffect(allowed,target,keys) { if (allowed && last?.surface !in setOf("header", "collection-view", TvGridFocusPolicy.SURFACE_CARDS) && target!=null) runCatching { directoryEntry.requestFocus() } }
             LazyColumn(Modifier.weight(1f).tvCompactFocusViewport().focusGroup().onPreviewKeyEvent { event ->
                 event.type == KeyEventType.KeyDown && when(event.key) {
                     Key.DirectionRight -> runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)
-                    Key.DirectionUp -> if (last?.item == keys.firstOrNull()) onFocusHeader?.invoke() ?: false else false
+                    Key.DirectionUp -> if (directoryRestorer.state.lastTarget(directoryRestorer.screen)?.item == keys.firstOrNull()) onFocusHeader?.invoke() ?: false else false
                     else -> false
                 }
-            }, contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            }, state = directoryList, contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset), verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(entries,key={it.id}) { a -> TvCompactButton(a.label,a.select,modifier=Modifier.fillMaxWidth(),
                     focusRequester=if(a.id==target) directoryEntry else req[a.id],onFocused={
+                        directoryRestorer.record("directory",a.id)
                         restorer.record("directory",a.id)
                         state.destinations.firstOrNull { a.id == "destination:${it.identity.id}" }?.let { d ->
                             if (admitted() && shownCollectionId != d.identity.id) onPreview?.invoke(d.identity.id,d.title)
                         }
-                    },testTag="tv-collection-${a.id}") }
+                    },testTag="tv-collection-${a.id}") {
+                        val destination = state.destinations.firstOrNull { a.id == "destination:${it.identity.id}" }
+                        if (destination != null) EntityArtwork(ArtworkEntity("collection", destination.identity.id), destination.title,
+                            Modifier.width(48.dp).height(32.dp), fallback = destination.artwork?.presentationOrLegacy())
+                        TvCompactText(a.label, TvCompactTextRole.Control, Modifier.weight(1f), maxLines = 2)
+                    } }
             }
             }
         }
@@ -163,7 +190,15 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             if (inspection == null && previewTitle != null) TvCompactText(previewTitle,TvCompactTextRole.Section,maxLines=1)
             if (shownCollectionId == null) TvCompactText("Select a collection")
             if (loading) TvCompactText("Loading collection…")
-            error?.let { TvCompactText("Couldn't refresh collection") }
+            error?.let {
+                TvCompactText("Couldn't refresh collection")
+                TvCollectionActions(listOf(TvCollectionAction("retry-members", "Retry") {
+                    if (admitted()) {
+                        if (inspection != null && controller.state.value.inspection?.id == inspection.id) controller.refreshInspection()
+                        else directoryPreview?.let { controller.preview(it.collectionId) }
+                    }
+                }), restorer, "collection-recovery", members.isEmpty())
+            }
             if (shownCollectionId != null && !loading && members.isEmpty() && error == null) TvCompactText("No members")
             TvCollectionMemberGrid(members,cardForMember,showWide,inspection==null,images,imageLoader,scope,restorer,gridState,
                 autoFocus=last?.surface !in setOf("header","collection-view","directory") && (inspection!=null || last?.surface==TvGridFocusPolicy.SURFACE_CARDS),

@@ -34,11 +34,13 @@ internal fun rememberPhoneSearchPresentation(
     onOpenResult: (SearchDetailTarget) -> Unit,
     onSelectSource: ((SearchResultRow.Resolved) -> Unit)? = null,
     selectionVisitKey: String? = null,
+    retainedController: PhoneSearchController? = null,
+    retainedList: ((String) -> LazyListState)? = null,
 ): PhoneSearchPresentation {
     val jobs = rememberCoroutineScope()
-    val fallback = remember(shell, repository) { if (shell == null) repository?.let { PhoneSearchController(jobs, it) } else null }
+    val fallback = remember(shell, repository, retainedController) { if (shell == null && retainedController == null) repository?.let { PhoneSearchController(jobs, it) } else null }
     DisposableEffect(fallback) { onDispose { fallback?.close() } }
-    val owner = shell?.retainedSearch ?: fallback
+    val owner = retainedController ?: shell?.retainedSearch ?: fallback
     val authority by ContentAccessAuthority.state.collectAsState()
     val captured = binding?.takeIf { it.grantKey == scope.authorizationKey && it.epoch == scope.authorizationEpoch && ContentAccessAuthority.isCurrent(scope) }
         ?.let { PhoneSearchBinding(scope, it) }
@@ -70,9 +72,9 @@ internal fun rememberPhoneSearchPresentation(
     val imageKeys = remember(demand, visibleRows, visible, admitted) { if (visible && admitted) demand.keys(visibleRows) else emptyList() }
     val images = rememberVisibleImageResolutionState(scope, imageRepository, imageKeys, maximumReadyEntries = PhoneSearchArtworkDemand.MAX_READY)
     val viewportKey = "${display.identityKey}:${display.resultTab.name}"
-    val list = remember(shell, viewportKey, scope.authorizationEpoch) {
+    val list = remember(shell, retainedList, viewportKey, scope.authorizationEpoch) {
         val saved = shell?.viewport(viewportKey)
-        LazyListState(saved?.index ?: 0, saved?.offset ?: 0)
+        retainedList?.invoke(viewportKey) ?: LazyListState(saved?.index ?: 0, saved?.offset ?: 0)
     }
     val saved = remember(shell, list, display.generation) { shell?.viewport(viewportKey) }
     var restored by remember(list, display.generation) { mutableStateOf(saved == null) }
