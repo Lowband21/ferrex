@@ -149,7 +149,10 @@ fn view_content(
         // A dedicated native-root overlay renders no library shell, header, or
         // background scene. Its surface consists solely of player controls,
         // status plates, and the transparent native-video slot region.
-        return view_player(state, Some(window_id)).map(DomainMessage::Player);
+        return crate::domains::ui::channels::with_player_recovery(
+            state,
+            view_player(state, Some(window_id)).map(DomainMessage::Player),
+        );
     }
     // debug timing disabled in tests to simplify renderer unification
     // Check for first-run setup
@@ -284,6 +287,15 @@ fn view_content(
                 view_unified_settings(state).map(DomainMessage::from)
             }
         }
+    };
+
+    let content = if matches!(
+        state.domains.ui.state.view,
+        ViewState::Player | ViewState::LoadingVideo { .. } | ViewState::VideoError { .. }
+    ) {
+        crate::domains::ui::channels::with_player_recovery(state, content)
+    } else {
+        content
     };
 
     let content = if state.interface_mode.is_tenfoot() {

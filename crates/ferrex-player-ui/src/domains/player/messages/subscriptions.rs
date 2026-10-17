@@ -41,6 +41,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             .state
             .presentation
             .is_open()
+            || crate::domains::ui::channels::player_recovery_visible(state)
             || (state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(state)),
     };
@@ -49,6 +50,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         vec![playback_subscription(snapshot).map(DomainMessage::Player)];
 
     if state.interface_mode.is_tenfoot()
+        && !crate::domains::ui::channels::player_recovery_visible(state)
         && !(state.domains.ui.state.collection_save.visible
             || crate::domains::ui::collections::authoring::browse_save_visible(
                 state,

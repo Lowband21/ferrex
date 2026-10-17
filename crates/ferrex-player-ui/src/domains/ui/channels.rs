@@ -1758,6 +1758,70 @@ pub(crate) fn with_playback_recovery<'a>(
     }
 }
 
+/// A retained channel request must be recoverable without leaving the paused
+/// player. Keep the video geometry and original request intact, and isolate
+/// transport input until that request can be reconciled.
+pub(crate) fn player_recovery_visible(state: &State) -> bool {
+    state.domains.player.state.channel_suspended
+        && playback_recovery_available(state)
+}
+
+pub(crate) fn with_player_recovery<'a>(
+    state: &'a State,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
+    let recovery = player_recovery_visible(state).then(|| {
+        let sizes = &state.domains.ui.state.size_provider;
+        let scale = sizes.scale;
+        let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes);
+        let retry: DomainMessage = UiMessage::from(
+            ChannelsMessage::PersonalPlayback(personal_playback::Message::Retry),
+        ).into();
+        let panel = container(
+            column![
+                text("Channel playback is paused").size(sizes.scale_font(22.0)),
+                text("The last action could not be confirmed. Retry checks the same request before continuing.")
+                    .size(sizes.scale_font(16.0)),
+                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                    button(text("Retry original action").size(sizes.scale_font(16.0)))
+                        .padding(12.0 * scale).on_press(retry.clone()),
+                    retry, scale, playback_recovery_id(),
+                ),
+            ].spacing(12.0 * scale),
+        )
+        .padding(24.0 * scale)
+        .max_width(560.0 * scale)
+        .style(super::theme::resolved_modal_style(surfaces));
+        container(scrollable(panel))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(24.0 * scale)
+            .style(super::theme::resolved_modal_backdrop(surfaces))
+            .into()
+    });
+    super::widgets::optional_modal_scope(
+        content,
+        recovery,
+        |key, modifiers, repeat, composing| {
+            (!repeat
+                && !composing
+                && modifiers.is_empty()
+                && matches!(
+                    key,
+                    iced::keyboard::Key::Named(
+                        iced::keyboard::key::Named::Enter
+                    )
+                ))
+            .then(|| {
+                UiMessage::from(ChannelsMessage::PersonalPlayback(
+                    personal_playback::Message::Retry,
+                ))
+                .into()
+            })
+        },
+    )
+}
+
 pub fn view(state: &State) -> Element<'_, UiMessage> {
     if let Some(editor) = super::artwork::editor_view(state) { return editor; }
     if !state.interface_mode.is_tenfoot()
@@ -2770,6 +2834,49 @@ mod tests {
                 .command_id,
             retained
         );
+
+        // A failed checkpoint can strand a later Exit while the player remains
+        // visible. Recovery must be usable there, without emitting another
+        // Play/Exit or replacing the retained command identity.
+        state.domains.ui.state.view = ViewState::Player;
+        state.domains.player.state.channel_suspended = true;
+        for tenfoot in [false, true] {
+            state.interface_mode = if tenfoot {
+                crate::state::InterfaceMode::TenFoot
+            } else {
+                crate::state::InterfaceMode::Desktop
+            };
+            let background: Element<'_, DomainMessage> = button("Play")
+                .on_press(UiMessage::from(ChannelsMessage::Start).into())
+                .into();
+            let mut ui = iced_test::Simulator::new(with_player_recovery(
+                &state, background,
+            ));
+            ui.click("Retry original action").unwrap();
+            let commands = ui.into_messages().collect::<Vec<_>>();
+            assert_eq!(commands.len(), 1);
+            assert!(matches!(
+                commands[0],
+                DomainMessage::Ui(UiMessage::Channels(
+                    ChannelsMessage::PersonalPlayback(
+                        personal_playback::Message::Retry
+                    )
+                ))
+            ));
+            assert_eq!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .commands
+                    .pending
+                    .as_ref()
+                    .unwrap()
+                    .command_id,
+                retained
+            );
+        }
     }
 
     fn upcoming_session(channel_id: Uuid) -> ChannelSession {
