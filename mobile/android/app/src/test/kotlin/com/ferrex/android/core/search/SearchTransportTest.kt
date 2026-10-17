@@ -17,6 +17,30 @@ import org.junit.Test
 
 class SearchTransportTest {
     @Test
+    fun discoveryPreservesStructuredRejectionAndStatusButDoesNotDisplayProxyHtml() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"Discovery requires a configured profile","status":400}}"""))
+            server.enqueue(MockResponse().setResponseCode(502).setBody("<html>upstream proxy diagnostic</html>"))
+            server.start()
+            val config = ServerConfig().apply { setUrl(server.url("/").toString()) }
+            val transport = OkHttpMediaSearchTransport(OkHttpClient(), config)
+            val request = DiscoveryRequest(prompt = "space adventures", pipeline = DiscoveryPipelineOptions())
+            val rejected = transport.startDiscovery(request) as ApiResult.HttpError
+            assertEquals(400, rejected.code)
+            assertEquals("Discovery requires a configured profile", rejected.message)
+            val posted = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            val pipeline = posted.getValue("pipeline").jsonObject
+            assertEquals("luna", pipeline.getValue("planner_profile").jsonPrimitive.content)
+            assertEquals("luna", pipeline.getValue("selector_profile").jsonPrimitive.content)
+            assertEquals("false", posted.getValue("use_watch_history").jsonPrimitive.content)
+            val proxy = transport.startDiscovery(request) as ApiResult.HttpError
+            assertEquals(502, proxy.code)
+            assertFalse(proxy.message.contains("html"))
+            assertFalse(proxy.message.contains("diagnostic"))
+        }
+    }
+
+    @Test
     fun postsJsonMediaQueryBodyWithBoundedLimitAndNoFlatBuffersWatchState() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"status":"success","data":[]}"""))

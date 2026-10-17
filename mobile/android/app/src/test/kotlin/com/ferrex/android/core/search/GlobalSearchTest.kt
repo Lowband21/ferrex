@@ -200,6 +200,40 @@ class GlobalSearchTest {
         assertNull(result.nextCursor)
     }
 
+    @Test fun currentDiscoveryRationaleRequiresSupportedSchemaAndExactChoice() = runTest {
+        for ((contract, plan, evaluation, expected) in listOf(
+            listOf(5, 3, 2, 1), listOf(5, 4, -1, 1), listOf(99, 4, 2, 0),
+            listOf(5, 99, 2, 0), listOf(5, 4, 99, 0),
+        )) {
+            val rationale = DiscoverySelectionRationale(2, "A voyage beyond home", "Some intense scenes", listOf("model_knowledge"))
+            val source = DiscoveryProposal(
+                listOf(DiscoveryChoice(movie, "Signal", page().groups.first().card, listOf("Year: 2024"), "Legacy prose", rationale)),
+                DiscoveryCoverage(20, 4, true), selectionContractVersion = contract.toLong(),
+                queryPlan = Json.parseToJsonElement("{\"version\":$plan}").jsonObject,
+                evaluation = if (evaluation == -1) null else Json.parseToJsonElement("{\"version\":$evaluation}").jsonObject,
+            )
+            val proposal = Json.decodeFromString(DiscoveryProposal.serializer(), Json.encodeToString(DiscoveryProposal.serializer(), source))
+            val transport = object : MediaSearchTransport {
+                override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy search")
+                override suspend fun startDiscovery(request: DiscoveryRequest) = ApiResult.Success(DiscoveryStartResponse("proposal", "run"))
+                override suspend fun readDiscovery(proposalId: String) = ApiResult.Success(DiscoveryRunRecord("succeeded", proposal))
+            }
+            val result = MediaSearchRepository(transport, noCache).discover(scope, "space") as MediaSearchOutcome.Results
+            val row = result.rows.single() as SearchResultRow.Resolved
+            assertEquals(expected == 1, result.interpretationFor(row) != null)
+            if (expected == 1) {
+                assertTrue(result.interpretationFor(row)!!.contains("Model interpretation: A voyage beyond home"))
+                assertTrue(result.interpretationFor(row)!!.contains("Includes model knowledge"))
+                assertTrue(result.interpretationFor(row)!!.contains("Caveat: Some intense scenes"))
+                assertFalse(result.interpretationFor(row)!!.contains("Legacy prose"))
+            }
+            assertNull(result.interpretationFor(row.copy(sourceId = series)))
+            assertNull(result.interpretationFor(row.copy(discoveryInterpretation = "Another choice's explanation")))
+        }
+        assertNull(DiscoverySelectionRationale(99, "Unknown").displayText())
+        assertNull(DiscoverySelectionRationale(2, "Reason", "Bad\nqualification").displayText())
+    }
+
     @Test fun legacyAndUnknownDiscoveryKeepCardsAndFactsWithoutExplanationsOrImplicitRerun() = runTest {
         for (version in listOf<Long?>(null, 1L, 2L, 99L, 4_294_967_295L)) {
             val source = DiscoveryProposal(
@@ -306,8 +340,8 @@ class GlobalSearchTest {
             val body = Json.parseToJsonElement(start.body.readUtf8()).jsonObject
             assertEquals("false", body.getValue("use_watch_history").jsonPrimitive.content)
             val pipeline = body.getValue("pipeline").jsonObject
-            assertEquals("super", pipeline.getValue("planner_profile").jsonPrimitive.content)
-            assertEquals("super", pipeline.getValue("selector_profile").jsonPrimitive.content)
+            assertEquals("luna", pipeline.getValue("planner_profile").jsonPrimitive.content)
+            assertEquals("luna", pipeline.getValue("selector_profile").jsonPrimitive.content)
             assertEquals("true", pipeline.getValue("classifier_enabled").jsonPrimitive.content)
             assertEquals("4096", pipeline.getValue("max_evaluated_candidates").jsonPrimitive.content)
             assertTrue(transport.readDiscovery("proposal") is ApiResult.Success)

@@ -77,7 +77,8 @@ internal fun SearchDestinationContent(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag(FerrexQaTags.Phone.Search),
-            contentDescription = "Phone Search Theater Plate stage with query, retry, cache-miss, diagnostics, and open-result actions",
+            contentDescription = "Search",
+            showStateLabel = false,
         ) {
             PhoneSearchPanel(
                 presentation = presentation,
@@ -110,7 +111,7 @@ internal fun SearchDestinationContent(
                     }
                 },
                 trailingContent = {
-                    item(key = "search:account", contentType = "recovery") {
+                    if (connectionStatus.visible) item(key = "search:account", contentType = "recovery") {
                         StateCard(
                             title = "Account and server recovery",
                             body = "Sign out, change server, reset connection, diagnostics, and cache repair stay available without wiping app data.",

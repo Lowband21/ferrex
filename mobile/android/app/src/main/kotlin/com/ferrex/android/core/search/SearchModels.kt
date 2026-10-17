@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
@@ -227,8 +228,8 @@ enum class DiscoveryPipelineProfile {
 }
 @Serializable
 data class DiscoveryPipelineOptions(
-    @SerialName("planner_profile") val plannerProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Super,
-    @SerialName("selector_profile") val selectorProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Super,
+    @SerialName("planner_profile") val plannerProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Luna,
+    @SerialName("selector_profile") val selectorProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Luna,
     @SerialName("classifier_enabled") val classifierEnabled: Boolean = true,
     @SerialName("max_evaluated_candidates") val maxEvaluatedCandidates: Int = 4096,
 )
@@ -260,8 +261,32 @@ data class DiscoveryProposal(
     val notices: List<String> = emptyList(),
     @SerialName("selection_contract_version") val selectionContractVersion: Long? = null,
     val eligibility: DiscoveryEligibility? = null,
-)
+    @SerialName("query_plan") val queryPlan: JsonObject? = null,
+    val evaluation: JsonObject? = null,
+) {
+    val supportsCurrentExplanation: Boolean get() = selectionContractVersion == 5L &&
+        (queryPlan?.get("version") as? JsonPrimitive)?.intOrNull in listOf(3, 4) &&
+        (evaluation == null || (evaluation["version"] as? JsonPrimitive)?.intOrNull == 2)
+}
 @Serializable
-data class DiscoveryChoice(@SerialName("media_id") val mediaId: SearchMediaId, val title: String, val card: GlobalSearchCard? = null, val facts: List<String>, val interpretation: String)
+data class DiscoveryChoice(@SerialName("media_id") val mediaId: SearchMediaId, val title: String, val card: GlobalSearchCard? = null, val facts: List<String>, val interpretation: String,
+    @SerialName("selection_rationale") val selectionRationale: DiscoverySelectionRationale? = null)
+@Serializable
+data class DiscoverySelectionRationale(
+    val version: Int,
+    val text: String,
+    val caveat: String? = null,
+    val basis: List<String> = emptyList(),
+) {
+    fun displayText(): String? {
+        if (version !in listOf(1, 2) || text.isBlank() || text.codePointCount(0, text.length) > 640 ||
+            caveat?.let { it.codePointCount(0, it.length) > 640 || it.any(Character::isISOControl) } == true) return null
+        return buildList {
+            add("Model interpretation: $text")
+            if ("model_knowledge" in basis) add("Includes model knowledge")
+            caveat?.takeIf { it.isNotBlank() }?.let { add("Caveat: $it") }
+        }.joinToString("\n")
+    }
+}
 @Serializable
 data class DiscoveryCoverage(@SerialName("scanned_works") val scannedWorks: Long, @SerialName("candidate_works") val candidateWorks: Int, val complete: Boolean, @SerialName("eligible_works") val eligibleWorks: Long? = null)

@@ -9,6 +9,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -146,7 +148,16 @@ class OkHttpMediaSearchTransport(
             if (body == null) builder.get() else builder.post(body.toRequestBody(JSON_MEDIA_TYPE))
             httpClient.newCall(builder.build()).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) return@withContext ApiResult.HttpError(response.code, response.message.ifBlank { "HTTP ${response.code}" })
+                if (!response.isSuccessful) {
+                    // Preserve the server's actionable rejection without displaying proxy HTML.
+                    val error = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()?.get("error")
+                    val reason = when (error) {
+                        is JsonObject -> (error["message"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                        is JsonPrimitive -> error.takeIf { it.isString }?.content
+                        else -> null
+                    }?.trim()?.takeIf { it.isNotEmpty() }?.take(512)
+                    return@withContext ApiResult.HttpError(response.code, reason ?: response.message.ifBlank { "HTTP ${response.code}" })
+                }
                 if (raw.isBlank()) return@withContext ApiResult.EmptyBody
                 val envelope = json.decodeFromString<ApiEnvelope<T>>(raw)
                 if (envelope.status != null && envelope.status != "success") return@withContext ApiResult.ServerError(envelope.error ?: envelope.message ?: "Discovery failed")

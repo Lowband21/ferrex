@@ -1,6 +1,9 @@
 package com.ferrex.android.ui.search
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -10,6 +13,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -29,6 +39,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /** One controlled viewport. The retained root owns every request, cursor and image demand. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneSearchPanel(
     presentation: PhoneSearchPresentation,
@@ -46,7 +57,23 @@ internal fun PhoneSearchPanel(
     showDiscovery: Boolean = true,
 ) {
     val state = presentation.state
-    val actions = presentation.actions
+    val focusManager = LocalFocusManager.current
+    var queryFocused by remember { mutableStateOf(false) }
+    // Own text, selection and IME composition synchronously; request StateFlow delivery may
+    // follow the next key event. Only external edits while unfocused replace this draft.
+    var queryInput by rememberSaveable(presentation.artwork.scope.directoryName, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(state.query, TextRange(state.query.length)))
+    }
+    LaunchedEffect(state.query, queryFocused) {
+        if (!queryFocused && queryInput.text != state.query) {
+            queryInput = TextFieldValue(state.query, TextRange(state.query.length))
+        }
+    }
+    val actions = presentation.actions.copy(onClear = {
+        queryInput = TextFieldValue("")
+        focusManager.clearFocus()
+        presentation.actions.onClear()
+    })
     val rowKeys = remember(state.rows) { state.rows.mapTo(HashSet()) { it.key } }
     val onVisibleRows by rememberUpdatedState(actions.onVisibleRows)
     LaunchedEffect(presentation.listState, state.identityKey, state.generation, rowKeys) {
@@ -56,125 +83,135 @@ internal fun PhoneSearchPanel(
             }
         }.distinctUntilChanged().collect { onVisibleRows(it) }
     }
-    LazyColumn(
-        state = presentation.listState,
-        modifier = modifier.fillMaxSize().testTag(FerrexQaTags.Phone.SearchPanel),
-        verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
-    ) {
-        leadingContent()
-        item(key = "search:query", contentType = "query") {
-            Column(
-                Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchHeader),
+    ModernBrowseTypography {
+        MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(secondary = MaterialTheme.colorScheme.primary)) {
+            LazyColumn(
+                state = presentation.listState,
+                modifier = modifier.fillMaxSize().testTag(FerrexQaTags.Phone.SearchPanel),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
             ) {
-                TheaterPlateText("Search available media", TheaterPlateTypographyRole.SectionTitle,
-                    densityRole = density.toSearchTypographyDensity(), maxLines = 2)
-                OutlinedTextField(
-                    value = state.query,
-                    onValueChange = actions.onQueryChange,
-                    modifier = Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchField)
-                        .semantics { contentDescription = "Search media query field" },
-                    label = { Text("Movies, shows, seasons, episodes…") },
-                    singleLine = true,
-                    enabled = state.phase != PhoneSearchPhase.Unavailable,
-                )
-            }
-        }
-        item(key = "search:tabs", contentType = "tabs") {
-            ModernBrowseTypography {
-                Row(Modifier.fillMaxWidth().selectableGroup().testTag("phone-search-result-tabs")) {
-                    PhoneSearchResultTab.entries.forEach { tab ->
-                        PhoneViewSwitch(tab.label, state.resultTab == tab) {
-                            if (state.resultTab != tab) actions.onResultTab(tab)
+                leadingContent()
+                item(key = "search:query", contentType = "query") {
+                    Column(
+                        Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchHeader),
+                        verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
+                    ) {
+                        OutlinedTextField(
+                            value = queryInput,
+                            onValueChange = { value ->
+                                queryInput = value
+                                actions.onQueryChange(value.text)
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchField)
+                                .onFocusChanged { queryFocused = it.isFocused }
+                                .semantics { contentDescription = "Search media query field" },
+                            label = { Text("Search") },
+                            placeholder = { Text("Titles, episodes, people…") },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                            singleLine = true,
+                            enabled = state.phase != PhoneSearchPhase.Unavailable,
+                        )
+                    }
+                }
+                item(key = "search:tabs", contentType = "tabs") {
+                    ModernBrowseTypography {
+                        Row(Modifier.fillMaxWidth().selectableGroup().testTag("phone-search-result-tabs")) {
+                            PhoneSearchResultTab.entries.forEach { tab ->
+                                PhoneViewSwitch(tab.label, state.resultTab == tab) {
+                                    if (state.resultTab != tab) actions.onResultTab(tab)
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
-        item(key = "search:actions", contentType = "actions") {
-            Row(horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-                if (showDiscovery) FerrexActionButton(
-                    label = when {
-                        state.canCancelDiscovery -> "Cancel Discover"
-                        state.canRerunDiscovery -> "Run Discover again"
-                        else -> "Discover"
-                    },
-                    role = FerrexActionRole.Secondary,
-                    onClick = when {
-                        state.canCancelDiscovery -> actions.onCancelDiscovery
-                        state.canRerunDiscovery -> actions.onRerunDiscovery
-                        else -> actions.onDiscover
-                    },
-                    enabled = state.canCancelDiscovery || state.canRerunDiscovery || state.canDiscover,
-                    modifier = Modifier.weight(1f),
-                    testTag = FerrexQaTags.Phone.searchAction("discover"),
-                    contentDescription = "Explicit Discover action; watch history is off",
-                )
-                if (state.query.isNotEmpty()) FerrexActionButton(
-                    label = "Clear search", role = FerrexActionRole.Secondary,
-                    onClick = actions.onClear, modifier = Modifier.weight(1f),
-                    testTag = FerrexQaTags.Phone.searchAction("clear"),
-                )
-            }
-        }
-        item(key = "search:status", contentType = "status") {
-            when (state.phase) {
-                PhoneSearchPhase.Idle -> SearchCopy("Enter at least two characters to search the current server.", density)
-                PhoneSearchPhase.KeepTyping -> SearchCopy("Keep typing to start search.", density)
-                PhoneSearchPhase.Unavailable -> SearchCopy("Search is unavailable until the protected connection is ready.", density, error = true)
-                PhoneSearchPhase.LoadingFirst -> SearchLoading(state.query, density)
-                PhoneSearchPhase.Ready -> when (val outcome = state.outcome) {
-                    is MediaSearchOutcome.NoResults -> SearchStatusCard("No results", "No available media matched “${outcome.query}”. Try a title, episode number, or person name.", density)
-                    is MediaSearchOutcome.Failure -> SearchStatusCard(
-                        title = when (outcome.kind) {
-                            SearchFailureKind.NetworkOffline -> "Search is offline"
-                            SearchFailureKind.Http -> "Search HTTP error"
-                            SearchFailureKind.Server -> "Server search error"
-                            SearchFailureKind.InvalidResponse -> "Search response changed"
-                        }, body = outcome.message, density = density, tone = FerrexStatusTone.Error)
-                    is MediaSearchOutcome.Results -> SearchCopy(
-                        if (state.rows.isEmpty()) "No ${state.resultTab.label.lowercase()} in these results." else "Search results", density)
-                    else -> Unit
+                item(key = "search:actions", contentType = "actions") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm),
+                        verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
+                        if (showDiscovery) FerrexActionButton(
+                            label = when {
+                                state.canCancelDiscovery -> "Cancel Discover"
+                                state.canRerunDiscovery -> "Run Discover again"
+                                else -> "Discover"
+                            },
+                            role = FerrexActionRole.Secondary,
+                            onClick = when {
+                                state.canCancelDiscovery -> actions.onCancelDiscovery
+                                state.canRerunDiscovery -> actions.onRerunDiscovery
+                                else -> actions.onDiscover
+                            },
+                            enabled = state.canCancelDiscovery || state.canRerunDiscovery || state.canDiscover,
+                            testTag = FerrexQaTags.Phone.searchAction("discover"),
+                            contentDescription = "Explicit Discover action; watch history is off",
+                        )
+                        if (state.query.isNotEmpty()) FerrexActionButton(
+                            label = "Clear", role = FerrexActionRole.Secondary,
+                            onClick = actions.onClear,
+                            testTag = FerrexQaTags.Phone.searchAction("clear"),
+                        )
+                    }
                 }
-            }
-        }
-        val outcome = state.outcome as? MediaSearchOutcome.Results
-        outcome?.discoveryCoverage?.let { item(key = "search:notice:coverage", contentType = "notice") { SearchCopy("Discovery: $it", density) } }
-        outcome?.discoveryRequirements?.let { item(key = "search:notice:requirements", contentType = "notice") { SearchCopy(it, density) } }
-        outcome?.discoveryNotices?.forEachIndexed { index, notice ->
-            item(key = "search:notice:discovery:$index:$notice", contentType = "notice") { SearchCopy(notice, density) }
-        }
-        outcome?.discoveryExplanationNotice?.let { item(key = "search:notice:explanation", contentType = "notice") { SearchCopy(it, density) } }
-        if (outcome?.staleCache == true) item(key = "search:notice:stale", contentType = "notice") {
-            SearchStatusCard("Cache needs retry", "Cache misses stay visible and can be repaired with Retry sync.", density, FerrexStatusTone.StaleOffline)
-        }
-        items(state.rows, key = { it.key }, contentType = { if (it.row is SearchResultRow.Resolved) "result" else "cache-miss" }) { entry ->
-            when (val row = entry.row) {
-                is SearchResultRow.Resolved -> ResolvedSearchRow(entry, presentation, density, rowActionLabel)
-                is SearchResultRow.CacheMiss -> Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
-                    CacheMissRow(row, state.canRetry, actions.onRetry, actions.onClear, onOpenDiagnostics,
-                        density, selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
+                item(key = "search:status", contentType = "status") {
+                    when (state.phase) {
+                        PhoneSearchPhase.Idle -> SearchCopy("Enter at least two characters to search the current server.", density)
+                        PhoneSearchPhase.KeepTyping -> SearchCopy("Keep typing to start search.", density)
+                        PhoneSearchPhase.Unavailable -> SearchCopy("Search is unavailable until the protected connection is ready.", density, error = true)
+                        PhoneSearchPhase.LoadingFirst -> SearchLoading(state.query, density)
+                        PhoneSearchPhase.Ready -> when (val outcome = state.outcome) {
+                            is MediaSearchOutcome.NoResults -> SearchStatusCard("No results", "No available media matched “${outcome.query}”. Try a title, episode number, or person name.", density)
+                            is MediaSearchOutcome.Failure -> SearchStatusCard(
+                                title = when (outcome.kind) {
+                                    SearchFailureKind.NetworkOffline -> "Search is offline"
+                                    SearchFailureKind.Http -> "Search HTTP error"
+                                    SearchFailureKind.Server -> "Server search error"
+                                    SearchFailureKind.InvalidResponse -> "Search response changed"
+                                }, body = outcome.message, density = density, tone = FerrexStatusTone.Error)
+                            is MediaSearchOutcome.Results -> if (state.rows.isEmpty()) SearchCopy(
+                                "No ${state.resultTab.label.lowercase()} in these results.", density)
+                            else -> Unit
+                        }
+                    }
                 }
+                val outcome = state.outcome as? MediaSearchOutcome.Results
+                outcome?.discoveryCoverage?.let { item(key = "search:notice:coverage", contentType = "notice") { SearchCopy("Discovery: $it", density) } }
+                outcome?.discoveryRequirements?.let { item(key = "search:notice:requirements", contentType = "notice") { SearchCopy(it, density) } }
+                outcome?.discoveryNotices?.forEachIndexed { index, notice ->
+                    item(key = "search:notice:discovery:$index:$notice", contentType = "notice") { SearchCopy(notice, density) }
+                }
+                outcome?.discoveryExplanationNotice?.let { item(key = "search:notice:explanation", contentType = "notice") { SearchCopy(it, density) } }
+                if (outcome?.staleCache == true) item(key = "search:notice:stale", contentType = "notice") {
+                    SearchStatusCard("Cache needs retry", "Cache misses stay visible and can be repaired with Retry sync.", density, FerrexStatusTone.StaleOffline)
+                }
+                items(state.rows, key = { it.key }, contentType = { if (it.row is SearchResultRow.Resolved) "result" else "cache-miss" }) { entry ->
+                    when (val row = entry.row) {
+                        is SearchResultRow.Resolved -> ResolvedSearchRow(entry, presentation, density, rowActionLabel)
+                        is SearchResultRow.CacheMiss -> Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
+                            CacheMissRow(row, state.canRetry, actions.onRetry, actions.onClear, onOpenDiagnostics,
+                                density, selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
+                        }
+                    }
+                }
+                state.appendError?.let { failure -> item(key = "search:append-error", contentType = "status") {
+                    SearchStatusCard("More results unavailable", failure.message, density, FerrexStatusTone.Error)
+                } }
+                if (state.canLoadMore || state.appending || state.appendError != null) item(key = "search:more", contentType = "actions") {
+                    if (state.appending) SearchLoading(state.query, density) else FerrexActionButton(
+                        label = if (state.appendError != null) "Retry more results" else "Load more results",
+                        role = FerrexActionRole.Secondary, onClick = if (state.appendError != null) actions.onRetry else actions.onLoadMore,
+                        enabled = if (state.appendError != null) state.canRetry else state.canLoadMore, modifier = Modifier.fillMaxWidth(),
+                        testTag = FerrexQaTags.Phone.searchAction("more"),
+                    )
+                }
+                if (state.outcome is MediaSearchOutcome.NoResults || state.outcome is MediaSearchOutcome.Failure) {
+                    item(key = "search:recovery", contentType = "actions") {
+                        SearchActionRow(actions.onRetry, actions.onClear, state.canRetry, onOpenDiagnostics, density,
+                            selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
+                    }
+                }
+                trailingContent()
             }
         }
-        state.appendError?.let { failure -> item(key = "search:append-error", contentType = "status") {
-            SearchStatusCard("More results unavailable", failure.message, density, FerrexStatusTone.Error)
-        } }
-        if (state.canLoadMore || state.appending || state.appendError != null) item(key = "search:more", contentType = "actions") {
-            if (state.appending) SearchLoading(state.query, density) else FerrexActionButton(
-                label = if (state.appendError != null) "Retry more results" else "Load more results",
-                role = FerrexActionRole.Secondary, onClick = if (state.appendError != null) actions.onRetry else actions.onLoadMore,
-                enabled = if (state.appendError != null) state.canRetry else state.canLoadMore, modifier = Modifier.fillMaxWidth(),
-                testTag = FerrexQaTags.Phone.searchAction("more"),
-            )
-        }
-        if (state.outcome is MediaSearchOutcome.NoResults || state.outcome is MediaSearchOutcome.Failure) {
-            item(key = "search:recovery", contentType = "actions") {
-                SearchActionRow(actions.onRetry, actions.onClear, state.canRetry, onOpenDiagnostics, density,
-                    selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
-            }
-        }
-        trailingContent()
     }
 }
 
@@ -183,27 +220,26 @@ private fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPr
     val row = entry.row as SearchResultRow.Resolved
     val artwork = rememberPhoneSearchRowArtwork(presentation.artwork, entry)
     val typographyDensity = density.toSearchTypographyDensity()
-    PhoneSearchResultMaterial(artwork, Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.searchResult(entry.key))) {
+    PhoneSearchResultMaterial(artwork, Modifier.fillMaxWidth()
+        .clickable(role = Role.Button, onClickLabel = "$actionLabel ${row.title}") {
+            presentation.actions.onOpenRow(entry.key)
+        }.testTag(FerrexQaTags.Phone.searchResult(entry.key))) {
         Row(Modifier.fillMaxWidth().padding(FerrexDesignTokens.Space.Sm),
             horizontalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PhoneSearchResultArtwork(artwork, row.title, Modifier.width(76.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
-                TheaterPlateText(row.sourceId.type.jsonVariant, TheaterPlateTypographyRole.Metadata,
-                    densityRole = typographyDensity, color = MaterialTheme.colorScheme.primary)
                 TheaterPlateText(row.title, TheaterPlateTypographyRole.RailTitle,
                     densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 TheaterPlateText(row.subtitle, TheaterPlateTypographyRole.RailSubtitle,
                     densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (row.discoveryFacts.isNotEmpty()) TheaterPlateText("Catalog facts: ${row.discoveryFacts.joinToString(" • ")}",
                     TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8)
-                entry.interpretation?.let { TheaterPlateText(it, TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8) }
+                entry.interpretation?.let { TheaterPlateText(it, TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = Int.MAX_VALUE) }
             }
-            FerrexActionButton(label = actionLabel, role = FerrexActionRole.Primary,
-                onClick = { presentation.actions.onOpenRow(entry.key) }, modifier = Modifier.width(92.dp),
-                testTag = FerrexQaTags.Phone.searchAction("open-${row.sourceId.type.routeSegment}-${row.sourceId.id}"),
-                contentDescription = "$actionLabel ${row.title}")
+            Text(if (actionLabel == "Add") "+" else "›", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 8.dp))
         }
     }
 }
