@@ -1,0 +1,56 @@
+package com.ferrex.android.core.artwork
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import com.ferrex.android.core.image.BrowseImageCategory
+import com.ferrex.android.core.image.ImageRequestKey
+
+internal val artworkJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = true }
+@Serializable data class ArtworkEntity(val kind: String, val id: String) {
+    init { require(kind == "channel" || kind == "collection"); require(java.util.UUID.fromString(id).toString() == id) }
+}
+@Serializable data class ArtworkCrop(val x: Int = 0, val y: Int = 0, val width: Int = 10000, val height: Int = 10000) {
+    init { require(x >= 0 && y >= 0 && width in 1..10000 && height in 1..10000 && x + width <= 10000 && y + height <= 10000) }
+}
+@Serializable data class ArtworkVariant(val iid: String, val origin: String, val crop: ArtworkCrop = ArtworkCrop())
+@Serializable data class ArtworkPresentation(val revision: Long, val poster: ArtworkVariant? = null, val backdrop: ArtworkVariant? = null, val thumbnail: ArtworkVariant? = null) {
+    fun variant(slot: ArtworkSlot) = when (slot) { ArtworkSlot.Poster -> poster; ArtworkSlot.Backdrop -> backdrop; ArtworkSlot.Thumbnail -> thumbnail }
+    fun command(): ArtworkCommand = ArtworkCommand(expected_revision = revision, poster = poster.override(), backdrop = backdrop.override(), thumbnail = thumbnail.override())
+}
+private fun ArtworkVariant?.override(): ArtworkOverride? = this?.takeIf { it.origin != "automatic" }?.let { ArtworkOverride(ArtworkSource("existing", iid = it.iid), it.crop) }
+@Serializable enum class ArtworkSlot(val label: String, val category: BrowseImageCategory) {
+    Poster("Poster", BrowseImageCategory.Poster), Backdrop("Backdrop", BrowseImageCategory.Backdrop), Thumbnail("Thumbnail", BrowseImageCategory.Episode)
+}
+@Serializable(with = ArtworkSourceSerializer::class) data class ArtworkSource(val kind: String, val iid: String? = null, val upload_id: String? = null)
+@Serializable data class ArtworkOverride(val source: ArtworkSource, val crop: ArtworkCrop = ArtworkCrop())
+@Serializable data class ArtworkCommand(val command_id: String = java.util.UUID.randomUUID().toString(), val expected_revision: Long,
+    val poster: ArtworkOverride? = null, val backdrop: ArtworkOverride? = null, val thumbnail: ArtworkOverride? = null) {
+    fun variant(slot: ArtworkSlot) = when (slot) { ArtworkSlot.Poster -> poster; ArtworkSlot.Backdrop -> backdrop; ArtworkSlot.Thumbnail -> thumbnail }
+    fun replacing(slot: ArtworkSlot, value: ArtworkOverride?) = when(slot) {
+        ArtworkSlot.Poster -> copy(poster = value); ArtworkSlot.Backdrop -> copy(backdrop = value); ArtworkSlot.Thumbnail -> copy(thumbnail = value)
+    }
+}
+@Serializable data class ArtworkUpload(val upload_id: String, val iid: String, val width: Int, val height: Int, val expires_at: String)
+@Serializable data class ArtworkStage(val id: String, val path: String, val mime: String, val slot: ArtworkSlot, val uploaded: ArtworkUpload? = null)
+@Serializable data class ArtworkDraft(val entity: ArtworkEntity, val title: String, val base: ArtworkPresentation, val command: ArtworkCommand,
+    val stages: List<ArtworkStage> = emptyList(), val pending: Boolean = false, val conflict: Boolean = false)
+data class ArtworkState(val supported: Boolean = false, val presentations: Map<ArtworkEntity, ArtworkPresentation> = emptyMap(),
+    val draft: ArtworkDraft? = null, val busy: Boolean = false, val message: String? = null)
+data class ArtworkChoice(val title: String, val key: ImageRequestKey)
+
+object ArtworkSourceSerializer : kotlinx.serialization.KSerializer<ArtworkSource> {
+    override val descriptor = kotlinx.serialization.descriptors.buildClassSerialDescriptor("ArtworkSource")
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: ArtworkSource) {
+        val fields = when(value.kind) {
+            "existing" -> mapOf("kind" to kotlinx.serialization.json.JsonPrimitive("existing"), "iid" to kotlinx.serialization.json.JsonPrimitive(requireNotNull(value.iid)))
+            "upload" -> mapOf("kind" to kotlinx.serialization.json.JsonPrimitive("upload"), "upload_id" to kotlinx.serialization.json.JsonPrimitive(requireNotNull(value.upload_id)))
+            else -> error("Unsupported artwork source")
+        }
+        (encoder as kotlinx.serialization.json.JsonEncoder).encodeJsonElement(kotlinx.serialization.json.JsonObject(fields))
+    }
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): ArtworkSource {
+        val fields = (decoder as kotlinx.serialization.json.JsonDecoder).decodeJsonElement() as kotlinx.serialization.json.JsonObject
+        fun field(name: String) = (fields[name] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        return ArtworkSource(requireNotNull(field("kind")), field("iid"), field("upload_id"))
+    }
+}

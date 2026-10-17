@@ -57,6 +57,7 @@ private fun parseChannelTurnLength(input: ChannelTurnLengthInput): ChannelTurnLe
         }
     }
 }
+@kotlinx.serialization.Serializable
 internal data class ChannelSourceSettings(val processing: CollectionProcessing, val progress: ProgressPolicy,
     val startingPoint: IndependentStart?, val caughtUp: CaughtUp)
 internal sealed interface ChannelFormEdit {

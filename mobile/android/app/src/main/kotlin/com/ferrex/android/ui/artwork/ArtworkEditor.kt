@@ -1,0 +1,151 @@
+package com.ferrex.android.ui.artwork
+
+import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.ferrex.android.core.artwork.*
+import kotlinx.coroutines.*
+import java.io.File
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable internal fun ArtworkEditor(owner: ArtworkController, state: ArtworkState, draft: ArtworkDraft) {
+    val context = LocalContext.current
+    val ui = LocalArtworkUi.current
+    var selected by rememberSaveable(draft.entity) { mutableStateOf(ArtworkSlot.Poster.name) }
+    var pickingExisting by rememberSaveable(draft.entity) { mutableStateOf(false) }
+    var query by rememberSaveable(draft.entity) { mutableStateOf("") }
+    var pendingPickerSlot by rememberSaveable(draft.entity) { mutableStateOf<String?>(null) }
+    var confirmDiscard by rememberSaveable(draft.entity) { mutableStateOf(false) }
+    val slot = ArtworkSlot.valueOf(selected)
+    val enabled = state.supported && !state.busy && !draft.pending && !draft.conflict
+    val value = draft.command.variant(slot)
+    val stage = draft.stages.find { it.id == value?.source?.upload_id }
+    val shown = if(value == null) draft.base.variant(slot)?.takeIf { it.origin == "automatic" } else ArtworkVariant(value.source.iid ?: stage?.uploaded?.iid.orEmpty(), "selected", value.crop)
+    fun close() {
+        when {
+            pickingExisting -> pickingExisting = false
+            state.busy || draft.pending -> owner.message("Wait for the current operation, or retry the unconfirmed save before leaving.")
+            else -> confirmDiscard = true
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val target = pendingPickerSlot?.let(ArtworkSlot::valueOf) ?: slot
+        pendingPickerSlot = null
+        if(uri != null) {
+            owner.importImage(target) {
+                withContext(Dispatchers.IO) {
+                    var file: File? = null
+                    try {
+                        val dir = File(context.filesDir, "artwork/images").also { it.mkdirs() }
+                        file = File.createTempFile("picked-", ".image", dir)
+                        context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use { output ->
+                            val buffer = ByteArray(16384); var size = 0
+                            while(true) { val n = input.read(buffer); if(n < 0) break; size += n; require(size <= 8 * 1024 * 1024); output.write(buffer, 0, n) }
+                            require(size > 0)
+                        } } ?: error("Image unavailable")
+                        val bounds = BitmapFactory.Options().also { it.inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.path, bounds)
+                        require(bounds.outWidth in 1..8192 && bounds.outHeight in 1..8192 && bounds.outWidth.toLong() * bounds.outHeight <= 20_000_000)
+                        require(bounds.outMimeType in setOf("image/jpeg", "image/png", "image/webp"))
+                        file.path to bounds.outMimeType
+                    } catch (_: Exception) { file?.delete(); null }
+                }
+            }
+        }
+    }
+    BackHandler { close() }
+    Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
+        Surface(Modifier.padding(12.dp).widthIn(max = 880.dp).fillMaxWidth().imePadding(), shape = MaterialTheme.shapes.large) {
+            BoxWithConstraints {
+                Column(Modifier.heightIn(max = maxHeight).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Artwork", style = MaterialTheme.typography.headlineSmall)
+                    Text(draft.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ArtworkSlot.entries.forEach { variant -> FilterChip(selected = slot == variant, onClick = { selected = variant.name; pickingExisting = false }, label = { Text(variant.label) }) }
+                        }
+                        ArtworkImage(shown, slot, "${slot.label} preview", Modifier.fillMaxWidth().height(if(slot == ArtworkSlot.Poster) 240.dp else 180.dp), stage?.path)
+                        Text(if(value == null) "Automatic after Save" else if(value.source.kind == "upload") "Uploaded image" else "Selected image", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton({ pickingExisting = !pickingExisting }, enabled = enabled) { Text("Choose existing") }
+                            OutlinedButton({ pendingPickerSlot = slot.name; picker.launch(arrayOf("image/jpeg", "image/png", "image/webp")) }, enabled = enabled && draft.stages.size < 8) { Text("Upload image") }
+                            TextButton({ owner.edit(slot, null) }, enabled = enabled) { Text("Automatic ${slot.label.lowercase()}") }
+                            if(value == null) draft.base.variant(slot)?.let { current ->
+                                TextButton({ owner.edit(slot, ArtworkOverride(ArtworkSource("existing", iid = current.iid), current.crop)) }, enabled = enabled) { Text("Use current image") }
+                            }
+                        }
+                        if(pickingExisting) {
+                            OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Find artwork") }, singleLine = true)
+                            val choices = ui?.choices.orEmpty().filter { it.title.contains(query, ignoreCase = true) && (it.key.category == slot.category || slot == ArtworkSlot.Thumbnail) }.distinctBy { it.key.iid }.take(80)
+                            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(choices, key = { it.key.iid }) { choice ->
+                                    Surface(onClick = { owner.edit(slot, ArtworkOverride(ArtworkSource("existing", iid = choice.key.iid))); pickingExisting = false }, enabled = enabled,
+                                        color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+                                        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            ArtworkImage(ArtworkVariant(choice.key.iid, "selected"), slot, choice.title, Modifier.size(60.dp, 72.dp))
+                                            Text(choice.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                    }
+                                }
+                                if(choices.isEmpty()) item { Text("No matching artwork in the loaded library. Open a library to load more titles.") }
+                            }
+                        }
+                        if(value != null) {
+                            Text("Crop and position", style = MaterialTheme.typography.titleMedium)
+                            val crop = value.crop
+                            fun adjust(next: ArtworkCrop) = owner.edit(slot, value.copy(crop = next))
+                            Text("Zoom", style = MaterialTheme.typography.labelLarge)
+                            Slider(value = 10000f / crop.width, onValueChange = { zoom ->
+                                val width = (10000 / zoom).roundToInt().coerceIn(2000,10000)
+                                val centerX = crop.x + crop.width / 2; val centerY = crop.y + crop.height / 2
+                                adjust(ArtworkCrop((centerX-width/2).coerceIn(0,10000-width), (centerY-width/2).coerceIn(0,10000-width), width, width))
+                            }, valueRange = 1f..5f, enabled = enabled, modifier = Modifier.semantics { contentDescription = "Artwork zoom" })
+                            Text("Horizontal position", style = MaterialTheme.typography.labelLarge)
+                            Slider(crop.x.toFloat(), { adjust(crop.copy(x = it.roundToInt().coerceIn(0,10000-crop.width))) }, valueRange = 0f..(10000-crop.width).coerceAtLeast(1).toFloat(), enabled = enabled && crop.width < 10000,
+                                modifier = Modifier.semantics { contentDescription = "Artwork horizontal position" })
+                            Text("Vertical position", style = MaterialTheme.typography.labelLarge)
+                            Slider(crop.y.toFloat(), { adjust(crop.copy(y = it.roundToInt().coerceIn(0,10000-crop.height))) }, valueRange = 0f..(10000-crop.height).coerceAtLeast(1).toFloat(), enabled = enabled && crop.height < 10000,
+                                modifier = Modifier.semantics { contentDescription = "Artwork vertical position" })
+                        }
+                        draft.stages.filter { it.uploaded == null }.forEach { stage ->
+                            Text("Unfinished ${stage.slot.label.lowercase()} upload")
+                            FlowRow { TextButton({ owner.upload(stage.id) }, enabled = enabled) { Text("Retry upload") }; TextButton({ owner.discardStage(stage.id) }, enabled = enabled) { Text("Discard upload") } }
+                        }
+                        if(!state.supported) {
+                            Text("Artwork editing is unavailable. Check the connection and server version.")
+                            TextButton(owner::checkAvailability) { Text("Retry connection") }
+                        }
+                        state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if(state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        TextButton(owner::reset, enabled = enabled) { Text("Reset all to automatic") }
+                    }
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(::close, enabled = !state.busy) { Text("Cancel") }
+                        if(draft.conflict) Button(owner::reload, enabled = !state.busy) { Text("Reload latest") }
+                        else Button(owner::save, enabled = state.supported && !state.busy) { Text(if(draft.pending) "Retry save" else "Save artwork") }
+                    }
+                }
+            }
+        }
+    }
+    if(confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard artwork changes?") },
+        text = { Text("Your saved artwork will stay as it is.") }, confirmButton = { TextButton({ confirmDiscard = false; owner.dismiss() }) { Text("Discard") } },
+        dismissButton = { TextButton({ confirmDiscard = false }) { Text("Keep editing") } })
+}

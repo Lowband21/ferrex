@@ -27,7 +27,8 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
     val form = model.form
     val turnLengthControls = model is ChannelAuthoringReadModel.Personal &&
         (model.choices.turnLengths.any { it != ChannelTurnLengthKind.OneItem } || form.turnLengthInput?.kind?.let { it != ChannelTurnLengthKind.OneItem } == true)
-    LazyColumn(modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
+    LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item("heading") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChannelHeading("Sources and forecast", form.draft.title().ifBlank { "Channels" }, onBack)
@@ -172,6 +173,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
         }
     }
 }
+}
 
 /** Held candidate for the pending Sources proposal; advertised inputs use the existing form callback. */
 @Composable
@@ -234,7 +236,8 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
     retained: Boolean, editable: Boolean, canSave: Boolean, list: LazyListState,
     onChange: (ChannelSourceSettings) -> Unit, onBack: () -> Unit, onCancel: () -> Unit,
     onRemove: (() -> Unit)?, saveLabel: String, onSave: () -> Unit, recovery: @Composable () -> Unit = {}, modifier: Modifier = Modifier) {
-    LazyColumn(modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+    Box(modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.TopCenter) {
+    LazyColumn(Modifier.widthIn(max = 760.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         item("heading") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChannelHeading(title, "Sources and forecast", onBack)
@@ -277,4 +280,5 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
             }
         }
     }
+}
 }

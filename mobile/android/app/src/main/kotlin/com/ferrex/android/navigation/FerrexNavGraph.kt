@@ -57,6 +57,7 @@ internal fun FerrexNavGraph(
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     shell: PhoneShellViewModel,
     adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
+    artworkTransport: com.ferrex.android.core.artwork.ArtworkTransport? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -131,7 +132,7 @@ internal fun FerrexNavGraph(
         return
     }
 
-    if (tvAuthorization != null && sessionState is SessionState.Authenticated && tvAuthorization.phoneVisibleForCurrentSession()) {
+    if (tvAuthorization != null && sessionState is SessionState.Authenticated && phoneTvState.visible && tvAuthorization.phoneVisibleForCurrentSession()) {
         PhoneTvAuthorizationHost(tvAuthorization, phoneTvState)
         return
     }
@@ -186,6 +187,7 @@ internal fun FerrexNavGraph(
                     PhoneHomeScreen(
                         state = state,
                         adminTransport = adminTransport,
+                        artworkTransport = artworkTransport,
                         shell = shell,
                         libraryRepository = libraryRepository,
                         libraryIndexTransport = libraryIndexTransport,

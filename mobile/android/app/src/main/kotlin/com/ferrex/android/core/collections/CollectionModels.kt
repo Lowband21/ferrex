@@ -71,6 +71,7 @@ class CollectionCredentials(val authority: CollectionAuthority, val accessToken:
 @Serializable data class CollectionSummary(
     val identity: CollectionIdentity, val title: String, val kind: String,
     val owner: CollectionOwner, val version: CollectionVersion,
+    val artwork: CollectionArtwork? = null,
 )
 @Serializable data class CollectionAvailability(val status: String = "available")
 @Serializable data class CollectionMember(
@@ -111,3 +112,10 @@ data class CollectionSnapshot(val collectionId: String, val members: List<Collec
 /** Captured navigation ownership is separate from the write/receipt identity. */
 data class CollectionCaller(val route: MediaRouteArgs?, val surfaceKey: String)
 data class CollectionSaveTarget(val mediaId: CollectionMediaId, val title: String, val caller: CollectionCaller)
+
+@Serializable data class CollectionArtwork(val poster_iid: String? = null, val backdrop_iid: String? = null, val thumbnail_iid: String? = null, val presentation: com.ferrex.android.core.artwork.ArtworkPresentation? = null)
+
+fun CollectionArtwork.presentationOrLegacy(): com.ferrex.android.core.artwork.ArtworkPresentation = presentation ?: com.ferrex.android.core.artwork.ArtworkPresentation(0,
+    poster_iid?.let { com.ferrex.android.core.artwork.ArtworkVariant(it, "selected") },
+    backdrop_iid?.let { com.ferrex.android.core.artwork.ArtworkVariant(it, "selected") },
+    thumbnail_iid?.let { com.ferrex.android.core.artwork.ArtworkVariant(it, "selected") })

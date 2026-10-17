@@ -25,17 +25,25 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
     val board = model.board
     val selectedRemote = model.localPlay.reason == "channel_selected_destination_requires_companion"
     val remote = displayedRemotePlay?.takeIf { it.matches(currentFence, model) }
-    LazyColumn(modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    LazyColumn(Modifier.widthIn(max = 960.dp).fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item("heading") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChannelHeading(board.title, "Channels", onBack) { TextButton(onManage, enabled = board.canEdit) { Text("Manage") } }
-                Text(if (model is ChannelBoardReadModel.Personal) "Personal channel" else "Saved lineup", color = ChannelPhoneColors.Muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    com.ferrex.android.ui.artwork.EntityArtwork(com.ferrex.android.core.artwork.ArtworkEntity("channel", board.channelId), board.title, Modifier.size(120.dp, 80.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(if (model is ChannelBoardReadModel.Personal) "Personal channel" else "Saved lineup", color = ChannelPhoneColors.Muted)
+                        if(board.canEdit) com.ferrex.android.ui.artwork.EditArtworkButton(com.ferrex.android.core.artwork.ArtworkEntity("channel", board.channelId), board.title)
+                    }
+                }
                 recovery()
             }
         }
         item("current") {
             Surface(color = ChannelPhoneColors.Surface, shape = RoundedCornerShape(4.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Current turn", style = MaterialTheme.typography.labelLarge, color = ChannelPhoneColors.Muted)
                     val current = board.current?.items?.firstOrNull()
                     if (current != null) ChannelTurnItem(current, artwork, current = true)
                     else Text(when {
@@ -51,9 +59,11 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
                             ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry playback"
                             else -> "Resume"
                         }
-                        ChannelButton(label, if (selectedRemote) remote?.eligibleIdleTarget == true else model.localPlay.action != null,
-                            primary = true, modifier = Modifier.weight(1f)) {
-                            if (selectedRemote) remote?.stage(currentFence, model) else onPlay()
+                        Button(onClick = { if (selectedRemote) remote?.stage(currentFence, model) else onPlay() },
+                            enabled = if (selectedRemote) remote?.eligibleIdleTarget == true else model.localPlay.action != null,
+                            colors = ButtonDefaults.buttonColors(containerColor = com.ferrex.android.ui.theme.ModernBrowseTheme.PlayAction),
+                            shape = RoundedCornerShape(4.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            Text(label)
                         }
                         ChannelButton("Next turn", model.canNextTurn && !selectedRemote, modifier = Modifier.weight(1f), onClick = onNext)
                     }
@@ -87,6 +97,7 @@ internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListS
             TextButton(onManage) { Text("Sources and forecast") }
         }
     }
+}
 }
 @Composable
 internal fun ChannelTurnItem(item: ChannelItemPresentation, artwork: PhoneChannelArtwork, current: Boolean = false) {

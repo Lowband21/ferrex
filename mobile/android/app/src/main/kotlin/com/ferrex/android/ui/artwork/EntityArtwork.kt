@@ -1,0 +1,75 @@
+package com.ferrex.android.ui.artwork
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.ScaleFactor
+import androidx.compose.ui.unit.*
+import coil.compose.AsyncImage
+import com.ferrex.android.core.artwork.*
+import com.ferrex.android.core.image.*
+import com.ferrex.android.ui.components.FerrexAsyncImage
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+@Composable internal fun EntityArtwork(entity: ArtworkEntity, title: String, modifier: Modifier = Modifier,
+    slot: ArtworkSlot = ArtworkSlot.Backdrop, fallback: ArtworkPresentation? = null) {
+    val ui = LocalArtworkUi.current
+    val state = ui?.controller?.state?.collectAsState()?.value
+    LaunchedEffect(ui?.controller, entity, state?.supported) { ui?.controller?.refresh(entity) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, ui?.controller, entity) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if(event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) ui?.controller?.refresh(entity)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val presentation = state?.presentations?.get(entity) ?: fallback
+    ArtworkImage(presentation?.variant(slot) ?: presentation?.poster, slot, title, modifier)
+}
+
+@Composable internal fun ArtworkImage(variant: ArtworkVariant?, slot: ArtworkSlot, title: String, modifier: Modifier = Modifier, localPath: String? = null) {
+    val ui = LocalArtworkUi.current
+    val key = variant?.let { ImageRequestKey(it.iid, slot.category) }
+    DisposableEffect(ui?.demand, key, localPath) {
+        if(key != null && localPath == null && ui != null) ui.demand[key] = (ui.demand[key] ?: 0) + 1
+        onDispose { if(key != null && ui != null) { val count = (ui.demand[key] ?: 1) - 1; if(count <= 0) ui.demand.remove(key) else ui.demand[key] = count } }
+    }
+    val resolution = key?.let { ui?.resolutions?.get(it) }
+    val crop = variant?.crop ?: ArtworkCrop()
+    Box(modifier.clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        if(ui?.loader != null && (localPath != null || resolution is ImageResolution.Ready)) {
+            AsyncImage(model = localPath?.let { java.io.File(it) } ?: (resolution as ImageResolution.Ready).url,
+                imageLoader = ui.loader, contentDescription = title, modifier = Modifier.fillMaxSize(),
+                contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
+        } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = slot.category)
+        else Text("No artwork", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+internal class ArtworkCropScale(private val crop: ArtworkCrop) : ContentScale {
+    override fun computeScaleFactor(srcSize: Size, dstSize: Size): ScaleFactor {
+        val factor = max(dstSize.width / (srcSize.width * crop.width / 10000f), dstSize.height / (srcSize.height * crop.height / 10000f))
+        return ScaleFactor(factor, factor)
+    }
+}
+internal class ArtworkCropAlignment(private val crop: ArtworkCrop) : Alignment {
+    override fun align(size: IntSize, space: IntSize, layoutDirection: LayoutDirection) = IntOffset(
+        ((space.width - size.width * crop.width / 10000f) / 2 - size.width * crop.x / 10000f).roundToInt(),
+        ((space.height - size.height * crop.height / 10000f) / 2 - size.height * crop.y / 10000f).roundToInt())
+}
+@Composable internal fun EditArtworkButton(entity: ArtworkEntity, title: String, enabled: Boolean = true) {
+    val owner = LocalArtworkUi.current?.controller ?: return
+    val state by owner.state.collectAsState()
+    if(state.supported) Column {
+        TextButton({ owner.open(entity, title) }, enabled = enabled && !state.busy) { Text(if(state.busy && state.draft == null) "Opening artwork…" else "Artwork") }
+        if(state.draft == null) state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    }
+}

@@ -118,7 +118,7 @@ fun PhoneCollectionsScreen(
     }
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
-        val columns = if (inspection == null) 1 else policy.columns(wide = layout == CollectionViewMode.Wide)
+        val columns = if (inspection == null) policy.columns(wide = true) else policy.columns(wide = layout == CollectionViewMode.Wide)
         Column(Modifier.fillMaxSize()) {
             if (inspection != null) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(androidx.compose.ui.graphics.Color.Transparent), verticalAlignment = Alignment.CenterVertically) {
@@ -155,9 +155,10 @@ fun PhoneCollectionsScreen(
                             if (guard()) onInspect(collection.identity.id, collection.title)
                         }.testTag("phone-collection-${collection.identity.id}").padding(vertical = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Box(Modifier.size(width = 72.dp, height = 52.dp).background(androidx.compose.ui.graphics.Color(0xFF102129), androidx.compose.foundation.shape.RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
-                                    Text("No artwork", fontSize = 10.sp, color = PhoneMediaColors.Secondary)
-                                }
+                                com.ferrex.android.ui.artwork.EntityArtwork(
+                                    com.ferrex.android.core.artwork.ArtworkEntity("collection", collection.identity.id), collection.title,
+                                    Modifier.size(width = 112.dp, height = 76.dp), fallback = collection.artwork?.presentationOrLegacy())
+
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(collection.title, style = MaterialTheme.typography.titleSmall, color = PhoneMediaColors.Primary)
                                     Text(collection.kind.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
@@ -168,7 +169,7 @@ fun PhoneCollectionsScreen(
                             HorizontalDivider(Modifier.padding(top = 12.dp), color = PhoneMediaColors.Line)
                         }
                     }
-                    if (!state.directoryLoading && state.destinations.isEmpty() && state.directoryError == null) item("collections-empty") { Text("No editable collections", modifier = Modifier.padding(vertical = 16.dp)) }
+                    if (!state.directoryLoading && state.destinations.isEmpty() && state.directoryError == null) item("collections-empty") { Text("No collections yet. Save a filtered library view or add titles while browsing.", modifier = Modifier.padding(vertical = 16.dp)) }
                     if (state.operations.isNotEmpty()) item("recent-saves") { PhoneSectionHeading("Recent saves") }
                     items(state.operations.asReversed(), key = { "save:${it.id}" }) { operation ->
                         TextButton(onClick = { controller.reopen(operation.id) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {

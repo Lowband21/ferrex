@@ -52,7 +52,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     val manualPage = manual.page?.takeIf { it.binding == fence.binding && it.query == manualQuery && manual.key?.formGeneration == model.form.key.generation }
     val loading = if (mode == "manual") manual.loading else regular.loading
     val failed = if (mode == "manual") manual.failure != null else regular.failure != null
-    LazyColumn(modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    LazyColumn(modifier.fillMaxSize().imePadding(), state = list, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item("heading") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ChannelHeading(if (mode == "manual") seriesName ?: "Add titles" else "Add source", "Sources and forecast", onBack)

@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
                 FerrexNavGraph(
                     authManager = dependencies.authManager,
                     adminTransport = dependencies.adminTransport,
+                    artworkTransport = dependencies.artworkTransport,
                     tvAuthorization = dependencies.tvAuthorization,
                     playbackSession = playbackSession,
                     ordinaryPlayback = connectedPlayback.ordinaryPlayback,

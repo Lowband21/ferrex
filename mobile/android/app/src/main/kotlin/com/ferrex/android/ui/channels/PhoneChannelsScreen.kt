@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,8 +25,12 @@ import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.*
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.serialization.encodeToString
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.ui.platform.LocalDensity
 
 /** Shell, authority, image readiness and retained playback dispatch remain Foundation-owned. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: LibraryRepositoryState?,
     imageResolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader?,
@@ -35,6 +40,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     displayedRemotePlay: (ChannelFeatureFence, ChannelBoardReadModel) -> ChannelDisplayedRemotePlay? = { _, _ -> null },
     onRetryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
     onBackFromBoard: ((ChannelFeatureFence) -> Boolean)? = null) {
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     var model by remember(feature) { mutableStateOf(feature.snapshot()) }
     LaunchedEffect(feature) { feature.changes.collect { model = feature.snapshot() } }
     val binding = model.fence?.binding
@@ -53,12 +59,18 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     }
     var sourceEditor by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
     var picker by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
-    var picked by remember(binding, form?.key?.generation) { mutableStateOf<PhonePickedSource?>(null) }
-    var newSettings by remember(binding, form?.key?.generation) { mutableStateOf<ChannelSourceSettings?>(null) }
-    var originalSettings by remember(binding, form?.key?.generation) { mutableStateOf<ChannelSourceSettings?>(null) }
+    var pickedKey by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
+    val sourcePicker by feature.sourcePicker.collectAsState()
+    val picked = pickedKey?.let { wanted -> sourcePicker.key?.takeIf { it.binding == binding }?.let { key ->
+        sourcePicker.page?.items?.find { it.key == wanted }?.let { PhonePickedSource(key, it) }
+    } }
+    val settingsSaver = remember { Saver<ChannelSourceSettings?, String>(
+        save = { channelRequestJson.encodeToString(it) }, restore = { channelRequestJson.decodeFromString<ChannelSourceSettings?>(it) }) }
+    var newSettings by rememberSaveable(binding, form?.key?.generation, stateSaver = settingsSaver) { mutableStateOf<ChannelSourceSettings?>(null) }
+    var originalSettings by rememberSaveable(binding, form?.key?.generation, stateSaver = settingsSaver) { mutableStateOf<ChannelSourceSettings?>(null) }
     var notice by remember(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
     val boardStates = rememberSaveableStateHolder()
-    val directoryList = key(binding) { rememberLazyListState() }
+    val directoryList = key(binding) { rememberLazyGridState() }
     val authorList = rememberChannelAuthoringListState(feature, model)
     val settingsList = key(binding, form?.key?.generation, sourceEditor, picked?.option?.key) { rememberLazyListState() }
     val pickerList = key(binding, form?.key?.generation) { rememberLazyListState() }
@@ -127,17 +139,13 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     DisposableEffect(feature, binding) {
         onDispose {
             binding?.let { onImageDemand(it, emptySet()) }
-            val current = feature.snapshot()
-            if (current.fence?.binding == binding) {
-                val active = current.authoring?.form
-                if (active != null) feature.hideEditor(active.key)
-                else if (current.board != null) feature.controller.showDirectory()
-            }
+            // Composition disposal is not navigation: reflow, recreation and parent
+            // slot changes must not hide a retained draft or replace its return scene.
         }
     }
     fun back() {
         when {
-            picked != null -> { picked = null; newSettings = null; picker = "personal" }
+            picked != null -> { pickedKey = null; newSettings = null; picker = "personal" }
             sourceEditor != null -> { sourceEditor = null; originalSettings = null }
             picker != null -> picker = null
             form != null -> feature.hideEditor(form.key)
@@ -185,7 +193,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                         saveLabel = if (row == null) "Add source" else "Save changes", onSave = {
                             if (row != null) feature.saveCurrent(personal.form.key)
                             else if (pending != null && feature.addPickedSource(personal.form.key, pending.key, pending.option.key, settings)) {
-                                picked = null; newSettings = null; picker = null
+                                pickedKey = null; newSettings = null; picker = null
                             } else notice = "Source changed."
                         }, recovery = recovery)
                 }
@@ -195,7 +203,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                         val progress = choices?.progress?.firstOrNull { it == ProgressPolicy.Ordinary } ?: choices?.progress?.firstOrNull()
                         val processing = choices?.processing?.firstOrNull(); val caughtUp = choices?.caughtUp?.firstOrNull()
                         if (progress != null && processing != null && caughtUp != null) {
-                            picked = selected; newSettings = ChannelSourceSettings(processing, progress, null, caughtUp); picker = null
+                            pickedKey = selected.option.key; newSettings = ChannelSourceSettings(processing, progress, null, caughtUp); picker = null
                         }
                     }, onLibrary = onLibraryRequested, artwork = artwork)
                 authoring != null -> PhoneChannelAuthoring(authoring, editable, authorList, libraries, ::mediaLabel, ::episodeSeriesTitle, ::sourceLabel,
@@ -212,19 +220,20 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                 }
                 else -> {
                     val directory = model.directory
-                    LazyColumn(Modifier.fillMaxSize(), state = directoryList, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        item("heading") { ChannelHeading("Channels"); recovery() }
-                        item("create") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (directory?.canCreatePersonal == true) ChannelButton("New channel", primary = true, modifier = Modifier.fillMaxWidth()) {
+                    LazyVerticalGrid(columns = GridCells.Adaptive((340 * fontScale).dp), modifier = Modifier.fillMaxSize(), state = directoryList,
+                        contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        item("heading", span = { GridItemSpan(maxLineSpan) }) { recovery() }
+                        item("create", span = { GridItemSpan(maxLineSpan) }) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (directory?.canCreatePersonal == true) ChannelButton("New channel", primary = true) {
                                     val c = feature.controller.admittedState().capabilities?.personal_channels
                                     val order = c?.source_orders?.firstOrNull { it == SourceOrder.ShuffledRounds } ?: c?.source_orders?.firstOrNull()
                                     if (fence != null && order != null && "one_item" in c?.turn_lengths.orEmpty()) feature.beginNew(fence, emptyPersonalDraft(order, TurnLength.OneItem))
                                 }
                                 if (directory?.canCreateFinite == true) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        ChannelButton("New lineup", modifier = Modifier.weight(1f)) { fence?.let { feature.beginNew(it, emptyFiniteManualDraft("", FiniteChannelPolicy())) } }
-                                        if (state.capabilities?.collectionSupported == true) ChannelButton("From collection", modifier = Modifier.weight(1f)) { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy())) } }
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        ChannelButton("New lineup") { fence?.let { feature.beginNew(it, emptyFiniteManualDraft("", FiniteChannelPolicy())) } }
+                                        if (state.capabilities?.collectionSupported == true) ChannelButton("From collection") { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy())) } }
                                     }
                                 }
                                 feature.retainedForm()?.let { retained ->
@@ -235,16 +244,19 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                                 }
                             }
                         }
-                        if (directory?.loading == true) item("loading") { CircularProgressIndicator(Modifier.size(24.dp)) }
+                        if (directory?.loading == true) item("loading", span = { GridItemSpan(maxLineSpan) }) { CircularProgressIndicator(Modifier.size(24.dp)) }
                         items(directory?.items.orEmpty(), key = { it.id }) { item ->
                             Surface(onClick = { fence?.let { feature.open(it, item.id) } }, color = ChannelPhoneColors.Surface, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleMedium)
-                                    Text(if (item.kind == ChannelProgramKind.Personal) "Personal channel · ${item.sourceCount} sources" else "Saved lineup · ${item.savedItemCount} items", color = ChannelPhoneColors.Muted)
+                                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    com.ferrex.android.ui.artwork.EntityArtwork(com.ferrex.android.core.artwork.ArtworkEntity("channel", item.id), item.title, Modifier.size(112.dp, 76.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(item.title, style = MaterialTheme.typography.titleMedium)
+                                        Text(if (item.kind == ChannelProgramKind.Personal) "Personal channel · ${item.sourceCount} sources" else "Saved lineup · ${item.savedItemCount} items", color = ChannelPhoneColors.Muted)
+                                    }
                                 }
                             }
                         }
-                        if (directory != null && !directory.loading && directory.items.isEmpty()) item("empty") { Text("No channels yet.", color = ChannelPhoneColors.Muted) }
+                        if (directory != null && !directory.loading && directory.items.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) { Text("No channels yet. Start with a collection or series.", color = ChannelPhoneColors.Muted) }
                     }
                 }
             }

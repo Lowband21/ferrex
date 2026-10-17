@@ -239,6 +239,9 @@ internal class AndroidAuthDependencies(
             authInterceptor.accessToken?.let { CollectionCredentials(authority, it) }
         }
     })
+    val artworkTransport = com.ferrex.android.core.artwork.OkHttpArtworkTransport(collectionHttpClient) {
+        collectionAuthority()?.let { authority -> authInterceptor.accessToken?.let { CollectionCredentials(authority, it) } }
+    }
     val collectionOccurrenceResolver = OkHttpCollectionOccurrenceResolver(collectionHttpClient, credentials = {
         collectionAuthority()?.let { authority -> authInterceptor.accessToken?.let { CollectionCredentials(authority, it) } }
     })

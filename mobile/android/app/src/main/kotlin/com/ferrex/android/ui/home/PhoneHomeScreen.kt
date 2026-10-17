@@ -199,6 +199,7 @@ internal fun PhoneHomeScreen(
     state: SessionState.Authenticated,
     shell: PhoneShellViewModel? = null,
     adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
+    artworkTransport: com.ferrex.android.core.artwork.ArtworkTransport? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -251,6 +252,12 @@ internal fun PhoneHomeScreen(
     val coroutineScope = rememberCoroutineScope()
     val emptyCollectionState = remember { mutableStateOf(CollectionSaveState()) }
     val collectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
+    val artworkAuthority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
+    val artworkController = com.ferrex.android.ui.artwork.rememberArtworkController(artworkAuthority, artworkTransport,
+        current = { CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == artworkAuthority && shell?.isAdmitted() != false },
+        changed = { entity -> if (entity.kind == "collection") { collectionSaveController?.loadDirectory(); collectionSaveController?.refreshInspection() } })
+    val artworkDemand = remember(artworkAuthority) { androidx.compose.runtime.mutableStateMapOf<ImageRequestKey, Int>() }
+    val artworkImageKeys = artworkDemand.keys.toSet().take(96).toSet()
     val callerStateHolder = rememberSaveableStateHolder()
     // Process DI (or the direct QA caller) already owns collection authority binding.
     val routePersistenceScope = remember(state.serverUrl, state.user.id, state.sessionKey) {
@@ -844,9 +851,9 @@ internal fun PhoneHomeScreen(
         if (selectedDestination == PhoneShellDestination.Libraries) gridDemandIndex.window(libraryGridVisibleKeys) else emptyList()
     }
     var stagedCollectionImageKeys by remember(collectionAuthoringBinding) { mutableStateOf<Set<ImageRequestKey>>(emptySet()) }
-    val imageKeys = remember(homeFeature, activeGridCardsForImages, detailResult, collectionCards, stagedCollectionImageKeys, channelImageKeys, homeChannelImageKeys) {
+    val imageKeys = remember(homeFeature, activeGridCardsForImages, detailResult, collectionCards, stagedCollectionImageKeys, channelImageKeys, homeChannelImageKeys, artworkImageKeys) {
         (BrowseViewportDemand.imageKeys(homeFeature.cards) + BrowseViewportDemand.imageKeys(activeGridCardsForImages) +
-            BrowseViewportDemand.imageKeys(collectionCards) + stagedCollectionImageKeys + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys).toSet()
+            BrowseViewportDemand.imageKeys(collectionCards) + stagedCollectionImageKeys + DetailCache.imageKeys(detailResult) + channelImageKeys + homeChannelImageKeys + artworkImageKeys).toSet()
     }
     val visibleImageState = rememberVisibleImageResolutionState(
         scope = scope,
@@ -1343,6 +1350,13 @@ internal fun PhoneHomeScreen(
     }
     BackHandler(enabled = companionRoot.nowPlaying && !companionRoot.modalVisible) { companionRoot.back() }
 
+    val artworkChoices = remember(gridCards, collectionCards) {
+        (gridCards + collectionCards).take(500).flatMap { card ->
+            listOfNotNull(card.imageKey?.let { com.ferrex.android.core.artwork.ArtworkChoice(card.title, it) },
+                card.backdropKey?.let { com.ferrex.android.core.artwork.ArtworkChoice(card.title, it) })
+        }.distinctBy { it.key }
+    }
+    com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand, artworkChoices) {
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -1744,6 +1758,7 @@ internal fun PhoneHomeScreen(
         }
         }
     }
+}
 }
 
 internal sealed interface MovieIndexUiState {
