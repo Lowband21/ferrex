@@ -1,0 +1,374 @@
+package com.ferrex.android.ui.admin
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ferrex.android.BuildConfig
+import com.ferrex.android.core.admin.*
+import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.ui.theme.FerrexLayoutPolicy
+import kotlinx.serialization.json.*
+
+/** Account routes are one workspace; every leaf returns to its exact caller. */
+@Composable
+internal fun PhoneAccountWorkspace(
+    state: SessionState.Authenticated,
+    transport: AdminTransport,
+    contentPadding: PaddingValues,
+    onSignOut: () -> Unit,
+    onChangeServer: () -> Unit,
+    onResetConnection: () -> Unit,
+    onRetryConnection: () -> Unit,
+    onRetryLibrary: () -> Unit,
+    onClearSelected: () -> Unit,
+    selectedLibraryId: String?,
+    onOpenDiagnostics: () -> Unit,
+    onOpenTvAuthorization: (() -> Unit)?,
+) {
+    val identity = remember(state.serverUrl, state.user.id, state.sessionKey) { AdminIdentity(state.serverUrl, state.user.id, state.sessionKey) }
+    val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity) } })
+    val holder = rememberSaveableStateHolder()
+    BackHandler(enabled = model.route != "account") { model.back() }
+    var confirm by remember { mutableStateOf<AccountConfirmation?>(null) }
+    val ask: (String, String, () -> Unit) -> Unit = { title, body, action -> confirm = AccountConfirmation(title, body, action) }
+    val context = LocalContext.current
+    var currentPassword by remember(identity, model.route) { mutableStateOf("") }
+    var newPassword by remember(identity, model.route) { mutableStateOf("") }
+    var repeatPassword by remember(identity, model.route) { mutableStateOf("") }
+    BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding).consumeWindowInsets(contentPadding).imePadding()) {
+        val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
+        val expanded = policy.width >= (760 * LocalDensity.current.fontScale.coerceAtMost(1.4f)).dp && !policy.shortHeight
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            if (expanded) {
+                Column(Modifier.width(240.dp).padding(start = 24.dp, top = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Account", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(state.user.displayName ?: state.user.username, style = MaterialTheme.typography.titleMedium)
+                    Text(state.serverUrl, style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    TextButton(enabled = !model.busy, onClick = model::overview) { Text("Overview") }
+                    Text("Changes stay with this account.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+            Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().fillMaxHeight()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (model.route != "account") TextButton(onClick = { model.back() }, modifier = Modifier.testTag("account.back")) { Text("Back") }
+                    Text(if (model.route == "account") state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
+                    TextButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
+                }
+                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                model.notice?.let { message ->
+                    Surface(color = if (model.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(message, style = MaterialTheme.typography.bodyMedium)
+                            if (model.mustSignIn) Button(onClick = onSignOut) { Text("Sign in with password") }
+                            model.createMatch?.let { id -> TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") } }
+                        }
+                    }
+                }
+                if (model.notice == null) model.createMatch?.let { id ->
+                    TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") }
+                }
+                if (model.createMatch != null && model.targetId == "new") TextButton(onClick = model::startAnother) { Text("Create another") }
+                Box(Modifier.weight(1f)) {
+                holder.SaveableStateProvider(model.route) {
+                    val scroll = rememberLazyListState()
+                    LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        when {
+                            model.route == "account" -> {
+                                item { Text(state.serverUrl, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                item { AccountLink("Profile", "Display name and password") { model.open("profile") } }
+                                item { AccountLink("Devices", "Manage remembered devices") { model.open("devices") } }
+                                item { AccountLink("Sessions", "Review active sign-ins") { model.open("sessions:${state.user.id}") } }
+                                if (onOpenTvAuthorization != null) item { AccountLink("Sign in to a TV", "Approve a TV on this account", onOpenTvAuthorization) }
+                                item { AccountLink("App & connection", "Display, connection and downloaded library data") { model.open("settings") } }
+                                if (model.managesUsers || model.canAdmin) {
+                                    item { SectionLabel("Administration") }
+                                    item { AccountLink("Users", "Accounts, roles and library access") { model.open("users") } }
+                                    if (model.allowed("users:manage_roles")) item { AccountLink("Roles & permissions", "Review the permissions in each role") { model.open("roles") } }
+                                    if (model.canAdmin) item { AccountLink("Security", "Passwords, PINs and device trust") { model.open("security") } }
+                                }
+                                if (listOf("libraries:create", "libraries:update", "libraries:delete", "libraries:scan").any(model::allowed)) item { AccountLink("Libraries & scans", "Manage folders and scanning") { model.open("libraries") } }
+                                item { OutlinedButton(onClick = { ask("Sign out all sessions?", "This account will be signed out on all devices.") { model.signOutAll(onSignOut) } }, modifier = Modifier.fillMaxWidth()) { Text("Sign out all sessions") } }
+                            }
+                            model.route == "profile" -> item {
+                                val d = model.draft()
+                                FormColumn {
+                                    Text("${state.user.username}", style = MaterialTheme.typography.titleMedium)
+                                    if (state.requiresPinSetup) Text("Password sign-in is active. PIN sign-in is not set up for this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Field("Display name", d.text("display_name"), { model.edit("display_name", it) }, enabled = !model.busy)
+                                    SectionLabel("Change password")
+                                    Text("Leave these fields empty to keep your current password. A password change signs out your sessions.")
+                                    Field("Current password", currentPassword, { currentPassword = it }, secret = true, enabled = !model.busy)
+                                    Field("New password", newPassword, { newPassword = it }, secret = true, enabled = !model.busy)
+                                    Field("Confirm new password", repeatPassword, { repeatPassword = it }, secret = true, enabled = !model.busy)
+                                }
+                            }
+                            model.route == "settings" -> {
+                                item { SectionLabel("On this device"); Text("Ferrex ${BuildConfig.VERSION_NAME}"); Text("Text size follows Android display settings.") }
+                                item { AccountLink("Display settings", "Adjust text and display size") { runCatching { context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) } } }
+                                item { SectionLabel("Connection"); Text(state.serverUrl) }
+                                item { AccountLink("Retry connection", "Check the server now", onRetryConnection) }
+                                item { AccountLink("Change server", "Choose another Ferrex server") { ask("Change server?", "You will leave this account and choose a server.", onChangeServer) } }
+                                item { AccountLink("Reset connection", "Remove this saved connection") { ask("Reset connection?", "You will need to enter the server address and sign in again.", onResetConnection) } }
+                                item { SectionLabel("Library data") }
+                                item { AccountLink("Refresh library", "Download current library information", onRetryLibrary) }
+                                if (selectedLibraryId != null) item { AccountLink("Clear downloaded library data", "Reload the selected library from the server") { ask("Clear downloaded library data?", "Saved collections and server media stay on the server.", onClearSelected) } }
+                                item { AccountLink("Diagnostics", "Connection and playback information", onOpenDiagnostics) }
+                            }
+                            model.route == "users" -> {
+                                item {
+                                    var query by rememberSaveable { mutableStateOf("") }
+                                    Field("Find a user", query, { query = it; model.putDraft("user-search", AdminDraft(mapOf("query" to it))) })
+                                    if (model.allowed("users:create")) Button(onClick = { model.open("user:new") }, modifier = Modifier.fillMaxWidth()) { Text("Create user") }
+                                }
+                                val query = model.draft("user-search").text("query")
+                                items(model.users.filter { (it.username + " " + it.display_name).contains(query, true) }, key = { it.id }) { user ->
+                                    AccountLink(user.display_name.ifBlank { user.username }, "@${user.username} · ${user.roles.joinToString().ifBlank { "No roles" }}${if (!user.is_active) " · Inactive" else ""}") { model.open("user:${user.id}") }
+                                }
+                                if (!model.busy && !model.error && model.users.isEmpty()) item { Text("No accounts found.") }
+                            }
+                            model.route.startsWith("user:") -> {
+                                item { UserForm(model, newPassword, { newPassword = it }, repeatPassword, { repeatPassword = it }) }
+                                if (model.targetId != "new") {
+                                    item { SectionLabel("Access & sign-ins") }
+                                    if (model.canAdmin) item { AccountLink("Library access", "Choose which libraries this account can use") { model.open("content:${model.targetId}") } }
+                                    if (model.allowed("users:manage_roles")) item { AccountLink("Permission overrides", "Allow or deny individual permissions") { model.open("permissions:${model.targetId}") } }
+                                    if (model.canAdmin) item { AccountLink("Active sessions", "Sign out a device") { model.open("sessions:${model.targetId}") } }
+                                    if (model.allowed("users:delete") && model.targetId != state.user.id) item { DangerButton("Delete account", !model.busy) { ask("Delete this account?", "The account and its personal data will be removed. Administrator accounts must have their admin role removed first.", model::deleteUser) } }
+                                }
+                            }
+                            model.route == "roles" -> items(model.roles, key = { it.id }) { role ->
+                                FormColumn { Text(role.name.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleLarge); role.description?.let { Text(it) }; role.permissions.forEach { Text(permissionLabel(it), style = MaterialTheme.typography.bodyMedium) }; HorizontalDivider() }
+                            }
+                            model.route.startsWith("content:") -> {
+                                item {
+                                    val d = model.draft()
+                                    Toggle("All libraries, including future libraries", d.flag("all_libraries"), { model.edit("all_libraries", it.toString()) }, !model.busy)
+                                    if (!d.flag("all_libraries")) Text("Only selected libraries are available to this account. An empty selection allows no libraries.")
+                                }
+                                if (!model.draft().flag("all_libraries")) items(model.libraries, key = { it.id }) { library -> Toggle(library.name, library.id in model.draft().selected, { model.select(library.id) }, !model.busy) }
+                                val missing = model.draft().selected - model.libraries.map { it.id }.toSet()
+                                if (missing.isNotEmpty()) item { Text("${missing.size} previously selected libraries are unavailable. They stay selected until you remove them."); TextButton(onClick = { missing.forEach { model.select(it) } }) { Text("Remove unavailable selections") } }
+                                if (model.conflict) item {
+                                    Text("The server now allows ${if (model.content?.all_libraries == true) "all libraries" else model.libraries.filter { it.id in model.content?.library_ids.orEmpty() }.joinToString { it.name }.ifBlank { "no libraries" }}. Your selection is retained.")
+                                    TextButton(onClick = { model.acceptContentRevision(true) }) { Text("Keep my selection with latest version") }
+                                    TextButton(onClick = { model.acceptContentRevision(false) }) { Text("Use saved access") }
+                                }
+                            }
+                            model.route.startsWith("permissions:") -> {
+                                item { Text("Overrides take precedence over roles. Review the effective permission after each change.") }
+                                items(model.permissionCatalogue, key = { it.name }) { permission ->
+                                    var reason by rememberSaveable { mutableStateOf("") }
+                                    var expandedPermission by rememberSaveable { mutableStateOf(false) }
+                                    FormColumn {
+                                        AccountLink(permissionLabel(permission.name), if (model.targetPermissions?.permissions?.get(permission.name) == true) "Allowed" else "Denied") { expandedPermission = !expandedPermission }
+                                        if (expandedPermission) {
+                                            permission.description?.let { Text(it) }
+                                            Field("Reason (optional)", reason, { reason = it })
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, true, reason) } }, enabled = !model.busy) { Text("Allow") }
+                                                OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, false, reason) } }, enabled = !model.busy) { Text("Deny") }
+                                            }
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                }
+                            }
+                            model.route.startsWith("sessions:") -> {
+                                item { Text("Active sign-ins for this account. Signing out the current session returns it to sign-in.") }
+                                if (!model.busy && !model.error && model.sessions.isEmpty()) item { Text("No active sessions.") }
+                                items(model.sessions, key = { it.id }) { session -> FormColumn {
+                                    Text(session.device_name ?: "Unnamed device", style = MaterialTheme.typography.titleMedium)
+                                    Text("Last active ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(if (session.last_active < 100_000_000_000L) session.last_active * 1000 else session.last_active))}")
+                                    session.ip_address?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                                    OutlinedButton(onClick = { ask("Sign out this session?", "This device will need to sign in again.") { model.revokeSession(session.id) } }, enabled = !model.busy) { Text("Sign out session") }; HorizontalDivider()
+                                } }
+                            }
+                            model.route == "devices" -> {
+                                if (!model.busy && !model.error && model.devices.isEmpty()) item { Text("No remembered devices.") }
+                                items(model.devices, key = { it.id }) { device -> FormColumn {
+                                    val current = model.trusted.any { it.device_id == device.id && it.is_current }
+                                    Text(device.name + if (current) " · This device" else "", style = MaterialTheme.typography.titleMedium)
+                                    Text(device.status.replaceFirstChar { it.uppercase() } + if (device.pin_configured) " · PIN set" else "")
+                                    if (!device.status.equals("revoked", true)) {
+                                        OutlinedButton(enabled = !model.busy, onClick = { ask("Remove device access?", "This device will be signed out and must use a password to return.") { model.revokeDevice(device.id, false) } }) { Text("Remove access") }
+                                        if (model.trusted.any { it.device_id == device.id }) TextButton(enabled = !model.busy, onClick = { ask("Forget trusted device?", "This device will be signed out and must use a password again.") { model.revokeDevice(device.id, true) } }) { Text("Forget trust") }
+                                    }; HorizontalDivider()
+                                } }
+                            }
+                            model.route == "libraries" -> {
+                                if (model.allowed("libraries:create")) item { Button(onClick = { model.open("library:new") }, modifier = Modifier.fillMaxWidth()) { Text("Add library") } }
+                                if (!model.busy && !model.error && model.libraries.isEmpty()) item { Text("No libraries yet. Add one to choose folders and start scanning.") }
+                                items(model.libraries, key = { it.id }) { library -> AccountLink(library.name, "${library.library_type} · ${if (library.enabled) "Enabled" else "Disabled"}") { model.open("library:${library.id}") } }
+                            }
+                            model.route.startsWith("library:") -> {
+                                item { LibraryForm(model) }
+                                if (model.targetId != "new") {
+                                    if (model.allowed("libraries:scan")) item { AccountLink("Scans", "Start, pause or review a scan") { model.open("scans:${model.targetId}") } }
+                                    if (model.allowed("libraries:delete")) item { DangerButton("Remove library", !model.busy) { ask("Remove this library?", "The library and its indexed information will be removed. Files in its folders are not deleted.", model::deleteLibrary) } }
+                                }
+                            }
+                            model.route.startsWith("folders:") -> {
+                                item { Text(model.browser?.display_path.orEmpty(), style = MaterialTheme.typography.titleMedium); Button(onClick = model::chooseFolder, enabled = model.browser != null && !model.busy) { Text("Use this folder") } }
+                                model.browser?.parent_path?.let { parent -> item { TextButton(onClick = { model.open("folders:$parent") }) { Text("Parent folder") } } }
+                                items(model.browser?.entries.orEmpty().filter { it.kind.equals("directory", true) }, key = { it.relative_path }) { entry -> AccountLink(entry.name, "Folder") { model.open("folders:${entry.relative_path}") } }
+                            }
+                            model.route.startsWith("scans:") -> {
+                                item {
+                                    Text(model.libraries.firstOrNull { it.id == model.targetId }?.name ?: "Library scan", style = MaterialTheme.typography.titleLarge)
+                                    Text("Starting a scan schedules work. Refresh to follow progress.")
+                                    Button(onClick = model::startScan, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text(if (model.draft("scan-intent:${model.targetId}").text("correlation_id").isEmpty()) "Start scan" else "Check scan request") }
+                                    if (model.draft("scan-intent:${model.targetId}").text("correlation_id").isNotEmpty()) TextButton(onClick = { ask("Start a separate scan?", "Use this only after reviewing the previous request's result.", model::newScanIntent) }) { Text("Prepare a new scan") }
+                                    model.scanProgress?.let { Text(it) }
+                                }
+                                val scans = model.scans.filter { it.library_id == model.targetId }
+                                if (scans.isEmpty() && !model.busy && !model.error) item { Text("No scans to show.") }
+                                items(scans, key = { it.scan_id }) { scan -> FormColumn {
+                                    Text(scan.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleMedium)
+                                    Text("${scan.completed_items} of ${scan.total_items} items · ${scan.failed_items} failed · ${scan.needs_attention_items} need attention")
+                                    if (scan.started_at.isNotBlank()) Text(scan.started_at, style = MaterialTheme.typography.bodySmall)
+                                    if (scan.status in setOf("running", "pending")) OutlinedButton(enabled = !model.busy, onClick = { model.scanCommand(scan, "pause") }) { Text("Pause") }
+                                    if (scan.status == "paused") OutlinedButton(enabled = !model.busy, onClick = { model.scanCommand(scan, "resume") }) { Text("Resume") }
+                                    if (scan.status in setOf("running", "pending", "paused")) TextButton(enabled = !model.busy, onClick = { ask("Cancel scan?", "Completed indexing is retained.") { model.scanCommand(scan, "cancel") } }) { Text("Cancel scan") }
+                                    TextButton(onClick = { model.scanDetails(scan) }, enabled = !model.busy) { Text("Progress details") }; HorizontalDivider()
+                                } }
+                            }
+                            model.route == "security" -> item { SecurityForm(model) }
+
+                        }
+                        item { Spacer(Modifier.height(24.dp)) }
+                    }
+                }
+                }
+                val page = model.route
+                if (page == "profile" || page.startsWith("user:") || page.startsWith("library:") || page.startsWith("content:") || page == "security") {
+                    Surface(tonalElevation = 2.dp) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
+                            when {
+                                page == "profile" -> SaveButton("Save profile", !model.busy && model.drafts.containsKey(page) && (newPassword.isBlank() || (newPassword == repeatPassword && currentPassword.isNotBlank()))) {
+                                    model.saveProfile(currentPassword, newPassword); currentPassword = ""; newPassword = ""; repeatPassword = ""
+                                }
+                                page.startsWith("user:") -> {
+                                    val creating = model.targetId == "new"
+                                    if (!creating && !model.allowed("users:update") && model.allowed("users:manage_roles")) SaveButton("Save roles", !model.busy, model::saveRoles)
+                                    else SaveButton(if (creating) "Create account" else "Save account", !model.busy && (!creating || model.createMatch == null) && model.allowed(if (creating) "users:create" else "users:update") && model.drafts.containsKey(page) && newPassword == repeatPassword && (!creating || newPassword.isNotEmpty())) {
+                                        model.saveUser(newPassword); newPassword = ""; repeatPassword = ""
+                                    }
+                                }
+                                page.startsWith("library:") -> SaveButton(if (model.targetId == "new") "Add library" else "Save library", !model.busy && (model.targetId != "new" || model.createMatch == null) && model.allowed(if (model.targetId == "new") "libraries:create" else "libraries:update"), model::saveLibrary)
+                                page.startsWith("content:") -> SaveButton("Save library access", !model.busy && !model.conflict && model.content != null, model::saveContent)
+                                page == "security" -> SaveButton("Save security settings", !model.busy && model.security != null, model::saveSecurity)
+                            }
+                        }
+                    }
+                }
+            }
+            }
+        }
+    }
+    confirm?.let { confirmation -> AlertDialog(onDismissRequest = { confirm = null }, title = { Text(confirmation.title) }, text = { Text(confirmation.body) }, confirmButton = { TextButton(onClick = { confirm = null; confirmation.action() }) { Text("Confirm") } }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } }) }
+}
+
+private data class AccountConfirmation(val title: String, val body: String, val action: () -> Unit)
+private fun accountTitle(route: String) = when (route.substringBefore(':')) { "account" -> "Account"; "profile" -> "Profile"; "settings" -> "App & connection"; "users" -> "Users"; "user" -> if (route.endsWith(":new")) "Create user" else "Edit account"; "content" -> "Library access"; "permissions" -> "Permission overrides"; "roles" -> "Roles & permissions"; "devices" -> "Devices"; "sessions" -> "Sessions"; "libraries" -> "Libraries & scans"; "library" -> if (route.endsWith(":new")) "Add library" else "Library settings"; "folders" -> "Choose folder"; "scans" -> "Scans"; "security" -> "Security"; else -> "Account" }
+private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
+
+@Composable private fun FormColumn(content: @Composable ColumnScope.() -> Unit) { Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = content) }
+@Composable private fun SectionLabel(text: String) { Text(text, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp)) }
+@Composable private fun AccountLink(title: String, subtitle: String, action: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 64.dp).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary); Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
+}
+@Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true) {
+    OutlinedTextField(value, onChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth().testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = if (secret) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text))
+}
+@Composable private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = enabled) { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge); Checkbox(checked, onChange, enabled = enabled) }
+}
+@Composable private fun SaveButton(label: String, enabled: Boolean, onClick: () -> Unit) { Button(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("account.save")) { Text(label) } }
+@Composable private fun DangerButton(label: String, enabled: Boolean, onClick: () -> Unit) { OutlinedButton(onClick, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(label) } }
+
+@Composable private fun UserForm(model: AdminWorkspace, password: String, onPassword: (String) -> Unit, repeat: String, onRepeat: (String) -> Unit) {
+    val d = model.draft(); val creating = model.targetId == "new"
+    val editable = model.allowed(if (creating) "users:create" else "users:update")
+    FormColumn {
+        Field("Username", d.text("username"), { model.edit("username", it) }, enabled = creating && !model.busy)
+        Field("Display name", d.text("display_name"), { model.edit("display_name", it) }, enabled = !model.busy && editable)
+        Field("Email (optional)", d.text("email"), { model.edit("email", it) }, enabled = !model.busy && editable)
+        Field("Avatar URL (optional)", d.text("avatar_url"), { model.edit("avatar_url", it) }, enabled = !model.busy && editable)
+        Toggle("Account active", d.flag("is_active"), { model.edit("is_active", it.toString()) }, !model.busy && editable && model.targetId != model.identity.userId)
+        if (model.allowed("users:manage_roles")) {
+            SectionLabel("Roles")
+            model.roles.forEach { role -> Toggle(role.name.replaceFirstChar { it.uppercase() }, role.id in d.selected, { model.select(role.id) }, !model.busy) }
+            if (creating && d.selected.isEmpty()) Text("The standard user role is assigned when no role is selected.")
+        }
+        if (editable) {
+            SectionLabel(if (creating) "Password" else "Reset password")
+            if (!creating) Text("Leave blank to keep the current password. Resetting it signs out this account's sessions.")
+            Field(if (creating) "Password" else "New password", password, onPassword, secret = true, enabled = !model.busy)
+            Field("Confirm password", repeat, onRepeat, secret = true, enabled = !model.busy)
+        }
+    }
+}
+
+@Composable private fun LibraryForm(model: AdminWorkspace) {
+    val d = model.draft(); val creating = model.targetId == "new"
+    FormColumn {
+        Field("Library name", d.text("name"), { model.edit("name", it) }, enabled = !model.busy)
+        if (creating) { Toggle("TV series", d.text("library_type") == "Series", { model.edit("library_type", if (it) "Series" else "Movies") }, !model.busy) } else Text(d.text("library_type"))
+        Field("Folders (one per line)", d.text("paths"), { model.edit("paths", it) }, multiline = true, enabled = !model.busy)
+        if (model.canAdmin) TextButton(onClick = { model.open("folders:") }) { Text("Browse server folders") }
+        Toggle("Library enabled", d.flag("enabled"), { model.edit("enabled", it.toString()) }, !model.busy)
+        Toggle("Scan automatically", d.flag("auto_scan"), { model.edit("auto_scan", it.toString()) }, !model.busy)
+        Toggle("Watch folders for changes", d.flag("watch_for_changes"), { model.edit("watch_for_changes", it.toString()) }, !model.busy)
+        Toggle("Analyze media while scanning", d.flag("analyze_on_scan"), { model.edit("analyze_on_scan", it.toString()) }, !model.busy)
+        Field("Scan interval (minutes)", d.text("scan_interval_minutes"), { model.edit("scan_interval_minutes", it) }, enabled = !model.busy)
+        Field("Retry attempts", d.text("max_retry_attempts"), { model.edit("max_retry_attempts", it) }, enabled = !model.busy)
+        Field("Movies per scan batch", d.text("movie_ref_batch_size"), { model.edit("movie_ref_batch_size", it) }, enabled = !model.busy)
+    }
+}
+
+@Composable private fun SecurityForm(model: AdminWorkspace) {
+    val groups = linkedMapOf("admin_password_policy" to "Administrator passwords", "user_password_policy" to "User passwords", "pin_policy" to "PIN security", "device_trust_policy" to "Remembered devices")
+    val labels = mapOf("enforce" to "Enforce password rules", "min_length" to "Minimum length", "max_length" to "Maximum length", "require_uppercase" to "Require an uppercase letter", "require_lowercase" to "Require a lowercase letter", "require_number" to "Require a number", "require_special" to "Require a special character", "require_numeric" to "Numbers only", "reject_repeated_digits" to "Reject repeated digits", "max_consecutive_identical" to "Maximum identical digits in a row", "reject_sequential_digits" to "Reject sequential digits", "remember_device_default" to "Remember devices by default", "trust_duration_days" to "Trust duration (days)", "pin_max_attempts" to "PIN attempts before lockout", "pin_lockout_minutes" to "PIN lockout (minutes)", "admin_pin_unlock_enabled" to "Administrator PIN unlock")
+    FormColumn {
+        groups.forEach { (group, label) ->
+            val settings = model.security?.get(group) as? JsonObject
+            if (settings != null) {
+                SectionLabel(label)
+                settings.forEach { (key, value) ->
+                    val primitive = value as? JsonPrimitive
+                    if (primitive != null && (primitive.booleanOrNull != null || primitive.intOrNull != null)) {
+                        val field = "$group.$key"
+                        if (key == "admin_pin_unlock_enabled") Text("Administrator actions always require a password.")
+                        else if (primitive.booleanOrNull != null) Toggle(labels[key] ?: permissionLabel(key), model.draft().flag(field), { model.edit(field, it.toString()) }, !model.busy && key != "require_numeric")
+                        else Field(labels[key] ?: permissionLabel(key), model.draft().text(field), { model.edit(field, it) }, enabled = !model.busy)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -56,6 +56,7 @@ internal fun FerrexNavGraph(
     authManager: AuthManager,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     shell: PhoneShellViewModel,
+    adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -184,6 +185,7 @@ internal fun FerrexNavGraph(
                     unavailable = { ContentAccessScreen(authManager::signOut) }) {
                     PhoneHomeScreen(
                         state = state,
+                        adminTransport = adminTransport,
                         shell = shell,
                         libraryRepository = libraryRepository,
                         libraryIndexTransport = libraryIndexTransport,

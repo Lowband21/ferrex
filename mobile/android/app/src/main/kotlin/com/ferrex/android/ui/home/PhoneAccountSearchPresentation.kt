@@ -4,22 +4,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
-import com.ferrex.android.core.auth.NoWipeRecoveryActionKind
 import com.ferrex.android.core.auth.SessionState
-import com.ferrex.android.core.auth.noWipeRecoveryActions
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
@@ -131,6 +128,8 @@ internal fun SearchDestinationContent(
 
 @Composable
 internal fun AccountServerDestinationContent(
+    adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
+    onOpenTvAuthorization: (() -> Unit)? = null,
     contentPadding: PaddingValues,
     state: SessionState.Authenticated,
     connectionStatus: AuthenticatedConnectionUi,
@@ -144,42 +143,15 @@ internal fun AccountServerDestinationContent(
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag(FerrexQaTags.Phone.AccountServer)
-            .padding(contentPadding)
-            .padding(horizontal = FerrexDesignTokens.Space.ScreenPhoneHorizontal, vertical = FerrexDesignTokens.Space.ScreenPhoneVertical),
-        verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xxl),
-    ) {
-        item {
-            DestinationHeader(
-                title = "Account & Server",
-                body = "No-wipe recovery exits stay in one place: sign out, change server, retry, reset connection, diagnostics, and cache repair.",
-            )
-        }
-        item {
-            AccountSummaryCard(
-                state = state,
-                connectionStatus = connectionStatus,
-                onRetryConnection = onRetryConnection,
-                onSignOut = onSignOut,
-                onChangeServer = onChangeServer,
-                onResetConnection = onResetConnection,
-                onOpenDiagnostics = onOpenDiagnostics,
-            )
-        }
-        item {
-            LibraryRecoveryPanel(
-                freshness = freshness,
-                selectedLibraryId = selectedLibraryId,
-                density = FerrexStageDensityFamily.Standard,
-                onRetry = onRetryLibrary,
-                onClearSelected = onClearSelected,
-                onChangeServer = onChangeServer,
-                onResetConnection = onResetConnection,
-                onOpenDiagnostics = onOpenDiagnostics,
-            )
+    if (adminTransport != null) {
+        com.ferrex.android.ui.admin.PhoneAccountWorkspace(state, adminTransport, contentPadding,
+            onSignOut, onChangeServer, onResetConnection, onRetryConnection, onRetryLibrary,
+            onClearSelected, selectedLibraryId, onOpenDiagnostics, onOpenTvAuthorization)
+    } else {
+        Column(Modifier.fillMaxSize().padding(contentPadding).padding(20.dp)) {
+            Text("Account", style = MaterialTheme.typography.headlineMedium)
+            Text("Account services are unavailable. Reopen the app to reconnect.")
+            FerrexActionButton("Retry connection", onRetryConnection)
         }
     }
 }
@@ -196,74 +168,6 @@ internal fun DestinationHeader(
             color = MaterialTheme.colorScheme.primary,
         )
         Text(body, style = MaterialTheme.typography.bodyLarge)
-    }
-}
-
-@Composable
-internal fun AccountSummaryCard(
-    state: SessionState.Authenticated,
-    connectionStatus: AuthenticatedConnectionUi,
-    onRetryConnection: () -> Unit,
-    onSignOut: () -> Unit,
-    onChangeServer: () -> Unit,
-    onResetConnection: () -> Unit,
-    onOpenDiagnostics: () -> Unit,
-) {
-    val recoveryActions = noWipeRecoveryActions(includeCacheClear = false).associateBy { it.kind }
-    val retryAction = recoveryActions.getValue(NoWipeRecoveryActionKind.Retry)
-    val signOutAction = recoveryActions.getValue(NoWipeRecoveryActionKind.SignOut)
-    val changeServerAction = recoveryActions.getValue(NoWipeRecoveryActionKind.ChangeServer)
-    val resetConnectionAction = recoveryActions.getValue(NoWipeRecoveryActionKind.ResetConnection)
-    val diagnosticsAction = recoveryActions.getValue(NoWipeRecoveryActionKind.Diagnostics)
-    Column(
-        modifier = Modifier.testTag(FerrexQaTags.Phone.AccountSummary),
-        verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
-    ) {
-        StateCard(
-            title = "Signed in as ${state.user.displayName ?: state.user.username}",
-            body = "Server: ${state.serverUrl}. ${if (connectionStatus.visible) connectionStatus.message else "Connection is online; recovery actions remain available."}",
-            tone = if (connectionStatus.visible) FerrexStatusTone.StaleOffline else FerrexStatusTone.Secondary,
-        )
-        if (connectionStatus.visible) {
-            FerrexActionButton(
-                label = connectionStatus.retryLabel,
-                subtitle = retryAction.subtitle,
-                role = FerrexActionRole.Retry,
-                enabled = connectionStatus.retryEnabled,
-                onClick = onRetryConnection,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-            FerrexActionButton(
-                label = changeServerAction.label,
-                subtitle = changeServerAction.subtitle,
-                role = FerrexActionRole.Secondary,
-                onClick = onChangeServer,
-                modifier = Modifier.weight(1f),
-            )
-            FerrexActionButton(
-                label = signOutAction.label,
-                subtitle = signOutAction.subtitle,
-                role = FerrexActionRole.Secondary,
-                onClick = onSignOut,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        FerrexActionButton(
-            label = resetConnectionAction.label,
-            subtitle = resetConnectionAction.subtitle,
-            role = FerrexActionRole.DestructiveReset,
-            onClick = onResetConnection,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        FerrexActionButton(
-            label = diagnosticsAction.label,
-            subtitle = diagnosticsAction.subtitle,
-            role = FerrexActionRole.Secondary,
-            onClick = onOpenDiagnostics,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 

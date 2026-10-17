@@ -1,0 +1,151 @@
+package com.ferrex.android.core.admin
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
+import com.ferrex.android.core.api.AuthInterceptor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.Assert.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AdminWorkspaceTest {
+    private val owners = ViewModelStore()
+    @Before fun before() { Dispatchers.setMain(Dispatchers.Unconfined) }
+    @After fun after() { owners.clear(); Dispatchers.resetMain() }
+    private fun response(data: String) = MockResponse().setBody("""{"status":"success","data":$data}""")
+    private fun model(server: MockWebServer, saved: SavedStateHandle = SavedStateHandle()): AdminWorkspace {
+        val identity = AdminIdentity(server.url("/").toString().trimEnd('/'), "self", "session")
+        val auth = AuthInterceptor().apply { beginAuthOperation(identity.origin); setAccessToken("test-bearer") }
+        return AdminWorkspace(saved, AdminTransport(OkHttpClient.Builder().addInterceptor(auth).build(), auth) { identity }, identity).also { owners.put("account", it); idle(it) }
+    }
+    private fun idle(model: AdminWorkspace) { val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); while(model.busy && System.nanoTime() < until) Thread.sleep(10); assertFalse("Operation did not settle", model.busy) }
+    private val permissionData = """{"user_id":"self","roles":[],"permissions":{"users:read":true,"users:manage_roles":true}}"""
+    @Test fun backDuringReadDoesNotSeedTheReturnRouteOrPublishLateProfile() {
+        MockWebServer().use { server ->
+            val entered = CountDownLatch(1); val release = CountDownLatch(1)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response(permissionData)
+                "/api/v1/users/me" -> { entered.countDown(); release.await(5, TimeUnit.SECONDS); response("""{"display_name":"Late profile"}""") }
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.open("profile")
+            assertTrue(entered.await(5, TimeUnit.SECONDS)); assertTrue(model.back()); release.countDown(); idle(model)
+            assertEquals("account", model.route); assertFalse(model.drafts.containsKey("account")); assertFalse(model.drafts.containsKey("profile")); assertNull(model.notice)
+        }
+    }
+    @Test fun revokeTrustAcceptsUntrustedDeviceWithoutRequiringDeviceDeletion() {
+        MockWebServer().use { server ->
+            val revoked = AtomicBoolean(false)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response(permissionData)
+                "/api/v1/auth/device/list" -> response("""[{"id":"device","name":"Phone","status":"active"}]""")
+                "/api/v1/auth/device/trusted" -> response(if (revoked.get()) "[]" else """[{"device_id":"device","device_name":"Phone","platform":"android"}]""")
+                "/api/v1/auth/device/revoke-trust" -> { revoked.set(true); response("null") }
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.open("devices"); idle(model); model.revokeDevice("device", true); idle(model)
+            assertEquals("Device access removed.", model.notice); assertFalse(model.error); assertEquals(1, model.devices.size); assertTrue(model.trusted.isEmpty())
+        }
+    }
+    @Test fun delegatedRoleManagerCanSaveRolesWithoutUserUpdateOrDeletePermission() {
+        MockWebServer().use { server ->
+            val assigned = AtomicBoolean(false)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/v1/users/self/permissions" -> response(permissionData)
+                request.path!!.startsWith("/api/v1/users?") -> response("""{"total":1,"users":[{"id":"target","username":"qa","display_name":"QA"}]}""")
+                request.path == "/api/v1/roles" -> response("""{"roles":[{"id":"role","name":"guest"}]}""")
+                request.path == "/api/v1/users/target/permissions" -> response(if (assigned.get()) """{"user_id":"target","roles":[{"id":"role","name":"guest"}]}""" else """{"user_id":"target","roles":[]}""")
+                request.path == "/api/v1/users/target/roles" && request.method == "PUT" -> { assertEquals("[\"role\"]", request.body.readUtf8()); assigned.set(true); response("null") }
+                else -> MockResponse().setResponseCode(403)
+            } }; server.start()
+            val model = model(server); assertTrue(model.managesUsers); assertFalse(model.canAdmin)
+            model.open("user:target"); idle(model); model.select("role"); model.saveRoles(); idle(model)
+            assertTrue(assigned.get()); assertEquals("Roles saved and verified.", model.notice); assertFalse(model.error)
+        }
+    }
+    @Test fun forbiddenDestinationRetainsAccountAndDraftAndAllowsBack() {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response(permissionData)
+                "/api/v1/roles" -> MockResponse().setResponseCode(403).setBody("""{"error":"Permission denied"}""")
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.edit("retained", "draft"); model.open("roles"); idle(model)
+            assertTrue(model.error); assertFalse(model.mustSignIn); assertNotNull(model.permissions)
+            assertTrue(model.back()); idle(model)
+            assertEquals("account", model.route); assertEquals("draft", model.draft().text("retained"))
+        }
+    }
+
+    @Test fun acceptedScanIsReconciledByIdWhenHistoryOmitsCorrelation() {
+        MockWebServer().use { server ->
+            val starts = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response("""{"user_id":"self","permissions":{"libraries:scan":true}}""")
+                "/api/v1/scan/active" -> response("""{"scans":[]}""")
+                "/api/v1/scan/history?limit=100" -> response(if (starts.get() == 0) """{"history":[]}""" else """{"history":[{"scan_id":"scan","library_id":"library","status":"completed"}]}""")
+                "/api/v1/libraries/library/scans:start" -> { starts.incrementAndGet(); response("""{"scan_id":"scan","correlation_id":"intent","status":"running"}""") }
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.open("scans:library"); idle(model)
+            model.startScan(); idle(model); model.startScan(); idle(model)
+            assertEquals(1, starts.get()); assertEquals("Scan completed.", model.notice); assertFalse(model.error)
+        }
+    }
+
+    @Test fun lostScanAcknowledgementUsesDurableHistoryWithoutAnotherStart() {
+        MockWebServer().use { server ->
+            val starts = java.util.concurrent.atomic.AtomicInteger(0)
+            var createdId: String? = null
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response("""{"user_id":"self","permissions":{"libraries:scan":true}}""")
+                "/api/v1/scan/active" -> response("""{"scans":[]}""")
+                "/api/v1/scan/history?limit=100" -> response(createdId?.let { """{"history":[{"scan_id":"$it","library_id":"library","status":"completed"}]}""" } ?: """{"history":[]}""")
+                "/api/v1/libraries/library/scans:start" -> {
+                    starts.incrementAndGet()
+                    createdId = kotlinx.serialization.json.Json.parseToJsonElement(request.body.readUtf8()).objectValue().text("correlation_id")
+                    MockResponse().setResponseCode(503).setBody("""{"error":"Acknowledgement unavailable"}""")
+                }
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.open("scans:library"); idle(model)
+            model.startScan(); idle(model); model.startScan(); idle(model)
+            assertEquals(1, starts.get()); assertEquals("Scan completed.", model.notice); assertFalse(model.error)
+        }
+    }
+
+    @Test fun uncertainReusedScanIsNotReplayedAfterRecreation() {
+        MockWebServer().use { server ->
+            val starts = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response("""{"user_id":"self","permissions":{"libraries:scan":true}}""")
+                "/api/v1/scan/active" -> response("""{"scans":[]}""")
+                "/api/v1/scan/history?limit=100" -> response("""{"history":[{"scan_id":"other-run","library_id":"library","status":"completed"}]}""")
+                "/api/v1/libraries/library/scans:start" -> { starts.incrementAndGet(); MockResponse().setResponseCode(503).setBody("""{"error":"Acknowledgement unavailable"}""") }
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val saved = SavedStateHandle()
+            var model = model(server, saved); model.open("scans:library"); idle(model)
+            model.startScan(); idle(model)
+            model = model(server, saved); model.startScan(); idle(model)
+            assertEquals(1, starts.get()); assertTrue(model.error)
+            assertTrue(model.notice!!.contains("will not start another scan"))
+            model.newScanIntent(); model.startScan(); idle(model)
+            assertEquals("A deliberate separate intent may start again", 2, starts.get())
+        }
+    }
+
+}

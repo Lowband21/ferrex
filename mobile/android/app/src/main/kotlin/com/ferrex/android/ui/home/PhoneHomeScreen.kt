@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -197,6 +198,7 @@ import okhttp3.OkHttpClient
 internal fun PhoneHomeScreen(
     state: SessionState.Authenticated,
     shell: PhoneShellViewModel? = null,
+    adminTransport: com.ferrex.android.core.admin.AdminTransport? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -1666,12 +1668,10 @@ internal fun PhoneHomeScreen(
                             }
                         })
                     } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
-                    PhoneShellDestination.AccountServer -> Column(Modifier.fillMaxSize().padding(contentPadding)) {
-                        onOpenTvAuthorization?.let { open ->
-                            FerrexActionButton("Sign in to a TV", open,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), role = FerrexActionRole.Secondary)
-                        }
+                    PhoneShellDestination.AccountServer -> Column(Modifier.fillMaxSize().padding(contentPadding).consumeWindowInsets(contentPadding)) {
                         Box(Modifier.weight(1f)) { AccountServerDestinationContent(
+                        adminTransport = adminTransport,
+                        onOpenTvAuthorization = onOpenTvAuthorization,
                         contentPadding = PaddingValues(0.dp),
                         state = state,
                         connectionStatus = homeConnectionUi,

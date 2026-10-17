@@ -251,7 +251,6 @@ internal fun HomeHeader(
             Box(Modifier.size(6.dp).background(PhoneMediaColors.Accent, androidx.compose.foundation.shape.CircleShape))
             Text(connectionStatus.title, style = MaterialTheme.typography.labelSmall, color = PhoneMediaColors.Secondary)
         }
-        if (state.requiresPinSetup) HomeStageStatusBand("PIN setup required", "Configure PIN support on the server to use PIN sign-in.", density, tone = FerrexStatusTone.Retry)
         playbackNotice?.let { HomeStageStatusBand("Playback notice", it, density) }
     }
 }

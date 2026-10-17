@@ -90,7 +90,7 @@ internal fun AuthenticatedPhoneShell(
                     Spacer(Modifier.weight(1f))
                     Column(Modifier.padding(12.dp)) {
                         DrawerRow("Search", "search", selectedDestination == PhoneShellDestination.Search) { select(PhoneShellDestination.Search) }
-                        DrawerRow("Account & Server", "account", selectedDestination == PhoneShellDestination.AccountServer) { select(PhoneShellDestination.AccountServer) }
+                        DrawerRow("Account", "account", selectedDestination == PhoneShellDestination.AccountServer) { select(PhoneShellDestination.AccountServer) }
                         if (connectionLabel.isNotBlank()) Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(ModernBrowseTheme.Teal))
                             Text(connectionLabel, color = ModernBrowseTheme.Muted, fontSize = 12.sp)
@@ -135,7 +135,7 @@ internal fun AuthenticatedPhoneShell(
                                     DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
                                 if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && onSaveBrowse != null && !nowPlayingSelected)
                                     DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
-                                DropdownMenuItem(text = { Text("Account & Server") }, onClick = { select(PhoneShellDestination.AccountServer) })
+                                DropdownMenuItem(text = { Text("Account") }, onClick = { select(PhoneShellDestination.AccountServer) })
                                 DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
                             }
                         }
@@ -166,5 +166,5 @@ private fun DrawerRow(label: String, icon: String, selected: Boolean, enabled: B
     }
 }
 
-private fun PhoneShellDestination.shellLabel() = when (this) { PhoneShellDestination.Libraries -> "Browse"; PhoneShellDestination.AccountServer -> "Account & Server"; else -> label }
+private fun PhoneShellDestination.shellLabel() = when (this) { PhoneShellDestination.Libraries -> "Browse"; PhoneShellDestination.AccountServer -> "Account"; else -> label }
 private fun PhoneShellDestination.shellIcon() = when (this) { PhoneShellDestination.Home -> "home"; PhoneShellDestination.Libraries -> "browse"; PhoneShellDestination.Collections -> "collections"; PhoneShellDestination.Channels -> "channels"; PhoneShellDestination.Search -> "search"; PhoneShellDestination.AccountServer -> "account" }

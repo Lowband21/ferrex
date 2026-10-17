@@ -4,6 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,11 +76,12 @@ fun PhoneServerConnectScreen(
     onResetConnection: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var serverUrl by remember(state.previousServerUrl) { mutableStateOf(state.previousServerUrl.orEmpty()) }
+    var serverUrl by rememberSaveable(state.previousServerUrl) { mutableStateOf(state.previousServerUrl.orEmpty()) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
     fun connect() {
+        if (busy || serverUrl.isBlank()) return
         scope.launch {
             busy = true
             message = null
@@ -128,7 +134,7 @@ fun PhoneServerConnectScreen(
             keyboardActions = KeyboardActions(onGo = { connect() }),
         )
         FerrexActionButton(
-            label = "Retry / Connect",
+            label = "Connect",
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = FerrexDesignTokens.Space.Xl),
@@ -137,7 +143,7 @@ fun PhoneServerConnectScreen(
             onClick = { connect() },
         ) {
             if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = FerrexDesignTokens.Space.Md))
-            Text("Retry / Connect")
+            Text("Connect")
         }
         FerrexActionButton(
             label = "Reset connection",
@@ -173,16 +179,19 @@ fun PhoneLoginScreen(
     val isFatal = state.reason == LoginRequiredReason.SetupRequired ||
         state.reason == LoginRequiredReason.RegistrationClosed
     val scope = rememberCoroutineScope()
-    var username by remember { mutableStateOf("") }
+    var username by rememberSaveable(state.serverUrl) { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var message by remember(state.reason) { mutableStateOf<String?>(loginReasonCopy(state.reason)) }
     var busy by remember { mutableStateOf(false) }
 
     fun login() {
+        if (busy || username.isBlank() || password.isBlank()) return
         scope.launch {
             busy = true
             message = null
-            when (val result = onLogin(username, password)) {
+            val submittedPassword = password
+            password = ""
+            when (val result = onLogin(username, submittedPassword)) {
                 is LoginResult.Success -> {
                     message = if (result.requiresPinSetup) {
                         "Signed in. This server requires PIN setup before PIN sign-in can be used."
@@ -209,7 +218,7 @@ fun PhoneLoginScreen(
         )
         Text(
             modifier = Modifier.padding(top = FerrexDesignTokens.Space.Lg),
-            text = if (isFatal) setupCopy(state.reason) else "Use device password sign-in for the current Ferrex auth API. PIN setup is reported honestly when the server requires it.",
+            text = if (isFatal) setupCopy(state.reason) else "Use your Ferrex username and password.",
             style = MaterialTheme.typography.bodyLarge,
         )
         if (!isFatal) {
@@ -311,15 +320,18 @@ private fun PhoneSurface(content: @Composable ColumnScope.() -> Unit) {
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
+                .widthIn(max = 620.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = FerrexDesignTokens.Space.Xxxl, vertical = 44.dp),
+                .padding(horizontal = 24.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.Center,
             content = content,
         )
+        }
     }
 }
 
@@ -367,7 +379,7 @@ private fun RecoveryActions(
         modifier = Modifier.fillMaxWidth(),
     )
     FerrexActionButton(
-        label = "Diagnostics / Export diagnostics",
+        label = "Diagnostics",
         role = FerrexActionRole.Secondary,
         onClick = onOpenDiagnostics,
         modifier = Modifier.fillMaxWidth(),
@@ -376,31 +388,31 @@ private fun RecoveryActions(
 
 private fun loginReasonCopy(reason: LoginRequiredReason): String? = when (reason) {
     LoginRequiredReason.NoSavedSession -> null
-    LoginRequiredReason.SignedOut -> "Signed out locally. Server URL was preserved."
-    LoginRequiredReason.SessionExpired -> "Session expired. Sign in again or choose a recovery action."
-    LoginRequiredReason.SessionRevoked -> "Session was revoked or could not be refreshed. Sign in again."
-    LoginRequiredReason.RefreshFailed -> "Refresh failed because the saved tokens were not usable. Sign in again."
+    LoginRequiredReason.SignedOut -> "Sign in to continue."
+    LoginRequiredReason.SessionExpired -> "Your session expired. Sign in again."
+    LoginRequiredReason.SessionRevoked -> "This session is no longer available. Sign in again."
+    LoginRequiredReason.RefreshFailed -> "Sign in again to reconnect."
     LoginRequiredReason.SetupRequired -> "This server still needs first-run setup."
-    LoginRequiredReason.RegistrationClosed -> "This server is not accepting app account setup from Android."
+    LoginRequiredReason.RegistrationClosed -> "Ask your server administrator to create an account."
     LoginRequiredReason.ChangedServer -> "Server changed. Sign in to continue."
 }
 
 private fun setupCopy(reason: LoginRequiredReason): String = when (reason) {
-    LoginRequiredReason.SetupRequired -> "Complete Ferrex server setup with the server's supported setup path, then retry here. The Android app does not create an admin account."
-    LoginRequiredReason.RegistrationClosed -> "An administrator must create or enable an account on this Ferrex server. The Android app does not expose a fake registration flow."
+    LoginRequiredReason.SetupRequired -> "Complete setup on the server, then retry here."
+    LoginRequiredReason.RegistrationClosed -> "Ask an administrator to create or enable your account."
     else -> "Sign in is unavailable until the server is ready."
 }
 
 private fun recoverableTitle(reason: RecoverableFailureReason): String = when (reason) {
     RecoverableFailureReason.ServerUnreachable -> "Server unreachable"
-    RecoverableFailureReason.ValidationUnavailable -> "Session validation unavailable"
-    RecoverableFailureReason.RefreshUnavailable -> "Refresh unavailable"
-    RecoverableFailureReason.InvalidServerResponse -> "Server response changed"
+    RecoverableFailureReason.ValidationUnavailable -> "Couldn't check your sign-in"
+    RecoverableFailureReason.RefreshUnavailable -> "Couldn't reconnect"
+    RecoverableFailureReason.InvalidServerResponse -> "Couldn't read the server response"
 }
 
 private fun recoverableCopy(reason: RecoverableFailureReason): String = when (reason) {
-    RecoverableFailureReason.ServerUnreachable -> "Saved tokens and server URL were preserved. Protected screens are closed until Ferrex can validate the session."
-    RecoverableFailureReason.ValidationUnavailable -> "Ferrex could not validate the restored session. Retry when the server is reachable, or recover locally."
-    RecoverableFailureReason.RefreshUnavailable -> "Ferrex could not refresh the session right now. Tokens were preserved unless the server proved they were revoked."
-    RecoverableFailureReason.InvalidServerResponse -> "Ferrex reached the server but could not understand the auth response. Retry after updating the server or recover locally."
+    RecoverableFailureReason.ServerUnreachable -> "Your connection is saved. Retry when the server is available."
+    RecoverableFailureReason.ValidationUnavailable -> "We couldn't check your saved sign-in. Retry the connection or sign in again."
+    RecoverableFailureReason.RefreshUnavailable -> "We couldn't reconnect right now. Retry or sign in again."
+    RecoverableFailureReason.InvalidServerResponse -> "The server returned an unreadable response. Retry or check that the server and app are up to date."
 }

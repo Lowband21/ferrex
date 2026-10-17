@@ -1,0 +1,75 @@
+package com.ferrex.android.core.admin
+
+import com.ferrex.android.core.api.AuthInterceptor
+import com.ferrex.android.core.api.AuthRequestBinding
+import com.ferrex.android.core.api.AuthRequestEpoch
+import com.ferrex.android.core.api.FerrexApiClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import okhttp3.Authenticator
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Uses the existing credential authority; never follows redirects or replays a write. */
+class AdminTransport(
+    http: OkHttpClient,
+    private val interceptor: AuthInterceptor,
+    private val identity: () -> AdminIdentity?,
+) {
+    private val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
+        .authenticator(Authenticator.NONE).retryOnConnectionFailure(false)
+        .callTimeout(30, TimeUnit.SECONDS).build()
+    val json = FerrexApiClient.DefaultJson
+    fun isCurrent(expected: AdminIdentity) = identity() == expected
+
+    suspend fun request(expected: AdminIdentity, path: String, method: String = "GET", body: JsonElement? = null): JsonElement {
+        if (!isCurrent(expected)) throw AdminFailure(null, "This account has changed. Reopen Account.")
+        val binding = synchronized(interceptor) { interceptor.bindAuthRequest(expected.origin) }
+        if (binding.bearer == null) throw AdminFailure(401, "Sign in again to continue.")
+        val request = Request.Builder().url(expected.origin.trimEnd('/') + "/api/v1" + path)
+            .tag(AuthRequestBinding::class.java, binding).tag(AuthRequestEpoch::class.java, AuthRequestEpoch(binding.epoch))
+            .header("Authorization", "Bearer ${binding.bearer}").header("Accept", "application/json")
+            .method(method, if (method in setOf("GET", "DELETE")) null else (body ?: JsonObject(emptyMap())).toString().toRequestBody("application/json".toMediaType())).build()
+        return withContext(Dispatchers.IO) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    val bytes = response.body?.string().orEmpty()
+                    if (!isCurrent(expected) || !interceptor.isCurrent(binding)) throw AdminFailure(null, "This account has changed. Reopen Account.", method != "GET")
+                    val document = if (bytes.isBlank()) JsonNull else runCatching { json.parseToJsonElement(bytes) }.getOrElse {
+                        throw AdminFailure(response.code, "The server returned an unreadable response. Refresh to check the result.", method != "GET")
+                    }
+                    val envelope = document as? JsonObject
+                    val error = envelope?.get("error")?.let { if (it is JsonPrimitive) it.contentOrNull else (it as? JsonObject)?.text("message") }
+                    if (!response.isSuccessful || (envelope?.text("status")?.let { it.isNotEmpty() && it != "success" } == true && envelope.containsKey("data"))) {
+                        throw AdminFailure(response.code, if (response.code >= 500) "The server could not finish this request. Refresh to check the result before trying again." else error?.takeIf { it.isNotBlank() } ?: envelope?.text("message")?.takeIf { it.isNotBlank() } ?: when(response.code) {
+                            401 -> "Your session has expired. Sign in again."
+                            403 -> "This action requires permission and a password sign-in."
+                            409 -> "This item changed on the server. Review the latest version before saving."
+                            else -> "Couldn't complete this request (${response.code})."
+                        }, method != "GET" && response.code >= 500)
+                    }
+                    // Libraries may report an error envelope with HTTP 200 and no data.
+                    if (envelope?.text("status") == "error") throw AdminFailure(response.code, error ?: envelope.text("message"), method != "GET")
+                    if (envelope?.containsKey("data") == true && envelope.containsKey("status")) envelope["data"] ?: JsonNull else document
+                }
+            } catch (failure: IOException) {
+                throw AdminFailure(null, if (method == "GET") "Couldn't reach the server. Check the connection and try again." else "The result is uncertain. Refresh to check what was saved before trying again.", method != "GET")
+            }
+        }
+    }
+    suspend inline fun <reified T> read(expected: AdminIdentity, path: String): T = json.decodeFromJsonElement(request(expected, path))
+    suspend fun users(expected: AdminIdentity): List<AdminUser> {
+        val result = mutableListOf<AdminUser>()
+        do {
+            val page = read<AdminUserPage>(expected, "/users?include_inactive=true&limit=1000&offset=${result.size}")
+            result += page.users
+            if (page.users.isEmpty() && result.size < page.total) throw AdminFailure(null, "The user list is incomplete. Refresh before making changes.")
+        } while (result.size < page.total)
+        return result
+    }
+}
