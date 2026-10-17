@@ -124,6 +124,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .merge(auth::tv_authorization::protected_routes())
         // Auth endpoints
         .route(v1::auth::LOGOUT, post(auth::handlers::logout))
+        .route(v1::auth::device::ENROLLMENT, get(auth::device_enrollment::status).post(auth::device_enrollment::enroll))
+        .route(v1::auth::device::ENROLLMENT_CHALLENGE, post(auth::device_enrollment::challenge))
         // Device authentication management
         .route(
             v1::auth::device::SET_PIN,

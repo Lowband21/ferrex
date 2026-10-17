@@ -54,3 +54,6 @@ pub use authentication_service::{
     tv_action_proof, tv_create_proof, tv_decimal, tv_decode, tv_device_bytes,
     tv_digest, tv_verify,
 };
+
+#[cfg(feature = "database")]
+pub use authentication_service::{EnrollmentActor, EnrollmentError};

@@ -4,10 +4,7 @@ use crate::{
     api::types::collection_authoring::*,
     application::lab_selection::canonical_hash,
     database::repositories::query_expression::connection::evaluate_on,
-    query::{
-        expression::{filter_indices_query, library_expression},
-        types::*,
-    },
+    query::{expression::library_expression, types::*},
 };
 use ferrex_model::LibraryId;
 use sqlx::PgConnection;
@@ -81,14 +78,24 @@ pub(super) async fn normalize_on(
                     ));
                 }
             };
-            let q = filter_indices_query(&filters, library_id, kind)
-                .map_err(|e| MediaError::InvalidMedia(e.to_string()))?;
-            CollectionBrowseQuery {
-                filters: q.filters,
-                search: q.search,
-                expression: q.expression,
-                sort: q.sort,
+            if filters
+                .media_type
+                .is_some_and(|requested| requested != kind)
+            {
+                return Err(MediaError::InvalidMedia(
+                    "Requested media type does not match this library".into(),
+                ));
             }
+            let mut filters = filters;
+            filters.media_type = Some(kind);
+            // Library controls are the scalar Browse contract. Turning them
+            // into an AST forces rich metadata extraction for every candidate
+            // and loses the indexed Browse normalization/order contract.
+            crate::database::repositories::indices::catalog::normalize(
+                &filters,
+                corpus,
+                Some(library_id),
+            )?
         }
     };
     query.filters.library_ids.sort();

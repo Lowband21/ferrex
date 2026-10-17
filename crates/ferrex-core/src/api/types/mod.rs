@@ -154,3 +154,5 @@ pub mod collection_authoring;
 pub mod media_references;
 
 pub mod artwork;
+
+pub mod device_enrollment;

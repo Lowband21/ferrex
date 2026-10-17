@@ -16,3 +16,5 @@ pub use permission_middleware::{
 };
 
 pub mod tv_authorization;
+
+pub mod device_enrollment;

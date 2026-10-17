@@ -768,3 +768,398 @@ async fn pin_refresh_requires_persisted_matching_provenance(
         .assert_status(StatusCode::UNAUTHORIZED);
     Ok(())
 }
+
+async fn enrollment_challenge(
+    server: &TestServer,
+    token: &str,
+    device: Uuid,
+    purpose: &str,
+) -> Value {
+    let r = server
+        .post(v1::auth::device::ENROLLMENT_CHALLENGE)
+        .add_header("Authorization", bearer(token))
+        .json(&json!({"device_id":device,"purpose":purpose}))
+        .await;
+    r.assert_status_ok();
+    r.json::<Value>()["data"].clone()
+}
+fn enrollment_body(
+    c: &Value,
+    key: &SigningKey,
+    user: Uuid,
+    device: Uuid,
+    proof: &str,
+) -> Result<Value> {
+    let id = serde_json::from_value(c["challenge_id"].clone())?;
+    Ok(
+        json!({"device_id":device,"challenge_id":id,"client_proof":proof,
+        "device_signature":sign_challenge(key,id,c["nonce"].as_str().unwrap(),user)?}),
+    )
+}
+async fn enroll(server: &TestServer, token: &str, body: &Value) -> Value {
+    let r = server
+        .post(v1::auth::device::ENROLLMENT)
+        .add_header("Authorization", bearer(token))
+        .json(body)
+        .await;
+    r.assert_status_ok();
+    r.json::<Value>()["data"].clone()
+}
+async fn enrollment_login(
+    server: &TestServer,
+    username: &str,
+    key: &SigningKey,
+    hardware: &str,
+) -> Result<(String, Uuid)> {
+    let login = device_login(
+        server,
+        username,
+        "Enrollment password!123",
+        test_device_info(Uuid::now_v7(), hardware),
+        Some(&public_key_b64(key)),
+        true,
+    )
+    .await;
+    Ok((
+        login["access_token"].as_str().unwrap().into(),
+        serde_json::from_value(login["device_session_id"].clone())?,
+    ))
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn enrollment_preserves_pin_and_reconciles_completed_attempts(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _tempdir) = spawn(pool.clone()).await?;
+    let user =
+        create_user(&state, "enroll_existing", "Enrollment password!123")
+            .await?;
+    let key = signing_key();
+    let (first, device1) =
+        enrollment_login(&server, "enroll_existing", &key, "first").await?;
+    set_pin(&server, &first, &key, user, device1).await?;
+    let hash: String = sqlx::query_scalar(
+        "SELECT pin_hash FROM user_credentials WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    let (token, device) =
+        enrollment_login(&server, "enroll_existing", &key, "second").await?;
+    let status = server
+        .get(&format!(
+            "{}?device_id={device}",
+            v1::auth::device::ENROLLMENT
+        ))
+        .add_header("Authorization", bearer(&token))
+        .await;
+    status.assert_status_ok();
+    assert_eq!(status.json::<Value>()["data"]["account_has_pin"], true);
+    assert_eq!(status.json::<Value>()["data"]["trusted"], false);
+    let c =
+        enrollment_challenge(&server, &token, device, "verify_existing").await;
+    let body = enrollment_body(&c, &key, user, device, PIN_PROOF)?;
+    let result = enroll(&server, &token, &body).await;
+    assert_eq!(result["operation"]["state"], "succeeded");
+    assert_eq!(result["trusted"], true);
+    // Simulate losing the successful HTTP response: authoritative GET retains it
+    // even after challenge expiry; replay cannot extend trust again.
+    sqlx::query("UPDATE auth_device_enrollments SET expires_at=now()-interval '1 second' WHERE id=$1").bind(Uuid::parse_str(c["challenge_id"].as_str().unwrap())?).execute(&pool).await?;
+    let until: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT trusted_until FROM auth_device_sessions WHERE id=$1",
+    )
+    .bind(device)
+    .fetch_one(&pool)
+    .await?;
+    let get = server
+        .get(&format!(
+            "{}?device_id={device}&challenge_id={}",
+            v1::auth::device::ENROLLMENT,
+            c["challenge_id"].as_str().unwrap()
+        ))
+        .add_header("Authorization", bearer(&token))
+        .await;
+    get.assert_status_ok();
+    assert_eq!(
+        get.json::<Value>()["data"]["operation"]["state"],
+        "succeeded"
+    );
+    assert_eq!(
+        enroll(&server, &token, &body).await["operation"]["state"],
+        "succeeded"
+    );
+    assert_eq!(
+        until,
+        sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+            "SELECT trusted_until FROM auth_device_sessions WHERE id=$1"
+        )
+        .bind(device)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert_eq!(
+        hash,
+        sqlx::query_scalar::<_, String>(
+            "SELECT pin_hash FROM user_credentials WHERE user_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?
+    );
+    // Device A's Full bearer cannot act on device B. PIN bearer cannot enroll.
+    server
+        .get(&format!(
+            "{}?device_id={device}",
+            v1::auth::device::ENROLLMENT
+        ))
+        .add_header("Authorization", bearer(&first))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let pin = login_with_pin(&server, &key, user, device).await?;
+    server
+        .get(&format!(
+            "{}?device_id={device}",
+            v1::auth::device::ENROLLMENT
+        ))
+        .add_header(
+            "Authorization",
+            bearer(pin["access_token"].as_str().unwrap()),
+        )
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE auth_sessions SET revoked=true WHERE id=$1")
+        .bind(Uuid::parse_str(result["session_id"].as_str().unwrap())?)
+        .execute(&pool)
+        .await?;
+    server
+        .post(v1::auth::device::ENROLLMENT)
+        .add_header("Authorization", bearer(&token))
+        .json(&body)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn enrollment_absent_only_concurrency_and_transaction_rollback(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _tempdir) = spawn(pool.clone()).await?;
+    let user =
+        create_user(&state, "enroll_absent", "Enrollment password!123").await?;
+    let key = signing_key();
+    let (a, da) =
+        enrollment_login(&server, "enroll_absent", &key, "create-a").await?;
+    let (b, db) =
+        enrollment_login(&server, "enroll_absent", &key, "create-b").await?;
+    let ca = enrollment_challenge(&server, &a, da, "create_if_absent").await;
+    let cb = enrollment_challenge(&server, &b, db, "create_if_absent").await;
+    let ba = enrollment_body(&ca, &key, user, da, "first derived proof")?;
+    let bb = enrollment_body(&cb, &key, user, db, "second derived proof")?;
+    // A late storage failure must roll back PIN creation, trust and receipt.
+    sqlx::raw_sql("CREATE FUNCTION reject_enrollment() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.state='succeeded' THEN RAISE EXCEPTION 'injected enrollment failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_enrollment BEFORE UPDATE ON auth_device_enrollments FOR EACH ROW EXECUTE FUNCTION reject_enrollment();").execute(&pool).await?;
+    server
+        .post(v1::auth::device::ENROLLMENT)
+        .add_header("Authorization", bearer(&a))
+        .json(&ba)
+        .await
+        .assert_status(StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT pin_hash IS NOT NULL FROM user_credentials WHERE user_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT state FROM auth_device_enrollments WHERE id=$1"
+        )
+        .bind(Uuid::parse_str(ca["challenge_id"].as_str().unwrap())?)
+        .fetch_one(&pool)
+        .await?,
+        "pending"
+    );
+    sqlx::query("DROP TRIGGER reject_enrollment ON auth_device_enrollments")
+        .execute(&pool)
+        .await?;
+    let (ra, rb) =
+        tokio::join!(enroll(&server, &a, &ba), enroll(&server, &b, &bb));
+    let states = [
+        ra["operation"]["state"].as_str().unwrap(),
+        rb["operation"]["state"].as_str().unwrap(),
+    ];
+    assert_eq!(states.iter().filter(|s| **s == "succeeded").count(), 1);
+    assert_eq!(
+        states.iter().filter(|s| **s == "pin_state_changed").count(),
+        1
+    );
+    let hash: String = sqlx::query_scalar(
+        "SELECT pin_hash FROM user_credentials WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    let winning_proof = if states[0] == "succeeded" {
+        "first derived proof"
+    } else {
+        "second derived proof"
+    };
+    assert!(state.auth_crypto().verify_password(winning_proof, &hash)?);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM auth_device_sessions WHERE user_id=$1 AND status='trusted'").bind(user).fetch_one(&pool).await?,1);
+    Ok(())
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn enrollment_attempt_lockout_and_possession_guards(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _tempdir) = spawn(pool.clone()).await?;
+    let user =
+        create_user(&state, "enroll_guards", "Enrollment password!123").await?;
+    let key = signing_key();
+    let (first, da) =
+        enrollment_login(&server, "enroll_guards", &key, "guard-a").await?;
+    set_pin(&server, &first, &key, user, da).await?;
+    let (token, device) =
+        enrollment_login(&server, "enroll_guards", &key, "guard-b").await?;
+    let stale =
+        enrollment_challenge(&server, &token, device, "verify_existing").await;
+    sqlx::query("UPDATE auth_device_enrollments SET expires_at=now()-interval '1 second' WHERE id=$1").bind(Uuid::parse_str(stale["challenge_id"].as_str().unwrap())?).execute(&pool).await?;
+    assert_eq!(
+        enroll(
+            &server,
+            &token,
+            &enrollment_body(&stale, &key, user, device, PIN_PROOF)?
+        )
+        .await["operation"]["state"],
+        "expired"
+    );
+    let wrong =
+        enrollment_challenge(&server, &token, device, "verify_existing").await;
+    let wrong_key = SigningKey::from_bytes(&[9u8; 32]);
+    assert_eq!(
+        enroll(
+            &server,
+            &token,
+            &enrollment_body(&wrong, &wrong_key, user, device, PIN_PROOF)?
+        )
+        .await["operation"]["state"],
+        "proof_invalid"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i16>(
+            "SELECT failed_attempts FROM auth_device_sessions WHERE id=$1"
+        )
+        .bind(device)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    let c =
+        enrollment_challenge(&server, &token, device, "verify_existing").await;
+    // Possession challenges from legacy PIN login cannot enroll a device.
+    let legacy = issue_challenge(&server, device).await?;
+    server
+        .post(v1::auth::device::ENROLLMENT)
+        .add_header("Authorization", bearer(&token))
+        .json(&enrollment_body(&legacy, &key, user, device, PIN_PROOF)?)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    // Another valid Full session for the same account/device still cannot use
+    // this operation: its session identity is part of the challenge binding.
+    let original_session: Uuid =
+        serde_json::from_value(c["status"]["session_id"].clone())?;
+    sqlx::query("UPDATE auth_sessions SET revoked=true WHERE id=$1")
+        .bind(original_session)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE auth_sessions SET device_session_id=$1 WHERE session_token_hash=$2")
+        .bind(device).bind(state.auth_crypto().hash_token(&first)).execute(&pool).await?;
+    server
+        .post(v1::auth::device::ENROLLMENT)
+        .add_header("Authorization", bearer(&first))
+        .json(&enrollment_body(&c, &key, user, device, PIN_PROOF)?)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    sqlx::query(
+        "UPDATE auth_sessions SET revoked=true WHERE session_token_hash=$1",
+    )
+    .bind(state.auth_crypto().hash_token(&first))
+    .execute(&pool)
+    .await?;
+    sqlx::query("UPDATE auth_sessions SET revoked=false WHERE id=$1")
+        .bind(original_session)
+        .execute(&pool)
+        .await?;
+    // Rotating the bound key after challenge creation rejects the old proof.
+    sqlx::query(
+        "UPDATE auth_device_sessions SET device_public_key=$1 WHERE id=$2",
+    )
+    .bind(public_key_b64(&wrong_key))
+    .bind(device)
+    .execute(&pool)
+    .await?;
+    server
+        .post(v1::auth::device::ENROLLMENT)
+        .add_header("Authorization", bearer(&token))
+        .json(&enrollment_body(&c, &key, user, device, PIN_PROOF)?)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    sqlx::query(
+        "UPDATE auth_device_sessions SET device_public_key=$1 WHERE id=$2",
+    )
+    .bind(public_key_b64(&key))
+    .bind(device)
+    .execute(&pool)
+    .await?;
+    let max = c["status"]["device_trust_policy"]["pin_max_attempts"]
+        .as_u64()
+        .unwrap();
+    for attempt in 1..=max {
+        let c = if attempt == 1 {
+            c.clone()
+        } else {
+            enrollment_challenge(&server, &token, device, "verify_existing")
+                .await
+        };
+        let body =
+            enrollment_body(&c, &key, user, device, "wrong derived proof")?;
+        let result = enroll(&server, &token, &body).await;
+        assert_eq!(
+            result["operation"]["state"],
+            if attempt == max {
+                "locked"
+            } else {
+                "pin_invalid"
+            }
+        );
+        assert_eq!(result["remaining_attempts"], max - attempt);
+        // Repeated failed command cannot charge another PIN attempt.
+        assert_eq!(
+            enroll(&server, &token, &body).await["remaining_attempts"],
+            max - attempt
+        );
+    }
+    let locked =
+        enrollment_challenge(&server, &token, device, "verify_existing").await;
+    assert_eq!(
+        enroll(
+            &server,
+            &token,
+            &enrollment_body(&locked, &key, user, device, PIN_PROOF)?
+        )
+        .await["operation"]["state"],
+        "locked"
+    );
+    sqlx::query("UPDATE auth_device_sessions SET locked_until=now()-interval '1 second' WHERE id=$1").bind(device).execute(&pool).await?;
+    let fresh =
+        enrollment_challenge(&server, &token, device, "verify_existing").await;
+    let success = enroll(
+        &server,
+        &token,
+        &enrollment_body(&fresh, &key, user, device, PIN_PROOF)?,
+    )
+    .await;
+    assert_eq!(success["operation"]["state"], "succeeded");
+    assert_eq!(success["remaining_attempts"], max);
+    Ok(())
+}

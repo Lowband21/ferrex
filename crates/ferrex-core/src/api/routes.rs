@@ -63,6 +63,9 @@ pub mod v1 {
         pub const LOGOUT: &str = v1_path!("/auth/logout");
 
         pub mod device {
+            pub const ENROLLMENT: &str = v1_path!("/auth/device/enrollment");
+            pub const ENROLLMENT_CHALLENGE: &str =
+                v1_path!("/auth/device/enrollment/challenge");
             pub const LOGIN: &str = v1_path!("/auth/device/login");
             pub const PIN_LOGIN: &str = v1_path!("/auth/device/pin");
             pub const PIN_CHALLENGE: &str =

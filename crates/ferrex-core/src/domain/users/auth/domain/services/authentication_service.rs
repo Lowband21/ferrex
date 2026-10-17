@@ -1,4 +1,9 @@
 #[cfg(feature = "database")]
+#[path = "device_enrollment.rs"]
+mod device_enrollment;
+#[cfg(feature = "database")]
+pub use device_enrollment::{EnrollmentActor, EnrollmentError};
+#[cfg(feature = "database")]
 #[path = "tv_authorization.rs"]
 mod tv_authorization;
 #[cfg(feature = "database")]

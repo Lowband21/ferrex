@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM auth_device_enrollments WHERE user_id=$1 AND retained_until <= $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c454a0257677433d0dfc28d511a693736b699ab6f77c7175f5dbc7942177937"
+}

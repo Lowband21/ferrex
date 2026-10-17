@@ -13,4 +13,5 @@ pub use refresh_token_repository::PostgresRefreshTokenRepository;
 pub use session_repository::PostgresAuthSessionRepository;
 pub use user_authentication_repository::PostgresUserAuthRepository;
 
+pub(crate) mod device_enrollment_repository;
 pub(crate) mod tv_authorization_repository;

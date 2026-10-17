@@ -431,27 +431,47 @@ impl DeviceSession {
             return Err(DeviceSessionError::PinNotSet);
         }
 
-        let now = Utc::now();
-        if let Some(locked_until) = self.locked_until {
-            if locked_until > now {
+        self.ensure_pin_lockout_elapsed()?;
+        if let Some(trusted_until) = self.trusted_until
+            && trusted_until < Utc::now()
+        {
+            return Err(DeviceSessionError::DeviceNotTrusted);
+        }
+        self.ensure_pin_attempts_remaining(max_attempts)
+    }
+
+    /// Shared attempt/lockout policy. Enrollment has its own password-session
+    /// and possession guards and deliberately admits Pending devices.
+    pub fn ensure_pin_attempt_available(
+        &mut self,
+        max_attempts: u8,
+    ) -> Result<(), DeviceSessionError> {
+        if self.is_revoked() {
+            return Err(DeviceSessionError::DeviceRevoked);
+        }
+        self.ensure_pin_lockout_elapsed()?;
+        self.ensure_pin_attempts_remaining(max_attempts)
+    }
+
+    fn ensure_pin_lockout_elapsed(&mut self) -> Result<(), DeviceSessionError> {
+        if let Some(until) = self.locked_until {
+            if until > Utc::now() {
                 return Err(DeviceSessionError::TooManyFailedAttempts);
             }
-
             self.locked_until = None;
             self.failed_attempts = 0;
             self.touch();
         }
+        Ok(())
+    }
 
-        if let Some(trusted_until) = self.trusted_until
-            && trusted_until < now
-        {
-            return Err(DeviceSessionError::DeviceNotTrusted);
-        }
-
+    fn ensure_pin_attempts_remaining(
+        &self,
+        max_attempts: u8,
+    ) -> Result<(), DeviceSessionError> {
         if self.failed_attempts >= max_attempts {
             return Err(DeviceSessionError::TooManyFailedAttempts);
         }
-
         Ok(())
     }
 
