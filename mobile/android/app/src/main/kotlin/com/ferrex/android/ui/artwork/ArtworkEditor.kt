@@ -34,6 +34,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.ferrex.android.core.artwork.*
+import com.ferrex.android.core.mediaart.MediaArtDisplaySize
 import kotlinx.coroutines.*
 import java.io.File
 import kotlin.math.roundToInt
@@ -97,7 +98,12 @@ import kotlin.math.roundToInt
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ArtworkSlot.entries.forEach { variant -> FilterChip(selected = slot == variant, onClick = { selected = variant.name; closePicker() }, label = { Text(variant.label) }) }
             }
-            ArtworkImage(shown, slot, "${slot.label} preview", Modifier.fillMaxWidth().height(if(slot == ArtworkSlot.Poster) 240.dp else 180.dp), stage?.path)
+            val previewHeight = if(slot == ArtworkSlot.Poster) 240.dp else 180.dp
+            Box(Modifier.fillMaxWidth().heightIn(max = previewHeight), contentAlignment = Alignment.Center) {
+                ArtworkImage(shown, slot, "${slot.label} preview",
+                    Modifier.aspectRatio(MediaArtDisplaySize.forCategory(slot.category).aspectRatio, matchHeightConstraintsFirst = true),
+                    stage?.path)
+            }
             Text(if(value == null) "Automatic after Save" else if(value.source.kind == "upload") "Uploaded image" else "Selected image", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ if (pickingExisting) closePicker() else pickingExisting = true }, enabled = enabled) { Text("Choose existing") }

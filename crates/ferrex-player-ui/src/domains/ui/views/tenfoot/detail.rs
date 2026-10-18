@@ -18,13 +18,14 @@ use crate::{
             views::{
                 detail::{
                     DetailArtAspect, DetailArtwork, DetailColorIntent,
-                    DetailFact, DetailFactPanel, DetailForegroundSurface,
-                    DetailForegroundSurfaceTokens, DetailInterfaceMode,
-                    DetailLayoutInput, DetailLayoutPlan, DetailMediaRail,
-                    DetailMediaRailItem, DetailRailActivationPolicy,
-                    DetailRailCardVariant, DetailRailKind, DetailRailMetrics,
-                    DetailSection, DetailTextAlignment, DetailTextOverflow,
-                    DetailTextRole, DetailTextStyle, DetailTone,
+                    DetailFact, DetailFactLayoutMode, DetailFactPanel,
+                    DetailForegroundSurface, DetailForegroundSurfaceTokens,
+                    DetailInterfaceMode, DetailLayoutInput, DetailLayoutPlan,
+                    DetailMediaRail, DetailMediaRailItem,
+                    DetailRailActivationPolicy, DetailRailCardVariant,
+                    DetailRailKind, DetailRailMetrics, DetailSection,
+                    DetailTextAlignment, DetailTextOverflow, DetailTextRole,
+                    DetailTextStyle, DetailTone,
                     detail_foreground_surface_tokens,
                     solve_detail_layout_with_sizes,
                     view_detail_media_rail_card, view_stage_sections,
@@ -97,10 +98,23 @@ fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
         .scale(240.0)
         .min(plan.typography.metrics.overview_measure * 0.4)
         .max(1.0);
-    plan.typography.metrics.fact_label_width = label_width;
-    plan.typography.fact_label.measure = label_width;
-    plan.typography.fact_value.measure =
-        (plan.typography.metrics.overview_measure - label_width).max(1.0);
+    let fact_measure = plan.typography.metrics.overview_measure;
+    let value_width = (fact_measure - label_width - sizes.spacing.sm).max(1.0);
+    // Reconsider the shared row mode after resolving couch typography: narrow
+    // columns must not split ordinary labels and words into letter tails.
+    if label_width < plan.typography.fact_label.size * 7.0
+        || value_width < plan.typography.fact_value.size * 14.0
+    {
+        plan.typography.metrics.fact_layout_mode =
+            DetailFactLayoutMode::Stacked;
+        plan.typography.metrics.fact_label_width = fact_measure;
+        plan.typography.fact_label.measure = fact_measure;
+        plan.typography.fact_value.measure = fact_measure;
+    } else {
+        plan.typography.metrics.fact_label_width = label_width;
+        plan.typography.fact_label.measure = label_width;
+        plan.typography.fact_value.measure = value_width;
+    }
     if let Some((_, _, _, _, height)) =
         state.domains.ui.state.tenfoot_detail.hero_measure.filter(
             |(media, width, viewport_height, scale, _)| {
@@ -4970,6 +4984,68 @@ mod tests {
             state.image_service.clone(),
         );
         state
+    }
+
+    #[tokio::test]
+    async fn d6_constrained_facts_keep_labels_and_values_readable_in_native_rows()
+     {
+        let mut state = detail_reading_state();
+        let plan = tenfoot_detail_layout_plan(&state);
+        let sizes = &state.domains.ui.state.size_provider;
+        let sections = facts_section(vec![
+            Some(DetailFact::neutral(
+                "Production",
+                "Disney Television Animation, DisneyToon Studios",
+            )),
+            Some(DetailFact::neutral("Air date", "2015-01-22")),
+        ]);
+        let mut native = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(plan.content_width, 8192.0),
+            view_stage_sections(&sections, &plan, sizes, &[]),
+        );
+        let production = native.find("Production").unwrap().bounds();
+        let studios = native
+            .find("Disney Television Animation, DisneyToon Studios")
+            .unwrap()
+            .bounds();
+        let air_date = native.find("Air date").unwrap().bounds();
+        let date = native.find("2015-01-22").unwrap().bounds();
+        assert!(
+            production.height
+                <= plan.typography.fact_label.line_height_px() + 0.1,
+            "Production must remain a complete native line: {production:?}"
+        );
+        assert!(
+            (production.x - studios.x).abs() < 0.1
+                && studios.y >= production.y + production.height,
+            "the value belongs below its full-width label: {production:?}, {studios:?}"
+        );
+        assert!(
+            studios.width > plan.content_width * 0.8
+                && studios.height
+                    <= plan.typography.fact_value.line_height_px() * 4.0 + 0.1,
+            "the actual shared renderer must use native phrase-width lines: {studios:?}"
+        );
+        assert!(
+            date.height <= plan.typography.fact_value.line_height_px() + 0.1
+                && (air_date.x - date.x).abs() < 0.1
+                && date.y >= air_date.y + air_date.height,
+            "the air date must not split into a final digit on another row: {air_date:?}, {date:?}"
+        );
+        drop(native);
+
+        // The established normal couch composition keeps its existing rows.
+        state.window_size = iced::Size::new(1920.0, 1080.0);
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        state.domains.ui.state.scaled_layout =
+            ScaledLayout::new(1.0, grid::EFFECTIVE_SPACING);
+        let normal = tenfoot_detail_layout_plan(&state);
+        assert_eq!(
+            normal.typography.metrics.fact_layout_mode,
+            DetailFactLayoutMode::TwoColumn
+        );
     }
 
     #[tokio::test]
