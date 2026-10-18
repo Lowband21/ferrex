@@ -1232,6 +1232,152 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
 }
 
 #[tokio::test]
+async fn d6_home_details_read_retains_secondary_during_native_redraw() {
+    use crate::domains::ui::{
+        home_rows::runtime::layout as home_layout,
+        menu::{MenuButton, PosterMenuMessage},
+        types::ViewState,
+        views::tenfoot::home,
+    };
+    use ferrex_core::api::types::{
+        discovery::{
+            DiscoveryMediaType, DiscoveryPlaybackAction, DiscoveryPlaybackHint,
+        },
+        home::HomeRowKind,
+    };
+    let mut state = home_layout::tests::fixture().await;
+    home_layout::tests::mutate_projection(&mut state, |wire| {
+        let row = &mut wire.rows[0];
+        row.kind = HomeRowKind::ContinueWatching;
+        row.collection_id = None;
+        row.items.truncate(2);
+        for item in &mut row.items {
+            item.playback = Some(DiscoveryPlaybackAction {
+                target_media_id: uuid::Uuid::from_u128(7),
+                target_media_type: DiscoveryMediaType::Movie,
+                hint: DiscoveryPlaybackHint::Play,
+            });
+        }
+    });
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.size = Size::new(960.0, 540.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(3.0));
+    for _ in 0..3 {
+        frame.layout_tick().await;
+    }
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Down))
+        .await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    let secondary = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_home
+        .focus_id
+        .clone()
+        .unwrap();
+    assert!(
+        matches!(&secondary, home::TenFootFocusId::Layout(home::LayoutFocusId::Item { occurrence, menu: true, .. }) if occurrence.ordinal == 1)
+    );
+    let offset = frame.state.domains.ui.state.tenfoot_home.scroll_y;
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&secondary)));
+    frame.controller(SpatialAction::Menu).await;
+    let poster = frame
+        .state
+        .domains
+        .ui
+        .state
+        .poster_menu_open
+        .clone()
+        .unwrap();
+    // The real shared actor sets its pending read synchronously. Keep its
+    // future queued while actual native redraw/measurement receipts run.
+    let read = frame.output(DomainMessage::Ui(
+        crate::domains::ui::messages::UiMessage::PosterMenu(
+            PosterMenuMessage::ButtonClicked(poster, MenuButton::Details),
+        ),
+    ));
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .home_rows
+            .actions
+            .has_pending_read()
+    );
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&secondary),
+        "pending Details hydration must not reinterpret its actual secondary caller as primary"
+    );
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.scroll_y, offset,
+        "pending read must not reveal the primary action instead"
+    );
+    // This fixture deliberately closed its bounded HTTP server after initial
+    // admission. A failed read must also leave the caller usable. The existing
+    // actor's cold-success check and the packaged native gate cover navigation.
+    frame.drain(read).await;
+    assert!(frame.state.domains.ui.state.error_message.is_some());
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::Library
+    ));
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&secondary)
+    );
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&secondary)));
+    assert_eq!(frame.state.domains.ui.state.tenfoot_home.scroll_y, offset);
+    assert!(frame.state.domains.player.state.current_media_id.is_none());
+    // A genuinely removed secondary still falls back to the same occurrence's
+    // valid primary through the existing resolver.
+    home_layout::tests::mutate_projection(&mut frame.state, |wire| {
+        for item in &mut wire.rows[0].items {
+            item.playback = None;
+        }
+    });
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    let home::TenFootFocusId::Layout(home::LayoutFocusId::Item {
+        visit,
+        occurrence,
+        ..
+    }) = secondary
+    else {
+        panic!("qualified duplicate occurrence");
+    };
+    let primary = home::TenFootFocusId::Layout(home::LayoutFocusId::Item {
+        visit,
+        occurrence,
+        menu: false,
+    });
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&primary)
+    );
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&primary)));
+}
+
+#[tokio::test]
 async fn d6_home_native_rows_reveal_current_occurrence_after_resize_and_menu_return()
  {
     use crate::domains::ui::home_rows::runtime::layout as home_layout;

@@ -384,7 +384,12 @@ fn layout_resolved_focus(
                     occurrence,
                     menu: true,
                     ..
-                } if layout_secondary(state, previous).is_none() => {
+                } if layout_secondary(state, previous).is_none()
+                    && layout_primary(state, previous).is_some() =>
+                {
+                    // A pending qualified read temporarily disables every
+                    // command. Retain its actual caller until a replacement
+                    // primary is available; this is not a removed secondary.
                     return Some(data.focus(row, occurrence.ordinal, false));
                 }
                 LayoutFocusId::Row { .. }

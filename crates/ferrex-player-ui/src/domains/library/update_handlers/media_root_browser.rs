@@ -153,8 +153,7 @@ fn handle_path_selected(
         .library_form_errors
         .retain(|err| err != "At least one path is required");
 
-    state.domains.library.state.library_form_success =
-        Some(format!("Added {}", absolute_str));
+    // Path selection only edits the draft; success banners describe completed library mutations.
 
     let browser = browser_state(state);
     browser.visible = false;
