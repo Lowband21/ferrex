@@ -2791,10 +2791,18 @@ fn view_hero<'a>(
     let hero_measure = hero_copy_measure(&data.image, plan);
     let hero_width = Length::Fixed(hero_measure);
 
-    let mut action_row = Row::new()
-        .spacing(plan.action_cluster.gap)
-        .align_y(iced::Alignment::Center);
-    let edge_width = 40.0 * plan.scale;
+    let constrained_actions = plan.content_width < 560.0 * plan.scale;
+    let edge_width = if constrained_actions {
+        (40.0 * plan.scale).min(hero_measure * 0.08)
+    } else {
+        40.0 * plan.scale
+    };
+    let edge_label_size = (28.0 * plan.scale).min(edge_width * 0.8);
+    let action_gap = if constrained_actions {
+        plan.action_cluster.gap.min(hero_measure * 0.025)
+    } else {
+        plan.action_cluster.gap
+    };
     let visible_actions = ((hero_measure - edge_width * 2.0
         + plan.action_cluster.gap)
         / (plan.action_cluster.button_width + plan.action_cluster.gap))
@@ -2815,18 +2823,25 @@ fn view_hero<'a>(
     if visible_actions == 1 {
         let edges =
             usize::from(start > 0) + usize::from(end < data.actions.len());
-        let available = (hero_measure
-            - edges as f32 * (edge_width + plan.action_cluster.gap))
-            .max(1.0);
+        let available =
+            (hero_measure - edges as f32 * (edge_width + action_gap)).max(1.0);
         action_plan.action_cluster.button_width = plan
             .action_cluster
             .button_width
             .max(132.0 * plan.scale)
             .min(available);
     }
+    if constrained_actions {
+        action_plan.typography.action_label.overflow = DetailTextOverflow::Wrap;
+        action_plan.typography.tenfoot_focus_label.overflow =
+            DetailTextOverflow::Wrap;
+    }
+    let mut action_row = Row::new()
+        .spacing(action_gap)
+        .align_y(iced::Alignment::Center);
     if start > 0 {
         action_row = action_row.push(
-            button(text("‹").size(28.0 * plan.scale))
+            button(text("‹").size(edge_label_size))
                 .width(edge_width)
                 .on_press(
                     TenFootDetailMessage::Focus(TenFootDetailFocusId::Action(
@@ -2849,7 +2864,7 @@ fn view_hero<'a>(
     }
     if end < data.actions.len() {
         action_row = action_row.push(
-            button(text("›").size(28.0 * plan.scale))
+            button(text("›").size(edge_label_size))
                 .width(edge_width)
                 .on_press(
                     TenFootDetailMessage::Focus(TenFootDetailFocusId::Action(
@@ -2887,11 +2902,14 @@ fn view_hero<'a>(
         .spacing_after
         .max(plan.typography.hero_eyebrow.spacing_after)
         .clamp(8.0, 18.0);
-    let title = budgeted_text(
-        data.title.clone(),
-        role_text_style(plan, DetailTextRole::HeroTitle, hero_measure),
-        hero_width,
-    );
+    let mut title_style =
+        role_text_style(plan, DetailTextRole::HeroTitle, hero_measure);
+    if compact {
+        // The existing vertical surface must retain every supplied title word.
+        // A fixed line budget otherwise discards the rest at large scales.
+        title_style.overflow = DetailTextOverflow::Wrap;
+    }
+    let title = budgeted_text(data.title.clone(), title_style, hero_width);
     let (title_group, tail_action_shelf): (
         Element<'a, UiMessage>,
         Option<Element<'a, UiMessage>>,
@@ -3063,7 +3081,16 @@ fn focusable_action_button<'a>(
     let button_element = button(content)
         .padding(action_button_padding(plan))
         .width(Length::Fixed(plan.action_cluster.button_width))
-        .height(Length::Fixed(button_height))
+        .height(
+            if matches!(
+                action_label_style_for_focus(plan, focused).overflow,
+                DetailTextOverflow::Wrap
+            ) {
+                Length::Shrink
+            } else {
+                Length::Fixed(button_height)
+            },
+        )
         .style(tenfoot_button_style(
             tenfoot_surface_tokens(
                 plan,
@@ -4406,34 +4433,55 @@ mod tests {
         data.title = "101 Dalmatians II: Patch's London Adventure".into();
         data.actions[0].label = "Resume".into();
         data.actions[0].subtitle.clear();
-        let focus = TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
+        data.actions[1].label = "Start Over".into();
+        data.actions[1].subtitle.clear();
+        data.actions[2].label = "Back".into();
+        data.actions[2].subtitle.clear();
         let plan = tenfoot_detail_layout_plan(&state);
-        let hero = measure::height_at_least(
-            view_hero(&state, &data, Some(&focus), &plan),
-            "max-scale-hero".into(),
-            hero_height(&plan),
-            |_| UiMessage::NoOp,
-        );
-        let mut ui = iced_test::Simulator::with_size(
-            iced::Settings::default(),
-            iced::Size::new(plan.content_width, 4096.0),
-            hero,
-        );
-        let action = ui.find(focus_reveal_id(&focus)).unwrap();
-        let bounds = action.bounds();
-        let visible = action.visible_bounds().unwrap();
-        let shelf = ui.find(action_shelf_reveal_id(&focus)).unwrap().bounds();
-        assert_eq!(
-            bounds, shelf,
-            "oversized title context must reveal its native action shelf"
-        );
-        assert!(
-            (bounds.height - visible.height).abs() < 0.01
-                && (bounds.width - visible.width).abs() < 0.01
-                && bounds.height <= plan.available_height
-                && bounds.width <= plan.content_width,
-            "the full primary target must fit the actual remaining viewport: {bounds:?}, {visible:?}"
-        );
+        for selected in &data.actions {
+            let focus = TenFootDetailFocusId::Action(selected.action);
+            let hero = measure::height_at_least(
+                view_hero(&state, &data, Some(&focus), &plan),
+                "max-scale-hero".into(),
+                hero_height(&plan),
+                |_| UiMessage::NoOp,
+            );
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 4096.0),
+                hero,
+            );
+            let action = ui.find(focus_reveal_id(&focus)).unwrap();
+            let bounds = action.bounds();
+            let visible = action.visible_bounds().unwrap();
+            let shelf =
+                ui.find(action_shelf_reveal_id(&focus)).unwrap().bounds();
+            let title = ui.find(data.title.as_str()).unwrap();
+            assert!(
+                title.bounds().height
+                    > plan.typography.hero_title.line_height_px() * 2.0,
+                "the actual long title must retain its wrapped words beyond the old two-line cap"
+            );
+            assert_eq!(
+                bounds, shelf,
+                "oversized title context must reveal its native action shelf"
+            );
+            assert!(
+                (bounds.height - visible.height).abs() < 0.01
+                    && (bounds.width - visible.width).abs() < 0.01
+                    && bounds.height <= plan.available_height
+                    && bounds.width <= plan.content_width,
+                "the full primary target must fit the actual remaining viewport: {bounds:?}, {visible:?}"
+            );
+            let label = ui.find(selected.label.as_str()).unwrap();
+            let visible = label.visible_bounds().unwrap();
+            assert!(
+                (label.bounds().height - visible.height).abs() < 0.01
+                    && (label.bounds().width - visible.width).abs() < 0.01,
+                "selected label must remain fully laid out after both navigation edges: {:?}",
+                selected.label
+            );
+        }
     }
 
     fn season_id(value: u128) -> SeasonID {

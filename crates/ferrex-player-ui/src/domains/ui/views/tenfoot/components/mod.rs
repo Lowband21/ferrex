@@ -1,5 +1,6 @@
 //! Distance presentation only. Media, actions and image authority stay owned by
 //! the caller and the ordinary native poster/library components.
+pub mod input_scope;
 pub mod measure;
 pub mod navigation;
 use crate::{

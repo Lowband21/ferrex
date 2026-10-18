@@ -145,6 +145,16 @@ pub enum Message {
         witness: tenfoot::components::measure::LayoutWitness,
         measurement: crate::common::input_focus::RevealMeasurement,
     },
+    BrowseLayoutReady {
+        key: crate::common::focus::SemanticFocusKey,
+        witness: tenfoot::components::measure::LayoutWitness,
+    },
+    BrowseRevealed {
+        key: crate::common::focus::SemanticFocusKey,
+        witness: tenfoot::components::measure::LayoutWitness,
+        scroll: Id,
+        measurement: crate::common::input_focus::RevealMeasurement,
+    },
     SettingsAction {
         scene: String,
         key: crate::common::focus::SemanticFocusKey,
@@ -1218,6 +1228,23 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::SettingsLayoutReady { key, witness } => {
             return tenfoot::settings::layout_ready(state, key, witness);
+        }
+        Message::BrowseLayoutReady { key, witness } => {
+            return tenfoot::browse::layout_ready(state, key, witness);
+        }
+        Message::BrowseRevealed {
+            key,
+            witness,
+            scroll,
+            measurement,
+        } => {
+            return tenfoot::browse::revealed(
+                state,
+                key,
+                witness,
+                scroll,
+                measurement,
+            );
         }
         Message::SettingsRevealed {
             key,

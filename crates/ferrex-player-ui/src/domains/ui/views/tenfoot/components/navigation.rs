@@ -206,6 +206,19 @@ fn follow(
     let Some(surface) = surface else {
         return focus;
     };
+    if matches!(surface, SurfaceId::Library(_))
+        && super::super::browse::constrained(state)
+    {
+        // The current native control/pane owns reveal at constrained heights.
+        // Preserve the same occurrence/anchor without a competing card estimate.
+        let retained =
+            library_surface::retained_mut(state).surface_mut(surface);
+        if let Some(item) = &target.item {
+            retained.focused = Some(item.clone());
+            retained.anchor = Some(item.clone());
+        }
+        return focus;
+    }
     let fallback_height = match surface {
         SurfaceId::Library(_) => super::super::browse::viewport_height(state),
         SurfaceId::Collections | SurfaceId::Collection(_) => {

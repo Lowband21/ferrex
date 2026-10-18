@@ -1,5 +1,6 @@
 //! Concrete-library couch browsing. Query/index/preference/scroll and deliberate
 //! reference preparation remain on their existing library owners.
+use super::components::measure::{self, LayoutWitness};
 use super::components::{
     self, Poster, action, frame, label,
     navigation::{self as nav, MenuActions, Scene, Subject, Target},
@@ -7,7 +8,8 @@ use super::components::{
 use crate::{
     common::{
         focus::{FocusRect, SpatialAction},
-        messages::{ContentTaskAuthority, DomainUpdateResult},
+        input_focus,
+        messages::{ContentTaskAuthority, DomainMessage, DomainUpdateResult},
     },
     domains::ui::{
         collection_save::CollectionSaveMessage,
@@ -18,7 +20,10 @@ use crate::{
         },
         menu::{MenuButton, PosterMenuMessage},
         messages::UiMessage,
-        shell_ui::{Destination, Scope, UiShellMessage},
+        shell_ui::{
+            Destination, Scope, UiShellMessage,
+            tenfoot::Message as ShellMessage,
+        },
         tabs::{TabId, TabState},
         views::library_surface::{
             self, LibraryCard, MediaKey, SurfaceGeometry, SurfaceId, ViewMode,
@@ -34,8 +39,8 @@ use ferrex_core::player_prelude::{
     SortOrder, UiDecade, UiGenre, UiResolution, UiWatchStatus,
 };
 use iced::{
-    Element, Length,
-    widget::{Space, column, container, mouse_area, row, scrollable},
+    Element, Length, Task,
+    widget::{Id, Space, column, container, mouse_area, row, scrollable},
 };
 
 #[derive(Clone)]
@@ -173,6 +178,7 @@ fn strip<'a>(
     let scale = state.domains.ui.state.size_provider.scale;
     scrollable(
         row(controls.into_iter().map(|control| {
+            let reveal = input_focus::reveal_id(&control.key);
             let widget = if control.enabled {
                 action(
                     control.title,
@@ -189,7 +195,11 @@ fn strip<'a>(
                 .padding([10.0 * scale, 16.0 * scale])
                 .into()
             };
-            container(widget).width(control.width).into()
+            container(widget)
+                .padding([4.0 * scale, 0.0])
+                .width(control.width)
+                .id(reveal)
+                .into()
         }))
         .spacing(8.0 * scale),
     )
@@ -258,19 +268,73 @@ fn statuses(
     statuses
 }
 pub fn viewport_height(state: &State) -> f32 {
-    (components::content_height(state) - content_top(state)).max(1.0)
+    let toolbar = toolbar_height(state);
+    (components::content_height(state)
+        - toolbar
+        - if toolbar > 0.0 {
+            8.0 * state.domains.ui.state.size_provider.scale
+        } else {
+            0.0
+        })
+    .max(1.0)
+}
+
+pub fn constrained(state: &State) -> bool {
+    components::content_height(state)
+        < content_top(state)
+            + 128.0 * state.domains.ui.state.size_provider.scale
+}
+
+fn media_focused(state: &State) -> bool {
+    current_library(state).is_some_and(|id| {
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focused()
+            .is_some_and(|key| key.region == format!("browse:{id}"))
+    })
+}
+
+fn toolbar_height(state: &State) -> f32 {
+    if !constrained(state) {
+        return (content_top(state)
+            - 8.0 * state.domains.ui.state.size_provider.scale)
+            .max(1.0);
+    }
+    if media_focused(state) {
+        0.0
+    } else {
+        let available = components::content_height(state);
+        (available * 0.55)
+            .max(56.0 * state.domains.ui.state.size_provider.scale)
+            .min(available)
+    }
+}
+
+fn compact_primary_height(state: &State) -> f32 {
+    let scale = state.domains.ui.state.size_provider.scale;
+    (96.0 * scale)
+        .min((components::content_height(state) - 8.0 * scale).max(1.0))
 }
 pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
     let scale = state.domains.ui.state.size_provider.scale;
     let gap = 20.0 * scale;
     let available = (width - 2.0 * inset(state, width)).max(1.0);
     let minimum = if mode == ViewMode::Wide { 440.0 } else { 200.0 } * scale;
-    let columns =
-        ((available + gap) / (minimum + gap)).floor().max(1.0) as usize;
+    let columns = if constrained(state) {
+        1
+    } else {
+        ((available + gap) / (minimum + gap)).floor().max(1.0) as usize
+    };
     let card_width = ((available - columns.saturating_sub(1) as f32 * gap)
         / columns as f32)
         .max(1.0);
-    let card_height = if mode == ViewMode::Wide {
+    let card_height = if constrained(state) {
+        compact_primary_height(state) + 60.0 * scale
+    } else if mode == ViewMode::Wide {
         (card_width * 0.41).clamp(130.0 * scale, 220.0 * scale) + 236.0 * scale
     } else {
         components::portrait_card_height(card_width, scale)
@@ -449,6 +513,59 @@ fn media_card<'a>(
         nav::focused(state, &menu_key),
         scale,
     );
+    if constrained(state) {
+        // Keep the actual media occurrence and poster; the two existing actions
+        // have separate native bounds that each fit the short viewport.
+        let primary_height =
+            (compact_primary_height(state) - 16.0 * scale).max(1.0);
+        let title = container(
+            label(title.clone(), 22.0 * scale)
+                .line_height(1.2)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .width(Length::Fill),
+        )
+        .height(52.8 * scale)
+        .clip(true)
+        .width(Length::Fill);
+        let primary = container(
+            row![
+                make_poster(
+                    48.0 * scale,
+                    (72.0 * scale).min((primary_height - 8.0 * scale).max(1.0))
+                ),
+                title,
+            ]
+            .spacing(12.0 * scale)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(4.0 * scale)
+        .height(primary_height)
+        .width(Length::Fill);
+        let primary = keyboard_action_with_id(
+            mouse_area(frame(
+                primary.into(),
+                nav::focused(state, &primary_key),
+                scale,
+            ))
+            .on_press(details.clone()),
+            details,
+            scale,
+            nav::widget_id(&primary_key),
+        );
+        return column![
+            container(primary)
+                .padding([4.0 * scale, 0.0])
+                .id(input_focus::reveal_id(&primary_key)),
+            container(title_actions)
+                .padding([4.0 * scale, 0.0])
+                .height(56.0 * scale)
+                .id(input_focus::reveal_id(&menu_key)),
+        ]
+        .spacing(4.0 * scale)
+        .width(geometry.card_width)
+        .height(compact_primary_height(state) + 60.0 * scale)
+        .into();
+    }
     let content = if mode == ViewMode::Wide {
         let actions = row![
             action(
@@ -683,7 +800,7 @@ fn filters(state: &State) -> Element<'_, UiMessage> {
         .height(Length::Fill)
         .into()
 }
-pub fn view(state: &State) -> Element<'_, UiMessage> {
+fn content(state: &State) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     if state.domains.ui.state.show_filter_panel {
         return container(filters(state))
@@ -712,6 +829,32 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     ]
     .spacing(8.0 * scale);
     for (kind, message, retry) in statuses(state, id) {
+        if constrained(state) {
+            let mut status =
+                column![label(message, 22.0 * scale).width(Length::Fill)]
+                    .spacing(8.0 * scale);
+            if let Some(retry) = retry {
+                let key = nav::key("browse-status", kind, "retry");
+                status = status.push(
+                    container(action(
+                        if kind == "query" {
+                            "Retry"
+                        } else {
+                            "Retry title info"
+                        },
+                        nav::widget_id(&key),
+                        retry,
+                        false,
+                        nav::focused(state, &key),
+                        scale,
+                    ))
+                    .padding([4.0 * scale, 0.0])
+                    .id(input_focus::reveal_id(&key)),
+                );
+            }
+            body = body.push(status);
+            continue;
+        }
         let mut status = row![
             container(label(message, 22.0 * scale))
                 .width(Length::Fill)
@@ -733,7 +876,9 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     nav::focused(state, &key),
                     scale,
                 ))
-                .width(240.0 * scale),
+                .padding([4.0 * scale, 0.0])
+                .width(240.0 * scale)
+                .id(input_focus::reveal_id(&key)),
             );
         }
         body = body.push(container(status).height(56.0 * scale));
@@ -788,10 +933,174 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         })
         .into(),
     };
-    body.push(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    let height = toolbar_height(state);
+    let toolbar = container(
+        scrollable(body)
+            .id("tenfoot-browse-toolbar")
+            .height(Length::Fill)
+            .width(Length::Fill),
+    )
+    .height(height)
+    .width(Length::Fill)
+    .clip(true);
+    column![
+        toolbar,
+        container(content).height(Length::Fill).width(Length::Fill)
+    ]
+    .spacing(if height > 0.0 { 8.0 * scale } else { 0.0 })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+pub fn view(state: &State) -> Element<'_, UiMessage> {
+    let library = current_library(state);
+    let mode = library.map(|id| {
+        library_surface::retained(state)
+            .preferences
+            .mode(SurfaceId::Library(id))
+    });
+    let count = library.and_then(|id| count(state, id));
+    let focus = state
+        .domains
+        .ui
+        .state
+        .tenfoot_library
+        .focus
+        .focused()
+        .cloned();
+    let receipt = focus.zip(LayoutWitness::capture(state)).filter(|_| {
+        presentation_active(state)
+            && (constrained(state) || !media_focused(state))
+    });
+    let observed = receipt.as_ref().map_or_else(
+        || "browse-layout:inactive".into(),
+        |(key, witness)| {
+            format!(
+                "browse-layout:{library:?}:{mode:?}:{count:?}:{}:{}:{key:?}:{}",
+                state.domains.ui.state.show_filter_panel,
+                content_top(state),
+                witness.key()
+            )
+        },
+    );
+    let content =
+        measure::observe_height(content(state), observed, 0.0, move |_| {
+            receipt.as_ref().map(|(key, witness)| {
+                ShellMessage::BrowseLayoutReady {
+                    key: key.clone(),
+                    witness: witness.clone(),
+                }
+                .into()
+            })
+        });
+    super::components::input_scope::content(state, content)
+}
+
+fn presentation_active(state: &State) -> bool {
+    matches!(super::route(state), Some(super::Route::Browse(_)))
+        && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+        && state.domains.ui.state.poster_menu_open.is_none()
+        && !state.domains.ui.state.collection_save.visible
+        && !state.domains.search.state.presentation.is_open()
+        && !crate::domains::ui::collections::authoring::browse_save_visible(
+            state,
+        )
+}
+
+fn reveal_scroll_id(state: &State) -> Option<Id> {
+    if state.domains.ui.state.show_filter_panel {
+        Some(Id::from("tenfoot-browse-filters"))
+    } else if media_focused(state) {
+        library_surface::retained(state)
+            .surfaces
+            .get(&SurfaceId::Library(current_library(state)?))
+            .map(|surface| surface.scroll_id.clone())
+    } else {
+        Some(Id::from("tenfoot-browse-toolbar"))
+    }
+}
+
+pub fn layout_ready(
+    state: &mut State,
+    key: crate::common::focus::SemanticFocusKey,
+    witness: LayoutWitness,
+) -> DomainUpdateResult {
+    if !presentation_active(state)
+        || !witness.is_current(state)
+        || state.domains.ui.state.tenfoot_library.focus.focused() != Some(&key)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if constrained(state) && media_focused(state) && key.action == "play" {
+        // A narrow card keeps playback in Title actions. A removed standalone
+        // Play control falls back within the same existing media occurrence.
+        let mut details = key;
+        details.action = "details".into();
+        if state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(details.clone())
+        {
+            return DomainUpdateResult::task(input_focus::main(
+                nav::widget_id(&details),
+            ));
+        }
+        return DomainUpdateResult::task(Task::none());
+    }
+    let Some(scroll) = reveal_scroll_id(state) else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    let target = if state.domains.ui.state.show_filter_panel
+        || (media_focused(state) && !constrained(state))
+    {
+        Id::from(nav::widget_id(&key))
+    } else {
+        input_focus::reveal_id(&key)
+    };
+    DomainUpdateResult::task(
+        input_focus::measure_reveal(state, target, scroll.clone()).map(
+            move |measurement| {
+                DomainMessage::Ui(
+                    ShellMessage::BrowseRevealed {
+                        key: key.clone(),
+                        witness: witness.clone(),
+                        scroll: scroll.clone(),
+                        measurement,
+                    }
+                    .into(),
+                )
+            },
+        ),
+    )
+}
+
+pub fn revealed(
+    state: &mut State,
+    key: crate::common::focus::SemanticFocusKey,
+    witness: LayoutWitness,
+    scroll: Id,
+    measurement: input_focus::RevealMeasurement,
+) -> DomainUpdateResult {
+    if !presentation_active(state)
+        || !witness.is_current(state)
+        || !measurement.is_current(state)
+        || state.domains.ui.state.tenfoot_library.focus.focused() != Some(&key)
+        || reveal_scroll_id(state).as_ref() != Some(&scroll)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if media_focused(state) {
+        let id = current_library(state).expect("current media library");
+        let retained = library_surface::retained_mut(state)
+            .surface_mut(SurfaceId::Library(id));
+        retained.scroll_y = measurement.y;
+        retained.viewport_height = measurement.viewport_height;
+    }
+    DomainUpdateResult::task(measurement.apply(state, scroll))
 }
 fn control_targets(
     controls: Vec<Control>,
@@ -924,7 +1233,11 @@ pub fn scene(state: &State) -> Scene {
                 x,
                 content_top(state) + 8.0 + top,
                 geometry.card_width,
-                (geometry.card_height - 64.0 * scale).max(1.0),
+                if constrained(state) {
+                    compact_primary_height(state)
+                } else {
+                    (geometry.card_height - 64.0 * scale).max(1.0)
+                },
             ),
             media_action(media, Action::Details),
         );
@@ -950,7 +1263,7 @@ pub fn scene(state: &State) -> Scene {
         target.action =
             UiMessage::PosterMenu(PosterMenuMessage::Open(poster_key(media)));
         targets.push(target.clone());
-        if mode == ViewMode::Wide {
+        if mode == ViewMode::Wide && !constrained(state) {
             targets.last_mut().unwrap().horizontal_ends = Some((
                 false,
                 index % geometry.columns + 1 == geometry.columns

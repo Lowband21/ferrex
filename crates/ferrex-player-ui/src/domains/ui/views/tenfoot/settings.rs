@@ -96,14 +96,14 @@ fn actions(state: &State) -> Vec<Action> {
         "scale-smaller",
         format!("Smaller interface · {:.0}%", scale * 100.0),
         DomainMessage::Settings(SettingsMessage::SetUserScale(
-            UserScale::Custom((scale - 0.1).clamp(0.5, 2.0)),
+            UserScale::Custom((scale - 0.1).clamp(0.5, 3.0)),
         )),
     );
     push(
         "scale-larger",
         format!("Larger interface · {:.0}%", scale * 100.0),
         DomainMessage::Settings(SettingsMessage::SetUserScale(
-            UserScale::Custom((scale + 0.1).clamp(0.5, 2.0)),
+            UserScale::Custom((scale + 0.1).clamp(0.5, 3.0)),
         )),
     );
     push(
@@ -452,7 +452,10 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             button(text(action.label).size(sizes.scale_font(24.0)))
                 .width(Length::Fill)
                 .height(Length::Shrink)
-                .padding([12.0 * scale, 20.0 * scale])
+                .padding([
+                    12.0 * scale,
+                    (20.0 * scale).min(state.window_size.width * 0.025),
+                ])
                 .on_press(shell(UiShellMessage::TenFoot(
                     Message::SettingsAction {
                         scene: scene(state),
@@ -475,18 +478,18 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             control.id(crate::common::input_focus::reveal_id(&action_key));
         content = content.push(control);
     }
-    let content: Element<'_, DomainMessage> = scrollable(
-        container(content)
-            .max_width(1100.0 * scale)
-            .padding([24.0 * scale, 48.0 * scale]),
-    )
-    .id(retained.scrollable_id.clone())
-    .on_scroll(|viewport| {
-        shell(UiShellMessage::TenFoot(Message::SettingsScrolled(viewport)))
-    })
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into();
+    let content: Element<'_, DomainMessage> =
+        scrollable(container(content).max_width(1100.0 * scale).padding([
+            24.0 * scale,
+            (48.0 * scale).min(state.window_size.width * 0.035),
+        ]))
+        .id(retained.scrollable_id.clone())
+        .on_scroll(|viewport| {
+            shell(UiShellMessage::TenFoot(Message::SettingsScrolled(viewport)))
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
     // Keep the native scroll widget tree stable while header/modal ownership
     // changes. Only the receipt is suspended; the wrapper is never replaced.
     let receipt = focused.zip(LayoutWitness::capture(state)).filter(|_| {

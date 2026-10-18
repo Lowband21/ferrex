@@ -280,6 +280,10 @@ fn directory_card<'a>(
     )
 }
 pub fn view(state: &State) -> Element<'_, UiMessage> {
+    super::components::input_scope::content(state, directory(state))
+}
+
+fn directory(state: &State) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let tab = collections::collections_tab(state);
     let summaries = tab.map(|t| t.summaries.as_slice()).unwrap_or(&[]);
@@ -668,6 +672,10 @@ fn member_card<'a>(
     }
 }
 pub fn detail(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
+    super::components::input_scope::content(state, detail_content(state, id))
+}
+
+fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
     let tab = collections::collections_tab(state);
     let definition =

@@ -2245,6 +2245,10 @@ fn view_layout_row<'a>(
 }
 
 pub fn view_tenfoot_home(state: &State) -> Element<'_, UiMessage> {
+    super::components::input_scope::content(state, view_content(state))
+}
+
+fn view_content(state: &State) -> Element<'_, UiMessage> {
     let inner = iced::widget::responsive(move |bounds| {
         let home = &state.domains.ui.state.tenfoot_home;
         let focused = resolved_home_focus(state);

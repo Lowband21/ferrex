@@ -190,6 +190,12 @@ impl Frame {
                     return iced::Task::none();
                 }
                 DomainMessage::NoOp => return iced::Task::none(),
+                DomainMessage::LibraryStartup(message) => {
+                    return crate::domains::library::startup::update(
+                        &mut self.state,
+                        message,
+                    );
+                }
                 other => panic!("unhandled selected native effect {other:?}"),
             }
         }
@@ -247,6 +253,382 @@ impl Frame {
             target.bounds
         );
     }
+    fn assert_native_action_visible(&mut self, id: &Id) {
+        let measured = self.measurement();
+        let target = measured
+            .nodes
+            .iter()
+            .find(|node| &node.id == id)
+            .expect("current selected native action");
+        let clipped = clipped_bounds(
+            target.bounds,
+            &target.regions,
+            Rectangle::with_size(self.size),
+        )
+        .expect("selected native action visible");
+        assert!(
+            (clipped.height - target.bounds.height).abs() < 0.1
+                && (clipped.width - target.bounds.width).abs() < 0.1,
+            "fully reveal actual action, not an estimated card: {:?}, {clipped:?}",
+            target.bounds
+        );
+    }
+
+    async fn reveal_browse(&mut self) {
+        let key = self
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focused()
+            .unwrap()
+            .clone();
+        let witness = crate::domains::ui::views::tenfoot::components::measure::LayoutWitness::capture(&self.state).unwrap();
+        let task = crate::domains::ui::views::tenfoot::browse::layout_ready(
+            &mut self.state,
+            key,
+            witness,
+        )
+        .task;
+        self.drain(task).await;
+    }
+
+    fn raw_enter(&mut self) -> (bool, Vec<DomainMessage>) {
+        let mut messages = Vec::new();
+        let mut captured = false;
+        for event in
+            iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+        {
+            let mut element = view(&self.state);
+            self.tree.diff(&element);
+            let node = element.as_widget_mut().layout(
+                &mut self.tree,
+                &self.renderer,
+                &layout::Limits::new(Size::ZERO, self.size),
+            );
+            let mut shell = Shell::new(&mut messages);
+            element.as_widget_mut().update(
+                &mut self.tree,
+                &event,
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &self.renderer,
+                &mut iced_test::core::clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(self.size),
+            );
+            captured |= shell.is_event_captured();
+        }
+        (captured, messages)
+    }
+}
+
+#[tokio::test]
+async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_header()
+ {
+    use crate::domains::ui::{
+        library_ui::all_libraries,
+        shell_ui::{Scope, tenfoot::HeaderTarget},
+        tabs::TabId,
+        views::{
+            library_surface::{self, MediaKey, SurfaceId, index::BrowseIndex},
+            tenfoot::{browse, components::navigation as nav},
+        },
+    };
+    use ferrex_core::{
+        api::types::catalog_indices::*,
+        player_prelude::{Library, LibraryType, MediaID, MovieID},
+    };
+    use ferrex_model::LibraryLikeMut;
+    use std::sync::Arc;
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    let id = state.content_access.as_ref().unwrap().permitted_library_ids[0];
+    let mut library =
+        Library::new("Movies".into(), LibraryType::Movies, vec![]);
+    library.id = id;
+    state.domains.library.state.libraries = vec![library];
+    state
+        .tab_manager
+        .set_libraries(&state.domains.library.state.libraries);
+    state.tab_manager.get_or_create_tab(TabId::Library(id));
+    state.tab_manager.set_active_tab(TabId::Library(id));
+    state.domains.ui.state.scope = Scope::Library(id);
+    let authority =
+        crate::common::messages::ContentTaskAuthority::capture(&state).unwrap();
+    let grant = authority.snapshot.as_ref().unwrap();
+    let stamp = AllLibraryIndexStamp {
+        account_id: grant.account_id,
+        server_id: grant.server_id,
+        policy_revision: grant.policy_revision,
+        corpus_revision: grant.corpus_revision,
+        catalog_sequence: 7,
+        watch_sequence: 8,
+    };
+    let media = MediaKey {
+        library_id: id,
+        media_id: MediaID::Movie(MovieID(uuid::Uuid::from_u128(7))),
+    };
+    let applied = all_libraries::AppliedIndex {
+        authority,
+        request: uuid::Uuid::new_v4(),
+        filters: all_libraries::draft_spec(&state),
+        stamp,
+        counts: CatalogPartitionCounts {
+            movies: CatalogPartitionCount {
+                total: 1,
+                matched: 1,
+            },
+            series: CatalogPartitionCount {
+                total: 0,
+                matched: 0,
+            },
+        },
+        normalized_query: None,
+        observation: None,
+        index: BrowseIndex {
+            movies: vec![media],
+            series: vec![],
+        },
+    };
+    library_surface::retained_mut(&mut state)
+        .scoped_indices
+        .insert(id, Arc::new(applied));
+    library_surface::retained_mut(&mut state)
+        .surface_mut(SurfaceId::Library(id));
+    library_surface::retained_mut(&mut state)
+        .preferences
+        .libraries
+        .insert(id, library_surface::ViewMode::Wide);
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.size = Size::new(1440.0, 900.0);
+    frame.state.window_size = frame.size;
+    let task = nav::prepare(&mut frame.state);
+    frame.drain(task).await;
+    let play = nav::key(
+        format!("browse:{id}"),
+        BrowseIndex::key(media).0.clone(),
+        "play",
+    );
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(play.clone())
+    );
+    frame.drain(input_focus::main(nav::widget_id(&play))).await;
+    frame.size = Size::new(960.0, 540.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(3.0));
+    frame.state.domains.ui.state.scaled_layout =
+        crate::infra::constants::layout::calculations::ScaledLayout::new(
+            3.0,
+            crate::infra::constants::layout::grid::EFFECTIVE_SPACING,
+        );
+    input_focus::synchronize(&mut frame.state);
+    tenfoot::synchronize_controller(&mut frame.state);
+    frame.reveal_browse().await;
+    frame.reveal_browse().await;
+    let retained_details = nav::key(
+        format!("browse:{id}"),
+        BrowseIndex::key(media).0.clone(),
+        "details",
+    );
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_library.focus.focused(),
+        Some(&retained_details),
+        "reflow of a removed standalone Play stays on the same media"
+    );
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(
+        &retained_details,
+    )));
+    assert!(
+        browse::scene(&frame.state)
+            .targets
+            .iter()
+            .all(|target| target.node.id.action != "play")
+    );
+    let library_key = nav::key("browse-libraries", id.to_string(), "activate");
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focus(library_key.clone())
+    );
+    frame
+        .drain(input_focus::main(nav::widget_id(&library_key)))
+        .await;
+    frame.reveal_browse().await;
+    let key = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_library
+        .focus
+        .focused()
+        .unwrap()
+        .clone();
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(&key)));
+
+    // Library tab -> Sort -> Filters. Both axes use their actual native panes.
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Down))
+        .await;
+    frame.reveal_browse().await;
+    let sort = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_library
+        .focus
+        .focused()
+        .unwrap()
+        .clone();
+    assert_eq!(sort.entity, "sort");
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(&sort)));
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    frame.reveal_browse().await;
+    let filters = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_library
+        .focus
+        .focused()
+        .unwrap()
+        .clone();
+    assert_eq!(filters.entity, "filters");
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(&filters)));
+
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Down))
+        .await;
+    for _ in 0..3 {
+        let selected = frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_library
+            .focus
+            .focused()
+            .unwrap()
+            .clone();
+        if selected.region != "browse-status" {
+            break;
+        }
+        frame.reveal_browse().await;
+        frame
+            .assert_native_action_visible(&Id::from(nav::widget_id(&selected)));
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Down))
+            .await;
+    }
+    frame.reveal_browse().await;
+    let details = nav::key(
+        format!("browse:{id}"),
+        BrowseIndex::key(media).0.clone(),
+        "details",
+    );
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_library.focus.focused(),
+        Some(&details)
+    );
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(&details)));
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Down))
+        .await;
+    frame.reveal_browse().await;
+    let menu = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_library
+        .focus
+        .focused()
+        .unwrap()
+        .clone();
+    assert_eq!(menu.action, "menu");
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(&menu)));
+
+    // Retain the actually focused native child, then move keyboard ownership to
+    // the header. Raw Enter must remain available to the existing dispatcher.
+    drop(tenfoot::update(&mut frame.state, Message::FocusHeader));
+    frame.state.domains.ui.state.tenfoot_shell.header_focus =
+        Some(HeaderTarget::Search);
+    let retained_native = Id::from(nav::widget_id(&menu));
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|node| node.id == retained_native && node.focused),
+        "regression must retain the previously focused real native child"
+    );
+    let (captured, messages) = frame.raw_enter();
+    assert!(!captured, "a stale native child must not consume header OK");
+    assert!(
+        messages.is_empty(),
+        "inactive body must not publish its old action: {messages:?}"
+    );
+    let task = tenfoot::update(
+        &mut frame.state,
+        Message::Input(SpatialAction::Activate),
+    )
+    .task;
+    assert!(frame.state.domains.search.state.presentation.is_open());
+    drop(task);
+    assert!(browse::constrained(&frame.state));
+
+    frame.state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Hidden;
+    frame.state.domains.search.state.tenfoot_keyboard = Default::default();
+    frame.state.domains.ui.state.view =
+        crate::domains::ui::types::ViewState::UserSettings;
+    frame.state.domains.settings.preferences.user_scale =
+        ferrex_core::player_prelude::UserScale::Custom(3.0);
+    frame.state.domains.ui.state.tenfoot_shell.header_focus = None;
+    input_focus::synchronize(&mut frame.state);
+    tenfoot::synchronize_controller(&mut frame.state);
+    let task = settings::input(
+        &mut frame.state,
+        SpatialAction::Move(SpatialDirection::Down),
+    )
+    .task;
+    frame.drain(task).await;
+    let key = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .settings
+        .focus
+        .focused()
+        .unwrap()
+        .clone();
+    let witness = crate::domains::ui::views::tenfoot::components::measure::LayoutWitness::capture(&frame.state).unwrap();
+    let task =
+        settings::layout_ready(&mut frame.state, key.clone(), witness).task;
+    frame.drain(task).await;
+    frame.assert_control_visible(&input_focus::reveal_id(&key));
 }
 
 #[tokio::test]
