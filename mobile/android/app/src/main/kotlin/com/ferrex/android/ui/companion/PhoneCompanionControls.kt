@@ -1,10 +1,12 @@
 package com.ferrex.android.ui.companion
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -12,6 +14,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -128,7 +132,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
     val enabled = CompanionCapability.Seek in p.controls && position != null && duration != null && duration > 0
     LaunchedEffect(enabled) { if (!enabled) dragging = null }
     Column {
-        if (CompanionCapability.Seek in p.supportedControls && position != null && duration != null && duration > 0) Slider(
+        if (CompanionCapability.Seek in p.supportedControls && position != null && duration != null && duration > 0) CompanionSlider(
             value = dragging ?: (position.toDouble() / duration).toFloat().coerceIn(0f, 1f),
             onValueChange = { dragging = it }, enabled = enabled,
             onValueChangeFinished = {
@@ -156,12 +160,30 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                 if (p.muted == null) "Player mute unavailable" else if (p.muted) "Unmute player" else "Mute player", CompanionCapability.Mute in p.controls && p.muted != null) {
                 p.muted?.let { p.dispatch(CompanionCommand.Mute(!it), onCommand) }
             }
-            if (CompanionCapability.Volume in p.supportedControls && p.volume != null) Slider(value = dragging ?: p.volume,
+            if (CompanionCapability.Volume in p.supportedControls && p.volume != null) CompanionSlider(value = dragging ?: p.volume,
                 onValueChange = { dragging = it }, enabled = enabled, modifier = Modifier.weight(1f).semantics { contentDescription = "Player volume on ${p.destination}" },
                 onValueChangeFinished = { val candidate = dragging; dragging = null; if (enabled && candidate != null) p.dispatch(CompanionCommand.Volume(candidate), onCommand) })
             Text(p.volume?.let { "${(it * 100).toInt()}%" } ?: "—", color = T.Muted, fontSize = 12.sp)
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun CompanionSlider(value: Float, onValueChange: (Float) -> Unit, enabled: Boolean,
+    onValueChangeFinished: () -> Unit, modifier: Modifier = Modifier) {
+    val active = if (enabled) T.Teal else T.Muted.copy(alpha = .4f)
+    val inactive = T.Muted.copy(alpha = if (enabled) .22f else .12f)
+    Slider(value, onValueChange, modifier.heightIn(min = 48.dp), enabled = enabled,
+        onValueChangeFinished = onValueChangeFinished,
+        thumb = { Box(Modifier.size(14.dp).background(active, CircleShape)) },
+        track = { slider ->
+            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                val start = Offset(0f, size.height / 2)
+                drawLine(inactive, start, Offset(size.width, start.y), size.height, StrokeCap.Round)
+                if (slider.value > 0) drawLine(active, start,
+                    Offset(size.width * slider.value.coerceIn(0f, 1f), start.y), size.height, StrokeCap.Round)
+            }
+        })
 }
 
 @Composable private fun PlaybackButton(p: PhoneCompanionPresentation, onCommand: (CompanionDisplayedCommand) -> Unit, large: Boolean = false) {

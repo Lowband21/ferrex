@@ -52,6 +52,8 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     val emptyProblem = remember { mutableStateOf<String?>(null) }
     val problem by actions?.transferProblem?.collectAsState() ?: emptyProblem
     val scope = rememberCoroutineScope()
+    var checkingHistory by remember(root, origin, observed.authority) { mutableStateOf(false) }
+    var historyProblem by remember(root, origin, observed.authority) { mutableStateOf<String?>(null) }
     var now by remember(root) { mutableStateOf(root?.monotonicNow() ?: 0L) }
     LaunchedEffect(root) { if (root != null) while (isActive) { now = root.monotonicNow(); delay(1000) } }
     var nowPlayingVisit by remember(root, origin, observed.authority) { mutableStateOf<String?>(null) }
@@ -153,7 +155,16 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
                 onDraftChange = { draft -> if (sheetCurrent()) actions?.setTransferDraft(draft) },
                 onPrepare = { from, to -> if (sheetCurrent()) scope.launch { actions?.stageTransfer(from, to) } },
                 onConfirm = { choice, replace -> if (sheetCurrent()) actions?.confirmTransfer(choice, replace) },
-                onCheckStatus = ::check, onDismiss = ::dismissSheet)
+                onCheckStatus = ::check, onDismiss = ::dismissSheet,
+                history = gatewayState.transferHistory, checkingHistory = checkingHistory, historyProblem = historyProblem,
+                onCheckHistory = {
+                    if (sheetCurrent() && !checkingHistory) scope.launch {
+                        checkingHistory = true; historyProblem = null
+                        try {
+                            if (actions?.checkHistory() != true && sheetCurrent()) historyProblem = "Transfer history unavailable. Check again."
+                        } finally { checkingHistory = false }
+                    }
+                })
             null -> Unit
         }
     }

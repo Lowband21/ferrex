@@ -4,6 +4,9 @@ import android.content.SharedPreferences
 import com.ferrex.android.core.companion.wire.*
 import kotlinx.serialization.*
 
+/** Read-only identity of the selected subscription, independent of position/volume updates. */
+internal data class SelectedCompanionPlayback(val receiver: ReceiverKey, val generation: Long, val context: PlaybackContext)
+
 /** Device choice is scoped to the server and account, independently of grants,
  * receiver incarnations, media generations, and content-cache publications. */
 internal class LiveCompanionController(
@@ -26,6 +29,21 @@ internal class LiveCompanionController(
         return selected
     }
     fun refresh(): Boolean = connection.refresh(selected)
+    fun selectedPlayback(): SelectedCompanionPlayback? {
+        val (target, actual) = snapshot ?: return null
+        if (connectionId == null || target.key != selected || targets.none {
+                it.key == target.key && it.receiver.incarnation == target.receiver.incarnation }) return null
+        val receiver = ReceiverKey(target.receiver.deviceSessionId.value, target.receiver.incarnation.value)
+        val state = controller.state.value
+        val selection = state.selection ?: return null
+        val observation = state.observation ?: return null
+        if (!state.observationFresh || selection.target.key != receiver ||
+            selection.liveConnectionId != connectionId || observation.receiver != receiver ||
+            observation.localGeneration != actual.generation) return null
+        return SelectedCompanionPlayback(receiver, actual.generation, actual.context ?: return null)
+    }
+    /** Reproject authorized presentation facts without sending or replaying a control. */
+    fun refreshDisplay() = project()
     fun choose(key: ReceiverKey): Boolean {
         val target = targets.singleOrNull { it.receiver.deviceSessionId.value == key.deviceSessionId && it.receiver.incarnation.value == key.incarnation } ?: return false
         selected = target.key; snapshot = null
@@ -84,8 +102,8 @@ internal class LiveCompanionController(
             CompanionObservation(chosen.key, actual.sequence, session, 0, 0, session, title?.title.orEmpty(), title?.subtitle,
                 CompanionPlaybackStatus.valueOf(actual.state.name), actual.position?.positionMs, actual.position?.durationMs,
                 now(), Long.MAX_VALUE, allowed, volume = actual.volume?.level?.div(1000f), muted = actual.volume?.muted,
-                audioTracks = actual.audioTracks.map { CompanionTrack(it.id, it.label, it.id == actual.selectedAudio) },
-                subtitleTracks = actual.subtitleTracks.map { CompanionTrack(it.id, it.label, it.id == actual.selectedSubtitle) },
+                audioTracks = actual.audioTracks.mapIndexed { index, track -> CompanionTrack(track.id, track.companionLabel(false, index), track.id == actual.selectedAudio) },
+                subtitleTracks = actual.subtitleTracks.mapIndexed { index, track -> CompanionTrack(track.id, track.companionLabel(true, index), track.id == actual.selectedSubtitle) },
                 localGeneration = actual.generation, contextKind = kind).let { live -> if (durable == null) live else live.copy(
                     sessionRevision = durable.sessionRevision, controlEpoch = durable.controlEpoch, next = durable.next,
                     queueRevision = durable.queueRevision, oneOffs = durable.oneOffs, continuation = durable.continuation,

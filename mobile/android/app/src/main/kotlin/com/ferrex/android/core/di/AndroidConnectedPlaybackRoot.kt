@@ -76,6 +76,13 @@ internal class AndroidConnectedPlaybackRoot(
             binding.route.identity.accountId, binding.route.sessionKey, binding.route.grantKey, binding.route.epoch), media) },
         current = { demand -> !closed.get() && current(demand.binding) && programmeDemand() == demand },
     )
+    private data class SelectedReceiverVisit(val fence: CompanionReadFence, val playback: SelectedCompanionPlayback)
+    // Separate one-item presentation demand; never expands the channel Current/Next budget.
+    private val selectedReceiverMetadata = ChannelProgrammeMetadata(
+        resolve = { binding, media -> occurrences.resolve(CollectionAuthority(binding.origin,
+            binding.route.identity.accountId, binding.route.sessionKey, binding.route.grantKey, binding.route.epoch), media) },
+        current = { demand -> !closed.get() && current(demand.binding) && selectedReceiverDemand() == demand },
+    )
     val localPlaybackSelected get() = localChannelDestinationSelected()
     fun monotonicNow() = now()
     suspend fun retryOriginalReceivedNext(operationId: WireUuid, callerCurrent: () -> Boolean) =
@@ -352,21 +359,32 @@ internal class AndroidConnectedPlaybackRoot(
         }
     }
     private fun companionDisplay(context: WirePlaybackContext): CompanionDisplay? {
-        val media = when (context) {
-            is WirePlaybackContext.Ordinary -> context.binding.mediaId
-            is WirePlaybackContext.FiniteChannel -> context.ticket.mediaId
-            is WirePlaybackContext.PersonalChannel -> context.ticket.mediaId
+        return companionMediaDisplay(context.media())
+    }
+    private fun WirePlaybackContext.media(): com.ferrex.android.core.companion.wire.MediaId = when (this) {
+            is WirePlaybackContext.Ordinary -> binding.mediaId
+            is WirePlaybackContext.FiniteChannel -> ticket.mediaId
+            is WirePlaybackContext.PersonalChannel -> ticket.mediaId
         }
-        return companionMediaDisplay(media)
+    private fun selectedReceiverDemand(): ProgrammeMetadataDemand? {
+        val binding = channelBinding() ?: return null
+        val fence = companion.readFence() ?: return null
+        val playback = liveController.selectedPlayback() ?: return null
+        val media = playback.context.media()
+        return ProgrammeMetadataDemand(binding, SelectedReceiverVisit(fence, playback),
+            listOf(CollectionMediaId(media.kind.name.lowercase(), media.id.value)))
     }
     private fun companionMediaDisplay(media: com.ferrex.android.core.companion.wire.MediaId): CompanionDisplay? {
         val binding = channelBinding() ?: return null
         val state = library.state.value
-        val cache = state.scope ?: return null
-        if (!ContentAccessAuthority.isCurrent(cache) || !LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(cache)) return null
-        return when (val detail = DetailCache.resolve(state, MediaRouteArgs(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value, null, BrowseSourceSurface.LibraryGrid))) {
-            is DetailLoadResult.Movie -> if (ContentAccessAuthority.permits(cache, detail.detail.libraryId)) CompanionDisplay(detail.detail.title) else null
-            is DetailLoadResult.Episode -> if (ContentAccessAuthority.permits(cache, detail.detail.libraryId)) {
+        val cache = state.scope
+        val cached = if (cache != null && ContentAccessAuthority.isCurrent(cache) &&
+            LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(cache))
+            DetailCache.resolve(state, MediaRouteArgs(BrowseMediaType.fromApi(media.kind.name.lowercase()), media.id.value, null, BrowseSourceSurface.LibraryGrid)) else null
+        val detail = selectedReceiverMetadata.read(binding, CollectionMediaId(media.kind.name.lowercase(), media.id.value)) ?: cached
+        return when (detail) {
+            is DetailLoadResult.Movie -> if (detail.detail.libraryId in binding.route.permittedLibraries) CompanionDisplay(detail.detail.title) else null
+            is DetailLoadResult.Episode -> if (detail.detail.libraryId in binding.route.permittedLibraries) {
                 val label = "S${detail.detail.seasonNumber.toString().padStart(2, '0')} E${detail.detail.episodeNumber.toString().padStart(2, '0')}"
                 CompanionDisplay(detail.detail.title, listOfNotNull(detail.parentSeries?.title, label).joinToString(" • "))
             } else null
@@ -525,6 +543,13 @@ internal class AndroidConnectedPlaybackRoot(
             merge(channels.state.map { Unit }, channels.homeChanges, host.updates.map { Unit }, changes)
                 .map { programmeDemand() }.distinctUntilChanged().collectLatest(programmeMetadata::load)
         }
+        scope.launch {
+            merge(companion.state.map { Unit }, changes)
+                .map { selectedReceiverDemand() }.distinctUntilChanged().collectLatest { demand ->
+                    selectedReceiverMetadata.load(demand)
+                    liveController.refreshDisplay()
+                }
+        }
         ordinaryPlayback = AndroidOrdinaryPlaybackRoot(host, channels, scope, changes, ordinaryStore, companionHttp,
             ::ordinaryAuthority, ::authorizedOrdinaryRoute, ::ordinaryNativeCurrent,
             prepare = { authority, issued, position ->
@@ -680,6 +705,7 @@ internal class AndroidConnectedPlaybackRoot(
         if (!closed.compareAndSet(false, true)) return
         val dispose = {
             programmeMetadata.close()
+            selectedReceiverMetadata.close()
             channels.bind(null); channelLaunchRefusalMutable.value = null
             channelDispatchFailureMutable.value = null
             clearCompanionFacts()

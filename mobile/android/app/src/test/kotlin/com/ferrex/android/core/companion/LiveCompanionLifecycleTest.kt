@@ -50,6 +50,7 @@ class LiveCompanionLifecycleTest {
         val sockets = CopyOnWriteArrayList<WebSocket>()
         val commands = CopyOnWriteArrayList<LiveClientMessage.Control>()
         val loseAcknowledgement = java.util.concurrent.atomic.AtomicBoolean(false)
+        val display = AtomicReference<CompanionDisplay?>(null)
         val requests = CopyOnWriteArrayList<LiveClientMessage>()
         fun WebSocket.push(message: LiveServerMessage) {
             val encoded = liveJson.encodeToJsonElement(message)
@@ -104,7 +105,7 @@ class LiveCompanionLifecycleTest {
                     override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) = error("ordinary control read a journal")
                 }, now::get)
                 controller.bindAuthority(authority)
-                val projection = LiveCompanionController(controller, preferences, now::get, CompanionDisplayCache { null })
+                val projection = LiveCompanionController(controller, preferences, now::get, CompanionDisplayCache { display.get() })
                 val connection = LiveCompanionConnection(process, OkHttpClient(), now::get, ReceiverPlatform.AndroidPhone,
                     projection::restore, projection::event, projection::disconnected, { _, _ -> error("unexpected receiver input") })
                 connections += connection
@@ -116,6 +117,18 @@ class LiveCompanionLifecycleTest {
             awaitCondition { controller.state.value.targets.size == 2 }
             withContext(main) { assertTrue(projection.choose(ReceiverKey(desktop.receiver.deviceSessionId.value, desktop.receiver.incarnation.value))) }
             awaitCondition { controller.state.value.observationFresh }
+            withContext(main) {
+                val selected = requireNotNull(projection.selectedPlayback())
+                assertEquals(current.get().context, selected.context)
+                assertEquals(desktop.receiver.incarnation.value, selected.receiver.incarnation)
+                val fence = controller.readFence()
+                display.set(CompanionDisplay("Authorized episode", "QA series"))
+                projection.refreshDisplay()
+                assertEquals("Authorized episode", controller.state.value.observation?.title)
+                assertEquals(fence, controller.readFence())
+                assertEquals(selected, projection.selectedPlayback())
+                assertTrue(commands.isEmpty())
+            }
             val oldFrame = withContext(main) { requireNotNull(CompanionActionFence.capture(controller.state.value)) }
             val pause = withContext(main) { controller.request(CompanionCommand.Pause) }
             assertEquals(CompanionOperationStatus.Observed, withContext(Dispatchers.IO) { pause.get(5, java.util.concurrent.TimeUnit.SECONDS) }.status)
@@ -128,6 +141,7 @@ class LiveCompanionLifecycleTest {
                 context = connectedJson.decodeFromJsonElement<PlaybackContext>(contexts[1])) }
             sockets.last().push(LiveServerMessage.State(desktop, newTitle))
             awaitCondition { controller.state.value.observation?.localGeneration == 2L }
+            withContext(main) { assertEquals(newTitle.context, projection.selectedPlayback()?.context) }
             // Device-wide Play survives a title change; old-title Seek does not.
             val play = withContext(main) { controller.request(CompanionDisplayedCommand(CompanionCommand.Play, oldFrame)) }
             assertEquals(CompanionOperationStatus.Observed, withContext(Dispatchers.IO) { play.get(5, java.util.concurrent.TimeUnit.SECONDS) }.status)
@@ -147,6 +161,7 @@ class LiveCompanionLifecycleTest {
             awaitCondition { commands.size == before + 1 }
             sockets.last().close(1001, "fixture disconnect")
             awaitCondition { controller.state.value.liveConnected == false }
+            withContext(main) { assertNull(projection.selectedPlayback()) }
             assertEquals(CompanionOperationStatus.Unknown, uncertain.get(5, java.util.concurrent.TimeUnit.SECONDS).status)
             loseAcknowledgement.set(false)
             withContext(main) { assertTrue(projection.refresh()) }

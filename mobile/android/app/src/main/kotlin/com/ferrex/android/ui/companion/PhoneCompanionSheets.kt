@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.companion.*
+import com.ferrex.android.core.companion.wire.TransferState
 import com.ferrex.android.ui.theme.ModernBrowseTheme as T
 
 @Composable fun PhoneDestinationChooser(state: CompanionState, now: Long, refreshing: Boolean,
@@ -85,14 +86,14 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
         choice?.title?.let { Text(it, fontSize = 20.sp) }
         choice?.currentTitle?.takeIf { it.isNotBlank() }?.let { Text("Now playing · $it", color = T.Muted) }
         val pending = operation?.takeIf { it.operation.command is CompanionCommand.PlayItem && it.status in pendingStatuses }
-        Button({ choice?.let { onPlace(it, Placement.Now) } }, enabled = pending == null && choice != null && nowAvailable,
+        if (choice != null || pending != null) Button({ choice?.let { onPlace(it, Placement.Now) } }, enabled = pending == null && choice != null && nowAvailable,
             modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = T.PlayAction)) { Text("Play now") }
         if (choice?.target is CompanionStartTarget.Movie || choice?.target is CompanionStartTarget.Episode ||
             (pending?.operation?.command as? CompanionCommand.PlayItem)?.placement == Placement.Next)
             OutlinedButton({ choice?.let { onPlace(it, Placement.Next) } }, enabled = pending == null && choice != null && nextAvailable,
                 modifier = Modifier.fillMaxWidth()) { Text("Play next") }
         CompanionOperationNotice(operation?.status, operation?.operation?.id, onCheckStatus)
-        TextButton(onDismiss, modifier = Modifier.fillMaxWidth()) { Text(if (pending == null) "Cancel" else "Close") }
+        TextButton(onDismiss, modifier = Modifier.fillMaxWidth()) { Text(if (choice != null && pending == null) "Cancel" else "Close") }
     }
 }
 
@@ -100,11 +101,40 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
 @Composable fun PhoneTransferSheet(state: CompanionState, draft: PhoneTransferDraft, choice: PhoneTransferChoice?,
     preparing: Boolean, problem: String?, now: Long, onDraftChange: (PhoneTransferDraft) -> Unit,
     onPrepare: (ReceiverKey, ReceiverKey) -> Unit, onConfirm: (PhoneTransferChoice, Boolean) -> Unit,
-    onCheckStatus: (String?) -> Unit, onDismiss: () -> Unit) {
+    onCheckStatus: (String?) -> Unit, onDismiss: () -> Unit,
+    history: List<CompanionTransferHistory> = emptyList(), checkingHistory: Boolean = false,
+    historyProblem: String? = null, onCheckHistory: () -> Unit = {}) {
     CompanionSheet("Transfer playback", onDismiss) {
         val operation = state.operation?.takeIf { it.operation.command is CompanionCommand.Transfer }
         val transfer = operation?.operation?.command as? CompanionCommand.Transfer
         val pending = operation?.status in pendingStatuses
+        // These are retained service facts, not a new transfer or permission to replay one.
+        if (history.isNotEmpty()) {
+            Text("Recent transfers", color = T.Muted, fontSize = 13.sp)
+            history.filterNot { pending && it.operationId == operation?.operation?.id }.takeLast(10).reversed().forEach { item ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Previous transfer", fontSize = 15.sp)
+                    Text(when (item.receipt?.state) {
+                        TransferState.DestinationStarted -> "Destination started"
+                        TransferState.DestinationStartUnknown -> "Destination start unconfirmed"
+                        TransferState.SourcePauseUnknown -> "Source pause unconfirmed"
+                        TransferState.DestinationStartAuthorized -> "Waiting for destination"
+                        TransferState.SourcePausedObserved -> "Source paused"
+                        TransferState.SourcePauseAuthorized -> "Waiting for source"
+                        TransferState.Accepted -> "Transfer accepted"
+                        TransferState.Cancelled -> "Transfer cancelled"
+                        TransferState.Superseded -> "Transfer no longer current"
+                        TransferState.Expired -> "Transfer expired"
+                        null -> "Status unknown"
+                    }, color = T.Teal)
+                    if (item.retiredFacts?.authorityRetired == true) Text("Previous device session", color = T.Muted, fontSize = 13.sp)
+                    if (item.problem != null) Text("Latest status unavailable. Check history again.", color = T.Muted, fontSize = 13.sp)
+                }
+            }
+        }
+        TextButton(onCheckHistory, enabled = !checkingHistory) { Text(if (checkingHistory) "Checking history" else "Check history") }
+        historyProblem?.let { Text(it, color = T.Muted, fontSize = 13.sp) }
+        if (history.isNotEmpty()) HorizontalDivider(color = T.Muted.copy(alpha = .15f))
         // Live directory entries are candidates; preparing the pair reads each
         // endpoint's actual transfer capabilities, playback and queue.
         val eligible = state.targets.filter { it.eligibleUntilMillis > now &&

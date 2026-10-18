@@ -769,6 +769,7 @@ private fun ReceiverSnapshot.neutral(key: ReceiverKey, now: Long, deadline: Long
         RuntimeState.Paused -> CompanionPlaybackStatus.Paused; RuntimeState.Seeking -> CompanionPlaybackStatus.Seeking; RuntimeState.Ended -> CompanionPlaybackStatus.Ended; RuntimeState.Failed -> CompanionPlaybackStatus.Failed
     }, positionMillis = position?.positionMs, durationMillis = position?.durationMs, observedAtMillis = now, freshUntilMillis = deadline,
         capabilities = capabilities.actions.neutral() intersect allowed, next = next, volume = volume?.level?.div(1000f), muted = volume?.muted,
-        audioTracks = audioTracks.map { CompanionTrack(it.id, it.label, it.id == selectedAudio) }, subtitleTracks = subtitleTracks.map { CompanionTrack(it.id, it.label, it.id == selectedSubtitle) },
+        audioTracks = audioTracks.mapIndexed { index, track -> CompanionTrack(track.id, track.companionLabel(false, index), track.id == selectedAudio) },
+        subtitleTracks = subtitleTracks.mapIndexed { index, track -> CompanionTrack(track.id, track.companionLabel(true, index), track.id == selectedSubtitle) },
         localGeneration = fence.localGeneration, contextKind = kind)
 }
