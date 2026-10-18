@@ -22,7 +22,8 @@ data class CompanionGatewayState(val refreshing: Boolean = false, val selectionR
     val selectionProblem: CompanionHttpFailure? = null, val history: List<CompanionHistory> = emptyList(),
     val transferHistory: List<CompanionTransferHistory> = emptyList())
 data class CompanionPairEndpoint(val selection: CompanionSelection, val observation: CompanionObservation,
-    internal val snapshot: ReceiverSnapshot, internal val grant: ConnectedGrant? = null, internal val selectionGrant: SelectionGrant? = null)
+    internal val snapshot: ReceiverSnapshot, internal val grant: ConnectedGrant? = null, internal val selectionGrant: SelectionGrant? = null,
+    internal val queue: CompanionQueueFacts? = null)
 class CompanionTransferFrame internal constructor(val source: CompanionPairEndpoint, val destination: CompanionPairEndpoint)
 fun capturedTransferCommand(from: CompanionPairEndpoint, to: CompanionPairEndpoint, replaceBusy: Boolean): CompanionCommand.Transfer =
     CompanionCommand.Transfer(to.selection, from.selection, from.observation, to.observation.sessionId != null, replaceBusy, CompanionTransferFrame(from, to))
@@ -274,19 +275,28 @@ class CompanionGateway(
         val fence = controller.readFence() ?: return null
         val grants = acquire(p, fence, key) ?: return null
         val selection = selection(p, grants.first, grants.second) ?: return null
-        val snapshot = (p.client.state(grants.second) as? CompanionHttpResult.Success)?.value ?: return null
-        if (!current(p, fence)) return null
-        val native = admitSample(p, selection.target.key, snapshot) ?: return null
-        // A fresh authenticated read validates this exact pair without inventing
-        // a new native sample or extending an already displayed confirmation.
-        val sample = p.samples[selection.target.key] ?: return null
-        val observation = native.copy(freshUntilMillis = sample.validatedUntilMillis)
-        val queue = p.queue?.read(grants.second, snapshot)
-        if (!current(p, fence)) return null
-        val paired = if (queue != null && queue.expected == snapshot.expected() && queue.revision > 0)
-            observation.copy(queueRevision = queue.revision, oneOffs = queue.entries, continuation = queue.continuation, queueBoundaryPending = queue.boundaryPending)
-        else observation
-        return CompanionPairEndpoint(selection, paired, snapshot, grants.second, grants.first)
+        val queuePort = p.queue ?: return null
+        // Queue reads bracket the same native snapshot. A moving source may cross
+        // that read once; retry only factual reads, with the original choice fence.
+        repeat(2) {
+            val snapshot = (p.client.state(grants.second) as? CompanionHttpResult.Success)?.value ?: return null
+            if (!current(p, fence)) return null
+            val native = admitSample(p, selection.target.key, snapshot) ?: return null
+            val queue = queuePort.read(grants.second, snapshot)
+            if (!current(p, fence)) return null
+            if (queue != null && queue.expected == snapshot.expected() && queue.revision > 0 && queue.originalQueue?.revision == queue.revision) {
+                val sample = p.samples[selection.target.key] ?: return null
+                // Successful unchanged reads validate this pair without inventing a
+                // new native sample or extending a displayed confirmation.
+                val paired = native.copy(freshUntilMillis = sample.validatedUntilMillis, queueRevision = queue.revision,
+                    oneOffs = queue.entries, continuation = queue.continuation, queueBoundaryPending = queue.boundaryPending)
+                return CompanionPairEndpoint(selection, paired, snapshot, grants.second, grants.first, queue)
+            }
+        }
+        val message = "stage=pair_read reason=queue_unavailable_or_changed"
+        com.ferrex.android.core.diagnostics.DiagnosticLog.info("CompanionTransfer", message)
+        if (com.ferrex.android.BuildConfig.DEBUG) runCatching { android.util.Log.d("FerrexTransfer", message) }
+        return null
     }
     private suspend fun acquire(p: Publication, fence: CompanionReadFence, key: ReceiverKey): Pair<SelectionGrant, ConnectedGrant>? {
         val clock = p.clock ?: return null
@@ -417,7 +427,7 @@ class CompanionGateway(
         fun rejected(reason: String): SubmitTransfer? {
             val message = "stage=capture reason=$reason"
             com.ferrex.android.core.diagnostics.DiagnosticLog.info("CompanionTransfer", message)
-            if (com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexTransfer", message)
+            if (com.ferrex.android.BuildConfig.DEBUG) runCatching { android.util.Log.d("FerrexTransfer", message) }
             return null
         }
         val p = publication ?: return rejected("publication")
@@ -434,6 +444,9 @@ class CompanionGateway(
             val now = nowMillis()
             for ((index, endpoint) in listOf(frame.source, frame.destination).withIndex()) {
                 val sample = p.samples[endpoint.selection.target.key] ?: return@synchronized rejected("sample_or_identity")
+                val queue = endpoint.queue ?: return@synchronized rejected("endpoint${index}_queue_absent")
+                if (queue.expected != endpoint.snapshot.expected() || queue.originalQueue?.revision != queue.revision ||
+                    queue.revision != endpoint.observation.queueRevision) return@synchronized rejected("endpoint${index}_queue_changed")
                 if (endpoint.grant == null || endpoint.selectionGrant == null || endpoint.grant.grantId.value != endpoint.selection.grantId ||
                     endpoint.grant.revision != endpoint.selection.grantRevision || endpoint.selection.authority != operation.authority || endpoint.observation.freshUntilMillis <= now || endpoint.selection.validUntilMillis <= now ||
                     endpoint.selection.target.key.incarnation in p.unresolvedIncarnations || endpoint.observation.queueRevision <= 0 ||

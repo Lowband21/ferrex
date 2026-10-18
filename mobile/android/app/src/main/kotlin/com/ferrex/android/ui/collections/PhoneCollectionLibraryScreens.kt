@@ -192,7 +192,7 @@ internal fun PhoneCollectionMemberEditLibrary(
                                 onPlay = if (activatable) ({ if (actionsCurrent()) onPlay(item) }) else null,
                                 availability = if (!available) item.availability else if (!activatable) "Details not loaded" else null, modifier = Modifier.clickable(enabled = actionsCurrent(), role = Role.Button, onClickLabel = "Select title for editing") { selectedKey = key }.semantics { this.selected = key == selected },
                                 testTag = "collection-edit-$key", imageScope = scope,
-                                backdropKnown = card != null && available)
+                                backdropKnown = card != null && available, alignActionRows = columns > 1)
                         } else {
                             FerrexMobileMediaCard(title, card?.subtitle, item.availability.takeUnless { available }, poster,
                                 card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid,

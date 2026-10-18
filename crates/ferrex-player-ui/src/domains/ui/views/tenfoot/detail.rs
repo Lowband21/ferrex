@@ -2138,6 +2138,10 @@ fn focus_reveal_id(focus: &TenFootDetailFocusId) -> iced::widget::Id {
     iced::widget::Id::from(format!("tenfoot-detail-focus:{focus:?}"))
 }
 
+fn action_shelf_reveal_id(focus: &TenFootDetailFocusId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("tenfoot-detail-action-shelf:{focus:?}"))
+}
+
 fn reveal_current_focus(
     state: &mut State,
     media: MediaID,
@@ -2807,6 +2811,19 @@ fn view_hero<'a>(
         visible_actions,
     );
     let end = (start + visible_actions).min(data.actions.len());
+    let mut action_plan = plan.clone();
+    if visible_actions == 1 {
+        let edges =
+            usize::from(start > 0) + usize::from(end < data.actions.len());
+        let available = (hero_measure
+            - edges as f32 * (edge_width + plan.action_cluster.gap))
+            .max(1.0);
+        action_plan.action_cluster.button_width = plan
+            .action_cluster
+            .button_width
+            .max(132.0 * plan.scale)
+            .min(available);
+    }
     if start > 0 {
         action_row = action_row.push(
             button(text("‹").size(28.0 * plan.scale))
@@ -2823,8 +2840,12 @@ fn view_hero<'a>(
     for spec in &data.actions[start..end] {
         let focus_id = TenFootDetailFocusId::Action(spec.action);
         let is_focused = focused == Some(&focus_id);
-        action_row = action_row
-            .push(focusable_action_button(spec, focus_id, is_focused, plan));
+        action_row = action_row.push(focusable_action_button(
+            spec,
+            focus_id,
+            is_focused,
+            &action_plan,
+        ));
     }
     if end < data.actions.len() {
         action_row = action_row.push(
@@ -2851,10 +2872,14 @@ fn view_hero<'a>(
         .padding([action_shelf_padding(plan), 0.0])
         .width(Length::Shrink)
         .style(tenfoot_surface_style(action_shelf_tokens));
-    if !compact && let Some(focus) = action_focus {
+    if let Some(focus) = action_focus {
         // The shelf includes the existing focus-paint breathing room, unlike
         // the bare button whose outline can sit flush against the viewport.
-        action_shelf = action_shelf.id(focus_reveal_id(focus));
+        action_shelf = action_shelf.id(if compact {
+            action_shelf_reveal_id(focus)
+        } else {
+            focus_reveal_id(focus)
+        });
     }
     let text_gap = plan
         .typography
@@ -2874,13 +2899,18 @@ fn view_hero<'a>(
         // At short heights the existing title and action shelf travel as one
         // measured target. Descriptive copy follows, without duplicating title
         // text or changing the action graph/identity.
-        let mut group =
-            container(column![title, action_shelf].spacing(text_gap))
-                .width(hero_width);
-        if let Some(focus) = action_focus {
-            group = group.id(focus_reveal_id(focus));
-        }
-        (group.into(), None)
+        let group = container(column![title, action_shelf].spacing(text_gap))
+            .width(hero_width);
+        (
+            measure::reveal_group(
+                group.into(),
+                action_focus.map(|focus| {
+                    (focus_reveal_id(focus), action_shelf_reveal_id(focus))
+                }),
+                plan.available_height,
+            ),
+            None,
+        )
     } else {
         (title, Some(action_shelf.into()))
     };
@@ -4287,6 +4317,123 @@ mod tests {
                 "late panel measurements must retain the native action reveal"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn d6_max_scale_short_header_and_detail_keep_primary_reachable() {
+        use crate::domains::ui::shell_ui::tenfoot::{
+            self as shell, HEADER_TARGETS, HeaderTarget,
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.is_authenticated = true;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.window_size = iced::Size::new(960.0, 540.0);
+        state.domains.settings.preferences.user_scale =
+            ferrex_core::player_prelude::UserScale::Custom(3.0);
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(3.0));
+        state.domains.ui.state.scaled_layout = ScaledLayout::new(
+            state.domains.ui.state.size_provider.scale,
+            grid::EFFECTIVE_SPACING,
+        );
+
+        // This is the reservation observed in the failing production journey:
+        // the preferred scaled padding exceeded the remaining native viewport.
+        let legacy_plan = solve_detail_layout_with_sizes(
+            DetailLayoutInput::from_runtime(
+                960.0,
+                540.0,
+                432.0,
+                DetailInterfaceMode::TenFoot,
+                &state.domains.ui.state.size_provider,
+                &state.domains.ui.state.scaled_layout,
+            ),
+            &state.domains.ui.state.size_provider,
+        );
+        assert!(legacy_plan.page_padding_y < legacy_plan.available_height);
+
+        state.domains.ui.state.tenfoot_shell.header_focus =
+            Some(HeaderTarget::Home);
+        for target in HEADER_TARGETS {
+            assert_eq!(
+                state.domains.ui.state.tenfoot_shell.header_focus,
+                Some(target)
+            );
+            let header = crate::domains::ui::views::header::view_header(&state);
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                state.window_size,
+                header,
+            );
+            let selected = ui
+                .find(iced::widget::Id::from(format!(
+                    "tenfoot-header:{target:?}"
+                )))
+                .expect("each directional destination is rendered");
+            let bounds = selected.bounds();
+            let visible = selected.visible_bounds().unwrap();
+            assert!(
+                (bounds.width - visible.width).abs() < 0.01
+                    && (bounds.height - visible.height).abs() < 0.01
+                    && bounds.x >= 0.0
+                    && bounds.x + bounds.width <= state.window_size.width
+                    && bounds.y + bounds.height
+                        <= super::super::header_height(&state),
+                "native header target {target:?} must fit: {bounds:?}, {visible:?}"
+            );
+            drop(ui);
+            let _ = shell::update(
+                &mut state,
+                shell::Message::Input(
+                    crate::common::focus::SpatialAction::Move(
+                        SpatialDirection::Right,
+                    ),
+                ),
+            );
+        }
+        let _ = shell::update(
+            &mut state,
+            shell::Message::Input(crate::common::focus::SpatialAction::Back),
+        );
+        assert!(state.domains.ui.state.tenfoot_shell.header_focus.is_none());
+        assert_eq!(
+            state.domains.settings.preferences.user_scale.scale_factor(),
+            3.0,
+            "responsive navigation must retain the configured application scale"
+        );
+
+        let mut data = detail_data(&[]);
+        data.title = "101 Dalmatians II: Patch's London Adventure".into();
+        data.actions[0].label = "Resume".into();
+        data.actions[0].subtitle.clear();
+        let focus = TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
+        let plan = tenfoot_detail_layout_plan(&state);
+        let hero = measure::height_at_least(
+            view_hero(&state, &data, Some(&focus), &plan),
+            "max-scale-hero".into(),
+            hero_height(&plan),
+            |_| UiMessage::NoOp,
+        );
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(plan.content_width, 4096.0),
+            hero,
+        );
+        let action = ui.find(focus_reveal_id(&focus)).unwrap();
+        let bounds = action.bounds();
+        let visible = action.visible_bounds().unwrap();
+        let shelf = ui.find(action_shelf_reveal_id(&focus)).unwrap().bounds();
+        assert_eq!(
+            bounds, shelf,
+            "oversized title context must reveal its native action shelf"
+        );
+        assert!(
+            (bounds.height - visible.height).abs() < 0.01
+                && (bounds.width - visible.width).abs() < 0.01
+                && bounds.height <= plan.available_height
+                && bounds.width <= plan.content_width,
+            "the full primary target must fit the actual remaining viewport: {bounds:?}, {visible:?}"
+        );
     }
 
     fn season_id(value: u128) -> SeasonID {

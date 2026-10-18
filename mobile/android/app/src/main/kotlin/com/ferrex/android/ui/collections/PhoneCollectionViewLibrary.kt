@@ -112,7 +112,7 @@ internal fun PhoneCollectionViewLibrary(
                                 onDetails = if (executable) ({ onDetails(item) }) else null,
                                 onPlay = if (executable) ({ onPlay(item) }) else null,
                                 availability = if (!available) item.availability else if (!executable) "Details not loaded" else null,
-                                testTag = "collection-view-${item.item_key}", imageScope = scope)
+                                testTag = "collection-view-${item.item_key}", imageScope = scope, alignActionRows = columns > 1)
                         } else {
                             FerrexMobileMediaCard(title, card?.subtitle, if (!available) item.availability else if (!executable) "Details not loaded" else null, poster,
                                 card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,

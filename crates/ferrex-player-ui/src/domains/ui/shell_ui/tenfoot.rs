@@ -1603,6 +1603,9 @@ pub fn sign_out_view<'a>(
     state: &'a State,
     background: iced::Element<'a, DomainMessage>,
 ) -> iced::Element<'a, DomainMessage> {
+    use crate::domains::ui::views::components::primitives::{
+        ControlRole, ControlState, ControlStyle,
+    };
     use iced::{
         Length,
         widget::{button, column, container, row, text},
@@ -1623,14 +1626,13 @@ pub fn sign_out_view<'a>(
             .on_press(DomainMessage::Ui(
                 UiShellMessage::TenFoot(message).into(),
             ))
-            .style(move |theme: &iced::Theme, status| {
-                let mut style = iced::widget::button::secondary(theme, status);
-                if focused {
-                    style.border.color = iced::Color::WHITE;
-                    style.border.width = 2.0;
-                }
-                style
-            })
+            .style(ControlStyle::new(sizes).contextual().button(
+                ControlRole::Secondary,
+                ControlState {
+                    focused,
+                    selected: false,
+                },
+            ))
     };
     let panel = container(
         column![

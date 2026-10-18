@@ -212,6 +212,7 @@ fun PhoneCollectionsScreen(
                                         testTag = "collection-member-${member.itemKey}",
                                         imageScope = imageScope,
                                         backdropKnown = card != null && available,
+                                        alignActionRows = columns > 1,
                                     )
                                 } else {
                                     FerrexMobileMediaCard(member.title, member.subtitle ?: card?.subtitle,

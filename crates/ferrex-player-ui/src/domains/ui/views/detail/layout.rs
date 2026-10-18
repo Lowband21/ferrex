@@ -1161,8 +1161,10 @@ fn clamp_scaled(value: f32, min: f32, max: f32, scale: f32) -> f32 {
 }
 
 fn clamp_scaled_value(value: f32, min: f32, max: f32, scale: f32) -> f32 {
-    let min = min * scale;
     let max = max * scale;
+    // A viewport cap can be smaller than the preferred scaled padding. The
+    // available space takes precedence, including at supported large scales.
+    let min = (min * scale).min(max);
     value.clamp(min, max)
 }
 

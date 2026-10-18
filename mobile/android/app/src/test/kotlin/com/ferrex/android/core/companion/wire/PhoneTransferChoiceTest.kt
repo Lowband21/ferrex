@@ -32,14 +32,15 @@ class PhoneTransferChoiceTest {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
                     "/api/v1/companion/capabilities" -> reply(PresenceCapabilities(1, true, true, emptyList(), false, false, 10, 30, 300, 16, 64, 30, 256, base))
-                    "/api/v1/companion/connected/capabilities" -> reply(ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), listOf(ActionKind.Transfer), true, true, false, true, 64, 64, 30, 15))
+                    "/api/v1/companion/connected/capabilities" -> reply(ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary), listOf(ActionKind.Transfer), true, true, true, true, 64, 64, 30, 15))
                     "/api/v1/companion/targets" -> reply(listOf(source, destination))
                     "/api/v1/companion/grants" -> reply(grant)
                     "/api/v1/companion/connected/grants" -> reply(connected)
                     "/api/v1/companion/connected/grants/${connected.grantId.value}/state" -> {
-                        if (reads.incrementAndGet() == 2) { sourceRead.countDown(); release.await(5, TimeUnit.SECONDS) }
+                        if (reads.incrementAndGet() == 3) { sourceRead.countDown(); release.await(5, TimeUnit.SECONDS) }
                         reply(snapshot().copy(capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.Transfer))))
                     }
+                    "/api/v1/companion/connected/grants/${connected.grantId.value}/queue" -> reply(QueueSnapshot(1, 1, emptyList(), emptyList(), null, false))
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -49,12 +50,12 @@ class PhoneTransferChoiceTest {
                 override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) = error("No effect may be submitted")
                 override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) = error("No operation exists")
             }
-            val gateway = CompanionGateway(scope, { 1000 }, transferFactory = { transport })
+            val gateway = CompanionGateway(scope, { 1000 }, queueFactory = { ConnectedQueuePort(it) }, transferFactory = { transport })
             gateway.bind(client); assertTrue(gateway.refresh())
             val from = ReceiverKey(source.deviceSessionId.value, source.incarnation.value)
             val to = ReceiverKey(destination.deviceSessionId.value, destination.incarnation.value)
             assertTrue(gateway.chooseDestination(from))
-            withTimeout(5000) { while (gateway.controller.state.value.observation == null) delay(10) }
+            withTimeout(5000) { while (gateway.controller.state.value.observation?.queueRevision != 1L) delay(10) }
             val actions = PhoneCompanionActions(gateway, { 1000 })
             val staging = async(Dispatchers.Default) { actions.stageTransfer(from, to) }
             assertTrue(sourceRead.await(5, TimeUnit.SECONDS))
@@ -65,7 +66,7 @@ class PhoneTransferChoiceTest {
             assertFalse(actions.transferPreparing.value)
             assertEquals(from, gateway.controller.state.value.destination?.key)
             assertNull(gateway.controller.state.value.operation)
-            assertEquals(2, reads.get())
+            assertEquals(4, reads.get())
             val requests = generateSequence { server.takeRequest(50, TimeUnit.MILLISECONDS) }.toList()
             assertFalse(requests.any { it.path == "/api/v1/companion/connected/commands" })
             assertEquals(2, requests.count { it.path == "/api/v1/companion/grants" })

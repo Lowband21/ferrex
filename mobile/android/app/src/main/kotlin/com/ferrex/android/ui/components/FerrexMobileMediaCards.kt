@@ -339,6 +339,7 @@ fun FerrexMobileWideMediaCard(
     testTag: String? = null,
     imageScope: ServerCacheScope? = null,
     backdropKnown: Boolean = true,
+    alignActionRows: Boolean = false,
 ) {
     val posterFallback = remember(poster, posterResolution, serverUrl) {
         if (posterResolution is ImageResolution.Pending || posterResolution is ImageResolution.Failed) poster.runtimeFallback(serverUrl) else null
@@ -396,21 +397,34 @@ fun FerrexMobileWideMediaCard(
                         }
                         Column(modifier = Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp),
-                                color = PhoneMediaColors.Primary)
-                            metadata?.takeIf(String::isNotBlank)?.let {
-                                Text(it, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp), color = PhoneMediaColors.Secondary)
+                                color = PhoneMediaColors.Primary, minLines = if (alignActionRows) 2 else 1,
+                                maxLines = if (alignActionRows) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                            if (alignActionRows || !metadata.isNullOrBlank()) {
+                                Text(metadata.orEmpty(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                    color = PhoneMediaColors.Secondary, minLines = 1,
+                                    maxLines = if (alignActionRows) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                             }
-                            genres?.takeIf(String::isNotBlank)?.let {
-                                Text(it, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp), color = PhoneMediaColors.Secondary)
+                            if (alignActionRows || !genres.isNullOrBlank()) {
+                                Text(genres.orEmpty(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                    color = PhoneMediaColors.Secondary, minLines = 1,
+                                    maxLines = if (alignActionRows) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
-                    presentation?.synopsis?.takeIf(String::isNotBlank)?.let {
-                        Text(it, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp).heightIn(min = 38.dp),
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp), color = PhoneMediaColors.Primary)
+                    // Multi-column rows reserve actual text lines, including absent metadata.
+                    // Text measures these slots at the current font scale; single-column cards
+                    // keep their natural height. Ellipsized Text retains its full semantics.
+                    val synopsis = presentation?.synopsis?.takeIf(String::isNotBlank)
+                    if (alignActionRows || synopsis != null) {
+                        Text(synopsis.orEmpty(), modifier = Modifier.padding(top = 10.dp, bottom = 4.dp).heightIn(min = 38.dp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp), color = PhoneMediaColors.Primary,
+                            minLines = if (alignActionRows) 3 else 1, maxLines = if (alignActionRows) 3 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis)
                     }
-                    availability?.takeIf(String::isNotBlank)?.let {
-                        Text(it, modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                    if (alignActionRows || !availability.isNullOrBlank()) {
+                        Text(availability.orEmpty(), modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
+                            color = PhoneMediaColors.Secondary, minLines = if (alignActionRows) 2 else 1,
+                            maxLines = if (alignActionRows) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MobileMediaCardAction("Play", "▶", ModernBrowseTheme.PlayAction, "Play $title", onPlay, ModernBrowseTheme.Canvas)

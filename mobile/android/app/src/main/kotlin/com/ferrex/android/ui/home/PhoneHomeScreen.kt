@@ -539,19 +539,23 @@ internal fun PhoneHomeScreen(
         it.owner.type == "user" && it.owner.userId == collectionState.authority?.userId
     } ?: true
     val inspectedCollectionVisit = collectionState.inspection?.navigationId
-    fun collectionViewCurrent() = inspectedCollectionId != null && collectionAuthoringBinding != null &&
+    // Capture the rendered inspection explicitly so Compose replaces this callback
+    // when its collection, visit or authority changes.
+    val collectionViewCurrent: () -> Boolean = {
+        inspectedCollectionId != null && collectionAuthoringBinding != null &&
         libraryIndexTransport?.isCurrent(collectionAuthoringBinding.index) == true &&
         collectionAuthoringController?.state?.value?.binding == collectionAuthoringBinding &&
         collectionSaveController?.state?.value?.inspection?.collectionId == inspectedCollectionId &&
         collectionSaveController?.state?.value?.inspection?.navigationId == inspectedCollectionVisit &&
         routes.selectedDestination == selectedDestination && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
         shell?.isAdmitted() != false
+    }
     val collectionLibrary = com.ferrex.android.ui.collections.rememberPhoneCollectionLibrary(
         collectionAuthoringController, collectionAuthoringBinding, inspectedCollectionId, libraryIndexTransport, collectionOccurrenceResolver,
         browseLibraries, movieLibraries, seriesLibraries, repositoryState?.scope, browseBackdropSize,
         state.connectionHealth == AuthConnectionHealth.Online,
         inspectedCollectionId != null && selectedDetailRoute == null && activePlaybackContract == null,
-        ::collectionViewCurrent, onConfirmed = { id ->
+        collectionViewCurrent, onConfirmed = { id ->
             if (collectionViewCurrent() && collectionSaveController?.state?.value?.inspection?.collectionId == id)
                 collectionSaveController.refreshInspection()
         }, allowMemberEditing = collectionMemberEditingApproved, authoringAvailable = collectionAuthoringAvailable)

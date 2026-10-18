@@ -124,6 +124,8 @@ class CompanionGatewayTest {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val sourceGeneration = AtomicLong(4); val destinationStarted = AtomicBoolean()
+        val sourceQueueAvailable = AtomicBoolean(true); val destinationQueueAvailable = AtomicBoolean(true)
+        val sourceQueueRevision = AtomicLong(2); val movingQueueRead = AtomicBoolean(); val oneMovingQueueRead = AtomicBoolean()
         val now = AtomicLong(1000)
         val firstFollowFailed = AtomicBoolean(); val followGets = AtomicInteger()
         val mutations = CopyOnWriteArrayList<SubmitTransfer>()
@@ -160,9 +162,14 @@ class CompanionGatewayTest {
                         sequence = if (destinationStarted.get()) 7 else 5, context = if (destinationStarted.get()) transferred else null,
                         state = if (destinationStarted.get()) RuntimeState.Paused else RuntimeState.Idle, position = null,
                         capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), allActions)))
-                    "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> reply(QueueSnapshot(1, 2, listOf(queued), emptyList(), ContextKind.FiniteChannel, false))
-                    "/api/v1/companion/connected/grants/${wireId(73).value}/queue" -> reply(QueueSnapshot(1, if (destinationStarted.get()) 2 else 1,
+                    "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> {
+                        if (movingQueueRead.get() || oneMovingQueueRead.compareAndSet(true, false)) sourceGeneration.incrementAndGet()
+                        if (sourceQueueAvailable.get()) reply(QueueSnapshot(1, sourceQueueRevision.get(), listOf(queued), emptyList(), ContextKind.FiniteChannel, false))
+                        else MockResponse().setResponseCode(404)
+                    }
+                    "/api/v1/companion/connected/grants/${wireId(73).value}/queue" -> if (destinationQueueAvailable.get()) reply(QueueSnapshot(1, if (destinationStarted.get()) 2 else 1,
                         if (destinationStarted.get()) listOf(queued) else emptyList(), emptyList(), if (destinationStarted.get()) ContextKind.FiniteChannel else null, false))
+                        else MockResponse().setResponseCode(404)
                     "/api/v1/companion/connected/transfers" -> {
                         val original = connectedJson.decodeFromString<SubmitTransfer>(request.body.readUtf8()); mutations += original
                         val accepted = TransferReceipt(1, original.operationId, wireId(31), 1, original.issuedAt, original.expiresAt,
@@ -183,14 +190,28 @@ class CompanionGatewayTest {
             gateway.bind(client); assertTrue(gateway.refresh()); assertTrue(gateway.chooseDestination(sourceKey))
             eventually { gateway.controller.state.value.observation?.queueRevision == 2L }
             val actions = com.ferrex.android.ui.companion.PhoneCompanionActions(gateway, now::get)
+            // Missing/stale reads cannot borrow the previously displayed positive
+            // revision or turn the neutral zero fallback into a reviewed transfer.
+            sourceQueueAvailable.set(false)
+            assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
+            sourceQueueAvailable.set(true); sourceQueueRevision.set(0)
+            assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
+            sourceQueueRevision.set(2); destinationQueueAvailable.set(false)
+            assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
+            destinationQueueAvailable.set(true); movingQueueRead.set(true)
+            assertFalse(actions.stageTransfer(sourceKey, destinationKey)); assertNull(actions.transferChoice.value)
+            movingQueueRead.set(false)
+            assertTrue(mutations.isEmpty()); assertTrue(gateway.controller.state.value.operationJournal.isEmpty())
+            oneMovingQueueRead.set(true)
             assertTrue(actions.stageTransfer(sourceKey, destinationKey)); val old = actions.transferChoice.value!!
+            assertEquals(7L, old.from.snapshot.fence.localGeneration)
             assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
-            sourceGeneration.set(5); assertTrue(gateway.refresh())
+            sourceGeneration.set(8); assertTrue(gateway.refresh())
             val rejected = actions.confirmTransfer(old, false)!!
             assertEquals(CompanionOperationStatus.Rejected, withContext(Dispatchers.IO) { rejected.get(5, TimeUnit.SECONDS) }.status)
             assertTrue(mutations.isEmpty())
             now.addAndGet(45_000)
-            sourceGeneration.set(6); assertTrue(gateway.refresh())
+            sourceGeneration.set(9); assertTrue(gateway.refresh())
             assertTrue("Fresh reads must admit an unchanged idle destination", actions.stageTransfer(sourceKey, destinationKey))
             val choice = actions.transferChoice.value!!
             assertEquals(old.to.observation.sequence, choice.to.observation.sequence)
@@ -200,7 +221,7 @@ class CompanionGatewayTest {
             assertEquals(CompanionOperationStatus.Accepted, withContext(Dispatchers.IO) { submitted.get(5, TimeUnit.SECONDS) }.status)
             assertEquals(1, mutations.size); val wire = mutations.single()
             assertEquals(2L, wire.source.expectedQueueRevision); assertEquals(1L, wire.destination.expectedQueueRevision)
-            assertEquals(6L, wire.source.expected.fence.localGeneration); assertEquals(4L, wire.destination.expected.fence.localGeneration)
+            assertEquals(9L, wire.source.expected.fence.localGeneration); assertEquals(4L, wire.destination.expected.fence.localGeneration)
             assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
             val operation = gateway.controller.state.value.operationJournal.single { it.operation.id == wire.operationId.value }.operation
             val committed = receipt.get()!!.copy(sequence = 4, state = TransferState.DestinationStartAuthorized, ownershipCommitted = true,

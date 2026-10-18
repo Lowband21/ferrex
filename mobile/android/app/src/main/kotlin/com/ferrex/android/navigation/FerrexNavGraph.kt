@@ -155,7 +155,6 @@ internal fun FerrexNavGraph(
                     state = state,
                     onLogin = authManager::loginWithPassword,
                     onRetry = { retryScope.launch { authManager.retryRestoredSession() } },
-                    onSignOut = authManager::signOut,
                     onChangeServer = authManager::changeServer,
                     onResetConnection = authManager::resetConnection,
                     onOpenDiagnostics = { diagnosticsOpen = true },

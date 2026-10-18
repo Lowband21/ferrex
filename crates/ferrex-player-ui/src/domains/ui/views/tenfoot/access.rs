@@ -18,6 +18,9 @@ use crate::{
         ui::{
             shell_ui::{UiShellMessage, tenfoot},
             theme,
+            views::components::primitives::{
+                ControlRole, ControlState, ControlStyle,
+            },
             widgets::modal_scope,
             windows::WindowKind,
         },
@@ -1016,7 +1019,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                 button(text("Keyboard").size(sizes.scale_font(24.0)))
                     .padding(16.0 * scale)
                     .on_press(message(Message::OpenKeyboard(field)))
-                    .style(control_style(has_focus, scale))
+                    .style(control_style(has_focus, sizes))
             ]
             .spacing(12.0 * scale),
         );
@@ -1047,7 +1050,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                     generation: state.focus.input_generation(),
                     key: action_focus.clone(),
                 }))
-                .style(control_style(has_focus, scale)),
+                .style(control_style(has_focus, sizes)),
         )
         .width(Length::Fill);
         let control = control.id(input_focus::reveal_id(&action_focus));
@@ -1073,7 +1076,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                             visit: retained.keyboard_visit,
                             key: label.clone(),
                         }))
-                        .style(control_style(has_focus, scale)),
+                        .style(control_style(has_focus, sizes)),
                 )
                 .width(Length::Fill);
                 let key = SemanticFocusKey::new(
@@ -1098,6 +1101,14 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     .on_scroll(|viewport| message(Message::Scrolled(viewport)))
     .width(Length::Fill)
     .height(Length::Fill);
+    let content = container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(|_| container::Style {
+            background: Some(theme::MediaServerTheme::BACKGROUND.into()),
+            text_color: Some(theme::MediaServerTheme::TEXT_PRIMARY),
+            ..Default::default()
+        });
     // Stable wrapper preserves the input tree when the keyboard opens/closes.
     modal_scope(
         Space::new().width(Length::Fill).height(Length::Fill),
@@ -1145,22 +1156,16 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
 
 fn control_style(
     focused: bool,
-    scale: f32,
+    sizes: &crate::infra::design_tokens::SizeProvider,
 ) -> impl Fn(&iced::Theme, iced::widget::button::Status) -> iced::widget::button::Style
 {
-    move |theme, status| {
-        let mut style = iced::widget::button::secondary(theme, status);
-        style.border = iced::Border {
-            color: if focused {
-                theme::MediaServerTheme::TEXT_PRIMARY
-            } else {
-                iced::Color::TRANSPARENT
-            },
-            width: if focused { 2.0 * scale } else { 0.0 },
-            radius: (8.0 * scale).into(),
-        };
-        style
-    }
+    ControlStyle::new(sizes).contextual().button(
+        ControlRole::Secondary,
+        ControlState {
+            focused,
+            selected: false,
+        },
+    )
 }
 
 #[cfg(test)]

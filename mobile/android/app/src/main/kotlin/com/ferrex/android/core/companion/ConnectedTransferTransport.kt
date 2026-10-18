@@ -17,7 +17,7 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
     private val followCurrent: (CompanionOperation) -> Boolean) : CompanionOperationTransport, CompanionTransferCompletionPort {
     private fun diagnostic(message: String) {
         DiagnosticLog.info("CompanionTransfer", message)
-        if (com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexTransfer", message)
+        if (com.ferrex.android.BuildConfig.DEBUG) runCatching { android.util.Log.d("FerrexTransfer", message) }
     }
     private val readbackActive = AtomicBoolean()
     private data class PendingFollow(val operation: CompanionOperation, val receipt: TransferReceipt)

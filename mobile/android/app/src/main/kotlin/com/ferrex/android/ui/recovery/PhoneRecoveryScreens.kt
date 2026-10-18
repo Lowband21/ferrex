@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -171,7 +172,6 @@ fun PhoneLoginScreen(
     state: SessionState.NeedsLogin,
     onLogin: suspend (String, String) -> LoginResult,
     onRetry: () -> Unit,
-    onSignOut: () -> Unit,
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
@@ -259,13 +259,6 @@ fun PhoneLoginScreen(
                 Text("Sign in")
             }
         }
-        RecoveryActions(
-            onRetry = onRetry,
-            onSignOut = onSignOut,
-            onChangeServer = onChangeServer,
-            onResetConnection = onResetConnection,
-            onOpenDiagnostics = onOpenDiagnostics,
-        )
         message?.let {
             FerrexStatusCard(
                 modifier = Modifier.padding(top = FerrexDesignTokens.Space.Xl),
@@ -276,6 +269,15 @@ fun PhoneLoginScreen(
                 contentDescription = PhoneRecoveryPresentation.statusDescription("Sign-in status", it),
             )
         }
+        LoginAssistance(
+            state = state,
+            includeRetry = isFatal,
+            enabled = !busy,
+            onRetry = onRetry,
+            onChangeServer = onChangeServer,
+            onResetConnection = onResetConnection,
+            onOpenDiagnostics = onOpenDiagnostics,
+        )
     }
 }
 
@@ -336,6 +338,52 @@ private fun PhoneSurface(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
+private fun LoginAssistance(
+    state: SessionState.NeedsLogin,
+    includeRetry: Boolean,
+    enabled: Boolean,
+    onRetry: () -> Unit,
+    onChangeServer: () -> Unit,
+    onResetConnection: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+) {
+    var expanded by rememberSaveable(state.serverUrl, state.reason) { mutableStateOf(false) }
+
+    Spacer(Modifier.height(FerrexDesignTokens.Space.Md))
+    if (includeRetry) {
+        FerrexActionButton(
+            label = "Retry",
+            role = FerrexActionRole.Retry,
+            enabled = enabled,
+            onClick = onRetry,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+    TextButton(onClick = onChangeServer, enabled = enabled) {
+        Text("Change server")
+    }
+    TextButton(onClick = { expanded = !expanded }, enabled = enabled) {
+        Text(if (expanded) "Hide sign-in help" else "Need help signing in?")
+    }
+    if (expanded) {
+        FerrexActionButton(
+            label = "Diagnostics",
+            role = FerrexActionRole.Secondary,
+            enabled = enabled,
+            onClick = onOpenDiagnostics,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FerrexActionButton(
+            label = "Reset connection",
+            role = FerrexActionRole.DestructiveReset,
+            enabled = enabled,
+            onClick = onResetConnection,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
 private fun RecoveryActions(
     includeRetry: Boolean = true,
     onRetry: () -> Unit,
@@ -387,14 +435,14 @@ private fun RecoveryActions(
 }
 
 private fun loginReasonCopy(reason: LoginRequiredReason): String? = when (reason) {
-    LoginRequiredReason.NoSavedSession -> null
-    LoginRequiredReason.SignedOut -> "Sign in to continue."
+    LoginRequiredReason.NoSavedSession,
+    LoginRequiredReason.SignedOut,
+    LoginRequiredReason.ChangedServer,
+    LoginRequiredReason.SetupRequired,
+    LoginRequiredReason.RegistrationClosed -> null
     LoginRequiredReason.SessionExpired -> "Your session expired. Sign in again."
     LoginRequiredReason.SessionRevoked -> "This session is no longer available. Sign in again."
     LoginRequiredReason.RefreshFailed -> "Sign in again to reconnect."
-    LoginRequiredReason.SetupRequired -> "This server still needs first-run setup."
-    LoginRequiredReason.RegistrationClosed -> "Ask your server administrator to create an account."
-    LoginRequiredReason.ChangedServer -> "Server changed. Sign in to continue."
 }
 
 private fun setupCopy(reason: LoginRequiredReason): String = when (reason) {

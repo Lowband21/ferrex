@@ -780,73 +780,121 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         ),
     };
     let focused = state.domains.ui.state.tenfoot_shell.header_focus;
-    let wraps = crate::domains::ui::views::tenfoot::header_wraps(state);
-    let mut first_row = None;
-    let mut navigation =
-        row![].spacing(8.0 * scale).align_y(iced::Alignment::Center);
-    for target in HEADER_TARGETS {
-        if wraps && target == HeaderTarget::Channels {
-            first_row = Some(navigation);
-            navigation = row![]
-                .spacing(8.0 * scale)
-                .align_y(iced::Alignment::Center);
-        }
-        if !wraps && target == HeaderTarget::Search {
-            navigation = navigation.push(Space::new().width(Length::Fill));
-        }
+    let control = |target: HeaderTarget, label: &'static str| {
         let selected = active == Some(target);
         let has_focus = focused == Some(target);
-        let control = button(text(target.label()).size(sizes.scale_font(24.0)))
+        button(text(label).size(sizes.scale_font(24.0)))
             .padding([10.0 * scale, 14.0 * scale])
             .on_press(Message::ActivateHeader(target).into())
-            .style(move |_: &iced::Theme, status| {
-                iced::widget::button::Style {
-                    background: matches!(
-                        status,
-                        iced::widget::button::Status::Hovered
-                    )
-                    .then_some(iced::Background::Color(
-                        iced::Color::from_rgba(0.52, 0.78, 0.79, 0.1),
-                    )),
-                    text_color: if selected || has_focus {
+            .style(move |_: &iced::Theme, status| iced::widget::button::Style {
+                background: matches!(
+                    status,
+                    iced::widget::button::Status::Hovered
+                )
+                .then_some(iced::Background::Color(iced::Color::from_rgba(
+                    0.52, 0.78, 0.79, 0.1,
+                ))),
+                text_color: if selected || has_focus {
+                    theme::MediaServerTheme::TEXT_PRIMARY
+                } else {
+                    theme::MediaServerTheme::TEXT_SECONDARY
+                },
+                border: iced::Border {
+                    color: if has_focus {
                         theme::MediaServerTheme::TEXT_PRIMARY
+                    } else if selected {
+                        theme::design_accent()
                     } else {
-                        theme::MediaServerTheme::TEXT_SECONDARY
+                        iced::Color::TRANSPARENT
                     },
-                    border: iced::Border {
-                        color: if has_focus {
-                            theme::MediaServerTheme::TEXT_PRIMARY
-                        } else if selected {
-                            theme::design_accent()
-                        } else {
-                            iced::Color::TRANSPARENT
-                        },
-                        width: if has_focus {
-                            2.0 * scale
-                        } else if selected {
-                            1.0 * scale
-                        } else {
-                            0.0
-                        },
-                        radius: (8.0 * scale).into(),
+                    width: if has_focus {
+                        2.0 * scale
+                    } else if selected {
+                        1.0 * scale
+                    } else {
+                        0.0
                     },
-                    ..Default::default()
-                }
-            });
-        navigation = navigation.push(control);
-    }
-    let navigation: Element<'a, UiMessage> = if let Some(first) = first_row {
-        iced::widget::column![first, navigation]
-            .spacing(8.0 * scale)
-            .into()
+                    radius: (8.0 * scale).into(),
+                },
+                ..Default::default()
+            })
+    };
+    let collapsed = crate::domains::ui::views::tenfoot::header_collapsed(state);
+    let navigation: Element<'a, UiMessage> = if collapsed {
+        // The existing semantic header focus chooses the visible destination.
+        // Left/Right keep traversing all six targets; OK/Back retain their usual
+        // command/return paths. Pointer arrows activate adjacent destinations.
+        let current = focused.or(active).unwrap_or(HeaderTarget::Home);
+        let index = HEADER_TARGETS
+            .iter()
+            .position(|target| *target == current)
+            .unwrap_or(0);
+        let previous = index.checked_sub(1).map(|index| HEADER_TARGETS[index]);
+        let next = HEADER_TARGETS.get(index + 1).copied();
+        let edge = |target: Option<HeaderTarget>, label| {
+            let button = control(target.unwrap_or(current), label)
+                .width(40.0 * scale)
+                .padding([10.0 * scale, 0.0])
+                .style(theme::Button::Text.style())
+                .on_press_maybe(
+                    target.map(|target| Message::ActivateHeader(target).into()),
+                );
+            tooltip(
+                button,
+                target.map_or("", HeaderTarget::label),
+                iced::widget::tooltip::Position::Bottom,
+            )
+        };
+        row![
+            edge(previous, "‹"),
+            container(control(current, current.label()).width(Length::Fill))
+                .width(Length::Fill)
+                .id(iced::widget::Id::from(format!(
+                    "tenfoot-header:{current:?}"
+                ))),
+            edge(next, "›"),
+        ]
+        .spacing(8.0 * scale)
+        .align_y(iced::Alignment::Center)
+        .into()
     } else {
-        navigation.into()
+        let wraps = crate::domains::ui::views::tenfoot::header_wraps(state);
+        let mut first_row = None;
+        let mut navigation =
+            row![].spacing(8.0 * scale).align_y(iced::Alignment::Center);
+        for target in HEADER_TARGETS {
+            if wraps && target == HeaderTarget::Channels {
+                first_row = Some(navigation);
+                navigation = row![]
+                    .spacing(8.0 * scale)
+                    .align_y(iced::Alignment::Center);
+            }
+            if !wraps && target == HeaderTarget::Search {
+                navigation = navigation.push(Space::new().width(Length::Fill));
+            }
+            navigation =
+                navigation.push(container(control(target, target.label())).id(
+                    iced::widget::Id::from(format!(
+                        "tenfoot-header:{target:?}"
+                    )),
+                ));
+        }
+        if let Some(first) = first_row {
+            iced::widget::column![first, navigation]
+                .spacing(8.0 * scale)
+                .into()
+        } else {
+            navigation.into()
+        }
     };
     container(navigation)
         .width(Length::Fill)
         .height(crate::domains::ui::views::tenfoot::header_height(state))
         .align_y(iced::alignment::Vertical::Center)
-        .padding([6.0 * scale, 24.0 * scale])
+        .padding([
+            6.0 * scale,
+            (24.0 * scale).min(state.window_size.width * 0.04),
+        ])
         .into()
 }
 

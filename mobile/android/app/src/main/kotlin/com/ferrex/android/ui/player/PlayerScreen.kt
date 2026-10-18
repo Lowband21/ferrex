@@ -117,6 +117,8 @@ import com.ferrex.android.ui.components.colors
 import com.ferrex.android.ui.components.statusTone
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTypography
+import com.ferrex.android.ui.theme.ModernBrowseTheme as T
 import kotlinx.coroutines.delay
 
 private const val PLAYER_TAG = "PlayerScreen"
@@ -247,7 +249,7 @@ internal object PhonePlaybackRecoveryPresenter {
                     contentDescription = "Return to the previous screen after playback failed",
                 ),
             )
-            if (actions.changeServer) {
+            if (actions.changeServer && failure.accountRecoveryRelevant()) {
                 add(
                     action(
                         key = ChangeServerKey,
@@ -257,7 +259,7 @@ internal object PhonePlaybackRecoveryPresenter {
                     ),
                 )
             }
-            if (actions.signOut) {
+            if (actions.signOut && failure.accountRecoveryRelevant()) {
                 add(
                     action(
                         key = SignOutKey,
@@ -565,7 +567,7 @@ private fun PlaybackErrorPanel(
                         onSelect = onBack,
                     ),
                 )
-                if (actions.changeServer) {
+                if (actions.changeServer && failure.accountRecoveryRelevant()) {
                     add(
                         TvPlaybackPanelAction(
                             key = "change-server",
@@ -576,7 +578,7 @@ private fun PlaybackErrorPanel(
                         ),
                     )
                 }
-                if (actions.signOut) {
+                if (actions.signOut && failure.accountRecoveryRelevant()) {
                     add(
                         TvPlaybackPanelAction(
                             key = "sign-out",
@@ -687,67 +689,79 @@ private fun TvPlaybackActionPanel(
     val keys = actions.map { it.key }
     val requesters = remember(keys) { actions.associate { it.key to FocusRequester() } }
     val firstEnabledKey = actions.firstOrNull { it.enabled }?.key
-    val panelColors = tone.colors()
 
     LaunchedEffect(keys, firstEnabledKey) {
         firstEnabledKey?.let { key -> runCatching { requesters[key]?.requestFocus() } }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        FerrexDesignTokens.Palette.SlateBlack.copy(alpha = 0.90f),
-                        FerrexDesignTokens.Palette.SlateCanvas.copy(alpha = 0.74f),
-                        FerrexDesignTokens.Palette.SlateBlack.copy(alpha = 0.90f),
-                    ),
-                ),
-            )
-            .padding(FerrexDesignTokens.Space.ScreenTvVertical),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = FerrexDesignTokens.Tv.PlayerPanelMaxWidth)
-                .fillMaxWidth()
-                .focusGroup()
-                .padding(FerrexDesignTokens.Space.Xxxl),
-            verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xl),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            leading?.invoke()
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = panelColors.accent,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = supportingText,
-                style = MaterialTheme.typography.titleMedium,
-                color = panelColors.content,
-                textAlign = TextAlign.Center,
-            )
-            actions.forEach { action ->
-                TvControlButton(
-                    onClick = action.onSelect,
-                    enabled = action.enabled,
-                    role = action.role,
+    ModernBrowseTypography {
+        MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(
+            primary = T.Teal, onPrimary = T.Canvas, primaryContainer = T.Drawer,
+            secondary = T.Teal, secondaryContainer = T.Drawer,
+            background = T.Canvas, surface = T.Drawer, surfaceVariant = T.Drawer,
+            onSurface = T.Text, onSurfaceVariant = T.Muted, outline = T.Muted,
+        )) {
+            val panelColors = tone.colors()
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                FerrexDesignTokens.Palette.SlateBlack.copy(alpha = 0.90f),
+                                FerrexDesignTokens.Palette.SlateCanvas.copy(alpha = 0.74f),
+                                FerrexDesignTokens.Palette.SlateBlack.copy(alpha = 0.90f),
+                            ),
+                        ),
+                    )
+                    .padding(FerrexDesignTokens.Space.ScreenTvVertical),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
                     modifier = Modifier
-                        .widthIn(max = FerrexDesignTokens.Tv.PlayerActionMaxWidth)
+                        .widthIn(max = FerrexDesignTokens.Tv.PlayerPanelMaxWidth)
                         .fillMaxWidth()
-                        .focusRequester(requesters.getValue(action.key))
-                        .semantics { contentDescription = action.contentDescription },
+                        .focusGroup()
+                        .padding(FerrexDesignTokens.Space.Xxxl),
+                    verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xl),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(action.label, fontWeight = FontWeight.SemiBold)
+                    leading?.invoke()
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = panelColors.accent,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Text(
+                        text = supportingText,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = panelColors.content,
+                        textAlign = TextAlign.Center,
+                    )
+                    actions.forEach { action ->
+                        TvControlButton(
+                            onClick = action.onSelect,
+                            enabled = action.enabled,
+                            role = action.role,
+                            modifier = Modifier
+                                .widthIn(max = FerrexDesignTokens.Tv.PlayerActionMaxWidth)
+                                .fillMaxWidth()
+                                .focusRequester(requesters.getValue(action.key))
+                                .semantics { contentDescription = action.contentDescription },
+                        ) {
+                            Text(action.label, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+private fun PlaybackFailure.accountRecoveryRelevant() =
+    kind != PlaybackFailureKind.Decoder && kind != PlaybackFailureKind.UnsupportedFormat
 
 private fun PlaybackFailure.tvPanelTitle(): String = when (kind) {
     PlaybackFailureKind.UnsupportedFormat,

@@ -85,15 +85,29 @@ pub fn is_home(state: &State) -> bool {
 }
 
 pub fn header_wraps(state: &State) -> bool {
-    state.window_size.width < 900.0 * state.domains.ui.state.size_provider.scale
+    !header_collapsed(state)
+        && state.window_size.width
+            < 900.0 * state.domains.ui.state.size_provider.scale
 }
 
-pub fn header_height(state: &State) -> f32 {
+/// A selected destination with previous/next navigation retains the configured
+/// reading scale when six labels or two rows would crowd out native content.
+pub fn header_collapsed(state: &State) -> bool {
+    let sizes = &state.domains.ui.state.size_provider;
+    state.window_size.width < 560.0 * sizes.scale
+        || (state.window_size.width < 900.0 * sizes.scale
+            && header_row_height(state) * 2.0 > state.window_size.height * 0.45)
+}
+
+fn header_row_height(state: &State) -> f32 {
     let sizes = &state.domains.ui.state.size_provider;
     sizes
         .scale(72.0)
         .max(sizes.scale_font(24.0) + sizes.scale(32.0))
-        * if header_wraps(state) { 2.0 } else { 1.0 }
+}
+
+pub fn header_height(state: &State) -> f32 {
+    header_row_height(state) * if header_wraps(state) { 2.0 } else { 1.0 }
 }
 
 pub(crate) fn library_surface_id(

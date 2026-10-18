@@ -6,7 +6,7 @@ use iced::advanced::{
     mouse, overlay, renderer,
     widget::{Operation, Tree, tree},
 };
-use iced::{Element, Event, Length, Rectangle, Size, Vector};
+use iced::{Element, Event, Length, Rectangle, Size, Vector, widget::Id};
 
 pub fn height<'a, Message: 'a>(
     content: Element<'a, Message>,
@@ -39,13 +39,59 @@ pub fn observe_height<'a, Message: 'a>(
         key,
         minimum,
         measured: Box::new(measured),
+        reveal: None,
     })
 }
+
+/// Reveal the native group when it fits; otherwise reveal its existing action
+/// shelf. Both rectangles come from this same widget tree, without another
+/// stored focus/scroll decision or a competing asynchronous layout receipt.
+pub fn reveal_group<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    target: Option<(Id, Id)>,
+    viewport_height: f32,
+) -> Element<'a, Message> {
+    Element::new(Measure {
+        content,
+        key: String::new(),
+        minimum: 0.0,
+        measured: Box::new(|_| None),
+        reveal: target.map(|(id, fallback)| RevealTarget {
+            id,
+            fallback,
+            viewport_height,
+        }),
+    })
+}
+
+struct RevealTarget {
+    id: Id,
+    fallback: Id,
+    viewport_height: f32,
+}
+
+struct ContainerBounds<'a> {
+    id: &'a Id,
+    bounds: Option<Rectangle>,
+}
+
+impl Operation for ContainerBounds<'_> {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        if id == Some(self.id) {
+            self.bounds = Some(bounds);
+        }
+    }
+}
+
 struct Measure<'a, Message> {
     content: Element<'a, Message>,
     key: String,
     minimum: f32,
     measured: Box<dyn Fn(f32) -> Option<Message> + 'a>,
+    reveal: Option<RevealTarget>,
 }
 #[derive(Default)]
 struct State {
@@ -97,12 +143,42 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer>
         renderer: &iced::Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.content.as_widget_mut().operate(
-            &mut tree.children[0],
-            layout,
-            renderer,
-            operation,
-        );
+        if let Some(reveal) = &self.reveal {
+            let group = layout.bounds();
+            let bounds = if group.height <= reveal.viewport_height {
+                Some(group)
+            } else {
+                let mut fallback = ContainerBounds {
+                    id: &reveal.fallback,
+                    bounds: None,
+                };
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut fallback,
+                );
+                fallback.bounds
+            };
+            if let Some(bounds) = bounds {
+                operation.container(Some(&reveal.id), bounds);
+            }
+            operation.traverse(&mut |operation| {
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    operation,
+                );
+            });
+        } else {
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                operation,
+            );
+        }
     }
     fn update(
         &mut self,
