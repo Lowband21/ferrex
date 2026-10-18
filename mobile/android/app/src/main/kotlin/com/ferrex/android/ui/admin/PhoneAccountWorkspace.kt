@@ -13,10 +13,15 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.mapSaver
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -56,7 +61,6 @@ internal fun PhoneAccountWorkspace(
 ) {
     val identity = remember(state.serverUrl, state.user.id, state.sessionKey) { AdminIdentity(state.serverUrl, state.user.id, state.sessionKey) }
     val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity) } })
-    val holder = rememberSaveableStateHolder()
     BackHandler(enabled = model.route != "account") { model.back() }
     var confirm by remember { mutableStateOf<AccountConfirmation?>(null) }
     val ask: (String, String, () -> Unit) -> Unit = { title, body, action -> confirm = AccountConfirmation(title, body, action) }
@@ -79,13 +83,21 @@ internal fun PhoneAccountWorkspace(
                 }
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                holder.SaveableStateProvider(model.route) {
+                AccountRouteState(identity, model.route) {
                     val scroll = rememberLazyListState()
+                    // The model remains the draft owner. Retain only the native
+                    // editor value/selection and logical focus with this route,
+                    // as Browse does, even if a lazy form is recomposed.
+                    var activeField by rememberSaveable(identity.origin, identity.userId, identity.sessionKey) { mutableStateOf<String?>(null) }
+                    var restoreField by remember { mutableStateOf(activeField) }
+                    val inputValues = rememberSaveable(identity.origin, identity.userId, identity.sessionKey, saver = AccountInputValuesSaver) { mutableStateMapOf<String, TextFieldValue>() }
+                    val inputFocus = AccountInputFocus(restoreField, inputValues) { field -> activeField = field; restoreField = null }
                     // Feedback used to be fixed above the body; keep new results visible
                     // without allowing that chrome to exhaust a short IME viewport.
                     LaunchedEffect(model.notice, model.createMatch) {
                         if (model.notice != null || model.createMatch != null) scroll.animateScrollToItem(0)
                     }
+                    CompositionLocalProvider(LocalAccountInputFocus provides inputFocus) {
                     LazyColumn(state = scroll, modifier = Modifier.widthIn(max = 800.dp).fillMaxSize().testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item("account:header") {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -303,6 +315,7 @@ internal fun PhoneAccountWorkspace(
                         }
                         item("account:bottom-space") { Spacer(Modifier.height(24.dp)) }
                     }
+                    }
                 }
             }
         }
@@ -334,22 +347,52 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
 }
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true, numeric: Boolean = false) {
+@Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true, numeric: Boolean = false, id: String = label) {
+    val inputFocus = LocalAccountInputFocus.current
+    var secretInput by remember(id) { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    val input = if (secret) secretInput else inputFocus.values[id] ?: TextFieldValue(value, TextRange(value.length))
     val bringIntoView = remember { BringIntoViewRequester() }
+    val requester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
-    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val density = LocalDensity.current
+    val imeBottom = WindowInsets.ime.getBottom(density)
     val configuration = LocalConfiguration.current
-    LaunchedEffect(focused, imeBottom, configuration.screenWidthDp, configuration.screenHeightDp) {
+    LaunchedEffect(value) {
+        if (value != input.text) {
+            val updated = TextFieldValue(value, TextRange(input.selection.start.coerceAtMost(value.length), input.selection.end.coerceAtMost(value.length)))
+            if (secret) secretInput = updated else inputFocus.values[id] = updated
+        }
+    }
+    LaunchedEffect(inputFocus.restore, enabled) {
+        if (enabled && inputFocus.restore == id) {
+            withFrameNanos { }
+            requester.requestFocus()
+        }
+    }
+    LaunchedEffect(focused, imeBottom, configuration.screenWidthDp, configuration.screenHeightDp, density.fontScale) {
+        // Insets/configuration arrive before the resized lazy viewport is laid
+        // out. Reveal against its new bounds, after native focus relocation.
+        withFrameNanos { }
         if (focused) bringIntoView.bringIntoView()
     }
-    OutlinedTextField(value, onChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView)
-        .onFocusChanged { focused = it.isFocused }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+    OutlinedTextField(input, { next ->
+        if (secret) secretInput = next else inputFocus.values[id] = next
+        if (next.text != value) onChange(next.text)
+    }, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView).focusRequester(requester)
+        .onFocusChanged { focused = it.isFocused; if (it.isFocused) inputFocus.onFocused(id) }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = when {
             secret -> androidx.compose.ui.text.input.KeyboardType.Password
             numeric -> androidx.compose.ui.text.input.KeyboardType.Number
             else -> androidx.compose.ui.text.input.KeyboardType.Text
         }))
 }
+private class AccountInputFocus(val restore: String?, val values: SnapshotStateMap<String, TextFieldValue>, val onFocused: (String) -> Unit)
+private val LocalAccountInputFocus = staticCompositionLocalOf<AccountInputFocus> { error("Account field outside its route") }
+// Secret fields deliberately use remember only and never enter this saver.
+private val AccountInputValuesSaver = mapSaver<SnapshotStateMap<String, TextFieldValue>>(
+    save = { values -> values.mapValues { (_, value) -> with(TextFieldValue.Saver) { save(value) } } },
+    restore = { saved -> mutableStateMapOf<String, TextFieldValue>().apply { saved.forEach { (id, value) -> if (value != null) TextFieldValue.Saver.restore(value)?.let { put(id, it) } } } },
+)
 @Composable private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = enabled) { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge); Checkbox(checked, onChange, enabled = enabled) }
 }
@@ -410,7 +453,7 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
                         val field = "$group.$key"
                         if (key == "admin_pin_unlock_enabled") Text("Administrator actions always require a password.")
                         else if (primitive.booleanOrNull != null) Toggle(labels[key] ?: permissionLabel(key), model.draft().flag(field), { model.edit(field, it.toString()) }, !model.busy && key != "require_numeric")
-                        else Field(labels[key] ?: permissionLabel(key), model.draft().text(field), { model.edit(field, it) }, enabled = !model.busy, numeric = true)
+                        else Field(labels[key] ?: permissionLabel(key), model.draft().text(field), { model.edit(field, it) }, enabled = !model.busy, numeric = true, id = field)
                     }
                 }
             }
