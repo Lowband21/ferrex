@@ -15,8 +15,12 @@ import com.ferrex.android.navigation.TvAuthorizationRootState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.auth.AuthManager
@@ -45,6 +49,35 @@ import com.ferrex.android.tv.ui.TvRecoverableScreen
 import com.ferrex.android.tv.ui.TvServerConnectScreen
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+
+/** Same authority boundary as the live visit; raw identity/session values never enter saved state. */
+internal fun diagnosticsAuthorityStamp(state: SessionState): String {
+    val authenticated = state as? SessionState.Authenticated
+    val digest = MessageDigest.getInstance("SHA-256")
+    listOf(
+        "tv-diagnostics-visit-v1", state.javaClass.name, state.serverUrlOrNull,
+        authenticated?.user?.id, authenticated?.sessionKey, authenticated?.loginGeneration,
+    ).forEach { value ->
+        val bytes = value?.toByteArray(Charsets.UTF_8)
+        digest.update(ByteBuffer.allocate(Int.SIZE_BYTES).putInt(bytes?.size ?: -1).array())
+        bytes?.let(digest::update)
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+@Composable
+internal fun rememberDiagnosticsOpen(authority: String): MutableState<Boolean> {
+    val saver = remember(authority) {
+        listSaver<Boolean, Any>(
+            save = { listOf(authority, it) },
+            // rememberSaveable inputs reset live changes but do not validate restored inputs.
+            restore = { saved -> saved.getOrNull(0) == authority && saved.getOrNull(1) == true },
+        )
+    }
+    return rememberSaveable(authority, stateSaver = saver) { mutableStateOf(false) }
+}
 
 /** Auth startup belongs to the application session runtime, not graph composition. */
 @Composable
@@ -76,12 +109,9 @@ internal fun TvFerrexNavGraph(
 ) {
     val sessionState by authManager.sessionState.collectAsState()
     val retryScope = rememberCoroutineScope()
-    val authenticated = sessionState as? SessionState.Authenticated
     // Keep the caller composed, but never retain a diagnostic visit across authority changes.
-    var diagnosticsOpen by remember(
-        sessionState::class, sessionState.serverUrlOrNull, authenticated?.user?.id,
-        authenticated?.sessionKey, authenticated?.loginGeneration,
-    ) { mutableStateOf(false) }
+    val diagnosticsAuthority = diagnosticsAuthorityStamp(sessionState)
+    var diagnosticsOpen by rememberDiagnosticsOpen(diagnosticsAuthority)
     val tvAuthState by tvAuthorization?.tv?.collectAsState() ?: remember { mutableStateOf(TvAuthorizationRootState()) }
     LaunchedEffect(tvAuthorization, sessionState is SessionState.NeedsLogin, tvAuthState.passwordSelected) {
         if (sessionState is SessionState.NeedsLogin && !tvAuthState.passwordSelected) tvAuthorization?.openTv()
@@ -155,16 +185,18 @@ internal fun TvFerrexNavGraph(
     }
 
     if (diagnosticsOpen) {
-        // A separate full-screen window owns focus/input while the exact caller stays alive.
-        Dialog(
-            onDismissRequest = { diagnosticsOpen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-        ) {
-            TvAuthorizationSurface {
-                TvDiagnosticsScreen(
-                    diagnostics = diagnostics,
-                    onBack = { diagnosticsOpen = false },
-                )
+        key(diagnosticsAuthority) {
+            // A separate full-screen window owns focus/input while the exact caller stays alive.
+            Dialog(
+                onDismissRequest = { diagnosticsOpen = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+            ) {
+                TvAuthorizationSurface {
+                    TvDiagnosticsScreen(
+                        diagnostics = diagnostics,
+                        onBack = { diagnosticsOpen = false },
+                    )
+                }
             }
         }
     }
