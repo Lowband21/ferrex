@@ -1,6 +1,10 @@
 # Gradle
 .gradle/
 build/
+# Isolated JJ lanes may link their mutable outputs outside the checkout.
+/build
+/app/build
+/decoder-ffmpeg/build
 !gradle/wrapper/gradle-wrapper.jar
 !gradle/wrapper/gradle-wrapper.properties
 

@@ -19,26 +19,39 @@ pub fn entry<'a>(
     if !allowed || art.session.is_none() {
         return iced::widget::Space::new().into();
     }
-    let failed = art.failed.contains(&entity);
+    let failed = art.failed.contains(&entity) || art.recovery_error.is_some();
     let message = if failed {
         Message::Reload
     } else {
         Message::Open(entity, title.to_owned())
     };
     let entry = control(
-        if failed {
+        if art.recovery.is_some() {
+            "Recover artwork save"
+        } else if failed {
             "Retry artwork"
         } else {
             "Edit artwork"
         },
         message,
-        failed || art.presentations.contains_key(&entity),
+        failed
+            || art.journal.is_some()
+                && (art.recovery.is_some()
+                    || art.presentations.contains_key(&entity)),
         false,
         state.domains.ui.state.size_provider.font.caption,
         state.domains.ui.state.size_provider.scale,
         format!("artwork-entry:{entity:?}"),
     );
-    if art.cleanup_notice == Some(entity) {
+    if let Some(error) = &art.recovery_error {
+        column![
+            entry,
+            text(error)
+                .size(state.domains.ui.state.size_provider.font.caption)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY)
+        ]
+        .into()
+    } else if art.cleanup_notice == Some(entity) {
         column![entry, text("Unused uploads couldn’t be removed now. They will expire automatically.")
             .size(state.domains.ui.state.size_provider.font.caption)
             .color(theme::MediaServerTheme::TEXT_SECONDARY)]
@@ -186,7 +199,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                     .uploads
                     .iter()
                     .find(|s| s.upload.upload_id == *upload_id)
-                    .map(|s| (Some(s.upload.iid), Some(s.preview.clone())))
+                    .map(|s| (Some(s.upload.iid), s.preview.clone()))
                     .unwrap_or((None, None)),
                 None => (
                     base.filter(|v| v.origin == ArtworkOrigin::Automatic)

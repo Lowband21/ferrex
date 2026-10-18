@@ -1,5 +1,8 @@
 //! Stable collection/channel presentation. Authoring never touches programming.
 mod files;
+mod journal;
+#[cfg(test)]
+mod tests;
 mod view;
 use super::{messages::UiMessage, types::ViewState};
 use crate::{
@@ -20,7 +23,16 @@ use std::{
 use uuid::Uuid;
 pub use view::{editor_view, entity_image, entry};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum Entity {
     Collection(Uuid),
     Channel(Uuid),
@@ -68,10 +80,14 @@ pub struct ArtworkState {
     cleanup_notice: Option<Entity>,
     route: Option<Entity>,
     pub editor: Option<Editor>,
+    journal: Option<journal::Journal>,
+    recovery: Option<journal::Record>,
+    recovery_error: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Editor {
     entity: Entity,
+    return_entity: Entity,
     title: String,
     visit: Uuid,
     base: ArtworkPresentation,
@@ -90,11 +106,52 @@ pub struct Editor {
 #[derive(Debug, Clone)]
 struct Staged {
     upload: ArtworkUpload,
-    preview: Handle,
+    preview: Option<Handle>,
+}
+/// Every save completion belongs to the exact actor, journal and editor command.
+#[derive(Debug, Clone)]
+pub struct SaveIdentity {
+    generation: Uuid,
+    scope: journal::Scope,
+    visit: Uuid,
+    entity: Entity,
+    command: UpdateArtworkRequest,
+}
+impl ArtworkState {
+    fn accepts_save(&self, identity: &SaveIdentity) -> bool {
+        self.generation == identity.generation
+            && self
+                .authority
+                .as_ref()
+                .and_then(journal::Scope::of)
+                .as_ref()
+                == Some(&identity.scope)
+            && self
+                .journal
+                .as_ref()
+                .is_some_and(|journal| journal.scope() == identity.scope)
+            && self.editor.as_ref().is_some_and(|editor| {
+                editor.visit == identity.visit
+                    && editor.entity == identity.entity
+                    && editor.command.as_ref() == Some(&identity.command)
+            })
+            && self.recovery.as_ref().is_none_or(|record| {
+                record.matches(
+                    &identity.scope,
+                    identity.entity,
+                    &identity.command,
+                )
+            })
+    }
 }
 #[derive(Debug, Clone)]
 pub enum Message {
     Negotiated(Uuid, Result<ArtworkSession, HistoryError>),
+    RecoveryLoaded(
+        Uuid,
+        Result<(journal::Journal, Option<journal::Record>), String>,
+    ),
+    StorageFailed(SaveIdentity, String),
     Loaded(Uuid, Entity, Result<ArtworkPresentation, HistoryError>),
     Open(Entity, String),
     Opened(Uuid, Result<ArtworkPresentation, HistoryError>),
@@ -112,9 +169,10 @@ pub enum Message {
     RetryUpload,
     Save,
     Saved(
-        Uuid,
+        SaveIdentity,
         Result<ArtworkPresentation, HistoryError>,
         Option<ArtworkPresentation>,
+        Option<Result<(), String>>,
     ),
     Close,
     Closed(Uuid, Result<(), String>),
@@ -292,6 +350,41 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                 art.negotiating = false;
                 art.negotiated = true;
                 art.session = result.ok();
+                if art.session.is_some() {
+                    let scope =
+                        art.authority.as_ref().and_then(journal::Scope::of);
+                    work = task(async move {
+                        let loaded = tokio::task::spawn_blocking(move || {
+                            let journal = journal::Journal::open(scope.ok_or_else(|| "Artwork needs a current server identity before saving.".to_owned())?)?;
+                            let pending = journal.load()?;
+                            Ok((journal, pending))
+                        }).await.unwrap_or_else(|_| Err("Artwork recovery storage could not be opened.".into()));
+                        Message::RecoveryLoaded(g, loaded)
+                    });
+                }
+            }
+        }
+        Message::RecoveryLoaded(g, result) => {
+            let art = &mut state.domains.ui.state.artwork;
+            if art.generation == g {
+                match result {
+                    Ok((journal, pending)) => {
+                        art.journal = Some(journal);
+                        art.recovery = pending;
+                        art.recovery_error = None;
+                    }
+                    Err(error) => art.recovery_error = Some(error),
+                }
+            }
+        }
+        Message::StorageFailed(identity, error) => {
+            let art = &mut state.domains.ui.state.artwork;
+            if art.accepts_save(&identity) {
+                if let Some(e) = art.editor.as_mut() {
+                    e.busy = false;
+                    e.unknown = true;
+                    e.error = Some(error);
+                }
             }
         }
         Message::Loaded(g, entity, result) => {
@@ -311,12 +404,27 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Open(entity, title) => {
             let candidates = candidates(state, entity);
             let art = &mut state.domains.ui.state.artwork;
-            if art.session.is_some() && art.editor.is_none() {
-                if let Some(base) = art.presentations.get(&entity).cloned() {
+            if art.session.is_some()
+                && art.journal.is_some()
+                && art.editor.is_none()
+            {
+                if let Some(pending) = art.recovery.clone() {
+                    art.editor = Some(Editor {
+                        entity: pending.entity, return_entity: entity, title: pending.title, visit: Uuid::new_v4(),
+                        base: pending.base, overrides: [pending.command.poster.clone(), pending.command.backdrop.clone(), pending.command.thumbnail.clone()],
+                        variant: Variant::Poster, candidates: vec![], query: String::new(),
+                        uploads: pending.uploads.into_iter().map(|upload| Staged { upload, preview: None }).collect(),
+                        pending_upload: None, command: Some(pending.command), busy: false, unknown: true, conflict: false,
+                        error: Some("A previous artwork save needs confirmation. Retry the original save before editing artwork.".into()),
+                    });
+                } else if let Some(base) =
+                    art.presentations.get(&entity).cloned()
+                {
                     art.editor = Some(Editor {
                         overrides: overrides(&base),
                         base,
                         entity,
+                        return_entity: entity,
                         title,
                         visit: Uuid::new_v4(),
                         variant: Variant::Poster,
@@ -474,7 +582,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     Ok(upload) => {
                         if let Some(file) = e.pending_upload.take() {
                             e.overrides[e.variant.index()] = Some(ArtworkOverride { source: ArtworkSelection::Upload { upload_id: upload.upload_id }, crop: ArtworkCrop::default() });
-                            e.uploads.push(Staged { upload, preview: file.preview }); e.error = None;
+                            e.uploads.push(Staged { upload, preview: Some(file.preview) }); e.error = None;
                         }
                     }
                     Err(_) => e.error = Some("The upload wasn’t confirmed. Retry the same image, or close to discard it.".into()),
@@ -482,48 +590,14 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             }
         }
         Message::Save => work = save_task(&mut state.domains.ui.state.artwork),
-        Message::Saved(visit, result, readback) => {
-            let art = &mut state.domains.ui.state.artwork;
-            if let Some(e) = art.editor.as_mut().filter(|e| e.visit == visit) {
-                e.busy = false;
-                match result {
-                    Ok(presentation) if readback.is_none() => {
-                        e.unknown = true;
-                        e.error = Some("The save was received, but artwork could not be refreshed. Retry the original save to finish.".into());
-                        art.presentations.insert(e.entity, presentation);
-                    }
-                    Ok(presentation) => {
-                        art.presentations.insert(
-                            e.entity,
-                            readback.unwrap_or_else(|| presentation.clone()),
-                        );
-                        e.base = presentation;
-                        e.command = None;
-                        e.unknown = false;
-                        e.error = None;
-                        e.overrides = overrides(&e.base);
-                        // Cancel only uploads omitted by this accepted replacement.
-                        let attached: HashSet<_> = variants(&e.base)
-                            .into_iter()
-                            .flatten()
-                            .map(|v| v.iid)
-                            .collect();
-                        e.uploads.retain(|s| !attached.contains(&s.upload.iid));
-                        if let Entity::Collection(id) = e.entity {
-                            reload_collection = Some(ferrex_core::api::types::collections::CollectionId(id));
-                        }
-                        work = close_task(art);
-                    }
-                    Err(error) => {
-                        e.unknown = error.delivery == Delivery::Uncertain;
-                        e.conflict = error.failure == HistoryFailure::Conflict;
-                        e.error = Some(if e.unknown { "The save wasn’t confirmed. Retry the original save before leaving." } else if e.conflict { "Artwork changed elsewhere. Your draft is preserved. Close to discard it, then reopen the latest artwork." } else { "Couldn’t save artwork. Your draft is preserved." }.into());
-                        if !e.unknown {
-                            e.command = None;
-                        }
-                    }
-                }
-            }
+        Message::Saved(identity, result, readback, completed) => {
+            (work, reload_collection) = apply_saved(
+                &mut state.domains.ui.state.artwork,
+                identity,
+                result,
+                readback,
+                completed,
+            );
         }
         Message::Close => {
             let art = &mut state.domains.ui.state.artwork;
@@ -540,7 +614,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Closed(visit, result) => {
             let art = &mut state.domains.ui.state.artwork;
             if let Some(e) = art.editor.as_mut().filter(|e| e.visit == visit) {
-                restore = Some(e.entity);
+                restore = Some(e.return_entity);
                 art.cleanup_notice = result.err().map(|_| e.entity);
                 art.editor = None;
             }
@@ -548,6 +622,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Reload => {
             let art = &mut state.domains.ui.state.artwork;
             if art.editor.is_none() {
+                if art.journal.is_none() {
+                    art.negotiated = false;
+                    art.session = None;
+                    art.recovery_error = None;
+                }
                 art.generation = Uuid::new_v4();
                 art.presentations.clear();
                 art.failed.clear();
@@ -628,17 +707,87 @@ fn upload_task(art: &mut ArtworkState) -> Task<DomainMessage> {
         Message::Uploaded(visit, session.upload(file.id, &file.bytes).await)
     })
 }
-fn save_task(art: &mut ArtworkState) -> Task<DomainMessage> {
-    let Some(session) = art.session.clone() else {
-        return Task::none();
-    };
-    let Some(e) = art
+fn apply_saved(
+    art: &mut ArtworkState,
+    identity: SaveIdentity,
+    result: Result<ArtworkPresentation, HistoryError>,
+    readback: Option<ArtworkPresentation>,
+    completed: Option<Result<(), String>>,
+) -> (
+    Task<DomainMessage>,
+    Option<ferrex_core::api::types::collections::CollectionId>,
+) {
+    // Current root authority alone says nothing about a retired task's identity.
+    // Fence every state write, including recovery retirement, before applying it.
+    if !art.accepts_save(&identity) {
+        return (Task::none(), None);
+    }
+    let mut work = Task::none();
+    let mut reload_collection = None;
+    if matches!(completed, Some(Ok(()))) {
+        art.recovery = None;
+    }
+    if let Some(e) = art.editor.as_mut() {
+        e.busy = false;
+        if let Some(Err(error)) = completed {
+            e.unknown = true;
+            e.error = Some(error);
+        } else {
+            match result {
+                Ok(presentation) if readback.is_none() => {
+                    e.unknown = true;
+                    e.error = Some("The save was received, but artwork could not be refreshed. Retry the original save to finish.".into());
+                    art.presentations.insert(e.entity, presentation);
+                }
+                Ok(presentation) => {
+                    art.presentations.insert(
+                        e.entity,
+                        readback.unwrap_or_else(|| presentation.clone()),
+                    );
+                    e.base = presentation;
+                    e.command = None;
+                    e.unknown = false;
+                    e.error = None;
+                    e.overrides = overrides(&e.base);
+                    // Cancel only uploads omitted by this accepted replacement.
+                    let attached: HashSet<_> = variants(&e.base)
+                        .into_iter()
+                        .flatten()
+                        .map(|v| v.iid)
+                        .collect();
+                    e.uploads.retain(|s| !attached.contains(&s.upload.iid));
+                    if let Entity::Collection(id) = e.entity {
+                        reload_collection = Some(
+                            ferrex_core::api::types::collections::CollectionId(
+                                id,
+                            ),
+                        );
+                    }
+                    work = close_task(art);
+                }
+                Err(error) => {
+                    e.unknown = error.delivery != Delivery::Rejected;
+                    e.conflict = error.failure == HistoryFailure::Conflict;
+                    e.error = Some(if e.unknown { "The save wasn’t confirmed. Retry the original save before leaving." } else if e.conflict { "Artwork changed elsewhere. Your draft is preserved. Close to discard it, then reopen the latest artwork." } else { "Couldn’t save artwork. Your draft is preserved." }.into());
+                    if !e.unknown {
+                        e.command = None;
+                    }
+                }
+            }
+        }
+    }
+    (work, reload_collection)
+}
+
+/// Prepare the exact editor request once; retry never generates a replacement ID.
+fn prepare_save(
+    art: &mut ArtworkState,
+) -> Option<(SaveIdentity, journal::Record)> {
+    let journal = art.journal.as_ref()?;
+    let e = art
         .editor
         .as_mut()
-        .filter(|e| !e.busy && !e.conflict && e.pending_upload.is_none())
-    else {
-        return Task::none();
-    };
+        .filter(|e| !e.busy && !e.conflict && e.pending_upload.is_none())?;
     let request = e
         .command
         .get_or_insert_with(|| UpdateArtworkRequest {
@@ -649,15 +798,51 @@ fn save_task(art: &mut ArtworkState) -> Task<DomainMessage> {
             thumbnail: e.overrides[2].clone(),
         })
         .clone();
+    let identity = SaveIdentity {
+        generation: art.generation,
+        scope: journal.scope(),
+        visit: e.visit,
+        entity: e.entity,
+        command: request.clone(),
+    };
+    let record = journal::Record::new(journal.scope(), e, request);
     e.busy = true;
-    let visit = e.visit;
-    let (kind, id) = e.entity.parts();
+    Some((identity, record))
+}
+fn save_task(art: &mut ArtworkState) -> Task<DomainMessage> {
+    let Some(session) = art.session.clone() else {
+        return Task::none();
+    };
+    let Some(journal) = art.journal.clone() else {
+        return Task::none();
+    };
+    let Some((identity, record)) = prepare_save(art) else {
+        return Task::none();
+    };
+    let request = identity.command.clone();
+    let (kind, id) = identity.entity.parts();
     task(async move {
+        let preserving = journal.clone();
+        let preserved = tokio::task::spawn_blocking(move || preserving.prepare(&record))
+            .await.unwrap_or_else(|_| Err("Could not preserve the original artwork save. Retry it before leaving.".into()));
+        if let Err(error) = preserved {
+            return Message::StorageFailed(identity, error);
+        }
         let result = session.save(kind, id, &request).await;
         // Read after every original/retried command, including failures. A read
         // alone never proves an uncertain command committed.
         let readback = session.read(kind, id).await.ok();
-        Message::Saved(visit, result, readback)
+        let terminal = result.is_ok() && readback.is_some()
+            || result
+                .as_ref()
+                .is_err_and(|error| error.delivery == Delivery::Rejected);
+        let completed = if terminal {
+            Some(tokio::task::spawn_blocking(move || journal.complete(request.command_id))
+                .await.unwrap_or_else(|_| Err("The save was confirmed, but recovery storage could not be updated. Retry the original save.".into())))
+        } else {
+            None
+        };
+        Message::Saved(identity, result, readback, completed)
     })
 }
 fn close_task(art: &mut ArtworkState) -> Task<DomainMessage> {
