@@ -174,17 +174,38 @@ fn keyboard_shortcuts(
         return Subscription::none();
     }
 
-    event::listen_with(|event, _status, _id| {
-        let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key,
-            modifiers,
-            ..
-        }) = event
-        else {
-            return None;
-        };
-        handle_player_key_press(key, modifiers)
-    })
+    let Some(window) = state.input_window else {
+        return Subscription::none();
+    };
+    event::listen_with(|event, status, id| Some((event, status, id)))
+        .with(window)
+        .filter_map(|(window, (event, status, id))| {
+            player_key_event(window, id, event, status)
+        })
+}
+
+fn player_key_event(
+    input_window: iced::window::Id,
+    event_window: iced::window::Id,
+    event: iced::Event,
+    status: iced::event::Status,
+) -> Option<PlayerMessage> {
+    if input_window != event_window || status == iced::event::Status::Captured {
+        return None;
+    }
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        repeat,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if repeat && key == Key::Named(Named::Escape) {
+        return None;
+    }
+    handle_player_key_press(key, modifiers)
 }
 
 fn handle_player_key_press(
@@ -211,7 +232,7 @@ fn handle_player_key_press(
         Key::Named(Named::ArrowDown) => {
             Some(PlayerMessage::AdjustVolume(-0.05))
         }
-        Key::Named(Named::Escape) => None,
+        Key::Named(Named::Escape) => Some(PlayerMessage::NavigateBack),
         Key::Character(c) if c.as_str() == "f" || c.as_str() == "F" => {
             Some(PlayerMessage::ToggleFullscreen)
         }
@@ -239,6 +260,60 @@ mod tests {
 
     use super::*;
     use crate::contract::SessionGeneration;
+
+    #[test]
+    fn desktop_back_key_respects_window_capture_and_repeat() {
+        use iced::keyboard::key::{Code, Physical};
+        let owner = iced::window::Id::unique();
+        let other = iced::window::Id::unique();
+        let event = |repeat| {
+            iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Escape),
+                modified_key: Key::Named(Named::Escape),
+                physical_key: Physical::Code(Code::Escape),
+                location: keyboard::Location::Standard,
+                modifiers: Modifiers::default(),
+                text: None,
+                repeat,
+            })
+        };
+        assert!(matches!(
+            player_key_event(
+                owner,
+                owner,
+                event(false),
+                iced::event::Status::Ignored
+            ),
+            Some(PlayerMessage::NavigateBack)
+        ));
+        assert!(
+            player_key_event(
+                owner,
+                other,
+                event(false),
+                iced::event::Status::Ignored
+            )
+            .is_none()
+        );
+        assert!(
+            player_key_event(
+                owner,
+                owner,
+                event(false),
+                iced::event::Status::Captured
+            )
+            .is_none()
+        );
+        assert!(
+            player_key_event(
+                owner,
+                owner,
+                event(true),
+                iced::event::Status::Ignored
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn seek_drag_capture_cleanup_is_window_scoped_and_preserves_normal_release()

@@ -157,26 +157,35 @@ pub fn playback_surface_status(
 pub fn playback_status_overlay(
     status: PlaybackSurfaceStatus,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
+    playback_status_overlay_at_scale(status, 1.0)
+}
+
+fn playback_status_overlay_at_scale(
+    status: PlaybackSurfaceStatus,
+    scale: f32,
+) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let mut content = column![
         text(status.symbol())
-            .size(44)
+            .size(44.0 * scale)
             .color(iced::Color::from_rgb(0.85, 0.85, 0.85)),
-        text(status.title()).size(20).color(iced::Color::WHITE),
+        text(status.title())
+            .size(20.0 * scale)
+            .color(iced::Color::WHITE),
     ]
     .align_x(iced::Alignment::Center)
-    .spacing(10);
+    .spacing(10.0 * scale);
 
     if let Some(detail) = status.detail() {
         content = content.push(
             text(detail)
-                .size(14)
+                .size(14.0 * scale)
                 .color(iced::Color::from_rgb(0.72, 0.72, 0.72)),
         );
     }
 
     container(
         container(content)
-            .padding([18, 26])
+            .padding([18.0 * scale, 26.0 * scale])
             .style(theme::container_playback_status),
     )
     .width(Length::Fill)
@@ -201,14 +210,32 @@ impl PlayerDomainState {
         &self,
         native_host_window: Option<iced::window::Id>,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
-        responsive(move |size| self.view_at_size(native_host_window, size))
-            .into()
+        self.view_with_scale(native_host_window, 1.0)
+    }
+
+    /// Scale ordinary overlay chrome once in logical units. Iced already owns
+    /// system DPI; the video widget keeps the original measured surface bounds.
+    pub fn view_with_scale(
+        &self,
+        native_host_window: Option<iced::window::Id>,
+        scale: f32,
+    ) -> iced::Element<'_, PlayerMessage, Theme> {
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        responsive(move |size| {
+            self.view_at_size(native_host_window, size, scale)
+        })
+        .into()
     }
 
     fn view_at_size(
         &self,
         native_host_window: Option<iced::window::Id>,
         size: iced::Size,
+        scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
         let playback = self.playback_snapshot();
         log::trace!(
@@ -233,19 +260,21 @@ impl PlayerDomainState {
                 .unwrap_or_default();
             return container(
                 column![
-                    text("Playing Externally").size(24),
+                    text("Playing Externally").size(24.0 * scale),
                     text(format!(
                         "Position: {:.0}s / {:.0}s",
                         snapshot.position.as_secs_f64(),
                         duration
                     ))
-                    .size(18),
-                    Space::new().height(Length::Fixed(20.0)),
-                    text("External player (MPV) is handling playback").size(14),
-                    text("The app will restore when playback ends").size(14),
+                    .size(18.0 * scale),
+                    Space::new().height(Length::Fixed(20.0 * scale)),
+                    text("External player (MPV) is handling playback")
+                        .size(14.0 * scale),
+                    text("The app will restore when playback ends")
+                        .size(14.0 * scale),
                 ]
                 .align_x(iced::Alignment::Center)
-                .spacing(10),
+                .spacing(10.0 * scale),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -264,10 +293,10 @@ impl PlayerDomainState {
             > = vec![clickable_video];
 
             if let Some(status) = playback_surface_status(self) {
-                children.push(playback_status_overlay(status));
+                children.push(playback_status_overlay_at_scale(status, scale));
             }
             if self.controls {
-                children.push(self.controls_overlay(size.width));
+                children.push(self.controls_overlay(size, scale));
             }
 
             let player_with_overlay: iced::Element<PlayerMessage, Theme> =
@@ -275,8 +304,11 @@ impl PlayerDomainState {
 
             let player_with_settings: iced::Element<PlayerMessage, Theme> =
                 if self.show_settings {
-                    let positioned_settings =
-                        self.menu_overlay(self.settings_panel(), size);
+                    let positioned_settings = self.menu_overlay(
+                        self.settings_panel(scale),
+                        size,
+                        scale,
+                    );
 
                     iced::widget::Stack::with_children(vec![
                         player_with_overlay,
@@ -292,16 +324,22 @@ impl PlayerDomainState {
                 Theme,
                 iced_wgpu::Renderer,
             > = if self.show_quality_menu {
-                let quality_menu =
-                    self.menu_overlay(self.build_quality_menu(), size);
+                let quality_menu = self.menu_overlay(
+                    self.build_quality_menu_at_scale(scale),
+                    size,
+                    scale,
+                );
                 iced::widget::Stack::with_children(vec![
                     player_with_settings,
                     quality_menu,
                 ])
                 .into()
             } else if self.show_subtitle_menu {
-                let subtitle_menu =
-                    self.menu_overlay(self.build_subtitle_menu(), size);
+                let subtitle_menu = self.menu_overlay(
+                    self.build_subtitle_menu_at_scale(scale),
+                    size,
+                    scale,
+                );
                 iced::widget::Stack::with_children(vec![
                     player_with_settings,
                     subtitle_menu,
@@ -317,7 +355,7 @@ impl PlayerDomainState {
                 iced_wgpu::Renderer,
             > = if let Some(notification) = &self.track_notification {
                 let notification_overlay =
-                    self.notification_overlay(notification);
+                    self.notification_overlay(notification, scale);
                 iced::widget::Stack::with_children(vec![
                     player_with_menus,
                     notification_overlay,
@@ -338,16 +376,16 @@ impl PlayerDomainState {
                 .height(Length::Fill)
                 .into()
         } else if let Some(status) = playback_surface_status(self) {
-            playback_status_overlay(status)
+            playback_status_overlay_at_scale(status, scale)
         } else {
             container(
                 column![
                     text("No video loaded")
-                        .size(24)
+                        .size(24.0 * scale)
                         .color(iced::Color::from_rgb(0.7, 0.7, 0.7)),
                 ]
                 .align_x(iced::Alignment::Center)
-                .spacing(10),
+                .spacing(10.0 * scale),
             )
             .width(Length::Fill)
             .height(Length::Fill)
@@ -374,38 +412,45 @@ impl PlayerDomainState {
     /// Build the controls overlay
     fn controls_overlay(
         &self,
-        width: f32,
+        size: iced::Size,
+        scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme> {
-        // Delegate to controls.rs for the full implementation
-        self.build_controls(width)
+        let controls = self.build_controls_at_scale(size.width, scale);
+        if size.height / scale < 360.0 {
+            scrollable(controls).height(Length::Fill).into()
+        } else {
+            controls
+        }
     }
 
     /// Build the track notification overlay
     fn notification_overlay<'a>(
         &self,
         notification: &'a TrackNotification,
+        scale: f32,
     ) -> iced::Element<'a, PlayerMessage, Theme> {
         container(
             container(
                 text(&notification.message)
-                    .size(18)
+                    .size(18.0 * scale)
                     .color([1.0, 1.0, 1.0, 0.9]),
             )
-            .padding(15)
+            .padding(15.0 * scale)
             .style(theme::container_notification),
         )
         .width(Length::Fill)
         .align_x(iced::alignment::Horizontal::Center)
-        .padding(50)
+        .padding(50.0 * scale)
         .into()
     }
 
     /// Build the settings panel
     fn settings_panel(
         &self,
+        scale: f32,
     ) -> iced::Element<'_, PlayerMessage, Theme, iced_wgpu::Renderer> {
         // Delegate to controls.rs for the full implementation
-        self.build_settings_panel()
+        self.build_settings_panel_at_scale(scale)
     }
 
     /// Keep every menu within the measured playback area, including short
@@ -414,22 +459,37 @@ impl PlayerDomainState {
         &self,
         menu: Element<'a, PlayerMessage>,
         size: iced::Size,
+        scale: f32,
     ) -> Element<'a, PlayerMessage> {
-        let bottom = if size.width < 860.0 { 190.0 } else { 140.0 };
+        let reserved_transport = if size.width < 860.0 * scale {
+            190.0
+        } else {
+            140.0
+        } * scale;
+        // At a short logical height, reserving the full scaled HUD can leave
+        // no usable menu viewport. Let the scrollable menu use the playback
+        // area for this visit; its top Close action stays reachable.
+        let inset = (16.0 * scale).min(size.width / 4.0).min(size.height / 4.0);
+        let bottom = if size.height - reserved_transport - inset < 180.0 * scale
+        {
+            inset
+        } else {
+            reserved_transport
+        };
         container(
             container(scrollable(menu))
-                .max_width((size.width - 32.0).max(1.0))
-                .max_height((size.height - bottom - 16.0).max(1.0)),
+                .max_width((size.width - 2.0 * inset).max(1.0))
+                .max_height((size.height - bottom - inset).max(1.0)),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(iced::Alignment::End)
         .align_y(iced::Alignment::End)
         .padding(Padding {
-            top: 16.0,
-            right: 16.0,
+            top: inset,
+            right: inset,
             bottom,
-            left: 16.0,
+            left: inset,
         })
         .into()
     }

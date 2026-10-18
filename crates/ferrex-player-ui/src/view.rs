@@ -1126,7 +1126,10 @@ fn view_player(
     if state.interface_mode.is_tenfoot() {
         view_tenfoot_player(state, native_host_window)
     } else {
-        state.domains.player.state.view(native_host_window)
+        state.domains.player.state.view_with_scale(
+            native_host_window,
+            state.domains.ui.state.size_provider.scale,
+        )
     }
 }
 

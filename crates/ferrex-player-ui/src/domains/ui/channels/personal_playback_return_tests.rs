@@ -23,6 +23,9 @@ use std::{sync::Arc, time::Duration};
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Exit,
+    ReplayExit,
+    ForeignReplay,
+    MismatchedReplay,
     Continuation,
     StaleAttempt,
     StaleAuthority,
@@ -158,6 +161,22 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
         )
         .unwrap();
     state.domains.ui.state.channels.personal_runtime = Some(runtime);
+    if matches!(
+        case,
+        Case::ReplayExit | Case::ForeignReplay | Case::MismatchedReplay
+    ) {
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_runtime
+            .as_mut()
+            .unwrap()
+            .failed(&PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+    }
     let c = &mut state.domains.ui.state.channels.personal_playback;
     c.pending = Some(pending);
     c.pending_target = Some(channel);
@@ -190,7 +209,11 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
         }
     };
     let session = PersonalChannelSessionV2 {
-        id: ticket.ticket.session_id,
+        id: if matches!(case, Case::ForeignReplay) {
+            Uuid::new_v4()
+        } else {
+            ticket.ticket.session_id
+        },
         channel_id: channel,
         schema_version: 2,
         revision: 4,
@@ -236,9 +259,25 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
                 receipt: ChannelCommandReceipt {
                     command_id: command,
                     mode_revision: 4,
-                    session_revision: Some(4),
-                    replayed: false,
-                    directive_current: true,
+                    session_revision: Some(
+                        if matches!(case, Case::MismatchedReplay) {
+                            3
+                        } else {
+                            4
+                        },
+                    ),
+                    replayed: matches!(
+                        case,
+                        Case::ReplayExit
+                            | Case::ForeignReplay
+                            | Case::MismatchedReplay
+                    ),
+                    directive_current: !matches!(
+                        case,
+                        Case::ReplayExit
+                            | Case::ForeignReplay
+                            | Case::MismatchedReplay
+                    ),
                 },
             }),
         },
@@ -251,6 +290,9 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
  {
     for case in [
         Case::Exit,
+        Case::ReplayExit,
+        Case::ForeignReplay,
+        Case::MismatchedReplay,
         Case::Continuation,
         Case::StaleAttempt,
         Case::StaleAuthority,
@@ -271,7 +313,7 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
             "{case:?}"
         );
         assert_eq!(state.windows.get(WindowKind::Main), main);
-        if matches!(case, Case::Exit) {
+        if matches!(case, Case::Exit | Case::ReplayExit) {
             assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
             assert!(matches!(
                 state.domains.ui.state.navigation_history.as_slice(),
@@ -326,6 +368,66 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
             std::mem::discriminant(&state.domains.ui.state.view),
             std::mem::discriminant(&before),
             "{case:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn suspended_personal_request_is_visible_in_flight_and_retries_only_after_failure()
+ {
+    let (mut state, _, _) = pending(Case::Exit).await;
+    let original = state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_runtime
+        .as_ref()
+        .unwrap()
+        .commands
+        .pending
+        .clone();
+    for sending in [true, false] {
+        let c = &mut state.domains.ui.state.channels.personal_playback;
+        c.sending = sending;
+        c.error =
+            Some(PersonalChannelError::protocol(PersonalDelivery::Uncertain));
+        assert!(super::super::player_recovery_visible(&state));
+        let background: iced::Element<'_, DomainMessage> =
+            iced::widget::button("Play")
+                .on_press(DomainMessage::Player(
+                    crate::domains::player::messages::PlayerMessage::PlayPause,
+                ))
+                .into();
+        let mut ui = iced_test::Simulator::new(
+            super::super::with_player_recovery(&state, background),
+        );
+        ui.tap_key(iced::keyboard::key::Named::Escape);
+        ui.tap_key(iced::keyboard::key::Named::Enter);
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        if sending {
+            assert!(messages.is_empty());
+        } else {
+            assert_eq!(messages.len(), 1);
+            assert!(matches!(
+                messages[0],
+                DomainMessage::Ui(UiMessage::Channels(
+                    ChannelsMessage::PersonalPlayback(Message::Retry)
+                ))
+            ));
+        }
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_runtime
+                .as_ref()
+                .unwrap()
+                .commands
+                .pending,
+            original
         );
     }
 }
@@ -436,6 +538,27 @@ async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
         assert_eq!(c.queue.len(), 1);
         let exit_id = c.queue.front().unwrap().capture.command_id;
 
+        // Repeated real Back while that Exit waits must keep both its attempt
+        // fence and original request/sample, rather than queue a replacement.
+        let exit_attempt = state.domains.player.state.playback_attempt;
+        let repeated = update_player(&mut state, PlayerMessage::NavigateBack);
+        assert_eq!(state.domains.player.state.playback_attempt, exit_attempt);
+        let mut repeated_stream =
+            iced_runtime::task::into_stream(repeated.task).unwrap();
+        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Channels(ChannelsMessage::PersonalPlayback(
+                Message::Engine(command),
+            )),
+        ))) = repeated_stream.next().await
+        else {
+            panic!("Back retains the personal Exit port");
+        };
+        drop(update(&mut state, Message::Engine(command)));
+        assert!(repeated_stream.next().await.is_none());
+        let c = &state.domains.ui.state.channels.personal_playback;
+        assert_eq!(c.queue.len(), 1);
+        assert_eq!(c.queue.front().unwrap().capture.command_id, exit_id);
+
         // A late success AND a late failure must discard this stale checkpoint,
         // admitting the already captured Exit without another click or new UUID.
         let stale = if context_failed {
@@ -526,5 +649,110 @@ async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
         );
         assert!(state.domains.ui.state.playback_origin.is_none());
         assert!(state.domains.player.state.current_media_id.is_none());
+    }
+}
+
+#[tokio::test]
+async fn definitive_personal_refusal_can_return_but_unknown_then_rejected_keeps_original()
+ {
+    for unknown_first in [false, true] {
+        let (mut state, success, channel) = pending(Case::Exit).await;
+        let original = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_runtime
+            .as_ref()
+            .unwrap()
+            .commands
+            .pending
+            .clone();
+        if unknown_first {
+            drop(update(
+                &mut state,
+                Message::Completed(bridge::Completion {
+                    command_id: success.command_id,
+                    result: Err(PersonalChannelError::protocol(
+                        PersonalDelivery::Uncertain,
+                    )),
+                }),
+            ));
+        }
+        drop(update(
+            &mut state,
+            Message::Completed(bridge::Completion {
+                command_id: success.command_id,
+                result: Err(PersonalChannelError::protocol(
+                    PersonalDelivery::Rejected,
+                )),
+            }),
+        ));
+        let c = &state.domains.ui.state.channels.personal_playback;
+        assert_eq!(c.can_return(&state), !unknown_first);
+        assert!(super::super::player_recovery_visible(&state));
+        let background: iced::Element<'_, DomainMessage> =
+            iced::widget::button("Play")
+                .on_press(DomainMessage::Player(
+                    crate::domains::player::messages::PlayerMessage::PlayPause,
+                ))
+                .into();
+        let mut ui = iced_test::Simulator::new(
+            super::super::with_player_recovery(&state, background),
+        );
+        ui.tap_key(iced::keyboard::key::Named::Enter);
+        let messages = ui.into_messages().collect::<Vec<_>>();
+        assert_eq!(messages.len(), 1);
+        if unknown_first {
+            assert!(matches!(
+                messages[0],
+                DomainMessage::Ui(UiMessage::Channels(
+                    ChannelsMessage::PersonalPlayback(Message::Retry)
+                ))
+            ));
+            drop(update(&mut state, Message::ReturnToChannel));
+            assert!(matches!(state.domains.ui.state.view, ViewState::Player));
+            assert_eq!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal_runtime
+                    .as_ref()
+                    .unwrap()
+                    .commands
+                    .pending,
+                original
+            );
+        } else {
+            assert!(matches!(
+                messages[0],
+                DomainMessage::Ui(UiMessage::Channels(
+                    ChannelsMessage::PersonalPlayback(Message::ReturnToChannel)
+                ))
+            ));
+            drop(update(&mut state, Message::ReturnToChannel));
+            assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+            assert_eq!(
+                state.domains.ui.state.channels.personal.presentation.route,
+                personal::model::Route::Board(channel)
+            );
+            assert_eq!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal
+                    .presentation
+                    .board_scroll,
+                147.5
+            );
+            assert!(state.domains.player.state.identified_playback.is_none());
+            drop(update(&mut state, Message::Completed(success)));
+            assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+            assert!(state.domains.player.state.identified_playback.is_none());
+        }
     }
 }

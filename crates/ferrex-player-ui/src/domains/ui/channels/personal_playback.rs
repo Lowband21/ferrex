@@ -18,6 +18,7 @@ pub enum Message {
     Context(Uuid, PersonalResult<Context>),
     Completed(bridge::Completion),
     Retry,
+    ReturnToChannel,
 }
 #[derive(Debug, Clone)]
 struct Queued {
@@ -64,6 +65,8 @@ pub(crate) struct Controller {
     preparing: Option<Queued>,
     pending: Option<bridge::Pending>,
     pending_target: Option<Uuid>,
+    acknowledged_checkpoint: Option<PersonalChannelPlaybackObservation>,
+    failed_control: Option<bridge::Capture>,
     /// Same initial candidate follows preparing/Pending/transition and Retry.
     home_playback: Option<(
         Option<Uuid>,
@@ -119,9 +122,34 @@ impl Controller {
             || self.preparing.is_some()
             || self.finite_exit_id.is_some()
     }
+    pub(super) fn is_sending(&self) -> bool {
+        self.sending
+    }
+    pub(super) fn can_return(&self, state: &State) -> bool {
+        home_action_available(state)
+            && self
+                .failed_control
+                .as_ref()
+                .is_some_and(|capture| capture.is_current(state))
+    }
 }
 fn invalid() -> PersonalChannelError {
     PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+}
+
+/// Server Playing can outlive this process. Only a retained local session can
+/// hide the explicit Resume action; server state alone cannot reopen a decoder.
+pub(super) fn has_local_playback(state: &State, channel: Uuid) -> bool {
+    bridge::retained_ticket(state).is_some_and(|ticket| {
+        ticket.ticket.channel_id == channel
+            && !state.domains.player.state.channel_suspended
+            && state
+                .domains
+                .player
+                .state
+                .playback_snapshot()
+                .is_some_and(|snapshot| snapshot.has_active_session())
+    })
 }
 /// Admission for a new explicit Home intent. Recovery keeps its existing
 /// queue, captures, Pending and Runtime; Home never retries them implicitly.
@@ -616,6 +644,7 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
     };
     let id = queued.capture.command_id;
     if !queued.capture.is_current(state) {
+        log::info!("Channel control {id}: discard stale queued capture");
         state
             .domains
             .ui
@@ -633,6 +662,7 @@ fn drain(state: &mut State) -> Task<DomainMessage> {
     let c = &mut state.domains.ui.state.channels.personal_playback;
     c.preparing = Some(queued);
     c.sending = true;
+    log::info!("Channel control {id}: preparing context");
     context_task(state)
 }
 fn context_task(state: &State) -> Task<DomainMessage> {
@@ -718,6 +748,19 @@ pub(crate) fn update(
             let Some(ticket) = bridge::retained_ticket(state).cloned() else {
                 return Task::none();
             };
+            if matches!(command, PersonalChannelCommand::Exit { .. }) {
+                let c = &state.domains.ui.state.channels.personal_playback;
+                if c.pending.as_ref().is_some_and(|p| p.is_exit_for(&ticket))
+                    || c.preparing
+                        .as_ref()
+                        .is_some_and(|q| q.capture.is_exit_for(&ticket))
+                    || c.queue.iter().any(|q| q.capture.is_exit_for(&ticket))
+                {
+                    // Back is also recovery of this exact captured Exit. Do not
+                    // create a second request or replace its confirmed sample.
+                    return update(state, Message::Retry);
+                }
+            }
             let checkpoint =
                 matches!(command, PersonalChannelCommand::Checkpoint { .. });
             let capture =
@@ -768,6 +811,7 @@ pub(crate) fn update(
             let queued = c.preparing.take().unwrap();
             c.sending = false;
             if !current_capture {
+                log::info!("Channel control {id}: discard stale context");
                 c.retire_home(id);
                 let done = result(state, id, Err(invalid()));
                 return Task::batch([done, drain(state)]);
@@ -775,6 +819,10 @@ pub(crate) fn update(
             let context = match context {
                 Ok(context) => context,
                 Err(error) => {
+                    log::warn!(
+                        "Channel control {id}: context failed, delivery={:?}",
+                        error.delivery
+                    );
                     c.error = Some(error.clone());
                     let user_intent = queued.capture.is_user_intent();
                     c.preparing = Some(queued);
@@ -852,7 +900,11 @@ pub(crate) fn update(
                 c.retire_home(id);
                 return result(state, id, Err(invalid()));
             };
-            let pending = match queued.capture.prepare(
+            let capture = queued.capture.omit_acknowledged_checkpoint(
+                c.acknowledged_checkpoint.as_ref(),
+            );
+            let failed_control = capture.clone();
+            let pending = match capture.prepare(
                 runtime,
                 bridge::Context {
                     device_id: context.device_id,
@@ -864,13 +916,19 @@ pub(crate) fn update(
             ) {
                 Ok(pending) => pending,
                 Err(error) => {
+                    log::warn!(
+                        "Channel control {id}: preparation failed, delivery={:?}",
+                        error.delivery
+                    );
                     c.error = Some(error.clone());
+                    c.failed_control = Some(failed_control);
                     c.retire_home(id);
                     return result(state, id, Err(error));
                 }
             };
             c.pending_target = Some(queued.target);
             c.pending = Some(pending);
+            c.failed_control = None;
             update(state, Message::Retry)
         }
         Message::Retry => {
@@ -924,6 +982,10 @@ pub(crate) fn update(
             };
             c.sending = true;
             let epoch = channels.epoch;
+            log::info!(
+                "Channel control {}: submitting retained POST /api/v1/channel-mode/commands",
+                pending.command_id()
+            );
             pending.submit(runtime).map(move |completion| {
                 DomainMessage::Ui(
                     ChannelsMessage::Scoped(
@@ -937,6 +999,46 @@ pub(crate) fn update(
             })
         }
         Message::Completed(completion) => complete(state, completion),
+        Message::ReturnToChannel => {
+            if !state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .can_return(state)
+            {
+                return Task::none();
+            }
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .failed_control = None;
+            let stopped = crate::domains::player::update::update_player(
+                state,
+                crate::domains::player::messages::PlayerMessage::ResetAfterStop,
+            );
+            let mut tasks = vec![stopped.task];
+            for event in stopped.events {
+                tasks.push(
+                    crate::common::messages::cross_domain::handle_event(
+                        state, event,
+                    ),
+                );
+            }
+            if matches!(
+                state.domains.ui.state.view,
+                ViewState::Player
+                    | ViewState::LoadingVideo { .. }
+                    | ViewState::VideoError { .. }
+            ) {
+                tasks.push(super::super::playback_ui::origin::restore(state));
+            }
+            Task::batch(tasks)
+        }
     }
 }
 fn complete(
@@ -990,9 +1092,15 @@ fn complete(
     }
     match acknowledged {
         Err(error) => {
+            log::warn!(
+                "Channel control {}: completion failed, delivery={:?}, retained={still_pending}",
+                completion.command_id,
+                error.delivery
+            );
             c.error = Some(error.clone());
             c.context_valid = false;
             if !still_pending {
+                c.failed_control = Some(pending.capture());
                 c.pending = None;
                 c.pending_target = None;
             }
@@ -1004,6 +1112,10 @@ fn complete(
             Task::batch([done, drain(state)])
         }
         Ok(None) => {
+            log::warn!(
+                "Channel control {}: response did not settle original request",
+                completion.command_id
+            );
             c.error = Some(PersonalChannelError::protocol(
                 PersonalDelivery::Uncertain,
             ));
@@ -1013,6 +1125,11 @@ fn complete(
             c.pending = None;
             c.error = None;
             let target = c.pending_target.take();
+            log::info!(
+                "Channel control {}: acknowledged, applicable={}",
+                completion.command_id,
+                ack.may_apply(state)
+            );
             if !ack.may_apply(state) {
                 let done = if pending.is_user_intent() {
                     target
@@ -1034,6 +1151,15 @@ fn complete(
                     Task::none()
                 };
                 return Task::batch([done, drain(state)]);
+            }
+            if let Some(observation) = pending.checkpoint_observation() {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal_playback
+                    .acknowledged_checkpoint = Some(observation);
             }
             if let Some(ticket) = &ack.response.directive {
                 super::super::playback_ui::ordinary::retain_identified_item(

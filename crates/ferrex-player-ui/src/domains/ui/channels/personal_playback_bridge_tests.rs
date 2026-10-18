@@ -312,3 +312,39 @@ async fn personal_bridge_cannot_start_over_finite_before_its_exit_is_acknowledge
     assert_eq!(outgoing.ticket, finite);
     assert_eq!(outgoing.position_ms, 42_000);
 }
+
+#[tokio::test]
+async fn personal_bridge_exit_omits_only_an_exact_acknowledged_checkpoint() {
+    let (mut state, ticket) = playing();
+    let id = Uuid::new_v4();
+    let capture = Capture::intent(
+        &mut state,
+        id,
+        PlaybackIntent::Exit(ticket.ticket.channel_id),
+    )
+    .unwrap();
+    let original = capture.observation.clone().unwrap();
+    assert_eq!(
+        capture
+            .clone()
+            .omit_acknowledged_checkpoint(None)
+            .observation
+            .as_ref(),
+        Some(&original)
+    );
+    let mut different = original.clone();
+    different.event_sequence += 1;
+    assert_eq!(
+        capture
+            .clone()
+            .omit_acknowledged_checkpoint(Some(&different))
+            .observation
+            .as_ref(),
+        Some(&original)
+    );
+    let confirmed = capture.omit_acknowledged_checkpoint(Some(&original));
+    assert_eq!(confirmed.command_id, id);
+    assert!(confirmed.observation.is_none());
+    assert!(confirmed.is_current(&state));
+    assert_eq!(confirmed.ticket.as_ref(), Some(&ticket));
+}

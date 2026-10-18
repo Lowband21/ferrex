@@ -101,6 +101,39 @@ fn suspend(state: &mut State) {
     }
 }
 impl Capture {
+    /// An acknowledged checkpoint already committed this exact sample. Exit
+    /// may omit that repeated heartbeat before its first preparation, preserving
+    /// the server's confirmed position. An uncertain checkpoint is never proof.
+    pub fn omit_acknowledged_checkpoint(
+        mut self,
+        acknowledged: Option<&PersonalChannelPlaybackObservation>,
+    ) -> Self {
+        if self.observation.as_ref().is_some()
+            && self.observation.as_ref() == acknowledged
+        {
+            match &mut self.command {
+                Command::Intent(PlaybackIntent::Exit(_)) => {
+                    self.observation = None
+                }
+                Command::Engine(PersonalChannelCommand::Exit {
+                    observation,
+                }) => {
+                    *observation = None;
+                    self.observation = None;
+                }
+                _ => {}
+            }
+        }
+        self
+    }
+    pub fn is_exit_for(&self, ticket: &PersonalChannelPlaybackTicket) -> bool {
+        self.ticket.as_ref() == Some(ticket)
+            && matches!(
+                self.command,
+                Command::Intent(PlaybackIntent::Exit(_))
+                    | Command::Engine(PersonalChannelCommand::Exit { .. })
+            )
+    }
     pub fn intent(
         state: &mut State,
         command_id: Uuid,
@@ -335,6 +368,22 @@ pub(crate) struct Pending {
     prepared: PreparedPersonal<NegotiatedChannelCommandResponse>,
 }
 impl Pending {
+    pub fn capture(&self) -> Capture {
+        self.capture.clone()
+    }
+    pub fn checkpoint_observation(
+        &self,
+    ) -> Option<PersonalChannelPlaybackObservation> {
+        matches!(
+            self.capture.command,
+            Command::Engine(PersonalChannelCommand::Checkpoint { .. })
+        )
+        .then(|| self.capture.observation.clone())
+        .flatten()
+    }
+    pub fn is_exit_for(&self, ticket: &PersonalChannelPlaybackTicket) -> bool {
+        self.capture.is_exit_for(ticket)
+    }
     pub fn command_id(&self) -> Uuid {
         self.capture.command_id
     }
@@ -362,9 +411,26 @@ impl Pending {
         else {
             return Ok(None);
         };
+        // A replayed Exit has no executable directive. The server can mark its
+        // directive noncurrent after retiring the ticket while still returning
+        // the exact current inactive mode and paused outgoing session. Only
+        // that positively settled no-load result may retire our captured player.
+        let settled_exit = self.capture.ticket.as_ref().is_some_and(|ticket| {
+            self.capture.is_exit_for(ticket)
+                && ack.response.directive.is_none()
+                && ack.response.mode.active_channel_id.is_none()
+                && ack.response.session.as_ref().is_some_and(|session| {
+                    session.id == ticket.ticket.session_id
+                        && session.channel_id == ticket.ticket.channel_id
+                        && ack.response.receipt.session_revision
+                            == Some(session.revision)
+                        && session.ticket.is_none()
+                        && session.status == PersonalSessionStatus::Paused
+                })
+        });
         let current = self.capture.fence.scope
             == authoring::Scope::capture(state)
-            && ack.response.receipt.directive_current
+            && (ack.response.receipt.directive_current || settled_exit)
             && ack.response.receipt.mode_revision == ack.response.mode.revision
             && ack.response.mode.revision >= current_mode_revision;
         Ok(Some(Acknowledged {

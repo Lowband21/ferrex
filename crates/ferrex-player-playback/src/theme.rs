@@ -369,6 +369,7 @@ pub fn button_transparent(
         border: Border::default(),
         text_color: match status {
             button::Status::Hovered => Color::from_rgba(1.0, 1.0, 1.0, 0.8),
+            button::Status::Disabled => Color::from_rgba(1.0, 1.0, 1.0, 0.3),
             _ => Color::WHITE,
         },
         ..Default::default()

@@ -1762,31 +1762,53 @@ pub(crate) fn with_playback_recovery<'a>(
 /// player. Keep the video geometry and original request intact, and isolate
 /// transport input until that request can be reconciled.
 pub(crate) fn player_recovery_visible(state: &State) -> bool {
+    let controller = &state.domains.ui.state.channels.personal_playback;
     state.domains.player.state.channel_suspended
-        && playback_recovery_available(state)
+        && (controller.retry_available() || controller.can_return(state))
 }
 
 pub(crate) fn with_player_recovery<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,
 ) -> Element<'a, DomainMessage> {
+    let controller = &state.domains.ui.state.channels.personal_playback;
+    let return_ready = controller.can_return(state);
+    let retry_ready = controller.retry_available()
+        && controller.error.is_some()
+        && !controller.is_sending();
+    let action: DomainMessage =
+        UiMessage::from(ChannelsMessage::PersonalPlayback(if return_ready {
+            personal_playback::Message::ReturnToChannel
+        } else {
+            personal_playback::Message::Retry
+        }))
+        .into();
     let recovery = player_recovery_visible(state).then(|| {
         let sizes = &state.domains.ui.state.size_provider;
         let scale = sizes.scale;
         let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(sizes);
-        let retry: DomainMessage = UiMessage::from(
-            ChannelsMessage::PersonalPlayback(personal_playback::Message::Retry),
-        ).into();
+        let label = if return_ready { "Back to channel" } else { "Retry original action" };
         let panel = container(
             column![
                 text("Channel playback is paused").size(sizes.scale_font(22.0)),
-                text("The last action could not be confirmed. Retry checks the same request before continuing.")
+                text(if return_ready {
+                    "The action was not applied. Return to the channel and reload before choosing another action."
+                } else if retry_ready {
+                    "The last action could not be confirmed. Retry checks the same request before continuing."
+                } else {
+                    "Checking the original channel action before continuing…"
+                })
                     .size(sizes.scale_font(16.0)),
-                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                    button(text("Retry original action").size(sizes.scale_font(16.0)))
-                        .padding(12.0 * scale).on_press(retry.clone()),
-                    retry, scale, playback_recovery_id(),
-                ),
+                if retry_ready || return_ready {
+                    crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                        button(text(label).size(sizes.scale_font(16.0)))
+                            .padding(12.0 * scale).on_press(action.clone()),
+                        action.clone(), scale, playback_recovery_id(),
+                    )
+                } else {
+                    button(text(label).size(sizes.scale_font(16.0)))
+                        .padding(12.0 * scale).into()
+                },
             ].spacing(12.0 * scale),
         )
         .padding(24.0 * scale)
@@ -1802,22 +1824,24 @@ pub(crate) fn with_player_recovery<'a>(
     super::widgets::optional_modal_scope(
         content,
         recovery,
-        |key, modifiers, repeat, composing| {
-            (!repeat
+        move |key, modifiers, repeat, composing| {
+            ((retry_ready || return_ready)
+                && !repeat
                 && !composing
                 && modifiers.is_empty()
-                && matches!(
+                && (matches!(
                     key,
                     iced::keyboard::Key::Named(
                         iced::keyboard::key::Named::Enter
                     )
-                ))
-            .then(|| {
-                UiMessage::from(ChannelsMessage::PersonalPlayback(
-                    personal_playback::Message::Retry,
-                ))
-                .into()
-            })
+                ) || (return_ready
+                    && matches!(
+                        key,
+                        iced::keyboard::Key::Named(
+                            iced::keyboard::key::Named::Escape
+                        )
+                    ))))
+            .then(|| action.clone())
         },
     )
 }

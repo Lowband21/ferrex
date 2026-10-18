@@ -738,7 +738,17 @@ impl PersonalState {
                 return self.refresh_watch(media);
             }
         }
-        match self.presentation.route {
+        // A restored/direct board can be visible without ever visiting the
+        // directory in this authority/scene. Its playback gate needs the same
+        // scoped capability read as directory entry before enabling actions.
+        let mut effects = if self.limits.is_none()
+            && !matches!(self.presentation.route, Route::Directory)
+        {
+            self.request(ReadTarget::Directory, ReadRequest::Directory)
+        } else {
+            Vec::new()
+        };
+        effects.extend(match self.presentation.route {
             Route::Board(id) => self.request(
                 ReadTarget::Forecast(id),
                 ReadRequest::Forecast {
@@ -769,7 +779,8 @@ impl PersonalState {
             Route::Directory => {
                 self.request(ReadTarget::Directory, ReadRequest::Directory)
             }
-        }
+        });
+        effects
     }
     fn refresh_following(&mut self) -> Vec<Effect> {
         if self.follow_context.is_none()
@@ -875,6 +886,12 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
             }
             let mut effects =
                 state.navigate(Route::Board(id), FocusKey::Play(id), true);
+            if state.limits.is_none() {
+                effects.extend(
+                    state
+                        .request(ReadTarget::Directory, ReadRequest::Directory),
+                );
+            }
             effects.extend(
                 state
                     .request(ReadTarget::Session(id), ReadRequest::Session(id)),
@@ -1993,12 +2010,17 @@ pub fn view<'a>(
         let mut context = visual::Context::new(root);
         context.bounds = bounds;
         match state.presentation.route {
-            Route::Directory | Route::Board(_) => turn_board::view(state, context),
-            Route::Sources(_) | Route::SourceSettings(_, _) | Route::TurnSettings(_) => sources::view(state, context),
+            Route::Directory | Route::Board(_) => {
+                turn_board::view(state, context)
+            }
+            Route::Sources(_)
+            | Route::SourceSettings(_, _)
+            | Route::TurnSettings(_) => sources::view(state, context),
             Route::Picker(_) => source_picker::view(state, context),
             Route::WatchRecord(_) => sources::watch_record(state, context),
         }
-    }).into()
+    })
+    .into()
 }
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -2612,5 +2634,57 @@ pub fn action_id(message: &Message) -> iced::widget::Id {
         Message::Save => focus_id(&FocusKey::Save),
         Message::Back => focus_id(&FocusKey::Back),
         _ => iced::widget::Id::from(format!("personal-action:{message:?}")),
+    }
+}
+
+#[cfg(test)]
+mod capability_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn channel_capability_recovery_admits_direct_board_play_only_after_current_read()
+     {
+        let mut state = super::tests::ready();
+        let limits = state.limits.take();
+        let id = Uuid::new_v4();
+        state.boards.insert(id, super::tests::board(id, 1));
+        let effects = update(&mut state, Message::Open(id));
+        let capability_key = effects.iter().find_map(|effect| match effect {
+            Effect::Read { key, request: ReadRequest::Directory } => Some(key.clone()),
+            _ => None,
+        }).expect("direct/restored board must recover its scoped playback capability");
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Read { request: ReadRequest::Session(other), .. } if *other == id)));
+        assert!(update(&mut state, Message::Play(id)).is_empty());
+        assert!(state.playback_pending.is_none());
+        state.presentation.board_scroll = 123.0;
+        let effects = update(
+            &mut state,
+            Message::ReadCompleted {
+                key: capability_key,
+                result: Ok(ReadResponse::Directory {
+                    limits,
+                    channels: vec![],
+                }),
+            },
+        );
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Playback { .. }))
+        );
+        assert_eq!(state.presentation.route, Route::Board(id));
+        assert_eq!(state.presentation.board_scroll, 123.0);
+        let effects = update(&mut state, Message::Play(id));
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Playback { .. }))
+                .count(),
+            1
+        );
+        let pending = state.playback_pending.map(|(id, _)| id);
+        assert!(pending.is_some());
+        assert!(update(&mut state, Message::Play(id)).is_empty());
+        assert_eq!(state.playback_pending.map(|(id, _)| id), pending);
     }
 }

@@ -39,7 +39,7 @@ pub(super) fn view<'a>(
         .padding(c.scale(28.0))
         .into();
     };
-    let idle = state.playback_pending.is_none();
+    let idle = state.playback_pending.is_none() && state.limits.is_some();
     let mut strip = row![].spacing(c.scale(8.0));
     for source in &board.sources {
         let active = board
@@ -81,6 +81,41 @@ pub(super) fn view<'a>(
         strip.wrap(),
     ]
     .spacing(c.scale(20.0));
+    if state.limits.is_none() {
+        contents = contents.push(c.muted(
+            if state.reads.in_flight(&ReadTarget::Directory) {
+                "Checking channel playback availability…"
+            } else if state.capability_checked {
+                "Channel playback isn’t available on this server."
+            } else {
+                "Couldn’t check channel playback. Reload to try again."
+            },
+            15.0,
+        ));
+        contents = contents.push(c.action(
+            "Reload channel",
+            Message::Refresh,
+            true,
+            false,
+        ));
+    }
+    if state.playback_pending.is_some() {
+        contents = contents.push(c.muted(if state.playback_error.is_some() { "Playback action isn’t confirmed. Resolve its original request before continuing." }
+            else { "Waiting for playback acknowledgement…" }, 15.0));
+    }
+    if let Some(error) = &state.playback_error {
+        contents = contents.push(c.label(error.to_string(), 15.0));
+        contents = contents.push(if state.playback_pending.is_some() {
+            c.action(
+                "Retry playback action",
+                Message::RetryPlayback,
+                true,
+                true,
+            )
+        } else {
+            c.action("Reload channel", Message::Refresh, true, false)
+        });
+    }
     if let Some(current) = &board.current {
         let mut current_content = column![
             row![
@@ -104,7 +139,9 @@ pub(super) fn view<'a>(
             controls = controls
                 .push(c.label("Couldn’t play this item.", 15.0))
                 .push(c.action("Retry", Message::RetryCurrent(id), idle, true));
-        } else if board.status != PlaybackStatus::Playing {
+        } else if board.status != PlaybackStatus::Playing
+            || !crate::domains::ui::channels::personal_playback::has_local_playback(c.root, id)
+        {
             controls = controls.push(c.action(
                 if board.has_started { "Resume" } else { "Play" },
                 if board.has_started {
@@ -164,23 +201,6 @@ pub(super) fn view<'a>(
             .width(Length::Fill)
             .style(move |_| p.panel(p.panel)),
         );
-    }
-    if state.playback_pending.is_some() {
-        contents = contents.push(c.muted(if state.playback_error.is_some() { "Playback action isn’t confirmed. Resolve its original request before continuing." }
-            else { "Waiting for playback acknowledgement…" }, 15.0));
-    }
-    if let Some(error) = &state.playback_error {
-        contents = contents.push(c.label(error.to_string(), 15.0));
-        contents = contents.push(if state.playback_pending.is_some() {
-            c.action(
-                "Retry playback action",
-                Message::RetryPlayback,
-                true,
-                true,
-            )
-        } else {
-            c.action("Reload channel", Message::Refresh, true, false)
-        });
     }
     contents = contents.push(forecast(state, c, &board.future));
     contents = contents.push(visual::errors(state, c));
@@ -395,7 +415,11 @@ pub(super) fn forecast<'a>(
             false,
         ));
     }
+    let mut notices = std::collections::HashSet::new();
     for notice in &forecast.notices {
+        if !notices.insert(&notice.message) {
+            continue;
+        }
         content = content.push(c.muted(&notice.message, 15.0));
     }
     if forecast.has_more {

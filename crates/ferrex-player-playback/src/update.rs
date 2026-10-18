@@ -3084,6 +3084,11 @@ pub fn suspend_channel_control(state: &mut PlayerDomainState) -> bool {
     if !matches!(state.playback_context, PlaybackContext::Channel(_)) {
         return false;
     }
+    // Repeated Back/Exit must not invalidate the fence of the original control
+    // that is already resolving. A later receipt still belongs to that attempt.
+    if state.channel_suspended {
+        return true;
+    }
     if let Some(video) = state.video_opt.as_mut() {
         video.set_paused(true);
     }
