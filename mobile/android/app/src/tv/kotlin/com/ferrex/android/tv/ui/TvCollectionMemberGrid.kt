@@ -41,9 +41,6 @@ internal fun TvCollectionMemberGrid(
     onMoveUp: (() -> Boolean)? = null,
     onMoveLeft: (() -> Boolean)? = null,
 ) {
-    val columns = if (wide) {
-        if (directoryPreview) TvCompactGeometry.directoryPreviewColumns else TvCompactGeometry.inspectionColumns
-    } else if (directoryPreview) 5 else TvCompactGeometry.posterColumns
     // Rebuild immutable occurrence lookup only when membership changes. Metadata and focus do not scan it.
     val occurrences = remember(members) {
         members.zip(MediaRailIdentityResolver.assign(TvGridFocusPolicy.SURFACE_CARDS, members.map { it.itemKey }))
@@ -71,9 +68,13 @@ internal fun TvCollectionMemberGrid(
     fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
     RestoreComposedGridFocus(registry, grid, allowed, autoFocus, target, indexByKey[target?.removeSuffix(":play")], restorer)
     ObserveComposedGridFocus(registry, occurrences.size, indexByKey)
+    BoxWithConstraints(modifier) {
+    val columns = if (wide) {
+        if (directoryPreview) TvCompactGeometry.directoryPreviewColumns else TvCompactGeometry.inspectionColumns
+    } else tvPosterColumns(maxWidth, maximum = if (directoryPreview) 5 else TvCompactGeometry.posterColumns)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns), state = grid,
-        modifier = modifier.tvCompactFocusViewport().testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)).onPreviewKeyEvent { event ->
+        modifier = Modifier.fillMaxSize().tvCompactFocusViewport().testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)).onPreviewKeyEvent { event ->
             val focused = restorer.state.lastTarget(restorer.screen)?.item
             val index = indexByKey[focused?.removeSuffix(":play")] ?: -1
             event.type == KeyEventType.KeyDown && when (event.key) {
@@ -116,5 +117,6 @@ internal fun TvCollectionMemberGrid(
                     testTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, detailsKey), enabled = available)
             }
         }
+    }
     }
 }

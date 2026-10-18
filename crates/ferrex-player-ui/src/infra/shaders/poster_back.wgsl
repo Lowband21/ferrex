@@ -580,7 +580,6 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
     let uv = input.tex_coord;
     let uv_oob = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0));
     var bg_rgb: vec3<f32>;
-    var bg_alpha = 1.0;
 
     if uv_oob {
         bg_rgb = input.theme_color;
@@ -588,7 +587,6 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
         let sampled = textureSample(atlas_texture, atlas_sampler, uv, i32(input.layer));
         let tex_rgb = sampled.rgb;
         bg_rgb = select(srgb_to_linear(tex_rgb), tex_rgb, globals.atlas_is_srgb > 0.5);
-        bg_alpha = sampled.a;
     }
 
     // Frosted glass effect: dim and desaturate
@@ -603,7 +601,8 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Start with frosted background
     var final_rgb = frosted_bg;
-    var final_alpha = bg_alpha;
+    // Menu controls stay opaque even when the front artwork is transparent.
+    let final_alpha = 1.0;
 
     // Get hovered and keyboard/controller-selected buttons.
     let hovered_btn = get_button_index(mouse);

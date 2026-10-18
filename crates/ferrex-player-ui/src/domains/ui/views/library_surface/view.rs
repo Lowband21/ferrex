@@ -197,6 +197,7 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     wide_card_content(
         state,
         WideCardContent {
+            natural_height: false,
             reflection_key: card.key.0,
             poster_identity,
             media_id: card.media.map(|media| media.media_id),
@@ -236,6 +237,7 @@ pub(crate) fn wide_discovery_card<'a>(
     wide_card_content(
         state,
         WideCardContent {
+            natural_height: state.interface_mode.is_tenfoot(),
             reflection_key: identity.clone(),
             poster_identity: identity,
             media_id: Some(item.media_id),
@@ -253,6 +255,8 @@ pub(crate) fn wide_discovery_card<'a>(
 
 /// Render inputs only. These keys never establish catalogue or library identity.
 struct WideCardContent {
+    // Home owns measured row heights; grid callers retain fixed geometry.
+    natural_height: bool,
     reflection_key: String,
     poster_identity: String,
     media_id: Option<MediaID>,
@@ -345,7 +349,11 @@ fn wide_card_content<'a>(
         .spacing(6.0 * scale),
     )
     .padding(iced::Padding::ZERO.left(poster_width + 14.0 * scale))
-    .height(90.0 * scale);
+    .height(if card.natural_height {
+        Length::Shrink
+    } else {
+        Length::Fixed(90.0 * scale)
+    });
     let mut reading = column![heading].spacing(10.0 * scale);
     if let Some(synopsis) = card.synopsis {
         reading = reading.push(card_text(
@@ -355,17 +363,29 @@ fn wide_card_content<'a>(
         ));
     }
     reading = reading
-        .push(Space::new().height(Length::Fill))
+        .push(Space::new().height(if card.natural_height {
+            Length::Fixed(0.0)
+        } else {
+            Length::Fill
+        }))
         .push(actions);
     let content = column![
         Space::new().height(art_height),
         container(reading)
             .padding(16.0 * scale)
             .width(Length::Fill)
-            .height(Length::Fill)
+            .height(if card.natural_height {
+                Length::Shrink
+            } else {
+                Length::Fill
+            })
     ]
     .width(geometry.card_width)
-    .height(geometry.card_height);
+    .height(if card.natural_height {
+        Length::Shrink
+    } else {
+        Length::Fixed(geometry.card_height)
+    });
     let poster: Element<'a, UiMessage> = if let Some(media_id) =
         card.media_id.filter(|_| poster_iid.is_some())
     {
@@ -411,7 +431,11 @@ fn wide_card_content<'a>(
         .clip(true);
     container(stack)
         .width(geometry.card_width)
-        .height(geometry.card_height)
+        .height(if card.natural_height {
+            Length::Shrink
+        } else {
+            Length::Fixed(geometry.card_height)
+        })
         .style(move |theme| {
             let mut style = theme::Container::Card.style()(theme);
             style.text_color = Some(primary);

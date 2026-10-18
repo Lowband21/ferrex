@@ -276,6 +276,40 @@ impl Frame {
         );
     }
 
+    fn assert_action_intrinsic_height(&mut self, id: &Id, title: &str) {
+        let measured = self.measurement();
+        let bounds = measured
+            .nodes
+            .iter()
+            .find(|node| &node.id == id)
+            .expect("current actual native action")
+            .bounds;
+        let mut probe = crate::domains::ui::views::tenfoot::components::action(
+            title,
+            Id::unique(),
+            crate::domains::ui::messages::UiMessage::NoOp,
+            false,
+            true,
+            self.state.domains.ui.state.size_provider.scale,
+        );
+        let mut tree = Tree::new(&probe);
+        let intrinsic = probe
+            .as_widget_mut()
+            .layout(
+                &mut tree,
+                &self.renderer,
+                &layout::Limits::new(
+                    Size::ZERO,
+                    Size::new(bounds.width, 8192.0),
+                ),
+            )
+            .bounds();
+        assert!(
+            bounds.height + 0.1 >= intrinsic.height,
+            "actual action must accommodate its native paragraph at the same width: {bounds:?}, intrinsic {intrinsic:?}"
+        );
+    }
+
     async fn reveal_browse(&mut self) {
         let key = self
             .state
@@ -1317,6 +1351,10 @@ async fn d6_home_native_rows_reveal_current_occurrence_after_resize_and_menu_ret
         .clone()
         .unwrap();
     frame.assert_native_action_visible(&Id::from(home::focus_name(&secondary)));
+    frame.assert_action_intrinsic_height(
+        &Id::from(home::focus_name(&secondary)),
+        "Title actions",
+    );
     frame.controller(SpatialAction::Menu).await;
     let poster = frame
         .state

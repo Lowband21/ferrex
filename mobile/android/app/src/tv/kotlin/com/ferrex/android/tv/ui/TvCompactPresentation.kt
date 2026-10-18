@@ -18,7 +18,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
@@ -66,6 +70,24 @@ internal enum class TvCompactTextRole(val size: Int, val lineHeight: Int, val we
 }
 
 @Composable
+private fun tvCompactTextStyle(role: TvCompactTextRole): TextStyle = MaterialTheme.typography.bodySmall.copy(
+    fontSize = role.size.sp,
+    lineHeight = role.lineHeight.sp,
+    fontWeight = role.weight,
+)
+
+/** Keep the authored density when a complete year/runtime fits at the actual native text size. */
+@Composable
+internal fun tvPosterColumns(availableWidth: Dp, maximum: Int = TvCompactGeometry.posterColumns): Int {
+    val measurer = rememberTextMeasurer()
+    val metadata = measurer.measure("2000 • 180 min", tvCompactTextStyle(TvCompactTextRole.Metadata), softWrap = false)
+    val minimumWidth = maxOf(76.dp, with(LocalDensity.current) { metadata.size.width.toDp() })
+    val gap = TvCompactGeometry.gridGap
+    val inset = (TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset) * 2
+    return ((availableWidth - inset + gap) / (minimumWidth + gap)).toInt().coerceIn(1, maximum)
+}
+
+@Composable
 internal fun TvCompactText(
     text: String,
     role: TvCompactTextRole = TvCompactTextRole.Body,
@@ -77,11 +99,7 @@ internal fun TvCompactText(
     Text(
         text = text,
         modifier = modifier,
-        style = MaterialTheme.typography.bodySmall.copy(
-            fontSize = role.size.sp,
-            lineHeight = role.lineHeight.sp,
-            fontWeight = role.weight,
-        ),
+        style = tvCompactTextStyle(role),
         color = color ?: if (role == TvCompactTextRole.Metadata || role == TvCompactTextRole.Body) {
             ModernBrowseTheme.Muted
         } else ModernBrowseTheme.Text,

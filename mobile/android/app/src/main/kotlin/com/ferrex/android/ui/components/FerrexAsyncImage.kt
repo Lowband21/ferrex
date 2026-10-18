@@ -27,7 +27,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -270,33 +269,48 @@ private fun MediaArtBadges(badges: List<String>) {
     val visibleBadges = badges.filter { it.isNotBlank() }.distinct().take(3)
     if (visibleBadges.isEmpty()) return
 
-    val textMeasurer = rememberTextMeasurer()
     val style = MaterialTheme.typography.labelSmall
-    val horizontalPadding = 8.dp
-    val insetPixels = with(LocalDensity.current) { (horizontalPadding * 2).roundToPx() }
-    BoxWithConstraints(Modifier.padding(FerrexDesignTokens.Space.Xs)) {
-        val textWidth = (constraints.maxWidth - insetPixels).coerceAtLeast(0)
+    Box(Modifier.padding(FerrexDesignTokens.Space.Xs)) {
         Column(horizontalAlignment = Alignment.Start) {
             visibleBadges.forEach { badge ->
-                // Keep native text sizing in narrow artwork slots; retain the complete accessible label.
-                val label = if (badge == "Missing artwork") {
-                    listOf(badge, "No art").firstOrNull {
-                        textMeasurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= textWidth
-                    } ?: "No\nart"
-                } else badge
                 Text(
                     modifier = Modifier
                         .padding(bottom = 3.dp)
                         .background(MaterialTheme.colorScheme.secondaryContainer, FerrexDesignTokens.Shapes.Pill)
-                        .padding(horizontal = horizontalPadding, vertical = 4.dp)
-                        .then(if (label != badge) Modifier.clearAndSetSemantics { text = AnnotatedString(badge) } else Modifier),
-                    text = label,
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    text = badge,
                     style = style,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = if ('\n' in label) 2 else 1,
+                    maxLines = 1,
                 )
             }
         }
+    }
+}
+
+/** One measured label for missing art, including short Search slots at native large text sizes. */
+@Composable
+internal fun FerrexMissingArtPlaceholder(label: String, modifier: Modifier = Modifier, contentDescription: String? = null) {
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.bodySmall
+    BoxWithConstraints(
+        modifier.background(MaterialTheme.colorScheme.surfaceVariant).padding(6.dp).semantics(mergeDescendants = true) {
+            stateDescription = "Missing artwork"
+            contentDescription?.let { this.contentDescription = it }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        val textConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val visibleLabel = listOf(label, "No\nart").firstOrNull {
+            !measurer.measure(it, style, constraints = textConstraints).hasVisualOverflow
+        } ?: "—"
+        Text(
+            text = visibleLabel,
+            modifier = Modifier.clearAndSetSemantics { text = AnnotatedString(label) },
+            style = style,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -306,6 +320,10 @@ private fun ImageStatePlaceholder(
     badges: List<String>,
     modifier: Modifier,
 ) {
+    if (badges.singleOrNull() == "Missing artwork") {
+        FerrexMissingArtPlaceholder(label, modifier)
+        return
+    }
     Column(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
     ) {

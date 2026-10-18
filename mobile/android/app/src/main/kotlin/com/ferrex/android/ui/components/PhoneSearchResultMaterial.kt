@@ -4,7 +4,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -61,5 +60,5 @@ internal fun PhoneSearchResultArtwork(artwork: PhoneSearchRowArtwork, contentDes
     val loader = artwork.source.imageLoader
     if (loader != null && ContentAccessAuthority.isCurrent(artwork.source.scope)) FerrexMediaArt(artwork.art, artwork.resolution, loader, contentDescription, modifier,
         shape = RoundedCornerShape(4.dp), imageState = artwork.imageState)
-    else Box(modifier.background(Color(0xFF111B23))) { Text(artwork.art.fallbackLabel) }
+    else FerrexMissingArtPlaceholder(artwork.art.fallbackLabel, modifier, contentDescription)
 }

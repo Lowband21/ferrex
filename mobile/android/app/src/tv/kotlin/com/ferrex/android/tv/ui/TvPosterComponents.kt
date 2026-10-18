@@ -104,7 +104,8 @@ internal fun TvPosterRow(
             TvCompactText(it, maxLines = 2)
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val posterWidth = (maxWidth - TvCompactGeometry.gridGap * 9 - TvCompactGeometry.focusGutter * 2) / 10
+        val columns = tvPosterColumns(maxWidth)
+        val posterWidth = (maxWidth - TvCompactGeometry.gridGap * (columns - 1) - TvCompactGeometry.focusGutter * 2) / columns
         val railPadding = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset
         // Three existing 200dp Resume cards; further entries remain in the retained horizontal rail.
         val railWidth = if (wide) minOf(maxWidth, TvCompactGeometry.continueWidth * TvCompactGeometry.continueColumns +
@@ -236,7 +237,7 @@ private fun DenseTvPosterCardContent(
 @Composable
 private fun TvPosterCaption(entry: TvPosterEntry, showTertiary: Boolean) {
     Spacer(Modifier.height(6.dp))
-    TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), maxLines = 2)
+    TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), minLines = 2, maxLines = 2)
     Spacer(Modifier.height(3.dp))
     TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
     if (showTertiary) entry.tertiary?.let {

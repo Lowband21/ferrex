@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -586,7 +587,6 @@ internal fun TvBrowseMediaGrid(
     onMoveUp: (() -> Boolean)? = null,
 ) {
     val wide = viewMode == BrowseViewMode.Wide
-    val columns = if (wide) TvCompactGeometry.wideColumns else TvCompactGeometry.posterColumns
     val index = remember(cards) { TvBrowseGridIndex(cards) }
     val remembered = focusRestorer.restorationState.rememberedTarget(focusRestorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
     val restoredKey = index.focusTarget(remembered, viewMode) { onPlay != null && playable(it) }
@@ -599,11 +599,14 @@ internal fun TvBrowseMediaGrid(
     fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
     RestoreComposedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKey, index.indexForAction(restoredKey), focusRestorer)
     ObserveComposedGridFocus(registry, index.items.size, index)
+    // Reflow only the cells: occurrence keys, retained scroll and the focus registry keep their lifetime.
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+    val columns = if (wide) TvCompactGeometry.wideColumns else tvPosterColumns(maxWidth)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
-        modifier = modifier
-            .fillMaxWidth()
+        modifier = Modifier
+            .fillMaxSize()
             .tvCompactFocusViewport()
             .onPreviewKeyEvent { event ->
                 val focused = focusRestorer.state.lastTarget(focusRestorer.screen)?.item
@@ -659,5 +662,6 @@ internal fun TvBrowseMediaGrid(
                 testTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),
             )
         }
+    }
     }
 }
