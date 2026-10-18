@@ -7,16 +7,17 @@
 //! - Animation Effects: Visual feedback timing
 //! - GPU/Memory: Texture loading and prefetch
 
-use iced::widget::{Space, column, container, scrollable};
+use iced::widget::{
+    Space, column, container, responsive, row, scrollable, slider, text,
+};
 use iced::{Element, Length};
+use std::ops::RangeInclusive;
 
 use crate::domains::ui::messages::UiMessage;
 use crate::domains::ui::settings_ui::RuntimeConfigMessage;
 use crate::domains::ui::theme::{self, MediaServerTheme};
-use crate::domains::ui::widgets::setting_controls::{
-    setting_row, setting_section, setting_slider, setting_slider_u64,
-    setting_slider_usize,
-};
+use crate::domains::ui::widgets::setting_controls::setting_section;
+use crate::infra::design_tokens::FontTokens;
 use crate::infra::units::ByteSize;
 use crate::state::State;
 
@@ -24,10 +25,19 @@ use crate::state::State;
 pub fn view_performance_section<'a>(
     state: &'a State,
 ) -> Element<'a, UiMessage> {
+    responsive(move |bounds| performance_controls(state, bounds.width)).into()
+}
+
+fn performance_controls(state: &State, width: f32) -> Element<'_, UiMessage> {
     let config = &state.runtime_config;
     let fonts = state.domains.ui.state.size_provider.font;
 
-    let mut content = column![].spacing(24).padding(20).max_width(700);
+    let content_width = (width.min(1100.0) - 40.0).max(0.0);
+    let columns = ((content_width + 24.0) / (fonts.caption * 14.0 + 24.0))
+        .floor()
+        .clamp(1.0, 3.0) as usize;
+    let setting_row = |controls| control_group(controls, columns);
+    let mut content = column![].spacing(24).padding(20).max_width(1100);
 
     // ========== GRID SCROLLING ==========
     content = content.push(setting_section(
@@ -364,6 +374,8 @@ pub fn view_performance_section<'a>(
     // Wrap in scrollable for long content
     let scrollable_content =
         scrollable(content)
+            .id("settings-performance")
+            .on_scroll(|viewport| crate::domains::ui::settings_ui::SettingsUiMessage::PerformanceScrolled(viewport.absolute_offset().y).into())
             .height(Length::Fill)
             .style(|theme, status| {
                 let mut style = scrollable::default(theme, status);
@@ -378,4 +390,114 @@ pub fn view_performance_section<'a>(
         .height(Length::Fill)
         .style(theme::Container::Default.style())
         .into()
+}
+
+// Each control keeps its label, value and slider in one column. Available
+// width and the actual font size decide how many controls share a row.
+fn control_group(
+    controls: Vec<Element<'static, UiMessage>>,
+    columns: usize,
+) -> Element<'static, UiMessage> {
+    let mut remaining = controls.into_iter();
+    let mut group = column![].spacing(20);
+    loop {
+        let controls: Vec<_> = remaining.by_ref().take(columns).collect();
+        if controls.is_empty() {
+            break;
+        }
+        let count = controls.len();
+        let mut line = row(controls).spacing(24).width(Length::Fill);
+        for _ in count..columns {
+            line = line.push(Space::new().width(Length::Fill));
+        }
+        group = group.push(line);
+    }
+    group.width(Length::Fill).into()
+}
+
+fn slider_control(
+    label: &'static str,
+    value: String,
+    control: Element<'static, UiMessage>,
+    fonts: FontTokens,
+) -> Element<'static, UiMessage> {
+    column![
+        text(label)
+            .size(fonts.caption)
+            .color(MediaServerTheme::TEXT_SECONDARY),
+        text(value)
+            .size(fonts.small)
+            .color(MediaServerTheme::TEXT_PRIMARY),
+        control,
+    ]
+    .spacing(6)
+    .width(Length::Fill)
+    .into()
+}
+
+fn setting_slider(
+    label: &'static str,
+    value: f32,
+    range: RangeInclusive<f32>,
+    unit: &'static str,
+    decimals: usize,
+    on_change: impl Fn(f32) -> UiMessage + 'static,
+    fonts: FontTokens,
+) -> Element<'static, UiMessage> {
+    slider_control(
+        label,
+        format!("{value:.decimals$} {unit}"),
+        slider(range, value, on_change)
+            .step(0.01)
+            .width(Length::Fill)
+            .style(theme::Slider::style())
+            .into(),
+        fonts,
+    )
+}
+fn setting_slider_u64(
+    label: &'static str,
+    value: u64,
+    range: RangeInclusive<u64>,
+    unit: &'static str,
+    on_change: impl Fn(u64) -> UiMessage + 'static,
+    fonts: FontTokens,
+) -> Element<'static, UiMessage> {
+    slider_control(
+        label,
+        format!("{value} {unit}"),
+        slider(
+            *range.start() as f32..=*range.end() as f32,
+            value as f32,
+            move |v| on_change(v as u64),
+        )
+        .step(1.0)
+        .width(Length::Fill)
+        .style(theme::Slider::style())
+        .into(),
+        fonts,
+    )
+}
+fn setting_slider_usize(
+    label: &'static str,
+    value: usize,
+    range: RangeInclusive<usize>,
+    unit: &'static str,
+    on_change: impl Fn(usize) -> UiMessage + 'static,
+    fonts: FontTokens,
+) -> Element<'static, UiMessage> {
+    slider_control(
+        label,
+        format!("{value} {unit}"),
+        slider(
+            *range.start() as f32..=*range.end() as f32,
+            value as f32,
+            move |v| on_change(v as usize),
+        )
+        .step(1.0)
+        .width(Length::Fill)
+        .style(theme::Slider::style())
+        .into(),
+        fonts,
+    )
 }

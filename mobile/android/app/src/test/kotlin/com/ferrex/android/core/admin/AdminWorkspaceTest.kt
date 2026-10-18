@@ -90,6 +90,41 @@ class AdminWorkspaceTest {
         }
     }
 
+    @Test fun revokingCurrentSessionOffersSignInWithoutReplayingDeletion() {
+        MockWebServer().use { server ->
+            val deletes = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/v1/users/self/permissions" -> response(permissionData)
+                request.path == "/api/v1/users/sessions/current" && request.method == "DELETE" -> { deletes.incrementAndGet(); MockResponse().setResponseCode(204) }
+                request.path == "/api/v1/users/sessions" && deletes.get() == 0 -> response("""[{"id":"current","user_id":"self"}]""")
+                else -> MockResponse().setResponseCode(401).setBody("""{"error":"Session revoked"}""")
+            } }; server.start()
+            val model = model(server); model.open("sessions:self"); idle(model)
+            model.revokeSession("current"); idle(model)
+            assertTrue(model.mustSignIn); assertTrue(model.error); assertTrue(model.notice!!.contains("session has ended"))
+            assertEquals(1, deletes.get())
+        }
+    }
+
+    @Test fun rejectedPasswordRetainsSessionAndNonSecretProfileDraft() {
+        MockWebServer().use { server ->
+            val writes = java.util.concurrent.atomic.AtomicInteger(0)
+            val saved = SavedStateHandle()
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/v1/users/self/permissions" -> response(permissionData)
+                request.path == "/api/v1/users/me" && request.method == "PUT" -> { writes.incrementAndGet(); MockResponse().setResponseCode(401).setBody("""{"error":"Current password is incorrect"}""") }
+                request.path == "/api/v1/users/me" -> response("""{"display_name":"QA"}""")
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server, saved); model.open("profile"); idle(model); model.edit("display_name", "Retained QA")
+            model.saveProfile("wrong-secret", "intended-secret"); idle(model)
+            assertFalse(model.mustSignIn); assertTrue(model.error); assertEquals("Retained QA", model.draft().text("display_name"))
+            assertEquals(1, writes.get())
+            val serialized = saved.get<String>("drafts").orEmpty()
+            assertFalse(serialized.contains("wrong-secret")); assertFalse(serialized.contains("intended-secret"))
+        }
+    }
+
     @Test fun acceptedScanIsReconciledByIdWhenHistoryOmitsCorrelation() {
         MockWebServer().use { server ->
             val starts = java.util.concurrent.atomic.AtomicInteger(0)

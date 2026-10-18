@@ -110,6 +110,7 @@ pub struct Outcome {
 }
 #[derive(Default)]
 pub struct Workspace {
+    pub performance_scroll_y: f32,
     pub scan_confirmation: Option<ferrex_model::LibraryId>,
     pub route: Route,
     pub stack: Vec<Route>,
@@ -848,7 +849,14 @@ async fn mutate(
         };
     if sign_in {
         if let Err(error) = &write {
-            if !error.uncertain && error.status != Some(401) {
+            let session_ended = if error.status == Some(401) {
+                matches!(s.request::<Value>(Method::GET, "/api/v1/users/me", None)
+                    .await, Err(e) if e.status == Some(401))
+            } else {
+                false
+            };
+            if !error.uncertain && (error.status != Some(401) || !session_ended)
+            {
                 return Err(format!(
                     "{} The password was cleared; enter it again only after correcting the request.",
                     error.message
@@ -877,7 +885,34 @@ async fn mutate(
             target = Route::User(Some(u.id));
         }
     }
-    let loaded=read(s,target.clone(),roles,broad).await.map_err(|e|format!("Saved outcome is unconfirmed: {e} Your non-secret draft is retained; refresh before retrying."))?;
+    let loaded = if let (Action::RevokeSession(_), Route::Sessions(account)) =
+        (&action, &route)
+    {
+        match s.request(Method::GET, &session_path(*account), None).await {
+            Ok(data) => Loaded {
+                data,
+                ..Default::default()
+            },
+            Err(error) if error.status == Some(401) => {
+                return Ok(Outcome {
+                    loaded: Loaded::default(),
+                    notice: "This session has ended. Sign in with your password to continue.".into(),
+                    route: target,
+                    conflict: false,
+                    sign_in: true,
+                    verified: false,
+                });
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Saved outcome is unconfirmed: {} Refresh before retrying.",
+                    error.message
+                ));
+            }
+        }
+    } else {
+        read(s, target.clone(), roles, broad).await.map_err(|e|format!("Saved outcome is unconfirmed: {e} Your non-secret draft is retained; refresh before retrying."))?
+    };
     match action {
         Action::Delete(id) => {
             verified = !loaded.users.iter().any(|u| u.id == id)
@@ -1088,6 +1123,71 @@ mod tests {
         assert_eq!(
             server.join().unwrap(),
             vec!["PUT /api/v1/users/me HTTP/1.1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn current_session_revoke_returns_to_sign_in_without_retry() {
+        let id = Uuid::new_v4();
+        let (session, server) = fixture(vec![
+            (204, Value::Null),
+            (401, json!({"error":"Session revoked"})),
+        ])
+        .await;
+        let out = mutate(
+            session,
+            Route::Sessions(None),
+            Draft::default(),
+            Action::RevokeSession(id),
+            String::new(),
+            String::new(),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(out.sign_in);
+        assert!(!out.verified);
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                format!("DELETE /api/v1/users/sessions/{id} HTTP/1.1"),
+                "GET /api/v1/users/sessions HTTP/1.1".into(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn password_rejection_401_does_not_end_a_valid_session() {
+        let (session, server) = fixture(vec![
+            (401, json!({"error":"Current password is incorrect"})),
+            (200, json!({"display_name":"QA"})),
+        ])
+        .await;
+        let draft = Draft {
+            fields: BTreeMap::from([("display_name".into(), "QA".into())]),
+            ..Default::default()
+        };
+        assert!(
+            mutate(
+                session,
+                Route::Profile,
+                draft,
+                Action::Save,
+                "new-secret".into(),
+                "wrong-secret".into(),
+                false,
+                false
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                "PUT /api/v1/users/me HTTP/1.1",
+                "GET /api/v1/users/me HTTP/1.1",
+            ]
         );
     }
 

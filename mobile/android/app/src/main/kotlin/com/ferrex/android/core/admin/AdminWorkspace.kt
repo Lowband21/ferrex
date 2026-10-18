@@ -17,6 +17,7 @@ import java.util.UUID
 class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTransport, val identity: AdminIdentity) : ViewModel() {
     private val json = transport.json
     var route by mutableStateOf("account"); private set
+    var profileDisplayName by mutableStateOf<String?>(null); private set
     private var stack = listOf("account")
     var busy by mutableStateOf(false); private set
     var notice by mutableStateOf<String?>(null); private set
@@ -95,7 +96,18 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
         busy = true; mutating = write; notice = null; error = false
         viewModelScope.launch {
             try { block() } catch (_: SupersededRoute) { /* The return route requests its own fresh load. */ } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                if (transport.isCurrent(identity)) { notice = (e as? AdminFailure)?.message ?: "Couldn't read the server response. Refresh and try again."; error = true }
+                if (transport.isCurrent(identity)) {
+                    // A password rejection may also use 401 while the session remains valid.
+                    // Read the current identity before offering sign-in; never replay the write.
+                    if ((e as? AdminFailure)?.status == 401) {
+                        val current = runCatching { transport.request(identity, "/users/me") }
+                        if ((current.exceptionOrNull() as? AdminFailure)?.status == 401) mustSignIn = true
+                    }
+                    if (!transport.isCurrent(identity)) return@launch
+                    notice = if (mustSignIn) "This session has ended. Sign in with your password to continue."
+                        else (e as? AdminFailure)?.message ?: "Couldn't read the server response. Refresh and try again."
+                    error = true
+                }
             } finally { busy = false; mutating = false; if (refreshPending) { refreshPending = false; refresh() } }
         }
     }
@@ -140,6 +152,7 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
             page == "account" -> Unit
             page == "profile" -> {
                 val me = pageRequest(page, generation, "/users/me").objectValue()
+                profileDisplayName = me.text("display_name")
                 seed(page, AdminDraft(mapOf("display_name" to me.text("display_name"))))
             }
             page == "users" -> { requireUserManagement(); requirePermission("users:read"); users = pageUsers(page, generation) }
@@ -194,7 +207,7 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
             mustSignIn = true; notice = if (write.isSuccess) "Password changed. Sign in again." else "The password result is uncertain. Sign in to check it."; return@execute
         }
         val me = transport.request(identity, "/users/me").objectValue()
-        if (write.isSuccess && me.text("display_name") == d.text("display_name")) { notice = "Profile saved."; forget("profile"); seed("profile", d) }
+        if (write.isSuccess && me.text("display_name") == d.text("display_name")) { profileDisplayName = me.text("display_name"); notice = "Profile saved."; forget("profile"); seed("profile", d) }
         else { write.getOrThrow(); throw AdminFailure(null, "The saved profile differs from this draft. Your draft is retained.") }
     }
     fun saveUser(password: String) = execute {

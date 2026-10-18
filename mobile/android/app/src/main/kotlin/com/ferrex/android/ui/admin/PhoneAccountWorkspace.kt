@@ -67,7 +67,7 @@ internal fun PhoneAccountWorkspace(
             if (expanded) {
                 Column(Modifier.width(240.dp).padding(start = 24.dp, top = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Account", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.primary)
-                    Text(state.user.displayName ?: state.user.username, style = MaterialTheme.typography.titleMedium)
+                    Text(model.profileDisplayName ?: state.user.displayName ?: state.user.username, style = MaterialTheme.typography.titleMedium)
                     Text(state.serverUrl, style = MaterialTheme.typography.bodySmall)
                     HorizontalDivider()
                     TextButton(enabled = !model.busy, onClick = model::overview) { Text("Overview") }
@@ -78,7 +78,7 @@ internal fun PhoneAccountWorkspace(
             Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().fillMaxHeight()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (model.route != "account") TextButton(onClick = { model.back() }, modifier = Modifier.testTag("account.back")) { Text("Back") }
-                    Text(if (model.route == "account") state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
+                    Text(if (model.route == "account") model.profileDisplayName ?: state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
                     TextButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
                 }
                 if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())

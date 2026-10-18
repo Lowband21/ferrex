@@ -32,6 +32,10 @@ pub fn update_settings_ui(
     message: SettingsUiMessage,
 ) -> DomainUpdateResult {
     match message {
+        SettingsUiMessage::PerformanceScrolled(y) => {
+            state.domains.settings.workspace.performance_scroll_y = y;
+            DomainUpdateResult::task(Task::none())
+        }
         SettingsUiMessage::Workspace(message) => crate::domains::settings::workspace::update(state, message),
         // Unified settings navigation (new sidebar)
         SettingsUiMessage::NavigateToSection(section) => {
@@ -738,5 +742,16 @@ fn update_runtime_config(
         state.domains.settings.preferences.error =
             Some(format!("Settings could not be saved: {error}"));
     }
-    DomainUpdateResult::task(Task::none())
+    let offset = state.domains.settings.workspace.performance_scroll_y;
+    if state.domains.settings.current_section
+        == crate::domains::settings::SettingsSection::Performance
+        && offset > 0.0
+    {
+        DomainUpdateResult::task(iced::widget::scrollable::scroll_to(
+            "settings-performance",
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
+        ))
+    } else {
+        DomainUpdateResult::task(Task::none())
+    }
 }
