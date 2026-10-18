@@ -191,6 +191,47 @@ pub fn update_auth(
             wrap_task!(handle_logout(state))
         }
 
+        auth::AuthMessage::RetireRevokedSession(session, notice) => {
+            wrap_task!(handle_retire_session(state, session, notice, true))
+        }
+        auth::AuthMessage::EndUnconfirmedSession(session, notice) => {
+            wrap_task!(handle_retire_session(state, session, notice, false))
+        }
+
+        auth::AuthMessage::SessionRetired {
+            session,
+            notice,
+            result,
+        } => {
+            let retirement = match result {
+                Ok(Some(retirement)) if retirement.is_current() => retirement,
+                Err(error) if session.is_current() => {
+                    state.domains.settings.workspace.error = Some(error);
+                    return DomainUpdateResult::task(Task::none());
+                }
+                _ => return DomainUpdateResult::task(Task::none()),
+            };
+            crate::live_target::revoke(state);
+            crate::companion_receiver_root::revoke(state);
+            let messages: Vec<String> = notice
+                .into_iter()
+                .chain(retirement.cleanup_error().map(str::to_owned))
+                .collect();
+            let task = handle_session_retired(
+                state,
+                (!messages.is_empty()).then(|| messages.join(" ")),
+            );
+            DomainUpdateResult::with_events(
+                task.map(DomainMessage::Auth),
+                vec![
+                    CrossDomainEvent::ClearMediaStore,
+                    CrossDomainEvent::ClearLibraries,
+                    CrossDomainEvent::ClearCurrentShowData,
+                    CrossDomainEvent::UserLoggedOut,
+                ],
+            )
+        }
+
         auth::AuthMessage::SessionEnded => {
             if state
                 .domains

@@ -3,6 +3,7 @@
 pub mod input_scope;
 pub mod measure;
 pub mod navigation;
+pub mod poster_reveal;
 use crate::{
     domains::ui::{
         messages::UiMessage,
@@ -190,6 +191,7 @@ pub fn poster_with_play<'a>(
     let menu = state.domains.ui.state.poster_menu_states.get(&card.key);
     let open =
         state.domains.ui.state.poster_menu_open.as_ref() == Some(&card.key);
+    let menu_key = card.key.clone();
     let (face, rotation) = if let Some(menu) = menu {
         (menu.face_from_angle(), Some(menu.angle))
     } else if open {
@@ -239,6 +241,7 @@ pub fn poster_with_play<'a>(
         .width(Length::Fixed(card.width))
         .height(Length::Fixed(card.height))
         .into();
+    let image = poster_reveal::observe(state, image, menu_key, open);
     if let Some(caption) = caption {
         column![image, caption]
             .spacing(4.0 * scale)

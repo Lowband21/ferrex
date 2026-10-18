@@ -63,6 +63,19 @@ pub enum AuthMessage {
     LogoutComplete,
     LogoutFailed(String),
     SessionEnded,
+    RetireRevokedSession(
+        ferrex_player_api::admin::AdminSession,
+        Option<String>,
+    ),
+    EndUnconfirmedSession(
+        ferrex_player_api::admin::AdminSession,
+        Option<String>,
+    ),
+    SessionRetired {
+        session: ferrex_player_api::admin::AdminSession,
+        notice: Option<String>,
+        result: Result<Option<crate::manager::LocalSessionRetirement>, String>,
+    },
 
     // Device auth flow
     DeviceStatusChecked(User, Result<DeviceAuthStatus, String>),
@@ -89,7 +102,10 @@ pub enum AuthMessage {
     ToggleSetupPasswordVisibility,
     SubmitSetup,
     SetupComplete(String, String), // access_token, refresh_token
-    SetupDeviceLoginFailed { username: String, error: String },
+    SetupDeviceLoginFailed {
+        username: String,
+        error: String,
+    },
     SetupCompletedWithWarning(User, UserPermissions, String),
     SetupError(String),
 
@@ -166,6 +182,15 @@ impl std::fmt::Debug for AuthMessage {
             Self::SessionEnded => write!(f, "SessionEnded"),
             Self::LogoutFailed(_) => write!(f, "LogoutFailed(...)"),
             Self::LogoutComplete => write!(f, "LogoutComplete"),
+            Self::RetireRevokedSession(..) => {
+                write!(f, "RetireRevokedSession(...)")
+            }
+            Self::EndUnconfirmedSession(..) => {
+                write!(f, "EndUnconfirmedSession(...)")
+            }
+            Self::SessionRetired { .. } => {
+                write!(f, "SessionRetired(...)")
+            }
 
             // Device auth flow - hide sensitive data
             Self::DeviceStatusChecked(_, _) => {
@@ -326,6 +351,9 @@ impl AuthMessage {
             Self::SessionEnded => "Auth::SessionEnded",
             Self::LogoutFailed(_) => "Auth::LogoutFailed",
             Self::LogoutComplete => "Auth::LogoutComplete",
+            Self::RetireRevokedSession(..) => "Auth::RetireRevokedSession",
+            Self::EndUnconfirmedSession(..) => "Auth::EndUnconfirmedSession",
+            Self::SessionRetired { .. } => "Auth::SessionRetired",
 
             // Device auth flow
             Self::DeviceStatusChecked(_, _) => "Auth::DeviceStatusChecked",

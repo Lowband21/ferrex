@@ -36,6 +36,7 @@ use crate::storage::{AuthStorage, StoredAuth};
 #[cfg(test)]
 use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
 use ferrex_player_api::ApiClient;
+use ferrex_player_api::admin::AdminSession;
 
 pub use ferrex_player_api::auth::{
     AutoLoginScope, DeviceAuthStatus, DeviceLoginRequest,
@@ -177,6 +178,33 @@ struct PinChallengeResponse {
     #[serde(rename = "expires_in_secs")]
     _expires_in_secs: i64,
     pin_salt: String,
+}
+
+/// Completion fence for local cleanup after an ended or unconfirmed session.
+/// A later login attempt or endpoint replacement makes the receipt stale.
+#[derive(Clone)]
+pub struct LocalSessionRetirement {
+    owner: Arc<AtomicU64>,
+    epoch: u64,
+    client: ApiClient,
+    cleanup_error: Option<String>,
+}
+
+impl LocalSessionRetirement {
+    pub fn is_current(&self) -> bool {
+        !self.client.is_retired()
+            && self.owner.load(Ordering::SeqCst) == self.epoch
+    }
+
+    pub fn cleanup_error(&self) -> Option<&str> {
+        self.cleanup_error.as_deref()
+    }
+}
+
+impl std::fmt::Debug for LocalSessionRetirement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LocalSessionRetirement(<login scoped>)")
+    }
 }
 
 /// Coordinates authenticated sessions and opt-in durable device state.
@@ -1246,34 +1274,92 @@ impl AuthManager {
             .await
     }
 
+    // Caller holds session_commit and has checked the expected login.
+    async fn clear_local_session(
+        &self,
+    ) -> (u64, Option<AuthToken>, AuthResult<()>) {
+        let epoch = self.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let token = self.api_client.get_token().await;
+        let user = self.get_current_user().await;
+        self.api_client.set_token(None).await;
+        self.auth_state.logout();
+        let preference_result = if let Some(user) = user {
+            self.auth_storage
+                .set_auto_login(&user.id, false)
+                .await
+                .map_err(|e| {
+                    AuthError::Internal(format!(
+                        "Could not disable saved sign-in: {e}"
+                    ))
+                })
+        } else {
+            Ok(())
+        };
+        let result = self.clear_keychain().await.and(preference_result);
+        (epoch, token, result)
+    }
+
+    /// Retire only the login whose server revocation was already observed.
+    /// No logout request is needed, and device identity/trust keys are retained.
+    pub async fn retire_revoked_session(
+        &self,
+        expected: &AdminSession,
+    ) -> Option<LocalSessionRetirement> {
+        self.end_local_session(expected).await
+    }
+
+    async fn end_local_session(
+        &self,
+        expected: &AdminSession,
+    ) -> Option<LocalSessionRetirement> {
+        let _commit = self.session_commit.lock().await;
+        if !expected.is_current_for(&self.api_client) {
+            return None;
+        }
+        let (epoch, _, result) = self.clear_local_session().await;
+        Some(self.retirement_receipt(epoch, result))
+    }
+
+    fn retirement_receipt(
+        &self,
+        epoch: u64,
+        local_result: AuthResult<()>,
+    ) -> LocalSessionRetirement {
+        LocalSessionRetirement {
+            owner: self.session_epoch.clone(),
+            epoch,
+            client: self.api_client.clone(),
+            cleanup_error: local_result.err().map(|error| {
+                format!("Signed out locally; saved sign-in could not be cleared: {error}")
+            }),
+        }
+    }
+
+    /// End only the originating local login after an unconfirmed password operation.
+    /// Never add global revocation or replay to an operation whose result is unknown.
+    pub async fn end_unconfirmed_session(
+        &self,
+        expected: &AdminSession,
+    ) -> Option<LocalSessionRetirement> {
+        self.end_local_session(expected).await
+    }
+
     /// Logout current user
     pub async fn logout(&self) -> AuthResult<()> {
-        let token;
-        let local_result;
-        {
+        let (_, token, local_result) = {
             let _commit = self.session_commit.lock().await;
             self.check_epoch(self.session_epoch.load(Ordering::SeqCst))?;
-            self.session_epoch.fetch_add(1, Ordering::SeqCst);
-            token = self.api_client.get_token().await;
-            let user = self.get_current_user().await;
-            self.api_client.set_token(None).await;
-            self.auth_state.logout();
-            let preference_result = if let Some(user) = user {
-                self.auth_storage
-                    .set_auto_login(&user.id, false)
-                    .await
-                    .map_err(|e| {
-                        AuthError::Internal(format!(
-                            "Could not disable saved sign-in: {e}"
-                        ))
-                    })
-            } else {
-                Ok(())
-            };
-            local_result = self.clear_keychain().await.and(preference_result);
-        }
-        // Capture the bearer before clearing shared state, and never refresh logout.
-        let remote_result = if let Some(token) = token {
+            self.clear_local_session().await
+        };
+        let remote_result = self.logout_remote(token).await;
+        local_result?;
+        remote_result
+    }
+
+    // Explicit user-selected logout uses the original bearer. Local storage
+    // errors must not suppress this bounded remote request.
+    async fn logout_remote(&self, token: Option<AuthToken>) -> AuthResult<()> {
+        if let Some(token) = token {
             let response = self.api_client.http_client().post(self.api_client.build_url(v1::auth::LOGOUT))
                 .bearer_auth(token.access_token).json(&json!({})).timeout(std::time::Duration::from_secs(2))
                 .send().await.map_err(|e| AuthError::Network(NetworkError::RequestFailed(format!("Signed out locally; server sign-out could not be confirmed: {e}"))));
@@ -1284,9 +1370,7 @@ impl AuthManager {
             }
         } else {
             Ok(())
-        };
-        local_result?;
-        remote_result
+        }
     }
 
     /// Switch to a different user account without app restart

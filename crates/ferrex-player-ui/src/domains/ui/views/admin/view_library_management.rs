@@ -10,7 +10,7 @@ use crate::{
             views::admin::view_library_form,
         },
     },
-    infra::theme::accent,
+    infra::{design_tokens::SizeProvider, theme::accent},
     state::State,
 };
 use ferrex_core::player_prelude::{
@@ -36,6 +36,7 @@ use uuid::Uuid;
     profiling::function
 )]
 pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
     let permissions = state.permission_checker();
     let destructive_action_pending = state
         .domains
@@ -55,10 +56,12 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
         return view_library_form(state, form_data);
     }
 
-    let mut content = column![].spacing(20).padding(20);
+    let mut content = column![]
+        .spacing(sizes.scale(20.0))
+        .padding(sizes.scale(20.0));
     if state.domains.settings.workspace.scan_confirmation.is_some() {
         use crate::domains::settings::workspace::Message;
-        content=content.push(container(column![text("Prepare a separate scan?").size(20),text("First check active scans and history. A separate scan is a new request even when the previous start is unconfirmed."),row![button("Cancel").on_press(SettingsUiMessage::Workspace(Message::CancelPrepareScan).into()),button("Prepare separate scan").on_press(SettingsUiMessage::Workspace(Message::ConfirmPrepareScan).into())].spacing(12)].spacing(12)).padding(16).style(theme::Container::Card.style()));
+        content=content.push(container(column![text("Prepare a separate scan?").size(sizes.font.subtitle),text("First check active scans and history. A separate scan is a new request even when the previous start is unconfirmed."),row![button(text("Cancel").size(sizes.font.caption)).on_press(SettingsUiMessage::Workspace(Message::CancelPrepareScan).into()),button(text("Prepare separate scan").size(sizes.font.caption)).on_press(SettingsUiMessage::Workspace(Message::ConfirmPrepareScan).into())].spacing(sizes.scale(12.0))].spacing(sizes.scale(12.0))).padding(sizes.scale(16.0)).style(theme::Container::Card.style()));
     }
 
     // Build header with conditional buttons
@@ -68,7 +71,8 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
     // Add Create Library button only if user has permission
     if permissions.has_permission("libraries:create") {
         let create_button =
-            button("Create Library").style(theme::Button::Primary.style());
+            button(text("Create Library").size(sizes.font.caption))
+                .style(theme::Button::Primary.style());
         let create_button = if destructive_action_pending {
             create_button
         } else {
@@ -76,7 +80,7 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
                 .on_press(SettingsUiMessage::ShowLibraryForm(None).into())
         };
         header_row = header_row.push(create_button);
-        header_row = header_row.push(Space::new().width(10));
+        header_row = header_row.push(Space::new().width(sizes.scale(10.0)));
     }
 
     // Add Clear All Data button only if user can reset database
@@ -88,8 +92,8 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
         } else {
             "🗑 Clear All Data"
         };
-        let clear_button =
-            button(label).style(theme::Button::Destructive.style());
+        let clear_button = button(text(label).size(sizes.font.caption))
+            .style(theme::Button::Destructive.style());
         let clear_button = if destructive_action_pending {
             clear_button
         } else {
@@ -109,16 +113,16 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
         &state.domains.library.state.library_form_success
     {
         let success_row = row![
-            icon_text(Icon::Check),
+            icon_text(Icon::Check).size(sizes.icon.sm),
             text(success_message)
-                .size(16)
+                .size(sizes.font.body)
                 .color(theme::MediaServerTheme::SUCCESS),
         ]
-        .spacing(12)
+        .spacing(sizes.scale(12.0))
         .align_y(iced::Alignment::Center);
 
         let success_card = container(success_row)
-            .padding([12, 16])
+            .padding([sizes.scale(12.0), sizes.scale(16.0)])
             .style(theme::Container::SuccessBox.style());
 
         content = content.push(success_card);
@@ -133,14 +137,14 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
             .iter()
             .map(|message| {
                 text(message)
-                    .size(14)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::ERROR_COLOR)
                     .into()
             })
             .collect::<Vec<Element<'_, UiMessage>>>();
         content = content.push(
-            container(column(errors).spacing(6))
-                .padding([12, 16])
+            container(column(errors).spacing(sizes.scale(6.0)))
+                .padding([sizes.scale(12.0), sizes.scale(16.0)])
                 .style(theme::Container::ErrorBox.style()),
         );
     }
@@ -158,14 +162,14 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
             container(
                 column![
                     text("No Libraries Configured")
-                        .size(24)
+                        .size(sizes.font.title)
                         .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                    Space::new().height(10),
+                    Space::new().height(sizes.scale(10.0)),
                     text("Create a library to start managing your media collection.")
-                        .size(16)
+                        .size(sizes.font.body)
                         .color(theme::MediaServerTheme::TEXT_SUBDUED),
                 ]
-                .spacing(10)
+                .spacing(sizes.scale(10.0))
                 .align_x(iced::Alignment::Center),
             )
             .width(Length::Fill)
@@ -174,30 +178,29 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
             .center_y(Length::Fill),
         );
     } else {
-        let libraries_list = scrollable(
-            column(
-                state
-                    .domains
-                    .ui
-                    .state
-                    .repo_accessor
-                    .libraries_index()
-                    .expect("Failed to lock repository")
-                    .iter()
-                    .map(|library_id| {
-                        create_library_card(state, library_id, &permissions)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .spacing(15),
-        );
+        let libraries_list = column(
+            state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .libraries_index()
+                .expect("Failed to lock repository")
+                .iter()
+                .map(|library_id| {
+                    create_library_card(state, library_id, &permissions)
+                })
+                .collect::<Vec<_>>(),
+        )
+        .spacing(sizes.scale(15.0));
 
         content = content.push(libraries_list);
     }
 
-    container(content)
+    scrollable(container(content).width(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
+        .style(theme::Scrollable::style())
         .into()
 }
 
@@ -206,6 +209,7 @@ fn create_library_card<'a>(
     library_id: &Uuid,
     permissions: &permissions::PermissionChecker,
 ) -> Element<'a, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
     let library_opt = state
         .domains
         .ui
@@ -234,13 +238,14 @@ fn create_library_card<'a>(
             ArchivedLibraryType::Series => "📺",
         };
 
-        let status_text = if library.enabled {
+        let status_text = (if library.enabled {
             text("Enabled").color(theme::MediaServerTheme::SUCCESS)
         } else {
             text("Disabled").color(theme::MediaServerTheme::TEXT_SUBDUED)
-        };
+        })
+        .size(sizes.font.caption);
 
-        let mut action_buttons = row![].spacing(10);
+        let mut action_buttons = row![].spacing(sizes.scale(10.0));
 
         // Scan button (only if user has scan permission)
         if permissions.can_scan_libraries() && library.enabled {
@@ -270,8 +275,9 @@ fn create_library_card<'a>(
                 "Scan"
             };
 
-            let scan_button = button(scan_button_label)
-                .style(theme::Button::Secondary.style());
+            let scan_button =
+                button(text(scan_button_label).size(sizes.font.caption))
+                    .style(theme::Button::Secondary.style());
             let scan_button = if active_manual_scan.is_some()
                 || scan_start_pending
                 || action_pending
@@ -299,8 +305,8 @@ fn create_library_card<'a>(
             } else {
                 "Reset Library"
             };
-            let reset_button =
-                button(label).style(theme::Button::Secondary.style());
+            let reset_button = button(text(label).size(sizes.font.caption))
+                .style(theme::Button::Secondary.style());
             let reset_button = if action_pending {
                 reset_button
             } else {
@@ -316,8 +322,8 @@ fn create_library_card<'a>(
 
         // Edit button (only if user has update permission)
         if permissions.has_permission("libraries:update") {
-            let edit_button =
-                button("Edit").style(theme::Button::Secondary.style());
+            let edit_button = button(text("Edit").size(sizes.font.caption))
+                .style(theme::Button::Secondary.style());
             let edit_button = if action_pending {
                 edit_button
             } else {
@@ -342,8 +348,8 @@ fn create_library_card<'a>(
             } else {
                 "Delete"
             };
-            let delete_button =
-                button(label).style(theme::Button::Destructive.style());
+            let delete_button = button(text(label).size(sizes.font.caption))
+                .style(theme::Button::Destructive.style());
             let delete_button = if action_pending {
                 delete_button
             } else {
@@ -361,13 +367,13 @@ fn create_library_card<'a>(
             row![
                 // Library icon and info
                 row![
-                    text(library_type_icon).size(24),
+                    text(library_type_icon).size(sizes.font.title),
                     column![
                         row![
                             text(library.name.to_string())
-                                .size(18)
+                                .size(sizes.font.body_lg)
                                 .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                            Space::new().width(10),
+                            Space::new().width(sizes.scale(10.0)),
                             status_text,
                         ]
                         .align_y(iced::Alignment::Center),
@@ -378,20 +384,21 @@ fn create_library_card<'a>(
                                 .expect("Invalid or non existant library path")
                                 .to_string()
                         )
-                        .size(14)
+                        .size(sizes.font.caption)
                         .color(theme::MediaServerTheme::TEXT_SECONDARY),
                     ]
-                    .spacing(5),
+                    .spacing(sizes.scale(5.0)),
                 ]
-                .spacing(15)
+                .spacing(sizes.scale(15.0))
                 .align_y(iced::Alignment::Center)
-                .width(Length::Fill),
+                .width(Length::Shrink),
                 // Action buttons
-                action_buttons,
+                action_buttons.wrap(),
             ]
             .align_y(iced::Alignment::Center)
-            .padding(20),
+            .wrap(),
         )
+        .padding(sizes.scale(20.0))
         .style(theme::Container::Card.style())
         .width(Length::Fill)
         .into()
@@ -399,16 +406,16 @@ fn create_library_card<'a>(
         container(
             column![
                 text("No Libraries Configured")
-                    .size(24)
+                    .size(sizes.font.title)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                Space::new().height(10),
+                Space::new().height(sizes.scale(10.0)),
                 text(
                     "Create a library to start managing your media collection."
                 )
-                .size(16)
+                .size(sizes.font.body)
                 .color(theme::MediaServerTheme::TEXT_SUBDUED),
             ]
-            .spacing(10)
+            .spacing(sizes.scale(10.0))
             .align_x(iced::Alignment::Center),
         )
         .width(Length::Fill)
@@ -433,6 +440,7 @@ fn active_scan_panel_snapshots(state: &State) -> Vec<ScanSnapshotDto> {
 }
 
 fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
     let scans = active_scan_panel_snapshots(state);
 
     if scans.is_empty() {
@@ -451,21 +459,21 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
 
     let header = row![
         row![
-            icon_text(Icon::Activity),
+            icon_text(Icon::Activity).size(sizes.icon.sm),
             text("Scanner Status")
-                .size(20)
+                .size(sizes.font.subtitle)
                 .color(theme::MediaServerTheme::TEXT_PRIMARY),
         ]
-        .spacing(10)
+        .spacing(sizes.scale(10.0))
         .align_y(iced::Alignment::Center),
         Space::new().width(Length::Fill),
         text(scan_panel_count_label(&scans))
-            .size(14)
+            .size(sizes.font.caption)
             .color(theme::MediaServerTheme::TEXT_SECONDARY),
     ]
     .align_y(iced::Alignment::Center);
 
-    let mut items = column![header].spacing(12);
+    let mut items = column![header].spacing(sizes.scale(12.0));
     // Metrics panel summary
     if let Some(metrics) = &state.domains.library.state.scan_metrics {
         let q = &metrics.queue_depths;
@@ -474,10 +482,10 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 "Queue depths — scan:{} analyze:{} metadata:{} index:{} images:{}",
                 q.folder_scan, q.analyze, q.metadata, q.index, q.image_fetch
             ))
-            .size(12)
+            .size(sizes.font.small)
             .color(theme::MediaServerTheme::TEXT_SECONDARY),
             Space::new().width(Length::Fill),
-            button("Refresh Metrics")
+            button(text("Refresh Metrics").size(sizes.font.caption))
                 .on_press(SettingsUiMessage::FetchScanMetrics.into())
                 .style(theme::Button::Secondary.style())
         ]
@@ -485,7 +493,7 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
 
         items = items.push(
             container(summary)
-                .padding([8, 12])
+                .padding([sizes.scale(8.0), sizes.scale(12.0)])
                 .style(theme::Container::Default.style()),
         );
     } else {
@@ -493,16 +501,16 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
             container(
                 row![
                     text("Scanner metrics not loaded")
-                        .size(12)
+                        .size(sizes.font.small)
                         .color(theme::MediaServerTheme::TEXT_SECONDARY),
                     Space::new().width(Length::Fill),
-                    button("Load Metrics")
+                    button(text("Load Metrics").size(sizes.font.caption))
                         .on_press(SettingsUiMessage::FetchScanMetrics.into())
                         .style(theme::Button::Secondary.style()),
                 ]
                 .align_y(iced::Alignment::Center),
             )
-            .padding([8, 12])
+            .padding([sizes.scale(8.0), sizes.scale(12.0)])
             .style(theme::Container::Default.style()),
         );
     }
@@ -511,16 +519,13 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
             container(
                 row![
                     text("No active scans at the moment")
-                        .size(14)
+                        .size(sizes.font.caption)
                         .color(theme::MediaServerTheme::TEXT_SECONDARY),
                     Space::new().width(Length::Fill),
-                    button("Start Scan")
-                        .on_press(UiMessage::NoOp)
-                        .style(theme::Button::Secondary.style()),
                 ]
                 .align_y(iced::Alignment::Center),
             )
-            .padding([12, 16])
+            .padding([sizes.scale(12.0), sizes.scale(16.0)])
             .style(theme::Container::Card.style()),
         );
     } else {
@@ -604,10 +609,13 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 .map(|yoke| yoke.get().name.to_string())
                 .unwrap_or_else(|| snapshot.library_id.to_string());
 
-            let status_badge =
-                container(text(status_label.0).size(13).color(status_label.1))
-                    .padding([4, 8])
-                    .style(theme::Container::HeaderAccent.style());
+            let status_badge = container(
+                text(status_label.0)
+                    .size(sizes.font.caption)
+                    .color(status_label.1),
+            )
+            .padding([sizes.scale(4.0), sizes.scale(8.0)])
+            .style(theme::Container::HeaderAccent.style());
 
             let path_text = current_path
                 .as_deref()
@@ -616,56 +624,52 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
 
             let stats_row = row![
                 text(format!("{completed_items}/{total_items} items"))
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                Space::new().width(20),
                 text(format!("Validated: {validated_items}"))
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                Space::new().width(20),
                 text(format!("Unchanged: {known_unchanged_items}"))
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                Space::new().width(20),
                 text(format!("Skipped: {skipped_items}"))
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                Space::new().width(20),
                 text(format!("Retrying: {retrying_items}"))
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                Space::new().width(20),
                 text(format!("Needs attention: {needs_attention_items}"))
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                Space::new().width(20),
                 text(path_text)
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
             ]
-            .align_y(iced::Alignment::Center);
+            .spacing(sizes.scale(20.0))
+            .align_y(iced::Alignment::Center)
+            .wrap();
 
             let progress_bar = row![
                 container(
                     container(Space::new().width(Length::Fixed(percent * 3.0)))
-                        .height(6)
+                        .height(sizes.scale(6.0))
                         .style(theme::Container::ProgressBar.style()),
                 )
                 .width(Length::FillPortion(3))
-                .height(6)
+                .height(sizes.scale(6.0))
                 .style(theme::Container::ProgressBarBackground.style()),
-                Space::new().width(10),
+                Space::new().width(sizes.scale(10.0)),
                 text(format!("{percent:.0}%"))
-                    .size(13)
+                    .size(sizes.font.caption)
                     .color(theme::MediaServerTheme::TEXT_PRIMARY),
             ]
             .align_y(iced::Alignment::Center);
 
-            let mut actions = row![].spacing(8);
+            let mut actions = row![].spacing(sizes.scale(8.0));
             match snapshot.status {
                 ScanLifecycleStatus::Running => {
                     actions = actions.push(
-                        button("Pause")
+                        button(text("Pause").size(sizes.font.caption))
                             .on_press(
                                 SettingsUiMessage::PauseLibraryScan(
                                     snapshot.library_id,
@@ -676,7 +680,7 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                             .style(theme::Button::Secondary.style()),
                     );
                     actions = actions.push(
-                        button("Cancel")
+                        button(text("Cancel").size(sizes.font.caption))
                             .on_press(
                                 SettingsUiMessage::CancelLibraryScan(
                                     snapshot.library_id,
@@ -689,7 +693,7 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 }
                 ScanLifecycleStatus::Paused => {
                     actions = actions.push(
-                        button("Resume")
+                        button(text("Resume").size(sizes.font.caption))
                             .on_press(
                                 SettingsUiMessage::ResumeLibraryScan(
                                     snapshot.library_id,
@@ -700,7 +704,7 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                             .style(theme::Button::Primary.style()),
                     );
                     actions = actions.push(
-                        button("Cancel")
+                        button(text("Cancel").size(sizes.font.caption))
                             .on_press(
                                 SettingsUiMessage::CancelLibraryScan(
                                     snapshot.library_id,
@@ -713,7 +717,7 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 }
                 ScanLifecycleStatus::Pending => {
                     actions = actions.push(
-                        button("Cancel")
+                        button(text("Cancel").size(sizes.font.caption))
                             .on_press(
                                 SettingsUiMessage::CancelLibraryScan(
                                     snapshot.library_id,
@@ -736,7 +740,7 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 needs_attention_items,
             ) {
                 actions = actions.push(
-                    button("Rescan library")
+                    button(text("Rescan library").size(sizes.font.caption))
                         .on_press(
                             SettingsUiMessage::ScanLibrary(snapshot.library_id)
                                 .into(),
@@ -748,19 +752,19 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
             let mut scan_details = column![
                 row![
                     text(library_name)
-                        .size(16)
+                        .size(sizes.font.body)
                         .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                    Space::new().width(Length::Fixed(12.0)),
+                    Space::new().width(Length::Fixed(sizes.scale(12.0))),
                     status_badge,
                 ]
                 .align_y(iced::Alignment::Center)
-                .spacing(8),
-                Space::new().height(8),
+                .spacing(sizes.scale(8.0)),
+                Space::new().height(sizes.scale(8.0)),
                 progress_bar,
-                Space::new().height(6),
+                Space::new().height(sizes.scale(6.0)),
                 stats_row,
             ]
-            .spacing(6)
+            .spacing(sizes.scale(6.0))
             .width(Length::Fill);
 
             if let Some(copy) = scan_recovery_copy(
@@ -774,20 +778,24 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 needs_attention_items,
             ) {
                 scan_details = scan_details.push(
-                    text(copy).size(12).color(theme::MediaServerTheme::WARNING),
+                    text(copy)
+                        .size(sizes.font.small)
+                        .color(theme::MediaServerTheme::WARNING),
                 );
             }
 
-            if let Some(reason_details) = reason_details_panel(reason_details) {
+            if let Some(reason_details) =
+                reason_details_panel(reason_details, sizes)
+            {
                 scan_details = scan_details.push(reason_details);
             }
 
             items = items.push(
                 container(
-                    row![scan_details, actions]
-                        .align_y(iced::Alignment::Center),
+                    column![scan_details, actions.wrap()]
+                        .spacing(sizes.spacing.sm),
                 )
-                .padding(16)
+                .padding(sizes.scale(16.0))
                 .style(theme::Container::Card.style()),
             );
         }
@@ -800,7 +808,7 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
 }
 
 fn scan_panel_count_label(scans: &[ScanSnapshotDto]) -> String {
-    let running = scans
+    let active = scans
         .iter()
         .filter(|scan| {
             matches!(
@@ -834,11 +842,11 @@ fn scan_panel_count_label(scans: &[ScanSnapshotDto]) -> String {
         .count();
 
     if needs_attention > 0 {
-        format!("{running} running • {needs_attention} needs attention")
+        format!("{active} active • {needs_attention} needs attention")
     } else if skipped > 0 {
-        format!("{running} running • {skipped} skipped")
+        format!("{active} active • {skipped} skipped")
     } else {
-        format!("{running} running")
+        format!("{active} active")
     }
 }
 
@@ -972,16 +980,17 @@ fn scan_recovery_copy(
 
 fn reason_details_panel(
     reason_details: &[ScanPathReasonDetail],
+    sizes: &SizeProvider,
 ) -> Option<Element<'static, UiMessage>> {
     if reason_details.is_empty() {
         return None;
     }
 
-    let mut details = column![].spacing(4);
+    let mut details = column![].spacing(sizes.scale(4.0));
     for detail in reason_details.iter().take(3) {
         details = details.push(
             text(reason_detail_copy(detail))
-                .size(12)
+                .size(sizes.font.small)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
         );
     }
@@ -989,14 +998,14 @@ fn reason_details_panel(
     if reason_details.len() > 3 {
         details = details.push(
             text(format!("+{} more path notes", reason_details.len() - 3))
-                .size(12)
+                .size(sizes.font.small)
                 .color(theme::MediaServerTheme::TEXT_SUBDUED),
         );
     }
 
     Some(
         container(details)
-            .padding([8, 12])
+            .padding([sizes.scale(8.0), sizes.scale(12.0)])
             .style(theme::Container::Default.style())
             .into(),
     )
@@ -1400,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn panel_count_reports_attention_instead_of_running_only() {
+    fn panel_count_reports_active_work_and_attention() {
         let mut running = snapshot(ScanLifecycleStatus::Running);
         let mut failed = snapshot(ScanLifecycleStatus::Failed);
         failed.needs_attention_items = 1;
@@ -1408,7 +1417,12 @@ mod tests {
 
         assert_eq!(
             scan_panel_count_label(&[running.clone(), failed]),
-            "1 running • 1 needs attention"
+            "1 active • 1 needs attention"
+        );
+
+        assert_eq!(
+            scan_panel_count_label(&[snapshot(ScanLifecycleStatus::Paused)]),
+            "1 active"
         );
 
         running.retrying_items = 1;

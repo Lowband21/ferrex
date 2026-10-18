@@ -1,18 +1,18 @@
 use crate::{
     common::focus::ids,
-    common::ui_utils::{Icon, icon_text},
     domains::{
         library::{media_root_browser, types::LibraryFormData},
         ui::{messages::UiMessage, settings_ui::SettingsUiMessage, theme},
     },
+    infra::design_tokens::SizeProvider,
     state::State,
 };
 use ferrex_core::player_prelude::{MediaRootEntry, MediaRootEntryKind};
 use iced::{
     Element, Length,
     widget::{
-        Space, button, checkbox, column, container, radio, row, scrollable,
-        text, text_input,
+        Space, button, checkbox, column, container, radio, responsive, row,
+        scrollable, text, text_input,
     },
 };
 
@@ -28,10 +28,12 @@ pub fn view_library_form<'a>(
     state: &'a State,
     form_data: &'a LibraryFormData,
 ) -> Element<'a, UiMessage> {
-    let mut content = column![].spacing(20).padding(20);
+    let sizes = &state.domains.ui.state.size_provider;
+    let mut content = column![]
+        .spacing(sizes.scale(20.0))
+        .padding(sizes.scale(20.0));
     let browser_state = &state.domains.library.state.media_root_browser;
 
-    let sizes = &state.domains.ui.state.size_provider;
     content = content.push(
         column![
             button(text("Back to Libraries").size(sizes.font.caption))
@@ -44,7 +46,7 @@ pub fn view_library_form<'a>(
             })
             .size(sizes.font.title)
         ]
-        .spacing(12),
+        .spacing(sizes.scale(12.0)),
     );
 
     // Keep a stable widget tree before the form fields to preserve focus when
@@ -69,9 +71,9 @@ pub fn view_library_form<'a>(
                         })
                         .collect::<Vec<_>>(),
                 )
-                .spacing(5),
+                .spacing(sizes.scale(5.0)),
             )
-            .padding(10)
+            .padding(sizes.scale(10.0))
             .style(theme::Container::ErrorBox.style())
             .width(Length::Fill)
             .into()
@@ -79,7 +81,7 @@ pub fn view_library_form<'a>(
     content = content.push(error_box);
 
     // Form fields
-    let mut form_content = column![].spacing(15);
+    let mut form_content = column![].spacing(sizes.scale(15.0));
 
     // Library Name
     form_content = form_content.push(
@@ -92,10 +94,10 @@ pub fn view_library_form<'a>(
                         |s| SettingsUiMessage::UpdateLibraryFormName(s).into()
                     )
                     .id(ids::library_form_name())
-                    .padding(10)
+                    .padding(sizes.scale(10.0))
                     .size(sizes.font.body),
             ]
-        .spacing(5),
+        .spacing(sizes.scale(5.0)),
     );
 
     // Library Type
@@ -115,8 +117,9 @@ pub fn view_library_form<'a>(
                         )
                         .into()
                     }
-                ),
-                Space::new().width(Length::Fixed(30.0)),
+                )
+                .text_size(sizes.font.body),
+                Space::new().width(Length::Fixed(sizes.scale(30.0))),
                 radio(
                     "TV Shows",
                     "TvShows",
@@ -127,11 +130,12 @@ pub fn view_library_form<'a>(
                         )
                         .into()
                     }
-                ),
+                )
+                .text_size(sizes.font.body),
             ]
-            .spacing(20)
+            .spacing(sizes.scale(20.0))
         ]
-        .spacing(5),
+        .spacing(sizes.scale(5.0)),
     );
 
     // Paths
@@ -149,10 +153,10 @@ pub fn view_library_form<'a>(
             )
             .on_input(|s| SettingsUiMessage::UpdateLibraryFormPaths(s).into())
             .id(ids::library_form_paths())
-            .padding(10)
+            .padding(sizes.scale(10.0))
             .size(sizes.font.body),
         ]
-        .spacing(5),
+        .spacing(sizes.scale(5.0)),
     );
 
     let root_hint = browser_state
@@ -167,7 +171,7 @@ pub fn view_library_form<'a>(
             .size(sizes.font.small)
             .color(theme::MediaServerTheme::TEXT_DIMMED),
     ]
-    .spacing(2);
+    .spacing(sizes.scale(2.0));
     if browser_state.visible {
         root_info = root_info.push(
             text(format!("Browsing: {}", browser_state.display_path))
@@ -177,7 +181,7 @@ pub fn view_library_form<'a>(
     }
     form_content = form_content.push(
         row![
-            button("Browse Server Media Root")
+            button(text("Browse Server Media Root").size(sizes.font.caption))
                 .on_press(
                     SettingsUiMessage::LibraryMediaRoot(
                         media_root_browser::Message::Open
@@ -185,11 +189,11 @@ pub fn view_library_form<'a>(
                     .into()
                 )
                 .style(theme::Button::Secondary.style()),
-            Space::new().width(Length::Fixed(12.0)),
+            Space::new().width(Length::Fixed(sizes.scale(12.0))),
             root_info.width(Length::Fill),
         ]
         .align_y(iced::Alignment::Center)
-        .spacing(10),
+        .spacing(sizes.scale(10.0)),
     );
 
     // Scan Interval
@@ -206,10 +210,10 @@ pub fn view_library_form<'a>(
                     SettingsUiMessage::UpdateLibraryFormScanInterval(s).into()
                 })
                 .id(ids::library_form_scan_interval())
-                .padding(10)
+                .padding(sizes.scale(10.0))
                 .size(sizes.font.body),
         ]
-        .spacing(5),
+        .spacing(sizes.scale(5.0)),
     );
 
     // Enabled checkbox
@@ -218,7 +222,7 @@ pub fn view_library_form<'a>(
             .on_toggle(|_| SettingsUiMessage::ToggleLibraryFormEnabled.into())
             .label("Enabled")
             .style(theme::Checkbox::style())
-            .spacing(8)
+            .spacing(sizes.scale(8.0))
             .text_size(sizes.font.body),
     );
 
@@ -227,7 +231,7 @@ pub fn view_library_form<'a>(
             .on_toggle(|_| SettingsUiMessage::ToggleLibraryFormAutoScan.into())
             .label("Run automatic maintenance scans")
             .style(theme::Checkbox::style())
-            .spacing(8)
+            .spacing(sizes.scale(8.0))
             .text_size(sizes.font.body),
     );
 
@@ -238,7 +242,7 @@ pub fn view_library_form<'a>(
             })
             .label("Watch for filesystem changes")
             .style(theme::Checkbox::style())
-            .spacing(8)
+            .spacing(sizes.scale(8.0))
             .text_size(sizes.font.body),
     );
 
@@ -250,39 +254,33 @@ pub fn view_library_form<'a>(
                 })
                 .label("Start scan immediately")
                 .style(theme::Checkbox::style())
-                .spacing(8)
+                .spacing(sizes.scale(8.0))
                 .text_size(sizes.font.body),
         );
     }
 
     content = content.push(
-        container(form_content.padding(20))
+        container(form_content.padding(sizes.scale(20.0)))
             .style(theme::Container::Card.style())
             .width(Length::Fill),
     );
-
-    if browser_state.visible {
-        content = content.push(
-            container(media_root_browser_modal(state))
-                .style(theme::Container::ModalOverlay.style())
-                .width(Length::Fill)
-                .height(Length::Fill),
-        );
-    }
 
     // Action buttons
     content = content.push(
         row![
             Space::new().width(Length::Fill),
-            button("Cancel")
+            button(text("Cancel").size(sizes.font.caption))
                 .on_press(SettingsUiMessage::HideLibraryForm.into())
                 .style(theme::Button::Secondary.style()),
-            Space::new().width(Length::Fixed(10.0)),
-            button(if form_data.editing {
-                "Update Library"
-            } else {
-                "Create Library"
-            })
+            Space::new().width(Length::Fixed(sizes.scale(10.0))),
+            button(
+                text(if form_data.editing {
+                    "Update Library"
+                } else {
+                    "Create Library"
+                })
+                .size(sizes.font.caption)
+            )
             .on_press(SettingsUiMessage::SubmitLibraryForm.into())
             .style(theme::Button::Primary.style()),
         ]
@@ -303,17 +301,44 @@ pub fn view_library_form<'a>(
     .into()
 }
 
-fn media_root_browser_modal<'a>(state: &'a State) -> Element<'a, UiMessage> {
+pub fn view_media_root_browser(state: &State) -> Element<'_, UiMessage> {
+    responsive(move |bounds| media_root_browser_panel(state, bounds)).into()
+}
+
+fn media_root_browser_panel(
+    state: &State,
+    bounds: iced::Size,
+) -> Element<'_, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    // Preserve the requested font scale, while leaving room for folder actions
+    // in a short viewport instead of multiplying all surrounding whitespace.
+    let compact =
+        bounds.height < sizes.scale(420.0) || bounds.width < sizes.scale(720.0);
+    let outer_padding = if compact {
+        sizes.spacing.xs.min(8.0)
+    } else {
+        sizes.spacing.md.min(24.0)
+    };
+    let panel_padding = if compact {
+        sizes.spacing.sm.min(12.0)
+    } else {
+        sizes.spacing.lg.min(32.0)
+    };
+    let gap = if compact {
+        sizes.spacing.sm.min(12.0)
+    } else {
+        sizes.spacing.md.min(24.0)
+    };
     let browser = &state.domains.library.state.media_root_browser;
     let entries = browser.entries.clone();
     let breadcrumbs = browser.breadcrumbs.clone();
 
     let header = row![
-        text("Browse Server Media Root")
-            .size(20)
+        text("Choose a folder")
+            .size(sizes.font.subtitle)
+            .width(Length::Fill)
             .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        Space::new().width(Length::Fill),
-        button("Close")
+        button(text("Close").size(sizes.font.caption))
             .on_press(
                 SettingsUiMessage::LibraryMediaRoot(
                     media_root_browser::Message::Close
@@ -321,11 +346,12 @@ fn media_root_browser_modal<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .into()
             )
             .style(theme::Button::Secondary.style())
-            .padding([6, 14]),
+            .padding([sizes.scale(6.0), sizes.scale(14.0)]),
     ]
+    .spacing(gap)
     .align_y(iced::Alignment::Center);
 
-    let mut body = column![header].spacing(16);
+    let mut body = column![].spacing(gap);
 
     body = body.push(
         text(
@@ -337,7 +363,7 @@ fn media_root_browser_modal<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     "Container media root not configured yet.".into()
                 }),
         )
-        .size(14)
+        .size(sizes.font.caption)
         .color(theme::MediaServerTheme::TEXT_SECONDARY),
     );
 
@@ -350,7 +376,7 @@ fn media_root_browser_modal<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 } else {
                     Some(crumb.relative_path.clone())
                 };
-                button(text(crumb.label))
+                button(text(crumb.label).size(sizes.font.caption))
                     .on_press(
                         SettingsUiMessage::LibraryMediaRoot(
                             media_root_browser::Message::Browse {
@@ -360,68 +386,86 @@ fn media_root_browser_modal<'a>(state: &'a State) -> Element<'a, UiMessage> {
                         .into(),
                     )
                     .style(theme::Button::Secondary.style())
-                    .padding([4, 10])
+                    .padding([sizes.scale(4.0), sizes.scale(10.0)])
                     .into()
             })
             .collect::<Vec<_>>();
-        body =
-            body.push(row(buttons).spacing(6).align_y(iced::Alignment::Center));
+        body = body.push(
+            row(buttons)
+                .spacing(sizes.scale(6.0))
+                .align_y(iced::Alignment::Center)
+                .wrap(),
+        );
     }
 
     if let Some(error) = &browser.error {
         body = body.push(
             container(
                 text(error)
-                    .size(12)
+                    .size(sizes.font.small)
                     .color(theme::MediaServerTheme::ERROR_COLOR),
             )
-            .padding([8, 12])
+            .padding([sizes.scale(8.0), sizes.scale(12.0)])
             .style(theme::Container::ErrorBox.style()),
         );
     }
 
-    let list: Element<'a, UiMessage> = if browser.is_loading {
+    let list: Element<'_, UiMessage> = if browser.is_loading {
         container(
             text("Loading…")
-                .size(14)
+                .size(sizes.font.caption)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
         )
-        .padding([12, 0])
+        .padding([sizes.scale(12.0), sizes.scale(0.0)])
         .into()
     } else if entries.is_empty() {
         container(
             text("This directory is empty.")
-                .size(12)
+                .size(sizes.font.small)
                 .color(theme::MediaServerTheme::TEXT_SECONDARY),
         )
-        .padding([12, 0])
+        .padding([sizes.scale(12.0), sizes.scale(0.0)])
         .into()
     } else {
         let entry_elements = entries
             .into_iter()
-            .map(render_media_root_entry)
+            .map(|entry| render_media_root_entry(entry, sizes))
             .collect::<Vec<_>>();
 
-        scrollable(column(entry_elements).spacing(8))
-            .direction(scrollable::Direction::Vertical(
-                scrollable::Scrollbar::default(),
-            ))
-            .height(Length::Fixed(300.0))
-            .style(theme::Scrollable::style())
-            .into()
+        column(entry_elements).spacing(sizes.spacing.sm).into()
     };
 
     body = body.push(list);
 
-    container(body)
-        .padding(24)
-        .style(theme::Container::Modal.style())
-        .width(Length::Fixed(720.0))
+    let panel = container(
+        column![
+            header,
+            scrollable(body)
+                .height(Length::Fill)
+                .style(theme::Scrollable::style()),
+        ]
+        .spacing(gap),
+    )
+    .padding(panel_padding)
+    .style(theme::Container::Modal.style())
+    .width(Length::Fill)
+    .max_width(sizes.scale(720.0))
+    .height(Length::Fill)
+    .max_height(sizes.scale(600.0));
+
+    container(panel)
+        .padding(outer_padding)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(theme::Container::ModalOverlay.style())
         .into()
 }
 
 fn render_media_root_entry(
     entry: MediaRootEntry,
+    sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
     let MediaRootEntry {
         name,
@@ -444,23 +488,23 @@ fn render_media_root_entry(
 
     let mut info = column![
         text(name.clone())
-            .size(14)
+            .size(sizes.font.caption)
             .color(theme::MediaServerTheme::TEXT_PRIMARY),
         text(format!("{descriptor} • {}", display_path))
-            .size(12)
+            .size(sizes.font.small)
             .color(theme::MediaServerTheme::TEXT_SECONDARY),
     ]
-    .spacing(4);
+    .spacing(sizes.scale(4.0));
 
     if is_symlink {
         info = info.push(
             text("Symbolic link")
-                .size(12)
+                .size(sizes.font.small)
                 .color(theme::MediaServerTheme::TEXT_DIMMED),
         );
     }
 
-    let mut actions = iced::widget::Row::new().spacing(6);
+    let mut actions = iced::widget::Row::new().spacing(sizes.scale(6.0));
     if kind == MediaRootEntryKind::Directory {
         let target = if relative_path.is_empty() {
             None
@@ -468,7 +512,7 @@ fn render_media_root_entry(
             Some(relative_path.clone())
         };
         actions = actions.push(
-            button("Open")
+            button(text("Open").size(sizes.font.caption))
                 .on_press(
                     SettingsUiMessage::LibraryMediaRoot(
                         media_root_browser::Message::Browse { path: target },
@@ -476,12 +520,12 @@ fn render_media_root_entry(
                     .into(),
                 )
                 .style(theme::Button::Secondary.style())
-                .padding([6, 12]),
+                .padding([sizes.scale(6.0), sizes.scale(12.0)]),
         );
 
         if name != ".." {
             actions = actions.push(
-                button("Select")
+                button(text("Select").size(sizes.font.caption))
                     .on_press(
                         SettingsUiMessage::LibraryMediaRoot(
                             media_root_browser::Message::PathSelected(
@@ -491,7 +535,7 @@ fn render_media_root_entry(
                         .into(),
                     )
                     .style(theme::Button::Primary.style())
-                    .padding([6, 12]),
+                    .padding([sizes.scale(6.0), sizes.scale(12.0)]),
             );
         }
     }
@@ -503,11 +547,15 @@ fn render_media_root_entry(
     };
 
     container(
-        row![text(icon).size(18), info.width(Length::Fill), actions,]
-            .spacing(12)
-            .align_y(iced::Alignment::Center),
+        row![
+            text(icon).size(sizes.font.body_lg),
+            info.width(Length::Fill),
+            actions,
+        ]
+        .spacing(sizes.scale(12.0))
+        .align_y(iced::Alignment::Center),
     )
-    .padding([6, 8])
+    .padding([sizes.scale(6.0), sizes.scale(8.0)])
     .style(theme::Container::Default.style())
     .into()
 }

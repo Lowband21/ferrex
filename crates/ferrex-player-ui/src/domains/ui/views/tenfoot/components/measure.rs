@@ -1,5 +1,6 @@
 //! Observe the existing native section's actual layout, without changing it.
 //! This uses the same Widget/Shell measurement seam as Browse's native host.
+use iced::advanced::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget,
     layout::{Limits, Node},
@@ -56,7 +57,7 @@ pub fn reveal_group<'a, Message: 'a>(
         key: String::new(),
         minimum: 0.0,
         measured: Box::new(|_| None),
-        reveal: target.map(|(id, fallback)| RevealTarget {
+        reveal: target.map(|(id, fallback)| RevealTarget::Group {
             id,
             fallback,
             viewport_height,
@@ -64,10 +65,69 @@ pub fn reveal_group<'a, Message: 'a>(
     })
 }
 
-struct RevealTarget {
-    id: Id,
-    fallback: Id,
-    viewport_height: f32,
+/// A subregion of a tight native widget, expressed in its own normalized
+/// coordinates. The existing poster menu owns these row coordinates.
+pub fn reveal_fraction<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    target: Option<(Id, Rectangle)>,
+) -> Element<'a, Message> {
+    Element::new(Measure {
+        content,
+        key: String::new(),
+        minimum: 0.0,
+        measured: Box::new(|_| None),
+        reveal: target.map(|(id, fraction)| RevealTarget::Fraction {
+            id,
+            fraction,
+            frame: None,
+        }),
+    })
+}
+
+/// Visible read-only focus on a measured part of one existing text widget.
+pub fn focus_fraction<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    target: Option<(Id, Rectangle)>,
+    scale: f32,
+) -> Element<'a, Message> {
+    Element::new(Measure {
+        content,
+        key: String::new(),
+        minimum: 0.0,
+        measured: Box::new(|_| None),
+        reveal: target.map(|(id, fraction)| RevealTarget::Fraction {
+            id,
+            fraction,
+            frame: Some(scale),
+        }),
+    })
+}
+
+fn fraction_bounds(
+    native: Rectangle,
+    fraction: Rectangle,
+    frame: Option<f32>,
+) -> Rectangle {
+    let padding = frame.map_or(0.0, |scale| 4.0 * scale);
+    Rectangle {
+        x: native.x + native.width * fraction.x - padding,
+        y: native.y + native.height * fraction.y - padding,
+        width: native.width * fraction.width + 2.0 * padding,
+        height: native.height * fraction.height + 2.0 * padding,
+    }
+}
+
+enum RevealTarget {
+    Group {
+        id: Id,
+        fallback: Id,
+        viewport_height: f32,
+    },
+    Fraction {
+        id: Id,
+        fraction: Rectangle,
+        frame: Option<f32>,
+    },
 }
 
 struct ContainerBounds<'a> {
@@ -144,24 +204,41 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer>
         operation: &mut dyn Operation,
     ) {
         if let Some(reveal) = &self.reveal {
-            let group = layout.bounds();
-            let bounds = if group.height <= reveal.viewport_height {
-                Some(group)
-            } else {
-                let mut fallback = ContainerBounds {
-                    id: &reveal.fallback,
-                    bounds: None,
-                };
-                self.content.as_widget_mut().operate(
-                    &mut tree.children[0],
-                    layout,
-                    renderer,
-                    &mut fallback,
-                );
-                fallback.bounds
+            let (id, bounds) = match reveal {
+                RevealTarget::Group {
+                    id,
+                    fallback,
+                    viewport_height,
+                } => {
+                    let group = layout.bounds();
+                    let bounds = if group.height <= *viewport_height {
+                        Some(group)
+                    } else {
+                        let mut fallback = ContainerBounds {
+                            id: fallback,
+                            bounds: None,
+                        };
+                        self.content.as_widget_mut().operate(
+                            &mut tree.children[0],
+                            layout,
+                            renderer,
+                            &mut fallback,
+                        );
+                        fallback.bounds
+                    };
+                    (id, bounds)
+                }
+                RevealTarget::Fraction {
+                    id,
+                    fraction,
+                    frame,
+                } => {
+                    let native = layout.bounds();
+                    (id, Some(fraction_bounds(native, *fraction, *frame)))
+                }
             };
             if let Some(bounds) = bounds {
-                operation.container(Some(&reveal.id), bounds);
+                operation.container(Some(id), bounds);
             }
             operation.traverse(&mut |operation| {
                 self.content.as_widget_mut().operate(
@@ -231,6 +308,29 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer>
             cursor,
             viewport,
         );
+        if let Some(RevealTarget::Fraction {
+            fraction,
+            frame: Some(scale),
+            ..
+        }) = &self.reveal
+        {
+            renderer.fill_quad(
+                renderer::Quad {
+                    bounds: fraction_bounds(
+                        layout.bounds(),
+                        *fraction,
+                        Some(*scale),
+                    ),
+                    border: iced::Border {
+                        color: super::PRIMARY,
+                        width: 3.0 * scale,
+                        radius: (4.0 * scale).into(),
+                    },
+                    ..Default::default()
+                },
+                iced::Color::TRANSPARENT,
+            );
+        }
     }
     fn mouse_interaction(
         &self,

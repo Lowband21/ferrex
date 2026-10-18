@@ -275,6 +275,17 @@ fn role_text_style(
     with_text_measure(plan.typography.role(role), measure)
 }
 
+fn title_revision(title: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    title.hash(&mut hash);
+    hash.finish()
+}
+fn title_page_height(plan: &DetailLayoutPlan) -> f32 {
+    let available = (plan.available_height - 8.0 * plan.scale).max(1.0);
+    let line = plan.typography.hero_title.line_height_px().max(1.0);
+    ((available / line).floor().max(1.0) * line).min(available)
+}
+
 fn styled_text<'a>(
     content: impl Into<String>,
     style: DetailTextStyle,
@@ -624,6 +635,7 @@ impl TenFootDetailItemId {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TenFootDetailFocusId {
     Action(TenFootDetailAction),
+    Title(usize),
     ChannelControls(MediaID),
     Metadata(usize),
     PanelItem {
@@ -641,6 +653,8 @@ pub struct TenFootDetailState {
     panel_windows: HashMap<TenFootDetailPanelId, usize>,
     panel_positions: HashMap<TenFootDetailPanelId, usize>,
     channel_opener: Option<TenFootDetailAction>,
+    title_opener: Option<TenFootDetailAction>,
+    title_measure: Option<(MediaID, u32, u32, u32, u64, f32)>,
     hero_measure: Option<(MediaID, u32, u32, u32, f32)>,
     channel_measure: Option<(MediaID, u32, u32, f32)>,
     metadata_measure: Option<(MediaID, u32, u32, f32)>,
@@ -657,6 +671,8 @@ impl Default for TenFootDetailState {
             panel_windows: HashMap::new(),
             panel_positions: HashMap::new(),
             channel_opener: None,
+            title_opener: None,
+            title_measure: None,
             hero_measure: None,
             channel_measure: None,
             metadata_measure: None,
@@ -678,6 +694,22 @@ impl TenFootDetailState {
             .as_ref()
             .filter(|focus| data.contains_focus(focus))
             .cloned()
+            .or_else(|| {
+                let TenFootDetailFocusId::Title(page) =
+                    self.focus_id.as_ref()?
+                else {
+                    return None;
+                };
+                if data.title_pages() > 0 {
+                    Some(TenFootDetailFocusId::Title(
+                        (*page).min(data.title_pages() - 1),
+                    ))
+                } else {
+                    self.title_opener
+                        .map(TenFootDetailFocusId::Action)
+                        .filter(|focus| data.contains_focus(focus))
+                }
+            })
             .or_else(|| {
                 let TenFootDetailFocusId::Metadata(page) =
                     self.focus_id.as_ref()?
@@ -752,7 +784,10 @@ impl TenFootDetailState {
     ) -> Task<UiMessage> {
         // Hero actions use their actual widget bounds. A later rail/metadata
         // measurement must not undo that reveal by following the whole hero.
-        if matches!(focus, TenFootDetailFocusId::Action(_)) {
+        if matches!(
+            focus,
+            TenFootDetailFocusId::Action(_) | TenFootDetailFocusId::Title(_)
+        ) {
             return Task::none();
         }
         let Some((top, height)) = data.focus_vertical_bounds(focus, plan)
@@ -791,6 +826,15 @@ impl TenFootDetailState {
 
 #[derive(Debug, Clone)]
 pub enum TenFootDetailMessage {
+    TitleMeasured {
+        media: MediaID,
+        width: u32,
+        viewport_height: u32,
+        scale: u32,
+        revision: u64,
+        height: f32,
+        witness: LayoutWitness,
+    },
     LayoutReady {
         media: MediaID,
         focus: TenFootDetailFocusId,
@@ -804,7 +848,7 @@ pub enum TenFootDetailMessage {
         height: f32,
         witness: LayoutWitness,
     },
-    ActionRevealed {
+    FocusRevealed {
         media: MediaID,
         focus: TenFootDetailFocusId,
         witness: LayoutWitness,
@@ -972,10 +1016,27 @@ struct TenFootDetailData {
     channel_height: f32,
     metadata_height: f32,
     metadata_page_height: f32,
+    title_height: f32,
+    title_page_height: f32,
+    title_action: Option<TenFootDetailAction>,
     native_panel_heights: HashMap<TenFootDetailPanelId, f32>,
 }
 
 impl TenFootDetailData {
+    fn title_pages(&self) -> usize {
+        if self.title_height > self.title_page_height {
+            (self.title_height / self.title_page_height.max(1.0)).ceil()
+                as usize
+        } else {
+            0
+        }
+    }
+    fn title_return_focus(&self) -> Option<TenFootDetailFocusId> {
+        self.title_action
+            .map(TenFootDetailFocusId::Action)
+            .filter(|focus| self.contains_focus(focus))
+            .or_else(|| self.first_focus())
+    }
     fn metadata_pages(&self) -> usize {
         (self.metadata_height / self.metadata_page_height.max(1.0))
             .ceil()
@@ -1032,6 +1093,22 @@ impl TenFootDetailData {
             );
         }
         let plan = tenfoot_detail_layout_plan(state);
+        data.title_action = state.domains.ui.state.tenfoot_detail.title_opener;
+        data.title_page_height = title_page_height(&plan);
+        data.title_height = state
+            .domains
+            .ui
+            .state
+            .tenfoot_detail
+            .title_measure
+            .filter(|(media, width, height, scale, revision, _)| {
+                Some(*media) == detail_media(state)
+                    && *width == plan.content_width.to_bits()
+                    && *height == plan.viewport_height.to_bits()
+                    && *scale == plan.scale.to_bits()
+                    && *revision == title_revision(&data.title)
+            })
+            .map_or(0.0, |(_, _, _, _, _, height)| height);
         data.channel_media = channel_controls_target(state);
         data.channel_height = state
             .domains
@@ -1171,6 +1248,9 @@ impl TenFootDetailData {
             channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
+            title_height: 0.0,
+            title_page_height: 1.0,
+            title_action: None,
             native_panel_heights: HashMap::new(),
         }
     }
@@ -1351,6 +1431,9 @@ impl TenFootDetailData {
             channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
+            title_height: 0.0,
+            title_page_height: 1.0,
+            title_action: None,
             native_panel_heights: HashMap::new(),
         }
     }
@@ -1477,6 +1560,9 @@ impl TenFootDetailData {
             channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
+            title_height: 0.0,
+            title_page_height: 1.0,
+            title_action: None,
             native_panel_heights: HashMap::new(),
         }
     }
@@ -1600,6 +1686,9 @@ impl TenFootDetailData {
             channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
+            title_height: 0.0,
+            title_page_height: 1.0,
+            title_action: None,
             native_panel_heights: HashMap::new(),
         }
     }
@@ -1620,6 +1709,9 @@ impl TenFootDetailData {
             channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
+            title_height: 0.0,
+            title_page_height: 1.0,
+            title_action: None,
             native_panel_heights: HashMap::new(),
         }
     }
@@ -1633,6 +1725,7 @@ impl TenFootDetailData {
 
     fn contains_focus(&self, focus: &TenFootDetailFocusId) -> bool {
         match focus {
+            TenFootDetailFocusId::Title(page) => *page < self.title_pages(),
             TenFootDetailFocusId::ChannelControls(media) => {
                 self.channel_media == Some(*media)
             }
@@ -1769,6 +1862,7 @@ impl TenFootDetailData {
         focus: &TenFootDetailFocusId,
     ) -> Option<TenFootDetailActivation> {
         match focus {
+            TenFootDetailFocusId::Title(_) => None,
             TenFootDetailFocusId::Metadata(_)
             | TenFootDetailFocusId::ChannelControls(_) => None,
             TenFootDetailFocusId::Action(action) => self
@@ -1795,6 +1889,7 @@ impl TenFootDetailData {
             }
             Some(
                 TenFootDetailFocusId::Action(_)
+                | TenFootDetailFocusId::Title(_)
                 | TenFootDetailFocusId::ChannelControls(_)
                 | TenFootDetailFocusId::Metadata(_),
             )
@@ -1839,6 +1934,16 @@ impl TenFootDetailData {
         let columns = columns.max(1);
 
         match current {
+            TenFootDetailFocusId::Title(page) => match direction {
+                SpatialDirection::Up if page > 0 => {
+                    Some(TenFootDetailFocusId::Title(page - 1))
+                }
+                SpatialDirection::Down if page + 1 < self.title_pages() => {
+                    Some(TenFootDetailFocusId::Title(page + 1))
+                }
+                SpatialDirection::Down => self.title_return_focus(),
+                _ => Some(TenFootDetailFocusId::Title(page)),
+            },
             TenFootDetailFocusId::Action(action) => {
                 let action_index = self.action_index(action).unwrap_or(0);
                 match direction {
@@ -1860,9 +1965,11 @@ impl TenFootDetailData {
                         .channel_focus()
                         .or_else(|| self.first_lower_focus(action_index))
                         .or(Some(TenFootDetailFocusId::Action(action))),
-                    SpatialDirection::Up => {
-                        Some(TenFootDetailFocusId::Action(action))
-                    }
+                    SpatialDirection::Up => Some(if self.title_pages() > 0 {
+                        TenFootDetailFocusId::Title(0)
+                    } else {
+                        TenFootDetailFocusId::Action(action)
+                    }),
                 }
             }
             TenFootDetailFocusId::ChannelControls(media) => match direction {
@@ -1989,6 +2096,7 @@ impl TenFootDetailData {
         plan: &DetailLayoutPlan,
     ) -> Option<(f32, f32)> {
         match focus {
+            TenFootDetailFocusId::Title(_) => None,
             TenFootDetailFocusId::ChannelControls(_) => Some((
                 plan.page_padding_y + hero_height(plan) + plan.hero_gap,
                 self.channel_height.max(1.0).min(
@@ -2108,16 +2216,13 @@ pub(crate) fn channel_controls_active(state: &State, media: MediaID) -> bool {
 /// Up from the hero's action row reaches the shared remembered header. Panel
 /// movement still uses the owned logical rail graph and scroll following.
 pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
+    let data = TenFootDetailData::from_state(state);
     direction == SpatialDirection::Up
-        && matches!(
-            state
-                .domains
-                .ui
-                .state
-                .tenfoot_detail
-                .resolved_focus(&TenFootDetailData::from_state(state)),
-            Some(TenFootDetailFocusId::Action(_))
-        )
+        && match state.domains.ui.state.tenfoot_detail.resolved_focus(&data) {
+            Some(TenFootDetailFocusId::Title(0)) => true,
+            Some(TenFootDetailFocusId::Action(_)) => data.title_pages() == 0,
+            _ => false,
+        }
 }
 
 fn presentation_active(state: &State) -> bool {
@@ -2158,7 +2263,10 @@ fn reveal_current_focus(
     {
         return DomainUpdateResult::task(Task::none());
     }
-    if matches!(focus, TenFootDetailFocusId::Action(_)) {
+    if matches!(
+        focus,
+        TenFootDetailFocusId::Action(_) | TenFootDetailFocusId::Title(_)
+    ) {
         let id = state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
         return DomainUpdateResult::task(
             crate::common::input_focus::measure_reveal(
@@ -2168,7 +2276,7 @@ fn reveal_current_focus(
             )
             .map(move |measurement| {
                 DomainMessage::Ui(
-                    TenFootDetailMessage::ActionRevealed {
+                    TenFootDetailMessage::FocusRevealed {
                         media,
                         focus: focus.clone(),
                         witness: witness.clone(),
@@ -2194,6 +2302,41 @@ pub fn update_tenfoot_detail(
     message: TenFootDetailMessage,
 ) -> DomainUpdateResult {
     match message {
+        TenFootDetailMessage::TitleMeasured {
+            media,
+            width,
+            viewport_height,
+            scale,
+            revision,
+            height,
+            witness,
+        } => {
+            let plan = tenfoot_detail_layout_plan(state);
+            let data = TenFootDetailData::from_state(state);
+            if !presentation_active(state)
+                || !witness.is_current(state)
+                || detail_media(state) != Some(media)
+                || width != plan.content_width.to_bits()
+                || viewport_height != plan.viewport_height.to_bits()
+                || scale != plan.scale.to_bits()
+                || revision != title_revision(&data.title)
+                || !height.is_finite()
+                || height < 0.0
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.domains.ui.state.tenfoot_detail.title_measure =
+                Some((media, width, viewport_height, scale, revision, height));
+            let data = TenFootDetailData::from_state(state);
+            return state
+                .domains
+                .ui
+                .state
+                .tenfoot_detail
+                .resolved_focus(&data)
+                .map(|focus| reveal_current_focus(state, media, focus, witness))
+                .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+        }
         TenFootDetailMessage::LayoutReady {
             media,
             focus,
@@ -2236,7 +2379,7 @@ pub fn update_tenfoot_detail(
                 .map(|focus| reveal_current_focus(state, media, focus, witness))
                 .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
         }
-        TenFootDetailMessage::ActionRevealed {
+        TenFootDetailMessage::FocusRevealed {
             media,
             focus,
             witness,
@@ -2245,7 +2388,11 @@ pub fn update_tenfoot_detail(
             let data = TenFootDetailData::from_state(state);
             if presentation_active(state)
                 && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
-                && matches!(focus, TenFootDetailFocusId::Action(_))
+                && matches!(
+                    focus,
+                    TenFootDetailFocusId::Action(_)
+                        | TenFootDetailFocusId::Title(_)
+                )
                 && witness.is_current(state)
                 && measurement.is_current(state)
                 && detail_media(state) == Some(media)
@@ -2446,6 +2593,13 @@ pub fn update_tenfoot_detail(
                 {
                     detail.channel_opener = Some(*action);
                 }
+                if let (
+                    Some(TenFootDetailFocusId::Action(action)),
+                    TenFootDetailFocusId::Title(_),
+                ) = (current.as_ref(), &next)
+                {
+                    detail.title_opener = Some(*action);
+                }
                 detail.focus_id = Some(next.clone());
                 detail.follow_focus_window(
                     &data,
@@ -2521,9 +2675,26 @@ pub fn update_tenfoot_detail(
             }
             DomainUpdateResult::task(task_for_activation(activation))
         }
-        TenFootDetailMessage::Back => DomainUpdateResult::task(Task::done(
-            DomainMessage::Ui(UiShellMessage::NavigateBack.into()),
-        )),
+        TenFootDetailMessage::Back => {
+            let data = TenFootDetailData::from_state(state);
+            if matches!(
+                state.domains.ui.state.tenfoot_detail.resolved_focus(&data),
+                Some(TenFootDetailFocusId::Title(_))
+            ) {
+                return data
+                    .title_return_focus()
+                    .map(|focus| {
+                        update_tenfoot_detail(
+                            state,
+                            TenFootDetailMessage::Focus(focus),
+                        )
+                    })
+                    .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+            }
+            DomainUpdateResult::task(Task::done(DomainMessage::Ui(
+                UiShellMessage::NavigateBack.into(),
+            )))
+        }
         TenFootDetailMessage::Scrolled(viewport) => {
             let offset = viewport.absolute_offset();
             let bounds = viewport.bounds();
@@ -2909,7 +3080,58 @@ fn view_hero<'a>(
         // A fixed line budget otherwise discards the rest at large scales.
         title_style.overflow = DetailTextOverflow::Wrap;
     }
-    let title = budgeted_text(data.title.clone(), title_style, hero_width);
+    let title =
+        container(budgeted_text(data.title.clone(), title_style, hero_width))
+            .id(iced::widget::Id::new("tenfoot-detail-title"))
+            .into();
+    let title_receipt = detail_media(state).zip(LayoutWitness::capture(state));
+    let revision = title_revision(&data.title);
+    let width = plan.content_width.to_bits();
+    let viewport_height = plan.viewport_height.to_bits();
+    let scale = plan.scale.to_bits();
+    let title_key = title_receipt.as_ref().map_or_else(
+        || "detail-title:inactive".into(),
+        |(media, witness)| {
+            format!("detail-title:{media:?}:{revision}:{}", witness.key())
+        },
+    );
+    let title = measure::observe_height(title, title_key, 0.0, move |height| {
+        title_receipt.as_ref().map(|(media, witness)| {
+            TenFootDetailMessage::TitleMeasured {
+                media: *media,
+                width,
+                viewport_height,
+                scale,
+                revision,
+                height,
+                witness: witness.clone(),
+            }
+            .into()
+        })
+    });
+    let title_target = focused
+        .filter(|_| state.domains.ui.state.tenfoot_shell.header_focus.is_none())
+        .and_then(|focus| {
+            let TenFootDetailFocusId::Title(page) = focus else {
+                return None;
+            };
+            if !data.contains_focus(focus) {
+                return None;
+            }
+            let top = *page as f32 * data.title_page_height;
+            Some((
+                focus_reveal_id(focus),
+                iced::Rectangle {
+                    x: 0.0,
+                    y: top / data.title_height,
+                    width: 1.0,
+                    height: (data.title_height - top)
+                        .min(data.title_page_height)
+                        / data.title_height,
+                },
+            ))
+        });
+    let title = measure::focus_fraction(title, title_target, plan.scale);
     let (title_group, tail_action_shelf): (
         Element<'a, UiMessage>,
         Option<Element<'a, UiMessage>>,
@@ -4278,6 +4500,93 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn d6_tall_title_native_pages_preserve_all_lines_and_action_return() {
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.window_size = iced::Size::new(960.0, 540.0);
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(3.0));
+        state.domains.ui.state.scaled_layout =
+            ScaledLayout::new(3.0, grid::EFFECTIVE_SPACING);
+        let plan = tenfoot_detail_layout_plan(&state);
+        let mut data = detail_data(&[]);
+        data.title = "101 Dalmatians II: Patch's London Adventure".into();
+        let opener =
+            TenFootDetailFocusId::Action(TenFootDetailAction::StartOver);
+        let title_bounds = {
+            let hero = view_hero(&state, &data, Some(&opener), &plan);
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 4096.0),
+                hero,
+            );
+            ui.find(iced::widget::Id::new("tenfoot-detail-title"))
+                .unwrap()
+                .bounds()
+        };
+        assert!(
+            title_bounds.height > plan.available_height,
+            "native title must actually exceed this short body"
+        );
+        // Feed the real native height, as the production TitleMeasured receipt
+        // does, rather than assuming a title line count or text-height estimate.
+        data.title_height = title_bounds.height;
+        data.title_page_height = title_page_height(&plan);
+        data.title_action = Some(TenFootDetailAction::StartOver);
+        let mut current = data
+            .move_focus(Some(&opener), SpatialDirection::Up, 1, 1)
+            .unwrap();
+        assert_eq!(current, TenFootDetailFocusId::Title(0));
+        let mut covered_bottom = title_bounds.y;
+        for page in 0..data.title_pages() {
+            assert_eq!(current, TenFootDetailFocusId::Title(page));
+            assert!(
+                data.activation_for_focus(&current).is_none(),
+                "reading cannot play, Save or leave detail"
+            );
+            let hero = view_hero(&state, &data, Some(&current), &plan);
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 4096.0),
+                hero,
+            );
+            let native = ui.find(focus_reveal_id(&current)).unwrap();
+            let bounds = native.bounds();
+            assert!(
+                bounds.height <= plan.available_height + 0.01,
+                "complete native reading focus fits the actual body: {bounds:?}"
+            );
+            assert!(
+                bounds.y <= covered_bottom + 0.01,
+                "reading pages must not skip native title lines"
+            );
+            covered_bottom = bounds.y + bounds.height;
+            drop(native);
+            drop(ui);
+            current = data
+                .move_focus(Some(&current), SpatialDirection::Down, 1, 1)
+                .unwrap();
+        }
+        assert_eq!(
+            current, opener,
+            "last Down restores the original Start Over action"
+        );
+        assert!(
+            covered_bottom >= title_bounds.y + title_bounds.height,
+            "all native title text is covered"
+        );
+        let mut retained = TenFootDetailState::new();
+        retained.focus_id =
+            Some(TenFootDetailFocusId::Title(data.title_pages() - 1));
+        retained.title_opener = Some(TenFootDetailAction::StartOver);
+        data.title_height = 0.0; // old native measurement is invalid after resize
+        assert_eq!(
+            retained.resolved_focus(&data),
+            Some(opener),
+            "a no-longer-tall title returns to the same action"
+        );
+    }
+
+    #[tokio::test]
     async fn d6_short_hero_keeps_primary_action_inside_native_content_after_wrapping()
      {
         let mut data = detail_data(&[]);
@@ -4593,6 +4902,9 @@ mod tests {
             channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
+            title_height: 0.0,
+            title_page_height: 1.0,
+            title_action: None,
             native_panel_heights: HashMap::new(),
         }
     }
@@ -4993,6 +5305,9 @@ mod tests {
             channel_height: 0.0,
             metadata_height: 0.0,
             metadata_page_height: 1.0,
+            title_height: 0.0,
+            title_page_height: 1.0,
+            title_action: None,
             native_panel_heights: HashMap::new(),
         };
         let plan = layout_plan(1_280.0, 720.0, 1.0);

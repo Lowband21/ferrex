@@ -81,6 +81,9 @@ struct Server {
     requests: Arc<Mutex<Vec<Request>>>,
     expired: Arc<AtomicBool>,
     refresh_status: Arc<AtomicUsize>,
+    logout_status: Arc<AtomicUsize>,
+    pause_logout: Arc<AtomicBool>,
+    logout_release: Arc<Notify>,
     refresh_started: Arc<Notify>,
     refresh_release: Arc<Notify>,
     pause_refresh: Arc<AtomicBool>,
@@ -183,6 +186,9 @@ impl Server {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let expired = Arc::new(AtomicBool::new(false));
         let refresh_status = Arc::new(AtomicUsize::new(200));
+        let logout_status = Arc::new(AtomicUsize::new(204));
+        let pause_logout = Arc::new(AtomicBool::new(false));
+        let logout_release = Arc::new(Notify::new());
         let refresh_started = Arc::new(Notify::new());
         let refresh_release = Arc::new(Notify::new());
         let pause_refresh = Arc::new(AtomicBool::new(false));
@@ -190,6 +196,9 @@ impl Server {
         let login_release = Arc::new(Notify::new());
         let generation = Arc::new(AtomicUsize::new(0));
         let task = {
+            let logout_status = logout_status.clone();
+            let pause_logout = pause_logout.clone();
+            let logout_release = logout_release.clone();
             let login_started = login_started.clone();
             let login_release = login_release.clone();
             let (
@@ -234,6 +243,9 @@ impl Server {
                     );
                     let login_started = login_started.clone();
                     let login_release = login_release.clone();
+                    let logout_status = logout_status.clone();
+                    let pause_logout = pause_logout.clone();
+                    let logout_release = logout_release.clone();
                     connections.spawn(async move {
                         let request = read_request(&mut socket).await;
                         let path = request.path.clone();
@@ -259,7 +271,13 @@ impl Server {
                                 }
                                 (200, serde_json::to_value(token).unwrap())
                             },
-                            v1::auth::LOGOUT => (204, serde_json::Value::Null),
+                            v1::auth::LOGOUT => {
+                                if pause_logout.load(Ordering::SeqCst) {
+                                    logout_release.notified().await;
+                                    expired.store(true, Ordering::SeqCst);
+                                }
+                                (logout_status.load(Ordering::SeqCst), serde_json::Value::Null)
+                            },
                             v1::users::CURRENT if expired.load(Ordering::SeqCst) => (401, serde_json::Value::Null),
                             v1::users::CURRENT => (200, serde_json::to_value(&user).unwrap()),
                             v1::roles::MY_PERMISSIONS => (200, serde_json::to_value(permissions(user.id)).unwrap()),
@@ -278,6 +296,9 @@ impl Server {
             requests,
             expired,
             refresh_status,
+            logout_status,
+            pause_logout,
+            logout_release,
             refresh_started,
             refresh_release,
             pause_refresh,
@@ -511,6 +532,243 @@ async fn logout_and_reset_fence_a_paused_refresh_and_logout_keeps_original_beare
             assert_eq!(logout.authorization, vec!["Bearer access-0"]);
         }
     }
+}
+
+#[tokio::test]
+async fn revoked_session_retirement_fences_refresh_without_logout_or_device_reset()
+ {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let fresh = manager(&tmp, &server.url);
+    let stored = seed(&fresh, &server).await;
+    fresh.apply_stored_auth(stored).await.unwrap();
+    let session = fresh.api_client.admin_session().unwrap();
+    let identity = tokio::fs::read(&fresh.identity_path).await.unwrap();
+    fresh.ensure_device_signing_key().await.unwrap();
+    let key = fresh.auth_storage.load_device_key().await.unwrap().unwrap();
+    server.logout_status.store(401, Ordering::SeqCst);
+    server.pause_refresh.store(true, Ordering::SeqCst);
+    let refreshing = {
+        let fresh = fresh.clone();
+        tokio::spawn(async move { fresh.refresh_access_token().await })
+    };
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        server.refresh_started.notified(),
+    )
+    .await
+    .unwrap();
+
+    let retirement = fresh.retire_revoked_session(&session).await.unwrap();
+    assert!(retirement.is_current());
+    assert!(retirement.cleanup_error().is_none());
+    assert!(!fresh.auth_state.is_authenticated());
+    assert!(fresh.api_client.get_token().await.is_none());
+    assert!(!fresh.auth_storage.cache_path().exists());
+    assert!(
+        !fresh
+            .auth_storage
+            .is_auto_login_enabled(&server.user.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        tokio::fs::read(&fresh.identity_path).await.unwrap(),
+        identity
+    );
+    assert_eq!(
+        fresh.auth_storage.load_device_key().await.unwrap().unwrap(),
+        key
+    );
+    server.refresh_release.notify_one();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), refreshing)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert!(fresh.api_client.get_token().await.is_none());
+    assert!(!fresh.auth_storage.cache_path().exists());
+    assert!(
+        !server
+            .requests
+            .lock()
+            .await
+            .iter()
+            .any(|r| r.path == v1::auth::LOGOUT)
+    );
+}
+
+#[tokio::test]
+async fn revoked_session_retirement_ignores_other_clients_and_newer_login_attempts()
+ {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let fresh = manager(&tmp, &server.url);
+    let stored = seed(&fresh, &server).await;
+    fresh.apply_stored_auth(stored).await.unwrap();
+    let old_session = fresh.api_client.admin_session().unwrap();
+    let other_tmp = TempDir::new().unwrap();
+    let other = manager(&other_tmp, &server.url);
+    let stored = seed(&other, &server).await;
+    other.apply_stored_auth(stored).await.unwrap();
+    // The origin and bearer match, but the manager/client ownership does not.
+    assert!(
+        fresh
+            .retire_revoked_session(&other.api_client.admin_session().unwrap())
+            .await
+            .is_none()
+    );
+    assert!(fresh.auth_state.is_authenticated());
+    assert!(fresh.auth_storage.cache_path().exists());
+
+    fresh
+        .authenticate_device("replacement".into(), "fake-password".into(), true)
+        .await
+        .unwrap();
+    let current_token =
+        fresh.api_client.get_token().await.unwrap().access_token;
+    assert!(fresh.retire_revoked_session(&old_session).await.is_none());
+    assert_eq!(
+        fresh.api_client.get_token().await.unwrap().access_token,
+        current_token
+    );
+    assert!(fresh.auth_state.is_authenticated());
+    assert!(fresh.auth_storage.cache_path().exists());
+
+    let session = fresh.api_client.admin_session().unwrap();
+    let retirement = fresh.retire_revoked_session(&session).await.unwrap();
+    assert!(retirement.is_current());
+    let logging_in = {
+        let fresh = fresh.clone();
+        tokio::spawn(async move {
+            fresh
+                .authenticate_device(
+                    "paused".into(),
+                    "fake-password".into(),
+                    false,
+                )
+                .await
+        })
+    };
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        server.login_started.notified(),
+    )
+    .await
+    .unwrap();
+    // A late UI completion must not clear a login that has started but not finished.
+    assert!(!retirement.is_current());
+    server.login_release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), logging_in)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(fresh.auth_state.is_authenticated());
+}
+
+#[tokio::test]
+async fn unconfirmed_password_outcome_clears_only_its_local_login_without_late_global_revocation()
+ {
+    for replacement_before_outcome in [false, true] {
+        let server = Server::start().await;
+        let tmp = TempDir::new().unwrap();
+        let fresh = manager(&tmp, &server.url);
+        let stored = seed(&fresh, &server).await;
+        fresh.apply_stored_auth(stored).await.unwrap();
+        let original = fresh.api_client.admin_session().unwrap();
+        // Any accidental global logout would wait here, then invalidate the
+        // replacement session after the client's request has timed out.
+        server.pause_logout.store(true, Ordering::SeqCst);
+        let outcome = Arc::new(Notify::new());
+        let completing = {
+            let fresh = fresh.clone();
+            let outcome = outcome.clone();
+            tokio::spawn(async move {
+                outcome.notified().await;
+                fresh.end_unconfirmed_session(&original).await
+            })
+        };
+        if replacement_before_outcome {
+            fresh
+                .authenticate_device(
+                    "replacement".into(),
+                    "fake-password".into(),
+                    false,
+                )
+                .await
+                .unwrap();
+        }
+        outcome.notify_one();
+        let retirement =
+            tokio::time::timeout(Duration::from_secs(5), completing)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(retirement.is_none(), replacement_before_outcome);
+        if !replacement_before_outcome {
+            assert!(fresh.api_client.get_token().await.is_none());
+            assert!(!fresh.auth_state.is_authenticated());
+            assert!(!fresh.auth_storage.cache_path().exists());
+            assert!(retirement.as_ref().unwrap().cleanup_error().is_none());
+            fresh
+                .authenticate_device(
+                    "replacement".into(),
+                    "fake-password".into(),
+                    false,
+                )
+                .await
+                .unwrap();
+        }
+        // Release the delayed-server trap after the newer login, then validate
+        // it through real HTTP. No old global revocation was dispatched.
+        server.logout_release.notify_waiters();
+        assert!(fresh.auth_state.is_authenticated());
+        assert_eq!(
+            fresh.validate_session().await.unwrap().0.id,
+            server.user.id
+        );
+        assert!(retirement.is_none_or(|receipt| !receipt.is_current()));
+        let requests = server.requests.lock().await;
+        assert!(!requests.iter().any(|r| r.path == v1::auth::LOGOUT));
+        assert!(!requests.iter().any(|r| r.path == v1::auth::REFRESH));
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.path == v1::auth::device::LOGIN)
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn ordinary_logout_still_reports_unconfirmed_remote_revocation() {
+    let server = Server::start().await;
+    let tmp = TempDir::new().unwrap();
+    let fresh = manager(&tmp, &server.url);
+    let stored = seed(&fresh, &server).await;
+    fresh.apply_stored_auth(stored).await.unwrap();
+    server.logout_status.store(401, Ordering::SeqCst);
+    let error = fresh.logout().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("server sign-out could not be confirmed")
+    );
+    assert!(!fresh.auth_state.is_authenticated());
+    assert!(fresh.api_client.get_token().await.is_none());
+    assert!(!fresh.auth_storage.cache_path().exists());
+    let requests = server.requests.lock().await;
+    let logouts: Vec<_> = requests
+        .iter()
+        .filter(|r| r.path == v1::auth::LOGOUT)
+        .collect();
+    assert_eq!(logouts.len(), 1);
+    assert_eq!(logouts[0].authorization, vec!["Bearer access-0"]);
+    assert!(!requests.iter().any(|r| r.path == v1::auth::REFRESH));
 }
 
 #[tokio::test]

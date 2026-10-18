@@ -1,9 +1,11 @@
 //! Library-stage Home over the ordinary authorized row service. Logical row
 //! positions are separate from the bounded member/image window currently held.
+use super::components::measure::{self, LayoutWitness};
 use super::components::{self, Poster, action, frame, label};
 use crate::{
     common::{
         focus::SpatialDirection,
+        input_focus,
         messages::{ContentTaskAuthority, DomainMessage, DomainUpdateResult},
     },
     domains::ui::{
@@ -255,7 +257,14 @@ fn layout_notice(state: &State) -> Option<(&'static str, bool)> {
     }
 }
 
-fn layout_row_height(row: &HomeRow, layout: Layout) -> f32 {
+fn layout_row_height(state: &State, row: &HomeRow, layout: Layout) -> f32 {
+    if let Some((key, heights)) =
+        &state.domains.ui.state.tenfoot_home.row_heights
+        && Some(key) == HomeLayoutKey::capture(state).as_ref()
+        && let Some(height) = heights.get(&row.row_key)
+    {
+        return *height;
+    }
     64.0 * layout.scale
         + if row
             .reason
@@ -652,6 +661,25 @@ pub enum TenFootFocusId {
 struct TenFootPosterMenuOrigin {
     focus: TenFootFocusId,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeLayoutKey {
+    visit: Uuid,
+    snapshot: home_layout::SnapshotKey,
+    width: u32,
+    height: u32,
+    scale: u32,
+}
+impl HomeLayoutKey {
+    fn capture(state: &State) -> Option<Self> {
+        Some(Self {
+            visit: home_layout::visit(state),
+            snapshot: home_layout::snapshot(state)?.key.clone(),
+            width: state.window_size.width.to_bits(),
+            height: state.window_size.height.to_bits(),
+            scale: state.domains.ui.state.size_provider.scale.to_bits(),
+        })
+    }
+}
 #[derive(Debug, Clone)]
 pub struct TenFootHomeState {
     pub focus_id: Option<TenFootFocusId>,
@@ -669,6 +697,9 @@ pub struct TenFootHomeState {
     /// One current-slot construction hint from the shared return owner. It
     /// grants neither semantic focus nor visible summary/artwork demand.
     channel_construction: Option<ChannelSlot>,
+    /// Native row sizes for this exact snapshot and viewport; no focus or
+    /// scroll authority is stored here.
+    row_heights: Option<(HomeLayoutKey, HashMap<String, f32>)>,
 }
 impl Default for TenFootHomeState {
     fn default() -> Self {
@@ -686,6 +717,7 @@ impl Default for TenFootHomeState {
             channel_remembered: HashMap::new(),
             channel_offsets: HashMap::new(),
             channel_construction: None,
+            row_heights: None,
         }
     }
 }
@@ -734,6 +766,21 @@ pub enum TenFootHomeMessage {
     Search,
     Back,
     Scrolled(scrollable::Viewport),
+    RowMeasured {
+        key: HomeLayoutKey,
+        row_key: String,
+        height: f32,
+        witness: LayoutWitness,
+    },
+    LayoutReady {
+        focus: TenFootFocusId,
+        witness: LayoutWitness,
+    },
+    Revealed {
+        focus: TenFootFocusId,
+        witness: LayoutWitness,
+        measurement: input_focus::RevealMeasurement,
+    },
 }
 impl From<TenFootHomeMessage> for UiMessage {
     fn from(message: TenFootHomeMessage) -> Self {
@@ -878,7 +925,7 @@ pub(crate) fn layout_demands(state: &State) -> Vec<LayoutDemand> {
             .map_or(0.0, |_| 64.0 * layout.scale + layout.section_gap);
     let mut demands = Vec::new();
     for row in &data.rows {
-        let height = layout_row_height(row, layout);
+        let height = layout_row_height(state, row, layout);
         if layout_row_has_items(row)
             && top + height >= vertical.start - height
             && top <= vertical.end + height
@@ -924,6 +971,8 @@ fn set_layout_focus(
     focus: LayoutFocusId,
 ) -> Task<UiMessage> {
     let layout = Layout::new(state, state.window_size.width);
+    let native = (!matches!(focus, LayoutFocusId::Channel { .. }))
+        .then(|| TenFootFocusId::Layout(focus.clone()));
     let remember_item = matches!(
         focus,
         LayoutFocusId::Item { .. } | LayoutFocusId::Channel { .. }
@@ -975,7 +1024,8 @@ fn set_layout_focus(
                     .iter()
                     .take(row_index)
                     .map(|row| {
-                        layout_row_height(row, layout) + layout.section_gap
+                        layout_row_height(state, row, layout)
+                            + layout.section_gap
                     })
                     .sum::<f32>();
             Some((
@@ -988,7 +1038,7 @@ fn set_layout_focus(
                 },
                 row_index,
                 top,
-                layout_row_height(row, layout),
+                layout_row_height(state, row, layout),
                 row.kind == HomeRowKind::ContinueWatching,
             ))
         }),
@@ -1047,6 +1097,18 @@ fn set_layout_focus(
             }
             home.layout_windows.insert(key, start);
         }
+    }
+    if let Some(focus) = native {
+        // The current native control owns ordinary Home vertical reveal.
+        // Keep the existing occurrence/window and channel follow authorities.
+        return Task::batch([
+            horizontal,
+            LayoutWitness::capture(state).map_or_else(Task::none, |witness| {
+                Task::done(
+                    TenFootHomeMessage::LayoutReady { focus, witness }.into(),
+                )
+            }),
+        ]);
     }
     let margin = 16.0 * layout.scale;
     let target = if top < home.scroll_y + margin {
@@ -1214,12 +1276,75 @@ pub fn is_tenfoot_home_route(state: &State) -> bool {
         && matches!(state.domains.ui.state.view, ViewState::Library)
         && state.domains.ui.state.scope == Scope::Home
 }
+fn presentation_active(state: &State) -> bool {
+    is_tenfoot_home_route(state)
+        && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+        && state.domains.ui.state.poster_menu_open.is_none()
+        && !state.domains.ui.state.collection_save.visible
+        && !state.domains.search.state.presentation.is_open()
+}
+fn reveal_id(focus: &TenFootFocusId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("home-control-reveal:{focus:?}"))
+}
+pub(crate) fn layout_ready(
+    state: &mut State,
+    focus: TenFootFocusId,
+    witness: LayoutWitness,
+) -> DomainUpdateResult {
+    if !presentation_active(state)
+        || !witness.is_current(state)
+        || resolved_home_focus(state).as_ref() != Some(&focus)
+        || matches!(
+            focus,
+            TenFootFocusId::Layout(LayoutFocusId::Channel { .. })
+        )
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if state.domains.ui.state.tenfoot_home.focus_id.as_ref() != Some(&focus) {
+        // Initial native admission or the existing resolver's same-row fallback.
+        // Commit that point through the established occurrence/window owner.
+        drop(set_focus(state, focus.clone()));
+    }
+    let scroll = state.domains.ui.state.tenfoot_home.scrollable_id.clone();
+    DomainUpdateResult::task(Task::batch([
+        input_focus::main(focus_name(&focus)),
+        input_focus::measure_reveal(state, reveal_id(&focus), scroll).map(
+            move |measurement| {
+                DomainMessage::Ui(
+                    TenFootHomeMessage::Revealed {
+                        focus: focus.clone(),
+                        witness: witness.clone(),
+                        measurement,
+                    }
+                    .into(),
+                )
+            },
+        ),
+    ]))
+}
 pub(crate) fn vertical(state: &State) -> Range<f32> {
     let home = &state.domains.ui.state.tenfoot_home;
     // Home fills the shell below its header. A retained on-scroll observation
     // may belong to the previous window size and must not bound new demand.
     let height = components::content_height(state);
     home.scroll_y..home.scroll_y + height
+}
+pub(crate) fn menu_selection(state: &State) -> MenuButton {
+    state.domains.ui.state.tenfoot_home.selected_menu_button
+}
+pub(crate) fn menu_scroll(
+    state: &State,
+    poster: &PosterInstanceKey,
+) -> Option<iced::widget::Id> {
+    let occurrence = layout_occurrence_for_poster(state, poster)?;
+    let focus = LayoutFocusId::Item {
+        visit: home_layout::visit(state),
+        occurrence,
+        menu: true,
+    };
+    layout_full_menu(state, &focus)
+        .then(|| state.domains.ui.state.tenfoot_home.scrollable_id.clone())
 }
 pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
     direction == SpatialDirection::Up
@@ -1469,6 +1594,58 @@ pub fn update_tenfoot_home(
         return DomainUpdateResult::task(Task::none());
     }
     let task = match message {
+        TenFootHomeMessage::LayoutReady { focus, witness } => {
+            return layout_ready(state, focus, witness);
+        }
+        TenFootHomeMessage::Revealed {
+            focus,
+            witness,
+            measurement,
+        } => {
+            if !presentation_active(state)
+                || !witness.is_current(state)
+                || !measurement.is_current(state)
+                || resolved_home_focus(state).as_ref() != Some(&focus)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let home = &mut state.domains.ui.state.tenfoot_home;
+            home.scroll_y = measurement.y;
+            home.viewport_height = measurement.viewport_height;
+            let scroll = home.scrollable_id.clone();
+            if let Some(TabState::Home(tab)) =
+                state.tab_manager.get_tab_mut(TabId::Home)
+            {
+                tab.focus.scroll_y = measurement.y;
+                tab.focus.viewport_height = measurement.viewport_height;
+            }
+            return DomainUpdateResult::task(measurement.apply(state, scroll));
+        }
+        TenFootHomeMessage::RowMeasured {
+            key,
+            row_key,
+            height,
+            witness,
+        } => {
+            if !witness.is_current(state)
+                || HomeLayoutKey::capture(state).as_ref() != Some(&key)
+                || !height.is_finite()
+                || height <= 0.0
+                || LayoutHome::from_state(state)
+                    .is_none_or(|data| data.row(&row_key).is_none())
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let home = &mut state.domains.ui.state.tenfoot_home;
+            if home.row_heights.as_ref().is_none_or(|(old, _)| *old != key) {
+                home.row_heights = Some((key, HashMap::new()));
+            }
+            home.row_heights.as_mut().unwrap().1.insert(row_key, height);
+            if let Some(focus) = resolved_home_focus(state) {
+                return layout_ready(state, focus, witness);
+            }
+            Task::none()
+        }
         TenFootHomeMessage::ChannelCommand {
             slot,
             action,
@@ -1645,7 +1822,7 @@ pub fn update_tenfoot_home(
     };
     DomainUpdateResult::task(task)
 }
-fn focus_name(focus: &TenFootFocusId) -> String {
+pub(crate) fn focus_name(focus: &TenFootFocusId) -> String {
     format!("tenfoot-home-{focus:?}")
 }
 fn view_layout_card<'a>(
@@ -1688,44 +1865,54 @@ fn view_layout_card<'a>(
             "Details"
         };
         let full = TenFootFocusId::Layout(focus.clone());
-        commands = commands.push(action(
-            title,
-            focus_name(&full),
-            TenFootHomeMessage::LayoutCommand(
-                focus.clone(),
-                Box::new(primary_command.clone().expect("admitted primary")),
-            )
-            .into(),
-            false,
-            focused == Some(&full),
-            layout.scale,
-        ));
+        commands = commands.push(
+            container(action(
+                title,
+                focus_name(&full),
+                TenFootHomeMessage::LayoutCommand(
+                    focus.clone(),
+                    Box::new(
+                        primary_command.clone().expect("admitted primary"),
+                    ),
+                )
+                .into(),
+                false,
+                focused == Some(&full),
+                layout.scale,
+            ))
+            .padding(4.0 * layout.scale)
+            .id(reveal_id(&full)),
+        );
     }
     if let Some(menu) = secondary {
         let full = TenFootFocusId::Layout(secondary_focus.clone());
-        commands = commands.push(action(
-            if menu { "Title actions" } else { "Details" },
-            focus_name(&full),
-            if menu {
-                TenFootHomeMessage::OpenMenu(full.clone()).into()
-            } else {
-                TenFootHomeMessage::LayoutCommand(
-                    secondary_focus.clone(),
-                    Box::new(
-                        layout_action_message(
-                            state,
-                            &secondary_focus,
-                            Action::Details,
-                        )
-                        .expect("admitted secondary"),
-                    ),
-                )
-                .into()
-            },
-            false,
-            focused == Some(&full),
-            layout.scale,
-        ));
+        commands = commands.push(
+            container(action(
+                if menu { "Title actions" } else { "Details" },
+                focus_name(&full),
+                if menu {
+                    TenFootHomeMessage::OpenMenu(full.clone()).into()
+                } else {
+                    TenFootHomeMessage::LayoutCommand(
+                        secondary_focus.clone(),
+                        Box::new(
+                            layout_action_message(
+                                state,
+                                &secondary_focus,
+                                Action::Details,
+                            )
+                            .expect("admitted secondary"),
+                        ),
+                    )
+                    .into()
+                },
+                false,
+                focused == Some(&full),
+                layout.scale,
+            ))
+            .padding(4.0 * layout.scale)
+            .id(reveal_id(&full)),
+        );
     }
     let primary = if primary_available {
         TenFootHomeMessage::LayoutCommand(
@@ -2068,7 +2255,7 @@ fn view_channel_row<'a>(
                 ))
                 .height(104.0 * layout.scale),
             )
-            .height(layout_row_height(row, layout))
+            .height(layout_row_height(state, row, layout))
             .into();
     }
     let Some(source) = home_rows::configured_channels(state) else {
@@ -2128,7 +2315,7 @@ fn view_channel_row<'a>(
                 .width(Length::Fill)
                 .height(336.0 * layout.scale),
         )
-        .height(layout_row_height(row, layout))
+        .height(layout_row_height(state, row, layout))
         .into()
 }
 
@@ -2175,16 +2362,25 @@ fn view_layout_row<'a>(
     }
     let row_focused = focused == Some(&full);
     if layout_row_can_open(row) {
-        heading = heading.push(action(
-            "Open collection",
-            focus_name(&full),
-            TenFootHomeMessage::Activate(full.clone()).into(),
-            false,
-            focused == Some(&full),
-            layout.scale,
-        ));
+        heading = heading.push(
+            container(action(
+                "Open collection",
+                focus_name(&full),
+                TenFootHomeMessage::Activate(full.clone()).into(),
+                false,
+                focused == Some(&full),
+                layout.scale,
+            ))
+            .padding(4.0 * layout.scale)
+            .id(reveal_id(&full)),
+        );
     }
-    let mut content = column![container(heading).height(64.0 * layout.scale)];
+    let mut content = column![measure::observe_height(
+        container(heading).into(),
+        String::new(),
+        64.0 * layout.scale,
+        |_| None,
+    )];
     if let Some(reason) = row
         .reason
         .as_deref()
@@ -2209,7 +2405,7 @@ fn view_layout_row<'a>(
         .spacing(layout.gap);
         cards.into()
     } else {
-        container(
+        let empty = container(
             label(
                 match row.state {
                     HomeRowState::Unavailable => "This row is unavailable.",
@@ -2235,17 +2431,47 @@ fn view_layout_row<'a>(
                 ..Default::default()
             },
             ..Default::default()
-        })
-        .into()
+        });
+        if layout_row_can_open(row) {
+            empty.into()
+        } else {
+            empty.id(reveal_id(&full)).into()
+        }
     };
-    content
-        .push(body)
-        .height(layout_row_height(row, layout))
-        .into()
+    content.push(body).into()
 }
 
 pub fn view_tenfoot_home(state: &State) -> Element<'_, UiMessage> {
-    super::components::input_scope::content(state, view_content(state))
+    let receipt = resolved_home_focus(state)
+        .zip(LayoutWitness::capture(state))
+        .filter(|(focus, _)| {
+            presentation_active(state)
+                && !matches!(
+                    focus,
+                    TenFootFocusId::Layout(LayoutFocusId::Channel { .. })
+                )
+        });
+    let key = receipt.as_ref().map_or_else(
+        || "home-layout:inactive".into(),
+        |(focus, witness)| {
+            format!(
+                "home-layout:{focus:?}:{:?}:{}",
+                HomeLayoutKey::capture(state),
+                witness.key()
+            )
+        },
+    );
+    let content =
+        measure::observe_height(view_content(state), key, 0.0, move |_| {
+            receipt.as_ref().map(|(focus, witness)| {
+                TenFootHomeMessage::LayoutReady {
+                    focus: focus.clone(),
+                    witness: witness.clone(),
+                }
+                .into()
+            })
+        });
+    super::components::input_scope::content(state, content)
 }
 
 fn view_content(state: &State) -> Element<'_, UiMessage> {
@@ -2271,41 +2497,76 @@ fn view_content(state: &State) -> Element<'_, UiMessage> {
                 let focus = TenFootFocusId::Layout(LayoutFocusId::Retry {
                     visit: home_layout::visit(state),
                 });
-                notice = notice.push(action(
-                    "Retry",
-                    focus_name(&focus),
-                    TenFootHomeMessage::Activate(focus.clone()).into(),
-                    false,
-                    focused.as_ref() == Some(&focus),
-                    layout.scale,
-                ));
+                notice = notice.push(
+                    container(action(
+                        "Retry",
+                        focus_name(&focus),
+                        TenFootHomeMessage::Activate(focus.clone()).into(),
+                        false,
+                        focused.as_ref() == Some(&focus),
+                        layout.scale,
+                    ))
+                    .padding(4.0 * layout.scale)
+                    .id(reveal_id(&focus)),
+                );
             }
             rows = rows.push(container(notice).height(64.0 * layout.scale));
             top += 64.0 * layout.scale + layout.section_gap;
         }
         if let Some(personalized) = LayoutHome::from_state(state) {
             for row in &personalized.rows {
-                let height = layout_row_height(row, layout);
-                let construct_target = row.kind == HomeRowKind::Channels
+                let height = layout_row_height(state, row, layout);
+                let construct_target = focused.as_ref().is_some_and(|focus| {
+                    let TenFootFocusId::Layout(focus) = focus;
+                    personalized
+                        .exact_row(focus)
+                        .is_some_and(|current| current.row_key == row.row_key)
+                }) || (row.kind
+                    == HomeRowKind::Channels
                     && channel_construction_ordinal(
                         state,
                         &personalized,
                         row,
                         focused.as_ref(),
                     )
-                    .is_some();
+                    .is_some());
                 if !construct_target
                     && (top + height < vertical.start - height
                         || top > vertical.end + height)
                 {
                     rows = rows.push(Space::new().height(height));
                 } else {
-                    rows = rows.push(view_layout_row(
+                    let content = view_layout_row(
                         state,
                         &personalized,
                         row,
                         layout,
                         focused.as_ref(),
+                    );
+                    let key = HomeLayoutKey::capture(state);
+                    let witness = LayoutWitness::capture(state);
+                    let row_key = row.row_key.clone();
+                    let observed = format!(
+                        "home-row:{key:?}:{row_key}:{}",
+                        witness
+                            .as_ref()
+                            .map_or_else(String::new, LayoutWitness::key)
+                    );
+                    rows = rows.push(measure::observe_height(
+                        content,
+                        observed,
+                        0.0,
+                        move |height| {
+                            Some(
+                                TenFootHomeMessage::RowMeasured {
+                                    key: key.clone()?,
+                                    row_key: row_key.clone(),
+                                    height,
+                                    witness: witness.clone()?,
+                                }
+                                .into(),
+                            )
+                        },
                     ));
                 }
                 top += height + layout.section_gap;

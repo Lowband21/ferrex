@@ -66,10 +66,20 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     let background =
         sidebar::build_settings_layout(state, current_section, content);
+    let confirmation = workspace::confirmation(state);
+    let browser_open = confirmation.is_none()
+        && current_section == SettingsSection::Libraries
+        && state.domains.library.state.library_form_data.is_some()
+        && state.domains.library.state.media_root_browser.visible;
+    let modal = confirmation.or_else(|| {
+        browser_open.then(|| {
+            crate::domains::ui::views::admin::view_media_root_browser(state)
+        })
+    });
     crate::domains::ui::widgets::modal_scope::optional_modal_scope(
         background,
-        workspace::confirmation(state),
-        |key, modifiers, repeat, composing| {
+        modal,
+        move |key, modifiers, repeat, composing| {
             use crate::domains::settings::workspace::Message;
             use iced::keyboard::{Key, key::Named};
             if repeat
@@ -79,6 +89,13 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 || modifiers.logo()
             {
                 return None;
+            }
+            if browser_open {
+                return matches!(key, Key::Named(Named::Escape)).then(|| {
+                    crate::domains::ui::settings_ui::SettingsUiMessage::LibraryMediaRoot(
+                        crate::domains::library::media_root_browser::Message::Close,
+                    ).into()
+                });
             }
             let message = match key {
                 Key::Named(Named::Escape) => Message::Cancel,

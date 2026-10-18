@@ -52,6 +52,34 @@ pub trait AuthService: Send + Sync {
     /// Logout the current user
     async fn logout(&self) -> RepositoryResult<()>;
 
+    /// Clear the originating login after a server operation revoked it.
+    /// Stale/foreign sessions return None; this must not send remote logout.
+    async fn retire_revoked_session(
+        &self,
+        _session: ferrex_player_api::admin::AdminSession,
+    ) -> RepositoryResult<Option<crate::manager::LocalSessionRetirement>> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "This authentication adapter cannot retire a revoked session"
+                    .into(),
+            ),
+        )
+    }
+
+    /// End only the originating local login after an unconfirmed operation.
+    /// Preserve the completion fence; never add global revocation or mutation replay.
+    async fn end_unconfirmed_session(
+        &self,
+        _session: ferrex_player_api::admin::AdminSession,
+    ) -> RepositoryResult<Option<crate::manager::LocalSessionRetirement>> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "This authentication adapter cannot end an unconfirmed session"
+                    .into(),
+            ),
+        )
+    }
+
     /// Refresh access token if needed
     async fn refresh_access_token(&self) -> RepositoryResult<()>;
 

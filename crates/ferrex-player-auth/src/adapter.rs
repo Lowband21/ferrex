@@ -95,6 +95,20 @@ impl AuthService for AuthManagerAdapter {
         })
     }
 
+    async fn retire_revoked_session(
+        &self,
+        session: ferrex_player_api::admin::AdminSession,
+    ) -> RepositoryResult<Option<crate::manager::LocalSessionRetirement>> {
+        Ok(self.manager.retire_revoked_session(&session).await)
+    }
+
+    async fn end_unconfirmed_session(
+        &self,
+        session: ferrex_player_api::admin::AdminSession,
+    ) -> RepositoryResult<Option<crate::manager::LocalSessionRetirement>> {
+        Ok(self.manager.end_unconfirmed_session(&session).await)
+    }
+
     async fn refresh_access_token(&self) -> RepositoryResult<()> {
         self.manager.refresh_access_token().await.map_err(|e| {
             RepositoryError::QueryFailed(format!("Token refresh failed: {}", e))

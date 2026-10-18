@@ -155,6 +155,18 @@ pub enum Message {
         scroll: Id,
         measurement: crate::common::input_focus::RevealMeasurement,
     },
+    PosterMenuLayoutReady {
+        poster: crate::infra::shader_widgets::poster::PosterInstanceKey,
+        button: crate::domains::ui::menu::MenuButton,
+        witness: tenfoot::components::measure::LayoutWitness,
+    },
+    PosterMenuRevealed {
+        poster: crate::infra::shader_widgets::poster::PosterInstanceKey,
+        button: crate::domains::ui::menu::MenuButton,
+        witness: tenfoot::components::measure::LayoutWitness,
+        scroll: Id,
+        measurement: crate::common::input_focus::RevealMeasurement,
+    },
     SettingsAction {
         scene: String,
         key: crate::common::focus::SemanticFocusKey,
@@ -1231,6 +1243,31 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::BrowseLayoutReady { key, witness } => {
             return tenfoot::browse::layout_ready(state, key, witness);
+        }
+        Message::PosterMenuLayoutReady {
+            poster,
+            button,
+            witness,
+        } => {
+            return tenfoot::components::poster_reveal::layout_ready(
+                state, poster, button, witness,
+            );
+        }
+        Message::PosterMenuRevealed {
+            poster,
+            button,
+            witness,
+            scroll,
+            measurement,
+        } => {
+            return tenfoot::components::poster_reveal::revealed(
+                state,
+                poster,
+                button,
+                witness,
+                scroll,
+                measurement,
+            );
         }
         Message::BrowseRevealed {
             key,

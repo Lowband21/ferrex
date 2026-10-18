@@ -286,16 +286,17 @@ pub fn constrained(state: &State) -> bool {
 }
 
 fn media_focused(state: &State) -> bool {
-    current_library(state).is_some_and(|id| {
-        state
-            .domains
-            .ui
-            .state
-            .tenfoot_library
-            .focus
-            .focused()
-            .is_some_and(|key| key.region == format!("browse:{id}"))
-    })
+    state.domains.ui.state.poster_menu_open.is_some()
+        || current_library(state).is_some_and(|id| {
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_library
+                .focus
+                .focused()
+                .is_some_and(|key| key.region == format!("browse:{id}"))
+        })
 }
 
 fn toolbar_height(state: &State) -> f32 {
@@ -1061,7 +1062,8 @@ pub fn layout_ready(
     } else {
         input_focus::reveal_id(&key)
     };
-    DomainUpdateResult::task(
+    DomainUpdateResult::task(Task::batch([
+        input_focus::main(nav::widget_id(&key)),
         input_focus::measure_reveal(state, target, scroll.clone()).map(
             move |measurement| {
                 DomainMessage::Ui(
@@ -1075,7 +1077,7 @@ pub fn layout_ready(
                 )
             },
         ),
-    )
+    ]))
 }
 
 pub fn revealed(

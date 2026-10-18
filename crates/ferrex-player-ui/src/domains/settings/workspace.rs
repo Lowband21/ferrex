@@ -106,12 +106,17 @@ pub struct Loaded {
     pub trusted: Vec<Value>,
 }
 #[derive(Debug, Clone)]
+pub enum SignInReason {
+    ServerRevoked(Option<String>),
+    Unconfirmed,
+}
+#[derive(Debug, Clone)]
 pub struct Outcome {
     pub loaded: Loaded,
     pub notice: String,
     pub route: Route,
     pub conflict: bool,
-    pub sign_in: bool,
+    pub sign_in: Option<SignInReason>,
     pub verified: bool,
 }
 #[derive(Default)]
@@ -361,8 +366,34 @@ fn update_inner(state: &mut State, msg: Message) -> DomainUpdateResult {
                     }
                     seed(w, &out.loaded);
                     w.loaded = out.loaded;
-                    if out.sign_in {
-                        return DomainUpdateResult::task(Task::done(DomainMessage::Auth(crate::domains::auth::messages::AuthMessage::Logout)));
+                    if let Some(reason) = out.sign_in {
+                        use crate::domains::auth::messages::AuthMessage;
+                        let message = match reason {
+                            SignInReason::ServerRevoked(notice) => {
+                                let Some(session) = w.session.clone() else {
+                                    return DomainUpdateResult::task(
+                                        Task::none(),
+                                    );
+                                };
+                                AuthMessage::RetireRevokedSession(
+                                    session, notice,
+                                )
+                            }
+                            SignInReason::Unconfirmed => {
+                                let Some(session) = w.session.clone() else {
+                                    return DomainUpdateResult::task(
+                                        Task::none(),
+                                    );
+                                };
+                                AuthMessage::EndUnconfirmedSession(
+                                    session,
+                                    w.notice.clone(),
+                                )
+                            }
+                        };
+                        return DomainUpdateResult::task(Task::done(
+                            DomainMessage::Auth(message),
+                        ));
                     }
                 }
                 Err(e) => w.error = Some(e),
@@ -863,6 +894,7 @@ async fn mutate(
             },
         };
     if sign_in {
+        let mut session_revoked = write.is_ok();
         if let Err(error) = &write {
             let session_ended = if error.status == Some(401) {
                 matches!(s.request::<Value>(Method::GET, "/api/v1/users/me", None)
@@ -870,6 +902,7 @@ async fn mutate(
             } else {
                 false
             };
+            session_revoked = session_ended;
             if !error.uncertain && (error.status != Some(401) || !session_ended)
             {
                 return Err(format!(
@@ -878,16 +911,22 @@ async fn mutate(
                 ));
             }
         }
+        let notice = if write.is_ok() {
+            "Password changed. Sign in again.".to_owned()
+        } else {
+            "Password outcome is unconfirmed. Sign in with your intended password; no retry was sent.".into()
+        };
+        let reason = if session_revoked {
+            SignInReason::ServerRevoked(write.is_err().then(|| notice.clone()))
+        } else {
+            SignInReason::Unconfirmed
+        };
         return Ok(Outcome {
             loaded: Loaded::default(),
-            notice: if write.is_ok() {
-                "Password changed. Sign in again.".into()
-            } else {
-                "Password outcome is unconfirmed. Sign in with your intended password; no retry was sent.".into()
-            },
+            notice,
             route: target,
             conflict: false,
-            sign_in: true,
+            sign_in: Some(reason),
             verified: false,
         });
     }
@@ -914,7 +953,9 @@ async fn mutate(
                     notice: "This session has ended. Sign in with your password to continue.".into(),
                     route: target,
                     conflict: false,
-                    sign_in: true,
+                    sign_in: Some(SignInReason::ServerRevoked(Some(
+                        "This session has ended. Sign in with your password to continue.".into(),
+                    ))),
                     verified: false,
                 });
             }
@@ -1048,7 +1089,7 @@ async fn mutate(
         notice,
         route: target,
         conflict,
-        sign_in: false,
+        sign_in: None,
         verified,
     })
 }
@@ -1073,6 +1114,13 @@ mod tests {
     async fn fixture(
         responses: Vec<(u16, Value)>,
     ) -> (AdminSession, std::thread::JoinHandle<Vec<String>>) {
+        fixture_with_truncated_body(responses, false).await
+    }
+
+    async fn fixture_with_truncated_body(
+        responses: Vec<(u16, Value)>,
+        truncate: bool,
+    ) -> (AdminSession, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = ferrex_player_api::ApiClient::new(format!(
             "http://{}",
@@ -1092,7 +1140,7 @@ mod tests {
                         .to_owned(),
                 );
                 let body = body.to_string();
-                write!(socket,"HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                write!(socket,"HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len() + usize::from(truncate)).unwrap();
             }
             requests
         });
@@ -1142,6 +1190,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn password_success_and_interrupted_response_have_distinct_sign_in_reasons()
+     {
+        for truncate in [false, true] {
+            let (session, server) = fixture_with_truncated_body(
+                vec![(200, json!({"status":"success","data":null}))],
+                truncate,
+            )
+            .await;
+            let draft = Draft {
+                fields: BTreeMap::from([("display_name".into(), "QA".into())]),
+                ..Default::default()
+            };
+            let out = mutate(
+                session,
+                Route::Profile,
+                draft,
+                Action::Save,
+                "new-secret".into(),
+                "current-secret".into(),
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+            if truncate {
+                assert!(matches!(out.sign_in, Some(SignInReason::Unconfirmed)));
+                assert!(out.notice.contains("unconfirmed"));
+            } else {
+                assert!(matches!(
+                    out.sign_in,
+                    Some(SignInReason::ServerRevoked(None))
+                ));
+            }
+            assert_eq!(
+                server.join().unwrap(),
+                vec!["PUT /api/v1/users/me HTTP/1.1"]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn current_session_revoke_returns_to_sign_in_without_retry() {
         let id = Uuid::new_v4();
         let (session, server) = fixture(vec![
@@ -1161,7 +1250,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(out.sign_in);
+        assert!(matches!(out.sign_in, Some(SignInReason::ServerRevoked(_))));
         assert!(!out.verified);
         assert_eq!(
             server.join().unwrap(),

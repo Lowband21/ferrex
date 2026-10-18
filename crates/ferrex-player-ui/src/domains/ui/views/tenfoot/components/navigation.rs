@@ -513,6 +513,10 @@ pub fn capture_action(state: &mut AppState, message: &UiMessage) {
         .or_else(|| scene.targets.iter().find(matches))
         .cloned();
     if let Some(target) = target {
+        if poster.is_some() {
+            state.domains.ui.state.tenfoot_library.selected_menu =
+                MenuButton::Play;
+        }
         register(state, &scene, &scene.targets, false);
         state
             .domains

@@ -222,17 +222,19 @@ impl Frame {
     async fn controller(&mut self, action: SpatialAction) {
         let binding = tenfoot::controller_binding(&self.state)
             .expect("active native main window");
-        let task = tenfoot::update(
-            &mut self.state,
-            Message::GamepadInput {
-                window: binding.window,
-                generation: binding.generation,
-                epoch: binding.epoch,
-                action,
-                repeat: false,
-            },
-        )
-        .task;
+        let task = self.output(DomainMessage::Ui(
+            crate::domains::ui::messages::UiMessage::Shell(
+                crate::domains::ui::shell_ui::UiShellMessage::TenFoot(
+                    Message::GamepadInput {
+                        window: binding.window,
+                        generation: binding.generation,
+                        epoch: binding.epoch,
+                        action,
+                        repeat: false,
+                    },
+                ),
+            ),
+        ));
         self.drain(task).await;
     }
     fn assert_control_visible(&mut self, id: &Id) {
@@ -322,6 +324,36 @@ impl Frame {
             captured |= shell.is_event_captured();
         }
         (captured, messages)
+    }
+
+    async fn layout_tick(&mut self) {
+        let mut messages = Vec::new();
+        {
+            let mut element = view(&self.state);
+            self.tree.diff(&element);
+            let node = element.as_widget_mut().layout(
+                &mut self.tree,
+                &self.renderer,
+                &layout::Limits::new(Size::ZERO, self.size),
+            );
+            let mut shell = Shell::new(&mut messages);
+            element.as_widget_mut().update(
+                &mut self.tree,
+                &Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &self.renderer,
+                &mut iced_test::core::clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(self.size),
+            );
+        }
+        for message in messages {
+            let task = self.output(message);
+            self.drain(task).await;
+        }
     }
 }
 
@@ -566,6 +598,27 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
         .unwrap()
         .clone();
     assert_eq!(menu.action, "menu");
+    frame.assert_native_action_visible(&Id::from(nav::widget_id(&menu)));
+
+    // The existing shader menu must reveal its first and later commands in the
+    // same virtual scroll surface, then restore this exact occurrence/control.
+    frame.controller(SpatialAction::Activate).await;
+    let poster = browse::poster_key(media);
+    for button in crate::domains::ui::menu::MenuButton::TENFOOT_ACTIONS {
+        frame.layout_tick().await;
+        frame.assert_control_visible(&crate::domains::ui::views::tenfoot::components::poster_reveal::reveal_id(&poster, button));
+        if button != crate::domains::ui::menu::MenuButton::Save {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+    }
+    frame.controller(SpatialAction::Back).await;
+    frame.layout_tick().await;
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_library.focus.focused(),
+        Some(&menu)
+    );
     frame.assert_native_action_visible(&Id::from(nav::widget_id(&menu)));
 
     // Retain the actually focused native child, then move keyboard ownership to
@@ -1142,4 +1195,167 @@ async fn completion_unavailable_server_retry_keeps_unknown_status_and_current_en
         matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::CheckingDevice { user } if user.id == known_user_id),
         "a failed setup probe keeps the already selected current-endpoint account"
     );
+}
+
+#[tokio::test]
+async fn d6_home_native_rows_reveal_current_occurrence_after_resize_and_menu_return()
+ {
+    use crate::domains::ui::home_rows::runtime::layout as home_layout;
+    use crate::domains::ui::menu::MenuButton;
+    use crate::domains::ui::views::tenfoot::{
+        components::{measure::LayoutWitness, poster_reveal},
+        home::{self, LayoutFocusId, TenFootFocusId},
+    };
+    use ferrex_core::api::types::home::HomeRowKind;
+    let mut state = home_layout::tests::fixture().await;
+    home_layout::tests::mutate_projection(&mut state, |wire| {
+        let row = &mut wire.rows[0];
+        row.kind = HomeRowKind::ContinueWatching;
+        row.collection_id = None;
+        row.title = "Continue watching with a long row heading".into();
+        let item = row.items[2].clone();
+        row.items = (0..16).map(|_| item.clone()).collect();
+    });
+    let mut frame = Frame::new(Box::new(state)).await;
+    // Normal layout first, then the actual extreme viewport on the same tree.
+    frame.size = Size::new(1440.0, 900.0);
+    frame.state.window_size = frame.size;
+    for _ in 0..3 {
+        frame.layout_tick().await;
+    }
+    let original = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_home
+        .focus_id
+        .clone()
+        .unwrap();
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&original)));
+    let old_witness = LayoutWitness::capture(&frame.state).unwrap();
+    frame.size = Size::new(960.0, 540.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(3.0));
+    frame.state.domains.ui.state.scaled_layout =
+        crate::infra::constants::layout::calculations::ScaledLayout::new(
+            3.0,
+            crate::infra::constants::layout::grid::EFFECTIVE_SPACING,
+        );
+    input_focus::synchronize(&mut frame.state);
+    tenfoot::synchronize_controller(&mut frame.state);
+    for _ in 0..3 {
+        frame.layout_tick().await;
+    }
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&original)
+    );
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&original)));
+    let offset = frame.state.domains.ui.state.tenfoot_home.scroll_y;
+    assert!(
+        offset > 0.0,
+        "actual selected command is below the naturally wrapped heading/artwork"
+    );
+    let task =
+        home::layout_ready(&mut frame.state, original.clone(), old_witness)
+            .task;
+    frame.drain(task).await;
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.scroll_y, offset,
+        "stale pre-resize receipt must not change the actual scroll"
+    );
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    let next = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_home
+        .focus_id
+        .clone()
+        .unwrap();
+    match (&original, &next) {
+        (
+            TenFootFocusId::Layout(LayoutFocusId::Item {
+                occurrence: before,
+                ..
+            }),
+            TenFootFocusId::Layout(LayoutFocusId::Item {
+                occurrence: after,
+                ..
+            }),
+        ) => {
+            assert_eq!(
+                before.media_id, after.media_id,
+                "duplicate media retains distinct occurrences"
+            );
+            assert_eq!(after.ordinal, before.ordinal + 1);
+        }
+        other => panic!("current ordinary Home occurrences: {other:?}"),
+    }
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&next)));
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Down))
+        .await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    let secondary = frame
+        .state
+        .domains
+        .ui
+        .state
+        .tenfoot_home
+        .focus_id
+        .clone()
+        .unwrap();
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&secondary)));
+    frame.controller(SpatialAction::Menu).await;
+    let poster = frame
+        .state
+        .domains
+        .ui
+        .state
+        .poster_menu_open
+        .clone()
+        .expect("same qualified Home occurrence menu");
+    for button in MenuButton::TENFOOT_ACTIONS {
+        frame.layout_tick().await;
+        frame
+            .assert_control_visible(&poster_reveal::reveal_id(&poster, button));
+        if button != MenuButton::Save {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+    }
+    frame.controller(SpatialAction::Back).await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&secondary)
+    );
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&secondary)));
+    // Header/content return retains this exact occurrence and native offset.
+    let task = tenfoot::update(&mut frame.state, Message::FocusHeader).task;
+    frame.drain(task).await;
+    let task = tenfoot::update(&mut frame.state, Message::FocusContent).task;
+    frame.drain(task).await;
+    for _ in 0..2 {
+        frame.layout_tick().await;
+    }
+    assert_eq!(
+        frame.state.domains.ui.state.tenfoot_home.focus_id.as_ref(),
+        Some(&secondary)
+    );
+    frame.assert_native_action_visible(&Id::from(home::focus_name(&secondary)));
 }

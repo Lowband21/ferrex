@@ -469,6 +469,32 @@ pub fn handle_logout(state: &mut State) -> Task<AuthMessage> {
     )
 }
 
+/// Keep both session-ending requests bound to the original login and completion.
+pub fn handle_retire_session(
+    state: &State,
+    session: ferrex_player_api::admin::AdminSession,
+    notice: Option<String>,
+    server_revoked: bool,
+) -> Task<AuthMessage> {
+    let service = state.domains.auth.state.auth_service.clone();
+    let expected = session.clone();
+    Task::perform(
+        async move {
+            if server_revoked {
+                service.retire_revoked_session(session).await
+            } else {
+                service.end_unconfirmed_session(session).await
+            }
+            .map_err(|e| e.to_string())
+        },
+        move |result| AuthMessage::SessionRetired {
+            session: expected.clone(),
+            notice: notice.clone(),
+            result,
+        },
+    )
+}
+
 /// Handle logout complete
 pub fn handle_logout_complete(state: &mut State) -> Task<AuthMessage> {
     use crate::domains::auth::types::AuthenticationFlow;
@@ -481,6 +507,24 @@ pub fn handle_logout_complete(state: &mut State) -> Task<AuthMessage> {
 
     // Load users after logout
     handle_load_users(state)
+}
+
+/// The ended login requires a fresh password; its operation outcome stays visible.
+pub fn handle_session_retired(
+    state: &mut State,
+    cleanup_error: Option<String>,
+) -> Task<AuthMessage> {
+    state.is_authenticated = false;
+    state.domains.auth.state.reset_runtime_auth_state();
+    state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+        username: String::new(),
+        password: SecureCredential::new(String::new()),
+        show_password: false,
+        remember_device: false,
+        error: cleanup_error,
+        loading: false,
+    };
+    Task::none()
 }
 
 // Legacy create user handler removed

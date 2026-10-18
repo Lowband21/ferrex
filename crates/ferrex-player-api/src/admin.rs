@@ -58,7 +58,11 @@ impl ApiClient {
 }
 impl AdminSession {
     pub fn is_current(&self) -> bool {
-        self.client
+        self.is_current_for(&self.client)
+    }
+    /// Match the originating client and login, including its endpoint lifetime.
+    pub fn is_current_for(&self, client: &ApiClient) -> bool {
+        client
             .check_native_lineage(&self.lineage, Delivery::ReadOnly)
             .is_ok()
     }
