@@ -233,8 +233,8 @@ internal fun PhoneAccountWorkspace(
                                                 OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, true, reason) } }, enabled = !model.busy) { Text("Allow") }
                                                 OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, false, reason) } }, enabled = !model.busy) { Text("Deny") }
                                             }
+                                            HorizontalDivider()
                                         }
-                                        HorizontalDivider()
                                     }
                                 }
                             }

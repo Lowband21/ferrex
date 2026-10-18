@@ -128,8 +128,8 @@ class ArtworkController(val authority: CollectionAuthority, private val transpor
                 is ApiResult.HttpError -> if(result.code in setOf(400,403,404,409,413,422)) {
                     setDraft(d.copy(pending = false, conflict = result.code == 409))
                     message(if(result.code == 409) "Artwork changed elsewhere. Reload the latest artwork before editing again." else "Artwork was not saved (HTTP ${result.code}). Your draft is retained.")
-                } else message("Save not confirmed. Retry to reconcile the same command before leaving.")
-                else -> message("Save not confirmed. Retry to reconcile the same command before leaving.")
+                } else message("Save not confirmed. Retry to check and finish this save before leaving.")
+                else -> message("Save not confirmed. Retry to check and finish this save before leaving.")
             }
         }
     }

@@ -1,6 +1,8 @@
 package com.ferrex.android.tv.ui
 
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
@@ -20,26 +22,34 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import com.ferrex.android.core.auth.ConnectResult
+import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.auth.LoginRequiredReason
 import com.ferrex.android.core.auth.LoginResult
 import com.ferrex.android.core.auth.NoServerReason
@@ -58,6 +68,143 @@ import com.ferrex.android.tv.ui.foundation.TvTitle
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+
+/** Only the server form's presentation survives recreation; its request remains screen-owned. */
+internal class TvServerConnectPresentation(initial: SessionState.NoServer) {
+    var binding = initial
+        private set
+    var address by mutableStateOf(TextFieldValue(initial.previousServerUrl.orEmpty()))
+    var message by mutableStateOf<String?>(null)
+    var urlFocused by mutableStateOf(true)
+    var busy by mutableStateOf(false)
+        private set
+    var actionFocus = TvFocusRestorer("server")
+        private set
+    private var request: Job? = null
+    private var generation = 0L
+    private var submittedAddress: String? = null
+    private var restoredEditingValue: TextFieldValue? = null
+    var selectionCorrection by mutableStateOf<TextFieldValue?>(null)
+        private set
+
+    val addressToSave: TextFieldValue
+        get() = restoredEditingValue?.takeIf { it.text == address.text } ?: address
+
+    fun prepareSelectionRestore() {
+        if (urlFocused) restoredEditingValue = address.copy(composition = null)
+    }
+
+    fun userEditingStarted() {
+        restoredEditingValue = null
+        selectionCorrection = null
+    }
+
+    fun finishSelectionRestore(request: TextFieldValue) {
+        if (selectionCorrection !== request) return
+        val stillCurrent = urlFocused && !busy && address.text == request.text
+        userEditingStarted()
+        if (stillCurrent) address = address.copy(selection = request.selection, composition = null)
+    }
+
+    fun bind(current: SessionState.NoServer) {
+        if (binding == current) return
+        // A failed first check can add the attempted address to NoServer context.
+        // This remains the same form visit, rather than a different server/reset scope.
+        val completedContext = binding.reason == current.reason && binding.previousServerUrl == null &&
+            submittedAddress != null && current.previousServerUrl == submittedAddress
+        binding = current
+        if (!completedContext) {
+            cancel()
+            address = TextFieldValue(current.previousServerUrl.orEmpty())
+            message = null
+            urlFocused = true
+            actionFocus = TvFocusRestorer("server")
+            submittedAddress = null
+        }
+    }
+
+    fun edit(value: TextFieldValue) {
+        if (address.text != value.text) {
+            userEditingStarted()
+            message = null
+        } else {
+            restoredEditingValue?.takeIf { it.selection != value.selection }?.let {
+                // The recreated IME can reset selection after receiving the saved range.
+                // First admit its initialized value, then update the connected editor once.
+                selectionCorrection = it
+            }
+        }
+        address = value
+    }
+
+    fun connect(scope: CoroutineScope, onConnect: suspend (String) -> ConnectResult) {
+        if (busy) return
+        userEditingStarted()
+        val attempt = ++generation
+        val submitted = address.text
+        submittedAddress = ServerConfig.normalize(submitted)
+        busy = true
+        message = null
+        request = scope.launch {
+            try {
+                val result = onConnect(submitted)
+                if (attempt != generation) return@launch
+                message = when (result) {
+                    is ConnectResult.Success -> if (result.setupStatus.canUsePasswordLogin) {
+                        "Server reached. Sign in next."
+                    } else {
+                        "Server reached, but setup is not complete."
+                    }
+                    is ConnectResult.Error -> result.message
+                }
+                urlFocused = TvAuthRecoveryPolicy.afterServerConnectResult(result is ConnectResult.Success) == TvAuthFocusTarget.ServerUrl
+            } finally {
+                if (attempt == generation) busy = false
+            }
+        }
+    }
+
+    fun cancel() {
+        userEditingStarted()
+        generation++
+        request?.cancel()
+        request = null
+        busy = false
+    }
+}
+
+internal fun tvServerConnectSaver(current: SessionState.NoServer) = listSaver<TvServerConnectPresentation, Any>(
+    save = { form ->
+        listOf(
+            form.binding.reason.name, form.binding.previousServerUrl.orEmpty(), form.binding.previousServerUrl != null,
+            with(TextFieldValue.Saver) { save(form.addressToSave) }!!,
+            if (form.busy) "Connection check was interrupted. Check the address and retry." else form.message.orEmpty(),
+            form.busy || form.urlFocused,
+            form.actionFocus.state.rememberedTarget("server", "server-actions")?.item.orEmpty(),
+        )
+    },
+    restore = { saved ->
+        val previous = (saved.getOrNull(1) as? String)?.takeIf { saved.getOrNull(2) == true }
+        if (saved.getOrNull(0) != current.reason.name || previous != current.previousServerUrl) null else {
+            TvServerConnectPresentation(current).apply {
+                address = saved.getOrNull(3)?.let(TextFieldValue.Saver::restore) ?: address
+                message = (saved.getOrNull(4) as? String)?.takeIf { it.isNotBlank() }
+                urlFocused = saved.getOrNull(5) != false
+                prepareSelectionRestore()
+                (saved.getOrNull(6) as? String)?.takeIf { it in listOf("connect", "reset-connection") }
+                    ?.let { actionFocus.record("server-actions", it) }
+            }
+        }
+    },
+)
+
+@Composable
+internal fun rememberTvServerConnectPresentation(state: SessionState.NoServer): TvServerConnectPresentation {
+    val saver = remember(state) { tvServerConnectSaver(state) }
+    return rememberSaveable(saver = saver) { TvServerConnectPresentation(state) }.also { it.bind(state) }
+}
 
 @Composable
 private fun TvAccessScaffold(content: @Composable ColumnScope.() -> Unit) {
@@ -97,40 +244,25 @@ fun TvServerConnectScreen(
 ) {
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
-    val actionFocus = rememberTvFocusRestorer("server")
-    var serverUrl by remember(state.previousServerUrl) { mutableStateOf(state.previousServerUrl.orEmpty()) }
-    var message by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var serverFocusTarget by remember(state.reason, state.previousServerUrl) {
-        mutableStateOf<TvAuthFocusTarget?>(TvAuthRecoveryPolicy.initialServerFocusTarget())
+    val form = rememberTvServerConnectPresentation(state)
+    val busy = form.busy
+    DisposableEffect(form) { onDispose { form.cancel() } }
+    val selectionCorrection = form.selectionCorrection
+    LaunchedEffect(form, selectionCorrection) {
+        selectionCorrection?.let { request ->
+            // Let CoreTextField apply the IME's initial value before sending back the range.
+            withFrameNanos { }
+            form.finishSelectionRestore(request)
+        }
     }
 
-    LaunchedEffect(busy, serverFocusTarget, state.reason, state.previousServerUrl) {
-        if (!busy && serverFocusTarget == TvAuthFocusTarget.ServerUrl) {
+    LaunchedEffect(busy, form.urlFocused, state.reason, state.previousServerUrl) {
+        if (!busy && form.urlFocused) {
             focusRequester.safeRequestFocus()
         }
     }
 
-    fun connect() {
-        if (busy) return
-        scope.launch {
-            busy = true
-            message = null
-            val result = onConnect(serverUrl)
-            when (result) {
-                is ConnectResult.Success -> message = if (result.setupStatus.canUsePasswordLogin) {
-                    "Server reached. Sign in next."
-                } else {
-                    "Server reached, but setup is not complete."
-                }
-                is ConnectResult.Error -> message = result.message
-            }
-            serverFocusTarget = TvAuthRecoveryPolicy.afterServerConnectResult(
-                succeeded = result is ConnectResult.Success,
-            )
-            busy = false
-        }
-    }
+    fun connect() = form.connect(scope, onConnect)
 
     TvAccessScaffold {
         TvAccessTitle("Connect to Ferrex", serverSubcopy(state.reason))
@@ -140,14 +272,25 @@ fun TvServerConnectScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(focusRequester)
+                .onFocusChanged { if (it.isFocused) form.urlFocused = true }
+                .onPreviewKeyEvent {
+                    if (it.type == KeyEventType.KeyDown) form.userEditingStarted()
+                    false
+                }
+                .pointerInput(form) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        form.userEditingStarted()
+                    }
+                }
                 .tvFormTraversal()
                 .tvSubmitOnEnter(
                     enabled = !busy,
-                    includeDpadCenter = serverUrl.isNotBlank(),
+                    includeDpadCenter = form.address.text.isNotBlank(),
                     onSubmit = { connect() },
                 ),
-            value = serverUrl,
-            onValueChange = { serverUrl = it },
+            value = form.address,
+            onValueChange = form::edit,
             label = { Text("Server URL, such as http://192.168.1.100:3000") },
             singleLine = true,
             enabled = !busy,
@@ -161,7 +304,7 @@ fun TvServerConnectScreen(
                     key = "connect",
                     label = "Retry / Connect",
                     role = TvActionRole.Retry,
-                    enabled = !busy && serverUrl.isNotBlank(),
+                    enabled = !busy && form.address.text.isNotBlank(),
                     busy = busy,
                     onSelect = { connect() },
                 ),
@@ -172,12 +315,18 @@ fun TvServerConnectScreen(
                     onSelect = onResetConnection,
                 ),
             ),
-            focusRestorer = actionFocus,
+            focusRestorer = form.actionFocus,
             surfaceKey = "server-actions",
-            autoFocus = false,
+            autoFocus = !form.urlFocused,
+            onFocusWithinChanged = {
+                if (it) {
+                    form.userEditingStarted()
+                    form.urlFocused = false
+                }
+            },
             buttonMaxWidth = FerrexDesignTokens.Tv.FormActionMaxWidth,
         )
-        TvMessage(message)
+        TvMessage(form.message)
     }
 }
 
