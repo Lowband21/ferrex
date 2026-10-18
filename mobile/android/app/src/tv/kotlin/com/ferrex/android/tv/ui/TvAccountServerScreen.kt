@@ -7,12 +7,34 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+
+private const val AccountFocusScreen = "account-server"
+private const val AccountActionsSurface = "account-actions"
+private const val ConnectionToolsSurface = "connection-tools"
+
+/** Persist only this leaf's semantic targets; current actions still decide availability. */
+internal val TvAccountFocusSaver = listSaver<TvFocusRestorer, String>(
+    save = { focus ->
+        val known = listOf(AccountActionsSurface, ConnectionToolsSurface)
+            .mapNotNull { focus.state.rememberedTarget(AccountFocusScreen, it) }
+        (known + listOfNotNull(focus.state.lastTarget(AccountFocusScreen)))
+            .flatMap { listOf(it.surface, it.item) }
+    },
+    restore = { saved ->
+        TvFocusRestorer(AccountFocusScreen).apply {
+            saved.chunked(2).filter {
+                it.size == 2 && it[0] in listOf(AccountActionsSurface, ConnectionToolsSurface) && it[1].isNotBlank()
+            }.forEach { record(it[0], it[1]) }
+        }
+    },
+)
 
 @Composable
 internal fun TvAccountServerScreen(
@@ -30,7 +52,7 @@ internal fun TvAccountServerScreen(
     requiresPinSetup: Boolean = false,
 ) {
     var toolsVisible by rememberSaveable { mutableStateOf(false) }
-    val focusRestorer = rememberTvFocusRestorer("account-server")
+    val focusRestorer = rememberSaveable(saver = TvAccountFocusSaver) { TvFocusRestorer(AccountFocusScreen) }
     val accountScroll = rememberScrollState()
     val toolsScroll = rememberScrollState()
     val goBack = { if (toolsVisible) toolsVisible = false else onBack() }
@@ -57,7 +79,7 @@ internal fun TvAccountServerScreen(
                         TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = goBack),
                     ),
                     focusRestorer = focusRestorer,
-                    surfaceKey = "connection-tools",
+                    surfaceKey = ConnectionToolsSurface,
                     presentation = TvControlPresentation.Compact,
                 )
             } else {
@@ -71,7 +93,7 @@ internal fun TvAccountServerScreen(
                         TvActionPanelAction("back", "Back", TvActionRole.Back, onSelect = onBack),
                     ),
                     focusRestorer = focusRestorer,
-                    surfaceKey = "account-actions",
+                    surfaceKey = AccountActionsSurface,
                     presentation = TvControlPresentation.Compact,
                 )
             }

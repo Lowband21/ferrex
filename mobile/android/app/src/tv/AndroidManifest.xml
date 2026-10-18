@@ -9,6 +9,13 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="application/zip" />
+        </intent>
+    </queries>
+
     <application android:banner="@drawable/tv_banner">
         <activity
             android:name=".MainActivity"

@@ -37,23 +37,39 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
     modifier: Modifier = Modifier,
 ) {
     if (presentation.destinationStatus == DestinationStatus.None) return
+    val notice = if (presentation.operationStatus in pendingStatuses || presentation.status == "Last observed")
+        presentation.operationStatus?.phoneStatus() ?: "Last observed" else null
     CompanionTheme {
-        Column(modifier.fillMaxWidth().background(T.Drawer).testTag("phone-companion-strip")) {
-            HorizontalDivider(color = T.Teal.copy(alpha = .25f))
-            Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                CompanionIconButton(presentation.deviceIcon(), "Choose destination: ${presentation.destination}", onClick = onOpenDestination)
-                Column(Modifier.weight(1f).clickable(role = Role.Button, onClick = onOpenNowPlaying)
-                    .semantics { contentDescription = "Now Playing on ${presentation.destination}: ${presentation.identity()}" }
-                    .padding(vertical = 10.dp)) {
-                    Text(presentation.destination, color = T.Teal, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(presentation.identity(), fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (presentation.operationStatus in pendingStatuses || presentation.status == "Last observed")
-                        Text(presentation.operationStatus?.phoneStatus() ?: "Last observed", color = T.Muted, fontSize = 11.sp)
+        BoxWithConstraints(modifier.fillMaxWidth().background(T.Drawer).testTag("phone-companion-strip")) {
+            val shortWindow = constraints.hasBoundedHeight && maxHeight < 480.dp
+            Column {
+                HorizontalDivider(color = T.Teal.copy(alpha = .25f))
+                Row(Modifier.fillMaxWidth().heightIn(min = if (shortWindow) 56.dp else 76.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CompanionIconButton(presentation.deviceIcon(), "Choose destination: ${presentation.destination}", onClick = onOpenDestination)
+                    Column(Modifier.weight(1f).clickable(role = Role.Button, onClick = onOpenNowPlaying)
+                        .semantics {
+                            contentDescription = listOfNotNull("Now Playing on ${presentation.destination}: ${presentation.identity()}", presentation.status, notice)
+                                .distinct().joinToString(". ")
+                        }
+                        .padding(vertical = if (shortWindow) 4.dp else 10.dp)) {
+                        if (shortWindow) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(presentation.destination, modifier = Modifier.weight(1f), color = T.Teal,
+                                    fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                notice?.let { Text(it, modifier = Modifier.padding(start = 8.dp), color = T.Muted, fontSize = 11.sp, lineHeight = 16.sp) }
+                            }
+                        } else {
+                            Text(presentation.destination, color = T.Teal, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(presentation.identity(), fontSize = 14.sp, lineHeight = 20.sp,
+                            maxLines = if (shortWindow) 1 else 2, overflow = TextOverflow.Ellipsis)
+                        if (!shortWindow && notice != null) Text(notice, color = T.Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                    }
+                    PlaybackButton(presentation, onCommand)
                 }
-                PlaybackButton(presentation, onCommand)
+                // The root already handles horizontal/top safe drawing. The strip reserves gesture space.
+                Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
             }
-            // The root already handles horizontal/top safe drawing. The strip reserves gesture space.
-            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
         }
     }
 }

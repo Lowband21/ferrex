@@ -20,8 +20,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -63,11 +66,15 @@ fun TvDiagnosticsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focusRestorer = rememberTvFocusRestorer("diagnostics")
+    val exportStatusFocus = remember { FocusRequester() }
     var panelState by remember { mutableStateOf(DiagnosticsPanelState()) }
     var snapshot by remember { mutableStateOf<DiagnosticsSnapshot?>(null) }
     var retainedCrashCount by remember { mutableStateOf(0) }
 
     fun dispatch(event: DiagnosticsPanelEvent) {
+        if (event is DiagnosticsPanelEvent.ExportSucceeded || event is DiagnosticsPanelEvent.ExportFailed) {
+            focusRestorer.record(surface = "diagnostics-actions", item = "export")
+        }
         panelState = DiagnosticsPanelReducer.reduce(panelState, event)
     }
 
@@ -87,6 +94,18 @@ fun TvDiagnosticsScreen(
     fun exportDiagnostics() {
         if (diagnostics == null) {
             dispatch(DiagnosticsPanelEvent.ExportFailed("Diagnostics are unavailable in this build. Back and recovery exits remain available."))
+            return
+        }
+        val shareTargetAvailable = runCatching {
+            Intent(Intent.ACTION_SEND)
+                .setType(DiagnosticsExportShare.MIME_TYPE)
+                .resolveActivity(context.packageManager) != null
+        }.getOrElse { throwable ->
+            dispatch(DiagnosticsPanelEvent.ExportFailed(throwable.safeMessage("Could not check for a sharing app. No new report was created. Retry or press Back.")))
+            return
+        }
+        if (!shareTargetAvailable) {
+            dispatch(DiagnosticsPanelEvent.ExportFailed("No app can share ZIP files on this TV. Install a sharing app, then retry. No new report was created or shared."))
             return
         }
         scope.launch {
@@ -109,7 +128,7 @@ fun TvDiagnosticsScreen(
                 refreshSummary()
             }.onFailure { throwable ->
                 val message = when (throwable) {
-                    is ActivityNotFoundException -> "No app can share the diagnostics export. Retry after installing a file/share target, or press Back."
+                    is ActivityNotFoundException -> "The diagnostics export is saved locally, but no app can share it. Nothing was shared. Retry after installing a sharing app, or press Back."
                     else -> throwable.safeMessage("Diagnostics share failed. Retry or press Back.")
                 }
                 dispatch(DiagnosticsPanelEvent.ExportFailed(message))
@@ -154,7 +173,7 @@ fun TvDiagnosticsScreen(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
-        DiagnosticsActionStatusRow(panelState.exportStatus)
+        DiagnosticsActionStatusRow(panelState.exportStatus, focusRequester = exportStatusFocus)
         DiagnosticsActionStatusRow(panelState.clearStatus)
         if (panelState.clearConfirmationVisible) {
             TvActionPanel(
@@ -222,10 +241,21 @@ fun TvDiagnosticsScreen(
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xl))
 
     }
+
+    LaunchedEffect(panelState.exportStatus) {
+        if (panelState.exportStatus != DiagnosticsActionStatus.Idle) {
+            // The busy action panel falls back to Back; reveal feedback after its row attaches.
+            withFrameNanos { }
+            exportStatusFocus.requestFocus()
+        }
+    }
 }
 
 @Composable
-private fun DiagnosticsActionStatusRow(status: DiagnosticsActionStatus) {
+private fun DiagnosticsActionStatusRow(
+    status: DiagnosticsActionStatus,
+    focusRequester: FocusRequester? = null,
+) {
     when (status) {
         DiagnosticsActionStatus.Idle -> Unit
         DiagnosticsActionStatus.Running -> DiagnosticsStatusRow(
@@ -233,13 +263,16 @@ private fun DiagnosticsActionStatusRow(status: DiagnosticsActionStatus) {
                 label = "Diagnostics action in progress",
                 value = "Please wait. Back remains available if you need to leave this screen.",
             ),
+            focusRequester = focusRequester,
         )
         is DiagnosticsActionStatus.Success -> DiagnosticsStatusRow(
             DiagnosticsSummaryRow(label = "Diagnostics updated", value = status.message),
+            focusRequester = focusRequester,
         )
         is DiagnosticsActionStatus.Failure -> DiagnosticsStatusRow(
             DiagnosticsSummaryRow(label = "Diagnostics action failed", value = status.message),
             error = true,
+            focusRequester = focusRequester,
         )
     }
 }
@@ -248,6 +281,7 @@ private fun DiagnosticsActionStatusRow(status: DiagnosticsActionStatus) {
 private fun DiagnosticsStatusRow(
     row: DiagnosticsSummaryRow,
     error: Boolean = false,
+    focusRequester: FocusRequester? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
 
@@ -258,6 +292,7 @@ private fun DiagnosticsStatusRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = FerrexDesignTokens.Space.Md)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged { focused = it.isFocused }
             .border(
                 width = FerrexDesignTokens.Focus.TvFocusedBorder,
