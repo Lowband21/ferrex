@@ -4919,8 +4919,13 @@ pub async fn refresh_metadata_snapshot(
         .begin()
         .await
         .map_err(|e| MediaError::Internal(e.to_string()))?;
-    // Lock the canonical reference before its snapshot, matching ingestion's
-    // lock order and preventing identity/freshness races across refreshes.
+    // Match the source DML fence before taking any canonical/snapshot row lock.
+    // Otherwise another writer can own the epoch while waiting for this row,
+    // and our first persisted write would wait for that writer's epoch.
+    crate::database::catalog_projection::lock_source_writer_on(&mut tx)
+        .await
+        .map_err(|e| MediaError::Internal(e.to_string()))?;
+    // Preserve canonical -> snapshot ordering within the shared epoch fence.
     let canonical = match media_kind {
         "movie" => {
             let row=sqlx::query!("SELECT tmdb_id,library_id,batch_id FROM movie_references WHERE id=$1 FOR UPDATE",media_id)

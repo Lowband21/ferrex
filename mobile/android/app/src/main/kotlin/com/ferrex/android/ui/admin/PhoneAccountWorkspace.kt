@@ -68,7 +68,9 @@ internal fun PhoneAccountWorkspace(
     var currentPassword by remember(identity, model.route) { mutableStateOf("") }
     var newPassword by remember(identity, model.route) { mutableStateOf("") }
     var repeatPassword by remember(identity, model.route) { mutableStateOf("") }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding).consumeWindowInsets(contentPadding).imePadding()) {
+    // The mobile host resizes for the IME, and the caller consumes shell insets.
+    // Padding for the IME here would subtract the keyboard a second time.
+    BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding).consumeWindowInsets(contentPadding)) {
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val expanded = policy.width >= (760 * LocalDensity.current.fontScale.coerceAtMost(1.4f)).dp && !policy.shortHeight
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -89,9 +91,11 @@ internal fun PhoneAccountWorkspace(
                     // editor value/selection and logical focus with this route,
                     // as Browse does, even if a lazy form is recomposed.
                     var activeField by rememberSaveable(identity.origin, identity.userId, identity.sessionKey) { mutableStateOf<String?>(null) }
-                    var restoreField by remember { mutableStateOf(activeField) }
+                    val configuration = LocalConfiguration.current
+                    val reflow = Triple(configuration.screenWidthDp, configuration.screenHeightDp, LocalDensity.current.fontScale)
+                    var restoreField by remember(reflow) { mutableStateOf(activeField) }
                     val inputValues = rememberSaveable(identity.origin, identity.userId, identity.sessionKey, saver = AccountInputValuesSaver) { mutableStateMapOf<String, TextFieldValue>() }
-                    val inputFocus = AccountInputFocus(restoreField, inputValues) { field -> activeField = field; restoreField = null }
+                    val inputFocus = AccountInputFocus(restoreField, inputValues, reflow) { field -> activeField = field; restoreField = null }
                     // Feedback used to be fixed above the body; keep new results visible
                     // without allowing that chrome to exhaust a short IME viewport.
                     LaunchedEffect(model.notice, model.createMatch) {
@@ -100,26 +104,31 @@ internal fun PhoneAccountWorkspace(
                     CompositionLocalProvider(LocalAccountInputFocus provides inputFocus) {
                     LazyColumn(state = scroll, modifier = Modifier.widthIn(max = 800.dp).fillMaxSize().testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         item("account:header") {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                if (model.route != "account") TextButton(onClick = { model.back() }, modifier = Modifier.testTag("account.back")) { Text("Back") }
-                                Text(if (model.route == "account") model.profileDisplayName ?: state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
-                                TextButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
+                            // Keep transient read/feedback chrome in this fixed
+                            // item so a returning body's saved index cannot
+                            // resolve to the loading indicator instead.
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    if (model.route != "account") TextButton(onClick = { model.back() }, modifier = Modifier.testTag("account.back")) { Text("Back") }
+                                    Text(if (model.route == "account") model.profileDisplayName ?: state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
+                                    TextButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
+                                }
+                                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                model.notice?.let { message ->
+                                    Surface(color = if (model.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(message, style = MaterialTheme.typography.bodyMedium)
+                                            if (model.mustSignIn) Button(onClick = onSignOut) { Text("Sign in with password") }
+                                            model.createMatch?.let { id -> TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") } }
+                                        }
+                                    }
+                                }
+                                if (model.notice == null) model.createMatch?.let { id ->
+                                    TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") }
+                                }
+                                if (model.createMatch != null && model.targetId == "new") TextButton(onClick = model::startAnother) { Text("Create another") }
                             }
                         }
-                        if (model.busy) item("account:busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                        model.notice?.let { message -> item("account:notice") {
-                            Surface(color = if (model.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(message, style = MaterialTheme.typography.bodyMedium)
-                                    if (model.mustSignIn) Button(onClick = onSignOut) { Text("Sign in with password") }
-                                    model.createMatch?.let { id -> TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") } }
-                                }
-                            }
-                        } }
-                        if (model.notice == null) model.createMatch?.let { id -> item("account:create-match") {
-                            TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") }
-                        } }
-                        if (model.createMatch != null && model.targetId == "new") item("account:create-another") { TextButton(onClick = model::startAnother) { Text("Create another") } }
                         when {
                             model.route == "account" -> {
                                 item { Text(state.serverUrl, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -183,13 +192,13 @@ internal fun PhoneAccountWorkspace(
                                 if (!model.busy && !model.error && model.users.isEmpty()) item { Text("No accounts found.") }
                             }
                             model.route.startsWith("user:") -> {
-                                item { UserForm(model, newPassword, { newPassword = it }, repeatPassword, { repeatPassword = it }) }
+                                item("account:user-form") { UserForm(model, newPassword, { newPassword = it }, repeatPassword, { repeatPassword = it }) }
                                 if (model.targetId != "new") {
-                                    item { SectionLabel("Access & sign-ins") }
-                                    if (model.canAdmin) item { AccountLink("Library access", "Choose which libraries this account can use") { model.open("content:${model.targetId}") } }
-                                    if (model.allowed("users:manage_roles")) item { AccountLink("Permission overrides", "Allow or deny individual permissions") { model.open("permissions:${model.targetId}") } }
-                                    if (model.canAdmin) item { AccountLink("Active sessions", "Sign out a device") { model.open("sessions:${model.targetId}") } }
-                                    if (model.allowed("users:delete") && model.targetId != state.user.id) item { DangerButton("Delete account", !model.busy) { ask("Delete this account?", "The account and its personal data will be removed. Administrator accounts must have their admin role removed first.", model::deleteUser) } }
+                                    item("account:user-access") { SectionLabel("Access & sign-ins") }
+                                    if (model.canAdmin) item("account:user-libraries") { AccountLink("Library access", "Choose which libraries this account can use") { model.open("content:${model.targetId}") } }
+                                    if (model.allowed("users:manage_roles")) item("account:user-permissions") { AccountLink("Permission overrides", "Allow or deny individual permissions") { model.open("permissions:${model.targetId}") } }
+                                    if (model.canAdmin) item("account:user-sessions") { AccountLink("Active sessions", "Sign out a device") { model.open("sessions:${model.targetId}") } }
+                                    if (model.allowed("users:delete") && model.targetId != state.user.id) item("account:user-delete") { DangerButton("Delete account", !model.busy) { ask("Delete this account?", "The account and its personal data will be removed. Administrator accounts must have their admin role removed first.", model::deleteUser) } }
                                 }
                             }
                             model.route == "roles" -> items(model.roles, key = { it.id }) { role ->
@@ -219,7 +228,7 @@ internal fun PhoneAccountWorkspace(
                                         AccountLink(permissionLabel(permission.name), if (model.targetPermissions?.permissions?.get(permission.name) == true) "Allowed" else "Denied") { expandedPermission = !expandedPermission }
                                         if (expandedPermission) {
                                             permission.description?.let { Text(it) }
-                                            Field("Reason (optional)", reason, { reason = it })
+                                            Field("Reason (optional)", reason, { reason = it }, id = "permission:${permission.name}:reason")
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, true, reason) } }, enabled = !model.busy) { Text("Allow") }
                                                 OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, false, reason) } }, enabled = !model.busy) { Text("Deny") }
@@ -351,42 +360,44 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
     val inputFocus = LocalAccountInputFocus.current
     var secretInput by remember(id) { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     val input = if (secret) secretInput else inputFocus.values[id] ?: TextFieldValue(value, TextRange(value.length))
-    val bringIntoView = remember { BringIntoViewRequester() }
-    val requester = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val imeBottom = WindowInsets.ime.getBottom(density)
-    val configuration = LocalConfiguration.current
     LaunchedEffect(value) {
         if (value != input.text) {
             val updated = TextFieldValue(value, TextRange(input.selection.start.coerceAtMost(value.length), input.selection.end.coerceAtMost(value.length)))
             if (secret) secretInput = updated else inputFocus.values[id] = updated
         }
     }
-    LaunchedEffect(inputFocus.restore, enabled) {
-        if (enabled && inputFocus.restore == id) {
-            withFrameNanos { }
-            requester.requestFocus()
+    // Keep the controlled value/selection above the native widget lifetime.
+    // A new geometry retires its old focus/selection relocation work, rather
+    // than letting it finish against the replacement layout's coordinates.
+    // Text edits and deliberate scrolling never change this key.
+    key(inputFocus.reflow) {
+        val bringIntoView = remember { BringIntoViewRequester() }
+        val requester = remember { FocusRequester() }
+        var focused by remember { mutableStateOf(false) }
+        val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+        LaunchedEffect(inputFocus.restore, enabled) {
+            if (enabled && inputFocus.restore == id) {
+                withFrameNanos { }
+                requester.requestFocus()
+            }
         }
+        LaunchedEffect(focused, imeBottom) {
+            withFrameNanos { }
+            if (focused) bringIntoView.bringIntoView()
+        }
+        OutlinedTextField(input, { next ->
+            if (secret) secretInput = next else inputFocus.values[id] = next
+            if (next.text != value) onChange(next.text)
+        }, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView).focusRequester(requester)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) inputFocus.onFocused(id) }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = when {
+                secret -> androidx.compose.ui.text.input.KeyboardType.Password
+                numeric -> androidx.compose.ui.text.input.KeyboardType.Number
+                else -> androidx.compose.ui.text.input.KeyboardType.Text
+            }))
     }
-    LaunchedEffect(focused, imeBottom, configuration.screenWidthDp, configuration.screenHeightDp, density.fontScale) {
-        // Insets/configuration arrive before the resized lazy viewport is laid
-        // out. Reveal against its new bounds, after native focus relocation.
-        withFrameNanos { }
-        if (focused) bringIntoView.bringIntoView()
-    }
-    OutlinedTextField(input, { next ->
-        if (secret) secretInput = next else inputFocus.values[id] = next
-        if (next.text != value) onChange(next.text)
-    }, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView).focusRequester(requester)
-        .onFocusChanged { focused = it.isFocused; if (it.isFocused) inputFocus.onFocused(id) }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = when {
-            secret -> androidx.compose.ui.text.input.KeyboardType.Password
-            numeric -> androidx.compose.ui.text.input.KeyboardType.Number
-            else -> androidx.compose.ui.text.input.KeyboardType.Text
-        }))
 }
-private class AccountInputFocus(val restore: String?, val values: SnapshotStateMap<String, TextFieldValue>, val onFocused: (String) -> Unit)
+private class AccountInputFocus(val restore: String?, val values: SnapshotStateMap<String, TextFieldValue>, val reflow: Triple<Int, Int, Float>, val onFocused: (String) -> Unit)
 private val LocalAccountInputFocus = staticCompositionLocalOf<AccountInputFocus> { error("Account field outside its route") }
 // Secret fields deliberately use remember only and never enter this saver.
 private val AccountInputValuesSaver = mapSaver<SnapshotStateMap<String, TextFieldValue>>(

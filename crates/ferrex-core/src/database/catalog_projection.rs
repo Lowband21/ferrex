@@ -43,6 +43,18 @@ pub const BACKGROUND_PATCH_LIMIT: i64 = 128;
 pub const PUBLICATION_PATCH_LIMIT: i64 = 32;
 pub const PUBLICATION_DEADLINE: Duration = Duration::from_millis(500);
 
+/// Source-writing transactions that explicitly lock canonical rows before
+/// their first DML must enter the same epoch-first order as migration 060.
+/// The statement trigger alone cannot reorder a preceding SELECT FOR UPDATE.
+pub async fn lock_source_writer_on(
+    connection: &mut PgConnection,
+) -> Result<(), sqlx::Error> {
+    sqlx::query!("SELECT sequence FROM catalog_index_state FOR UPDATE")
+        .fetch_one(connection)
+        .await?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogProjectionWork {
     pub library_id: Uuid,
