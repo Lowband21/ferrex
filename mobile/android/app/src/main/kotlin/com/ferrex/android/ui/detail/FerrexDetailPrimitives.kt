@@ -62,10 +62,12 @@ import com.ferrex.android.core.detail.DetailRail
 import com.ferrex.android.core.detail.DetailRailActivationPolicy
 import com.ferrex.android.core.detail.DetailRailCardKind
 import com.ferrex.android.core.detail.DetailRailItem
+import com.ferrex.android.core.detail.DetailRailKind
 import com.ferrex.android.core.detail.DetailRailState
 import com.ferrex.android.core.detail.DetailTone
 import com.ferrex.android.core.detail.DetailWatchState
 import com.ferrex.android.core.detail.DetailWatchStateKind
+import com.ferrex.android.core.detail.detailProgressPercent
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.mediaart.MediaArtFallbackPolicy
@@ -93,7 +95,6 @@ import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTreatment
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theme.FerrexDesignTokens
-import kotlin.math.roundToInt
 
 /** Input mode for the shared detail primitives. The same [DetailPageModel] drives both variants. */
 enum class DetailSurfaceInteractionMode(
@@ -522,8 +523,8 @@ object DetailPrimitivePresenter {
         mode: DetailSurfaceInteractionMode,
     ): DetailRailItemPresentation {
         val renderKey = item.renderKey(occurrence)
-        val badges = item.badges()
-        val progressLabel = item.progressLabel()
+        val badges = item.badges(rail.kind)
+        val progressLabel = item.progressLabel(rail.kind)
         val activatable = rail.state == DetailRailState.Available && rail.activationPolicy.isSatisfiedBy(item)
         val activationLabel = rail.activationPolicy.activationLabel(mode, activatable)
         val media = media(
@@ -1612,14 +1613,18 @@ private fun DetailRailItem.renderKey(occurrence: Int): String = if (occurrence =
     "${FerrexQaTags.segment(stableId)}-${occurrence + 1}"
 }
 
-private fun DetailRailItem.badges(): List<String> = buildList {
+private fun DetailRailItem.badges(kind: DetailRailKind): List<String> = buildList {
     badge?.takeIf { it.isNotBlank() }?.let(::add)
-    progress?.let { add("${(it.coerceIn(0f, 1f) * 100f).roundToInt()}%") }
+    progress?.let {
+        val percent = detailProgressPercent(it.coerceIn(0f, 1f))
+        add(if (kind == DetailRailKind.Seasons) "$percent of episodes completed" else percent)
+    }
     addAll(art.imageState.badges())
 }.distinct()
 
-private fun DetailRailItem.progressLabel(): String? = progress?.let {
-    "$title progress ${(it.coerceIn(0f, 1f) * 100f).roundToInt()}%"
+private fun DetailRailItem.progressLabel(kind: DetailRailKind): String? = progress?.let {
+    val percent = detailProgressPercent(it.coerceIn(0f, 1f))
+    if (kind == DetailRailKind.Seasons) "$title: $percent of episodes completed" else "$title progress $percent"
 }
 
 private fun DetailImageState.badges(): List<String> = when (this) {

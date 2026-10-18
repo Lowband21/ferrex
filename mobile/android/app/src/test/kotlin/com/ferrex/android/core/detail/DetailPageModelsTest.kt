@@ -8,9 +8,11 @@ import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.RetryClassification
+import com.ferrex.android.core.watch.WatchEpisodeKey
 import com.ferrex.android.core.watch.WatchEpisodeState
 import com.ferrex.android.core.watch.WatchEpisodeStatus
 import com.ferrex.android.core.watch.WatchMediaProgress
+import com.ferrex.android.core.watch.WatchNextEpisode
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchSeasonStatus
 import com.ferrex.android.core.watch.WatchSeriesStatus
@@ -212,6 +214,100 @@ class DetailPageModelsTest {
         assertFalse(page.imageKeys.contains(key("still-6", BrowseImageCategory.Episode)))
         assertTrue(page.imageKeys.size <= 8)
         assertEquals(5, page.imagePrefetch.visibleRailItemWindow)
+    }
+
+    @Test
+    fun seriesWithActiveProgressAndNoCompletedEpisodesPreservesResumeAndPendingMutation() {
+        val series = seriesDetail()
+        val episode = episodeDetail()
+        val result = DetailLoadResult.Series(
+            route = route(BrowseMediaType.Series, series.id, series.libraryId),
+            detail = SeriesBundleDetail(
+                series = series,
+                seasons = emptyList(),
+                episodesBySeason = mapOf(1 to listOf(episode, episodeDetail("episode-2", 2))),
+                episodesAvailability = EpisodesAvailability.Available(2),
+            ),
+        )
+        val status = WatchSeriesStatus(
+            tmdbSeriesId = 1234,
+            totalEpisodes = 2,
+            watched = 0,
+            inProgress = 1,
+            seasons = emptyMap(),
+            nextEpisode = WatchNextEpisode(
+                key = WatchEpisodeKey(1234, 1, 1),
+                playableMediaId = episode.id,
+                reason = "resume_in_progress",
+            ),
+            pendingMutation = true,
+        )
+        val page = DetailPageMapper.toPage(result, WatchRepositoryState(series = mapOf(1234L to status)))
+        val watch = requireNotNull(page.watchState)
+        val resume = page.actions.single { it.kind == DetailPageActionKind.Resume }
+
+        assertEquals(DetailWatchStateKind.InProgress, watch.state)
+        assertEquals(0f, watch.progress, 0f)
+        assertEquals("0 of 2 watched; 1 in progress.", watch.message)
+        assertTrue(watch.pendingMutation)
+        assertEquals("0/2 watched · 1 in progress", page.metadata.single { it.kind == DetailMetadataKind.WatchState }.label)
+        assertTrue(resume.enabled)
+        assertEquals(episode.id, resume.playbackContract?.logicalMediaId)
+        assertEquals(episode.fileId, resume.playbackContract?.targetMediaId)
+        assertEquals(false, resume.playbackContract?.startOver)
+        assertNull(resume.playbackContract?.startPositionSeconds)
+        assertFalse(page.actions.single { it.kind == DetailPageActionKind.MarkWatched }.enabled)
+
+        val settled = DetailPageMapper.toPage(
+            result,
+            WatchRepositoryState(series = mapOf(1234L to status.copy(pendingMutation = false))),
+        )
+        assertEquals(
+            settled.actions.filter { it.playbackContract != null },
+            page.actions.filter { it.playbackContract != null },
+        )
+        assertTrue(settled.actions.single { it.kind == DetailPageActionKind.MarkWatched }.enabled)
+    }
+
+    @Test
+    fun seriesWatchPresentationDistinguishesUnwatchedPartialCompletedAndUnknown() {
+        val series = seriesDetail()
+        val result = DetailLoadResult.Series(
+            route = route(BrowseMediaType.Series, series.id, series.libraryId),
+            detail = SeriesBundleDetail(
+                series = series,
+                seasons = emptyList(),
+                episodesBySeason = emptyMap(),
+                episodesAvailability = EpisodesAvailability.Unavailable("Episodes unavailable."),
+            ),
+        )
+        val status = WatchSeriesStatus(1234, 2, 0, 0, emptyMap(), null)
+        fun mapped(watched: Int) = DetailPageMapper.toPage(
+            result,
+            WatchRepositoryState(series = mapOf(1234L to status.copy(watched = watched))),
+        )
+
+        val unwatched = mapped(0)
+        assertEquals(DetailWatchStateKind.Unwatched, unwatched.watchState?.state)
+        assertEquals("No episodes watched yet.", unwatched.watchState?.message)
+        assertEquals("Unwatched", unwatched.metadata.single { it.kind == DetailMetadataKind.WatchState }.label)
+
+        val partial = mapped(1)
+        assertEquals(DetailWatchStateKind.InProgress, partial.watchState?.state)
+        assertEquals(0.5f, requireNotNull(partial.watchState).progress, 0f)
+        assertEquals("1/2 watched", partial.metadata.single { it.kind == DetailMetadataKind.WatchState }.label)
+
+        val completed = mapped(2)
+        assertEquals(DetailWatchStateKind.Watched, completed.watchState?.state)
+        assertEquals(1f, requireNotNull(completed.watchState).progress, 0f)
+        assertEquals("2 of 2 watched.", completed.watchState?.message)
+        assertEquals("Watched", completed.metadata.single { it.kind == DetailMetadataKind.WatchState }.label)
+
+        val unknown = DetailPageMapper.toPage(result, WatchRepositoryState(lastError = "offline"))
+        assertEquals(DetailWatchStateKind.Unknown, unknown.watchState?.state)
+        assertTrue(requireNotNull(unknown.watchState).message.contains("offline"))
+        assertFalse(unknown.metadata.any { it.kind == DetailMetadataKind.WatchState })
+        assertTrue(unknown.actions.any { it.kind == DetailPageActionKind.RetryWatch })
     }
 
     @Test

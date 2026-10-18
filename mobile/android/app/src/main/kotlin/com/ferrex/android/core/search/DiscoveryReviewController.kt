@@ -31,8 +31,10 @@ internal class DiscoveryReviewController(
     private fun valid(b: PhoneSearchBinding, token: Long) = !closed && binding == b && generation == token && current(b) && grant(b) != null
     private fun scope(b: PhoneSearchBinding): DiscoveryReviewScope? = grant(b)?.let { DiscoveryReviewScope(b.scope.canonicalServerUrl, it.serverId, it.accountId) }
 
-    fun bind(b: PhoneSearchBinding, query: String, filters: SearchMediaFilters) {
-        if (binding == b && (state.value.record == null || state.value.record?.let { it.query == query.trim() && it.filters == filters } == true)) return
+    fun bind(b: PhoneSearchBinding) {
+        // A durable review belongs to this authority, independently of the ordinary Search query.
+        // Read it once per binding; typing must neither forget it nor restart its readback.
+        if (binding == b) return
         generation++; job?.cancel(); binding = b
         val token = generation
         mutable.value = DiscoveryReviewState()
@@ -43,7 +45,7 @@ internal class DiscoveryReviewController(
                 return@launch
             }
             if (!valid(b, token)) return@launch
-            if (restored == null || restored.pending == null && (restored.query != query.trim() || restored.filters != filters)) {
+            if (restored == null) {
                 mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Ready); return@launch
             }
             if (!restored.authority.matches(grant(b)!!)) {

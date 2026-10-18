@@ -8,12 +8,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -75,30 +79,35 @@ internal fun PhoneAccountWorkspace(
                 }
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
-            Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().fillMaxHeight()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (model.route != "account") TextButton(onClick = { model.back() }, modifier = Modifier.testTag("account.back")) { Text("Back") }
-                    Text(if (model.route == "account") model.profileDisplayName ?: state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
-                    TextButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
-                }
-                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                model.notice?.let { message ->
-                    Surface(color = if (model.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(message, style = MaterialTheme.typography.bodyMedium)
-                            if (model.mustSignIn) Button(onClick = onSignOut) { Text("Sign in with password") }
-                            model.createMatch?.let { id -> TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") } }
-                        }
-                    }
-                }
-                if (model.notice == null) model.createMatch?.let { id ->
-                    TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") }
-                }
-                if (model.createMatch != null && model.targetId == "new") TextButton(onClick = model::startAnother) { Text("Create another") }
-                Box(Modifier.weight(1f)) {
                 holder.SaveableStateProvider(model.route) {
                     val scroll = rememberLazyListState()
-                    LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    // Feedback used to be fixed above the body; keep new results visible
+                    // without allowing that chrome to exhaust a short IME viewport.
+                    LaunchedEffect(model.notice, model.createMatch) {
+                        if (model.notice != null || model.createMatch != null) scroll.animateScrollToItem(0)
+                    }
+                    LazyColumn(state = scroll, modifier = Modifier.widthIn(max = 800.dp).fillMaxSize().testTag("account.${model.route.substringBefore(':')}"), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        item("account:header") {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                if (model.route != "account") TextButton(onClick = { model.back() }, modifier = Modifier.testTag("account.back")) { Text("Back") }
+                                Text(if (model.route == "account") model.profileDisplayName ?: state.user.displayName ?: state.user.username else accountTitle(model.route), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f).padding(8.dp))
+                                TextButton(onClick = model::refresh, enabled = !model.busy, modifier = Modifier.testTag("account.refresh")) { Text("Refresh") }
+                            }
+                        }
+                        if (model.busy) item("account:busy") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                        model.notice?.let { message -> item("account:notice") {
+                            Surface(color = if (model.error) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(message, style = MaterialTheme.typography.bodyMedium)
+                                    if (model.mustSignIn) Button(onClick = onSignOut) { Text("Sign in with password") }
+                                    model.createMatch?.let { id -> TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") } }
+                                }
+                            }
+                        } }
+                        if (model.notice == null) model.createMatch?.let { id -> item("account:create-match") {
+                            TextButton(onClick = { model.open(if (model.route.startsWith("library:")) "library:$id" else "user:$id") }) { Text("Open saved ${if (model.route.startsWith("library:")) "library" else "account"}") }
+                        } }
+                        if (model.createMatch != null && model.targetId == "new") item("account:create-another") { TextButton(onClick = model::startAnother) { Text("Create another") } }
                         when {
                             model.route == "account" -> {
                                 item { Text(state.serverUrl, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -270,33 +279,31 @@ internal fun PhoneAccountWorkspace(
                             model.route == "security" -> item { SecurityForm(model) }
 
                         }
-                        item { Spacer(Modifier.height(24.dp)) }
-                    }
-                }
-                }
-                val page = model.route
-                if (page == "profile" || page.startsWith("user:") || page.startsWith("library:") || page.startsWith("content:") || page == "security") {
-                    Surface(tonalElevation = 2.dp) {
-                        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
-                            when {
-                                page == "profile" -> SaveButton("Save profile", !model.busy && model.drafts.containsKey(page) && (newPassword.isEmpty() || (newPassword == repeatPassword && currentPassword.isNotEmpty()))) {
-                                    model.saveProfile(currentPassword, newPassword); currentPassword = ""; newPassword = ""; repeatPassword = ""
-                                }
-                                page.startsWith("user:") -> {
-                                    val creating = model.targetId == "new"
-                                    if (!creating && !model.allowed("users:update") && model.allowed("users:manage_roles")) SaveButton("Save roles", !model.busy, model::saveRoles)
-                                    else SaveButton(if (creating) "Create account" else "Save account", !model.busy && (!creating || model.createMatch == null) && model.allowed(if (creating) "users:create" else "users:update") && model.drafts.containsKey(page) && newPassword == repeatPassword && (!creating || newPassword.isNotEmpty())) {
-                                        model.saveUser(newPassword); newPassword = ""; repeatPassword = ""
+                        val page = model.route
+                        if (page == "profile" || page.startsWith("user:") || page.startsWith("library:") || page.startsWith("content:") || page == "security") item("account:save") {
+                            Surface(tonalElevation = 2.dp) {
+                                Box(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                                    when {
+                                        page == "profile" -> SaveButton("Save profile", !model.busy && model.drafts.containsKey(page) && (newPassword.isEmpty() || (newPassword == repeatPassword && currentPassword.isNotEmpty()))) {
+                                            model.saveProfile(currentPassword, newPassword); currentPassword = ""; newPassword = ""; repeatPassword = ""
+                                        }
+                                        page.startsWith("user:") -> {
+                                            val creating = model.targetId == "new"
+                                            if (!creating && !model.allowed("users:update") && model.allowed("users:manage_roles")) SaveButton("Save roles", !model.busy, model::saveRoles)
+                                            else SaveButton(if (creating) "Create account" else "Save account", !model.busy && (!creating || model.createMatch == null) && model.allowed(if (creating) "users:create" else "users:update") && model.drafts.containsKey(page) && newPassword == repeatPassword && (!creating || newPassword.isNotEmpty())) {
+                                                model.saveUser(newPassword); newPassword = ""; repeatPassword = ""
+                                            }
+                                        }
+                                        page.startsWith("library:") -> SaveButton(if (model.targetId == "new") "Add library" else "Save library", !model.busy && (model.targetId != "new" || model.createMatch == null) && model.allowed(if (model.targetId == "new") "libraries:create" else "libraries:update"), model::saveLibrary)
+                                        page.startsWith("content:") -> SaveButton("Save library access", !model.busy && !model.conflict && model.content != null, model::saveContent)
+                                        page == "security" -> SaveButton("Save security settings", !model.busy && model.security != null, model::saveSecurity)
                                     }
                                 }
-                                page.startsWith("library:") -> SaveButton(if (model.targetId == "new") "Add library" else "Save library", !model.busy && (model.targetId != "new" || model.createMatch == null) && model.allowed(if (model.targetId == "new") "libraries:create" else "libraries:update"), model::saveLibrary)
-                                page.startsWith("content:") -> SaveButton("Save library access", !model.busy && !model.conflict && model.content != null, model::saveContent)
-                                page == "security" -> SaveButton("Save security settings", !model.busy && model.security != null, model::saveSecurity)
                             }
                         }
+                        item("account:bottom-space") { Spacer(Modifier.height(24.dp)) }
                     }
                 }
-            }
             }
         }
     }
@@ -326,8 +333,17 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
     Column(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 64.dp).padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary); Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
 }
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true) {
-    OutlinedTextField(value, onChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth().testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+    val bringIntoView = remember { BringIntoViewRequester() }
+    var focused by remember { mutableStateOf(false) }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val configuration = LocalConfiguration.current
+    LaunchedEffect(focused, imeBottom, configuration.screenWidthDp, configuration.screenHeightDp) {
+        if (focused) bringIntoView.bringIntoView()
+    }
+    OutlinedTextField(value, onChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView)
+        .onFocusChanged { focused = it.isFocused }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = if (secret) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text))
 }
 @Composable private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {

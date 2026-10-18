@@ -7,6 +7,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -21,18 +22,22 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation) {
     val record = review.record
     val actions = presentation.actions
     val save = presentation.proposalSave
+    val focus = LocalFocusManager.current
     val canEdit = review.phase == DiscoveryReviewPhase.Ready && !review.pending && !save.busy
     Column(Modifier.fillMaxWidth().testTag("phone-discovery-review"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (record != null && record.query != presentation.state.query.trim()) {
-            Text("Discover: ${record.query}")
-            FerrexActionButton("Resume this review", actions.onResumeDiscovery, enabled = !review.busy && !save.busy,
-                role = FerrexActionRole.Secondary, testTag = "phone-discovery-resume")
-        }
         review.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (review.phase == DiscoveryReviewPhase.Restoring) Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             Text("Restoring your review…")
+        }
+        if (record != null && (presentation.state.mode != PhoneSearchMode.Discovery ||
+                record.query != presentation.state.query.trim() || record.filters != presentation.state.hardFilters)) {
+            Text("Discover: ${record.query}")
+            FerrexActionButton("Resume this review", { focus.clearFocus(); actions.onResumeDiscovery() }, enabled = !review.busy && !save.busy,
+                role = FerrexActionRole.Secondary, testTag = "phone-discovery-resume")
+            // Ordinary Search must not edit or dismiss a draft belonging to the separate review.
+            return@Column
         }
         if (review.pending) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

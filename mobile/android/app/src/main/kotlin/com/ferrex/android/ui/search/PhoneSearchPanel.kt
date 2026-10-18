@@ -57,7 +57,8 @@ internal fun PhoneSearchPanel(
     showDiscovery: Boolean = true,
 ) {
     val state = presentation.state
-    androidx.activity.compose.BackHandler(enabled = state.review?.let { !it.pending && (it.record?.draft != null || it.record?.saveTitle != null) } == true &&
+    androidx.activity.compose.BackHandler(enabled = state.mode == PhoneSearchMode.Discovery &&
+        state.review?.let { !it.pending && (it.record?.draft != null || it.record?.saveTitle != null) } == true &&
         !presentation.proposalSave.busy) {
         if (state.review?.record?.draft != null) presentation.actions.onCancelRefinement() else presentation.actions.onCancelSave()
     }

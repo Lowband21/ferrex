@@ -50,15 +50,22 @@ internal class PhoneSearchController(
         val old = mutable.value
         val same = binding == value && old.query.trim() == query.trim() && old.hardFilters == hard
         if (same && (old.mode == PhoneSearchMode.Discovery || old.resultTab == tab)) {
-            review?.bind(value, query, hard)
             if (old.query != query || old.resultTab != tab) publish(old.copy(query = query, resultTab = tab))
-            if (visible && old.mode == PhoneSearchMode.Search && old.phase == PhoneSearchPhase.Idle && query.trim().length >= 2) startSearch(debounce = true)
+            bindReview(value)
+            if (visible && state.value.mode == PhoneSearchMode.Search && state.value.phase == PhoneSearchPhase.Idle && query.trim().length >= 2) startSearch(debounce = true)
             return
         }
         binding = value
         reset(query, tab, hard)
-        review?.bind(value, query, hard)
-        if (visible && query.trim().length >= 2) startSearch(debounce = true)
+        bindReview(value)
+        if (visible && state.value.mode == PhoneSearchMode.Search && query.trim().length >= 2) startSearch(debounce = true)
+    }
+    private fun bindReview(value: PhoneSearchBinding) {
+        review?.let { owner ->
+            owner.bind(value)
+            // Query/tab/filter resets still need the retained review's explicit resume affordance.
+            acceptReview(owner.state.value)
+        }
     }
     private fun reset(query: String, tab: PhoneSearchResultTab, filters: SearchMediaFilters) {
         generation++; job?.cancel(); job = null; consumedCursors.clear(); normalBeforeDiscovery = null
@@ -204,7 +211,7 @@ internal class PhoneSearchController(
             return
         }
         // The human intention always comes from the retained rule/query, never an executable envelope.
-        if (record.query != old.query.trim()) {
+        if (record.query != old.query.trim() || record.filters != old.hardFilters) {
             mutable.value = old.copy(review = value, canDiscover = !value.pending && !value.busy && old.query.trim().length >= 2)
             return
         }

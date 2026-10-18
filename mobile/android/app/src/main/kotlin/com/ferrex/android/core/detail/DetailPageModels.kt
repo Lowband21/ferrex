@@ -1306,7 +1306,7 @@ object DetailPageMapper {
             subtitle = episode.overview ?: episode.airDate,
             badge = when {
                 watched -> "Watched"
-                ratio != null && ratio > 0f -> "${watchPercent(ratio)} watched"
+                ratio != null && ratio > 0f -> "${detailProgressPercent(ratio)} watched"
                 else -> null
             },
             progress = ratio,
@@ -1596,7 +1596,7 @@ object DetailPageMapper {
             state = DetailWatchStateKind.InProgress,
             progress = progress.progressRatio,
             pendingMutation = progress.pendingMutation,
-            message = "Resume from ${formatSeconds(progress.positionSeconds)} (${watchPercent(progress.progressRatio)} watched) or start over.",
+            message = "Resume from ${formatSeconds(progress.positionSeconds)} (${detailProgressPercent(progress.progressRatio)} watched) or start over.",
         )
         else -> DetailWatchState(
             scopeKey = scopeKey,
@@ -1640,7 +1640,7 @@ object DetailPageMapper {
             pendingMutation = status.pendingMutation,
             message = "${status.watched} of ${status.totalEpisodes} watched.",
         )
-        status.progressRatio > 0f -> DetailWatchState(
+        status.inProgress > 0 || status.watched > 0 -> DetailWatchState(
             scopeKey = series.tmdbId.toString(),
             label = "Series watch state",
             state = DetailWatchStateKind.InProgress,
@@ -1723,19 +1723,20 @@ object DetailPageMapper {
 
     private fun mediaWatchMetadata(progress: WatchMediaProgress): DetailMetadataItem = when {
         progress.isCompleted -> DetailMetadataItem("Watched", DetailTone.Success, DetailMetadataKind.WatchState)
-        progress.progressRatio > 0f -> DetailMetadataItem("${watchPercent(progress.progressRatio)} watched", DetailTone.Accent, DetailMetadataKind.WatchState)
+        progress.progressRatio > 0f -> DetailMetadataItem("${detailProgressPercent(progress.progressRatio)} watched", DetailTone.Accent, DetailMetadataKind.WatchState)
         else -> DetailMetadataItem("Unwatched", DetailTone.Muted, DetailMetadataKind.WatchState)
     }
 
     private fun seriesWatchMetadata(status: WatchSeriesStatus): DetailMetadataItem = when {
         status.isCompleted -> DetailMetadataItem("Watched", DetailTone.Success, DetailMetadataKind.WatchState)
-        status.progressRatio > 0f -> DetailMetadataItem("${watchPercent(status.progressRatio)} watched", DetailTone.Accent, DetailMetadataKind.WatchState)
+        status.inProgress > 0 -> DetailMetadataItem("${status.watched}/${status.totalEpisodes} watched · ${status.inProgress} in progress", DetailTone.Accent, DetailMetadataKind.WatchState)
+        status.watched > 0 -> DetailMetadataItem("${status.watched}/${status.totalEpisodes} watched", DetailTone.Accent, DetailMetadataKind.WatchState)
         else -> DetailMetadataItem("Unwatched", DetailTone.Muted, DetailMetadataKind.WatchState)
     }
 
     private fun episodeWatchMetadata(status: WatchEpisodeStatus): DetailMetadataItem = when (status.state) {
         WatchEpisodeState.Completed -> DetailMetadataItem("Watched", DetailTone.Success, DetailMetadataKind.WatchState)
-        WatchEpisodeState.InProgress -> DetailMetadataItem(if (status.progress > 0f) "${watchPercent(status.progress)} watched" else "In progress", DetailTone.Accent, DetailMetadataKind.WatchState)
+        WatchEpisodeState.InProgress -> DetailMetadataItem(if (status.progress > 0f) "${detailProgressPercent(status.progress)} watched" else "In progress", DetailTone.Accent, DetailMetadataKind.WatchState)
         WatchEpisodeState.Unwatched -> DetailMetadataItem("Unwatched", DetailTone.Muted, DetailMetadataKind.WatchState)
     }
 
@@ -1766,9 +1767,6 @@ object DetailPageMapper {
         BrowseImageCategory.Episode -> DetailArtRole.Still
     }
 
-    private fun watchPercent(ratio: Float): String = if (ratio > 0f && ratio < 0.01f) "<1%"
-        else "${(ratio * 100f).toInt().coerceIn(0, 100)}%"
-
     private fun formatSeconds(seconds: Double): String {
         val total = seconds.toInt().coerceAtLeast(0)
         val minutes = total / 60
@@ -1776,3 +1774,7 @@ object DetailPageMapper {
         return "$minutes:${remaining.toString().padStart(2, '0')}"
     }
 }
+
+/** Shared detail copy only: never infer a position or a positive ratio from an activity badge. */
+internal fun detailProgressPercent(ratio: Float): String = if (ratio > 0f && ratio < 0.01f) "<1%"
+    else "${(ratio * 100f).toInt().coerceIn(0, 100)}%"

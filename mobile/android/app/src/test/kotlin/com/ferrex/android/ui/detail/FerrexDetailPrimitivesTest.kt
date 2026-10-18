@@ -36,6 +36,7 @@ import com.ferrex.android.core.mediaart.MediaArtTargetIdentity
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -146,6 +147,57 @@ class FerrexDetailPrimitivesTest {
         assertFalse(presentation.items[2].activatable)
         assertTrue(presentation.items[2].contentDescription.contains("Activation unavailable"))
         assertTrue(presentation.virtualized)
+    }
+
+    @Test
+    fun railProgressCopySeparatesSeasonCompletionFromEpisodePlaybackAndUnknownProgress() {
+        val ready = DetailImageState.Ready("ready", staleOffline = false)
+        val episodes = DetailRail(
+            stableKey = "episodes:season-1",
+            kind = DetailRailKind.Episodes,
+            title = "Episodes",
+            state = DetailRailState.Available,
+            cardKind = DetailRailCardKind.Still,
+            activationPolicy = DetailRailActivationPolicy.Play,
+            items = listOf(
+                railItem("early", ready, progress = 0.005f).copy(badge = "<1% watched"),
+                railItem("unwatched", ready, progress = 0f),
+                railItem("completed", ready, progress = 1f),
+                railItem("unknown", ready),
+            ),
+        )
+        val seasons = episodes.copy(
+            stableKey = "seasons:series-1",
+            kind = DetailRailKind.Seasons,
+            title = "Seasons",
+            cardKind = DetailRailCardKind.Poster,
+            items = listOf(
+                railItem("season-1", ready, progress = 0f).copy(title = "Season 1", badge = "1 in progress"),
+                railItem("season-2", ready, progress = 1f).copy(title = "Season 2", badge = "Watched"),
+                railItem("season-3", ready).copy(title = "Season 3"),
+            ),
+        )
+
+        listOf(DetailSurfaceInteractionMode.PhoneTouch, DetailSurfaceInteractionMode.TvDpad).forEach { mode ->
+            val seasonItems = DetailPrimitivePresenter.rail("series:1", seasons, mode).items
+            assertTrue(seasonItems[0].badges.contains("1 in progress"))
+            assertTrue(seasonItems[0].badges.contains("0% of episodes completed"))
+            assertFalse(seasonItems[0].badges.contains("<1%"))
+            assertEquals("Season 1: 0% of episodes completed", seasonItems[0].progressLabel)
+            assertTrue(seasonItems[0].contentDescription.contains("0% of episodes completed"))
+            assertTrue(seasonItems[1].badges.contains("100% of episodes completed"))
+            assertNull(seasonItems[2].progressLabel)
+            assertFalse(seasonItems[2].badges.any { it.contains('%') })
+
+            val episodeItems = DetailPrimitivePresenter.rail("series:1", episodes, mode).items
+            assertTrue(episodeItems[0].badges.contains("<1%"))
+            assertFalse(episodeItems[0].badges.contains("0%"))
+            assertEquals("Episode early progress <1%", episodeItems[0].progressLabel)
+            assertTrue(episodeItems[1].badges.contains("0%"))
+            assertTrue(episodeItems[2].badges.contains("100%"))
+            assertNull(episodeItems[3].progressLabel)
+            assertFalse(episodeItems[3].badges.any { it.contains('%') })
+        }
     }
 
     @Test
