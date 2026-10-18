@@ -3,6 +3,8 @@ package com.ferrex.android.tv.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +21,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.unit.dp
@@ -58,6 +62,53 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal enum class TvDiagnosticsExportPhase { Idle, Preparing, ReportSaved, SharingRequested, SharingReturned, Failed }
+
+internal data class TvDiagnosticsExportState(
+    val phase: TvDiagnosticsExportPhase = TvDiagnosticsExportPhase.Idle,
+    val fileName: String = "",
+    val error: String = "",
+) {
+    val status: DiagnosticsActionStatus
+        get() {
+            val saved = "Report saved on this TV: $fileName."
+            return when (phase) {
+                TvDiagnosticsExportPhase.Idle -> DiagnosticsActionStatus.Idle
+                TvDiagnosticsExportPhase.Preparing -> DiagnosticsActionStatus.Running
+                TvDiagnosticsExportPhase.ReportSaved -> DiagnosticsActionStatus.Success(saved)
+                TvDiagnosticsExportPhase.SharingRequested -> DiagnosticsActionStatus.Success("$saved Android sharing requested. Delivery is not confirmed.")
+                TvDiagnosticsExportPhase.SharingReturned -> DiagnosticsActionStatus.Success("$saved Android sharing returned. Delivery is not confirmed.")
+                TvDiagnosticsExportPhase.Failed -> DiagnosticsActionStatus.Failure(
+                    listOfNotNull(saved.takeIf { fileName.isNotBlank() }, error).joinToString(" "),
+                )
+            }
+        }
+
+    // ACTION_SEND result codes do not establish delivery to another device or service.
+    fun sharingReturned(): TvDiagnosticsExportState =
+        if (phase == TvDiagnosticsExportPhase.SharingRequested) copy(phase = TvDiagnosticsExportPhase.SharingReturned) else this
+}
+
+internal val TvDiagnosticsExportSaver = listSaver<TvDiagnosticsExportState, String>(
+    save = { listOf(it.phase.name, it.fileName, it.error) },
+    restore = { saved ->
+        val phase = saved.getOrNull(0)?.let { value -> TvDiagnosticsExportPhase.entries.find { it.name == value } }
+        if (phase == TvDiagnosticsExportPhase.Preparing) {
+            // The screen's preparation coroutine does not survive recreation.
+            TvDiagnosticsExportState(TvDiagnosticsExportPhase.Failed, error = "Report preparation was interrupted. Retry or press Back.")
+        } else {
+            TvDiagnosticsExportState(phase ?: TvDiagnosticsExportPhase.Idle, saved.getOrElse(1) { "" }, saved.getOrElse(2) { "" })
+        }
+    },
+)
+
+internal fun tvDiagnosticsShareChooser(sendIntent: Intent): Intent =
+    Intent.createChooser(sendIntent, "Share Ferrex diagnostics").apply {
+        // A TV can advertise a single handler that cannot actually share files.
+        // Keep the user in control rather than silently forwarding to that handler.
+        putExtra(Intent.EXTRA_AUTO_LAUNCH_SINGLE_CHOICE, false)
+    }
+
 @Composable
 fun TvDiagnosticsScreen(
     diagnostics: AndroidDiagnosticsCore?,
@@ -68,14 +119,23 @@ fun TvDiagnosticsScreen(
     val focusRestorer = rememberTvFocusRestorer("diagnostics")
     val exportStatusFocus = remember { FocusRequester() }
     var panelState by remember { mutableStateOf(DiagnosticsPanelState()) }
+    var exportState by rememberSaveable(stateSaver = TvDiagnosticsExportSaver) { mutableStateOf(TvDiagnosticsExportState()) }
     var snapshot by remember { mutableStateOf<DiagnosticsSnapshot?>(null) }
     var retainedCrashCount by remember { mutableStateOf(0) }
 
     fun dispatch(event: DiagnosticsPanelEvent) {
-        if (event is DiagnosticsPanelEvent.ExportSucceeded || event is DiagnosticsPanelEvent.ExportFailed) {
+        panelState = DiagnosticsPanelReducer.reduce(panelState, event)
+    }
+
+    fun updateExport(state: TvDiagnosticsExportState) {
+        if (state.phase != TvDiagnosticsExportPhase.Idle && state.phase != TvDiagnosticsExportPhase.Preparing) {
             focusRestorer.record(surface = "diagnostics-actions", item = "export")
         }
-        panelState = DiagnosticsPanelReducer.reduce(panelState, event)
+        exportState = state
+    }
+
+    val shareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        updateExport(exportState.sharingReturned())
     }
 
     fun refreshSummary() {
@@ -93,7 +153,7 @@ fun TvDiagnosticsScreen(
 
     fun exportDiagnostics() {
         if (diagnostics == null) {
-            dispatch(DiagnosticsPanelEvent.ExportFailed("Diagnostics are unavailable in this build. Back and recovery exits remain available."))
+            updateExport(TvDiagnosticsExportState(TvDiagnosticsExportPhase.Failed, error = "Diagnostics are unavailable in this build. Back and recovery exits remain available."))
             return
         }
         val shareTargetAvailable = runCatching {
@@ -101,37 +161,38 @@ fun TvDiagnosticsScreen(
                 .setType(DiagnosticsExportShare.MIME_TYPE)
                 .resolveActivity(context.packageManager) != null
         }.getOrElse { throwable ->
-            dispatch(DiagnosticsPanelEvent.ExportFailed(throwable.safeMessage("Could not check for a sharing app. No new report was created. Retry or press Back.")))
+            updateExport(TvDiagnosticsExportState(TvDiagnosticsExportPhase.Failed, error = throwable.safeMessage("Could not check for a sharing app. No new report was created. Retry or press Back.")))
             return
         }
         if (!shareTargetAvailable) {
-            dispatch(DiagnosticsPanelEvent.ExportFailed("No app can share ZIP files on this TV. Install a sharing app, then retry. No new report was created or shared."))
+            updateExport(TvDiagnosticsExportState(TvDiagnosticsExportPhase.Failed, error = "No app can share ZIP files on this TV. Install a sharing app, then retry. No new report was created or shared."))
             return
         }
         scope.launch {
-            dispatch(DiagnosticsPanelEvent.ExportStarted)
+            updateExport(TvDiagnosticsExportState(TvDiagnosticsExportPhase.Preparing))
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     diagnostics.exportBundle(AndroidDisplayDiagnostics.snapshot(context))
                 }
             }
             val file = result.getOrElse { throwable ->
-                dispatch(DiagnosticsPanelEvent.ExportFailed(throwable.safeMessage("Diagnostics export failed. Retry or go back.")))
+                updateExport(TvDiagnosticsExportState(TvDiagnosticsExportPhase.Failed, error = throwable.safeMessage("Diagnostics export failed. Retry or go back.")))
                 return@launch
             }
+            updateExport(TvDiagnosticsExportState(TvDiagnosticsExportPhase.ReportSaved, fileName = file.name))
+            refreshSummary()
             val shareResult = runCatching {
                 val sendIntent = DiagnosticsExportShare.shareIntent(context, file)
-                context.startActivity(Intent.createChooser(sendIntent, "Share Ferrex diagnostics"))
+                val chooser = tvDiagnosticsShareChooser(sendIntent)
+                updateExport(exportState.copy(phase = TvDiagnosticsExportPhase.SharingRequested))
+                shareLauncher.launch(chooser)
             }
-            shareResult.onSuccess {
-                dispatch(DiagnosticsPanelEvent.ExportSucceeded(file.name))
-                refreshSummary()
-            }.onFailure { throwable ->
+            shareResult.onFailure { throwable ->
                 val message = when (throwable) {
-                    is ActivityNotFoundException -> "The diagnostics export is saved locally, but no app can share it. Nothing was shared. Retry after installing a sharing app, or press Back."
-                    else -> throwable.safeMessage("Diagnostics share failed. Retry or press Back.")
+                    is ActivityNotFoundException -> "Android sharing could not open. Install a sharing app, then retry, or press Back."
+                    else -> "Android sharing could not open. Retry or press Back."
                 }
-                dispatch(DiagnosticsPanelEvent.ExportFailed(message))
+                updateExport(exportState.copy(phase = TvDiagnosticsExportPhase.Failed, error = message))
             }
         }
     }
@@ -147,6 +208,7 @@ fun TvDiagnosticsScreen(
                 withContext(Dispatchers.IO) { diagnostics.clearDiagnostics() }
             }
             result.onSuccess {
+                updateExport(TvDiagnosticsExportState())
                 dispatch(DiagnosticsPanelEvent.ClearSucceeded)
                 refreshSummary()
             }.onFailure { throwable ->
@@ -173,7 +235,7 @@ fun TvDiagnosticsScreen(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
-        DiagnosticsActionStatusRow(panelState.exportStatus, focusRequester = exportStatusFocus)
+        DiagnosticsActionStatusRow(exportState.status, focusRequester = exportStatusFocus)
         DiagnosticsActionStatusRow(panelState.clearStatus)
         if (panelState.clearConfirmationVisible) {
             TvActionPanel(
@@ -190,15 +252,16 @@ fun TvDiagnosticsScreen(
                 buttonMaxWidth = FerrexDesignTokens.Tv.DiagnosticsActionMaxWidth,
             )
         } else {
-            val busy = panelState.exportStatus is DiagnosticsActionStatus.Running || panelState.clearStatus is DiagnosticsActionStatus.Running
+            val exportRunning = exportState.phase == TvDiagnosticsExportPhase.Preparing
+            val busy = exportRunning || panelState.clearStatus is DiagnosticsActionStatus.Running
             TvActionPanel(
                 actions = listOf(
                     TvActionPanelAction(
                         key = "export",
-                        label = if (panelState.exportStatus is DiagnosticsActionStatus.Running) "Preparing export…" else "Export / Share diagnostics",
+                        label = if (exportRunning) "Preparing export…" else "Export / Share diagnostics",
                         role = TvActionRole.Primary,
                         enabled = !busy,
-                        busy = panelState.exportStatus is DiagnosticsActionStatus.Running,
+                        busy = exportRunning,
                         onSelect = { exportDiagnostics() },
                     ),
                     TvActionPanelAction(
@@ -242,8 +305,8 @@ fun TvDiagnosticsScreen(
 
     }
 
-    LaunchedEffect(panelState.exportStatus) {
-        if (panelState.exportStatus != DiagnosticsActionStatus.Idle) {
+    LaunchedEffect(exportState) {
+        if (exportState.phase != TvDiagnosticsExportPhase.Idle) {
             // The busy action panel falls back to Back; reveal feedback after its row attaches.
             withFrameNanos { }
             exportStatusFocus.requestFocus()
