@@ -404,6 +404,8 @@ impl PlayerDomainState {
                         PlayerMessage::SetPlaybackSpeed
                     )
                     .width(Length::Fixed(100.0 * scale))
+                    .text_size(14.0 * scale)
+                    .padding(5.0 * scale)
                     .style(theme::pick_list_dark::<f64>),
                 ]
                 .align_y(Alignment::Center),
@@ -424,6 +426,8 @@ impl PlayerDomainState {
                         PlayerMessage::SetContentFit
                     )
                     .width(Length::Fixed(120.0 * scale))
+                    .text_size(14.0 * scale)
+                    .padding(5.0 * scale)
                     .style(theme::pick_list_dark::<ContentFit>),
                 ]
                 .align_y(Alignment::Center),

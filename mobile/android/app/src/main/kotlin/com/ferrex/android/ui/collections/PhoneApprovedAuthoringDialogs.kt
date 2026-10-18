@@ -25,9 +25,7 @@ internal fun PhoneApprovedAuthoringDialogs(
     homeMessage: String? = null,
 ) {
     val mainVisible by rememberUpdatedState(channelSelection == null && feature.home != null && feature.name == null && !feature.adding)
-    val latestSelection by rememberUpdatedState(channelSelection)
-    val latestClose by rememberUpdatedState(feature.closeHome)
-    if (feature.home != null) PhoneBrowseEditorDialog(onDismissRequest = { latestSelection?.onBack?.invoke() ?: latestClose() }) {
+    if (feature.home != null) PhoneBrowseEditorDialog(onDismissRequest = channelSelection?.onBack ?: feature.home.onCancel) {
         ModernBrowseTypography {
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                 if (channelSelection != null) PhoneHomeChannelSelectionScreen(channelSelection)

@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -33,14 +34,16 @@ internal fun PhoneHomeManagementScreen(
     recovery: PhoneHomeRecoveryBinding? = null,
     channels: PhoneHomeChannelManagementActions? = null,
 ) {
-    var suggestions by remember { mutableStateOf(choosing && feature.enrollment == HomeEnrollment.Pending) }
+    var suggestions by rememberSaveable { mutableStateOf(choosing && feature.enrollment == HomeEnrollment.Pending) }
     // Catalog describes source ownership, not whether a row belongs to the curated choices.
     val curatedKeys = setOf("movies_up_to_90", "comedy_movies_up_to_110", "thrillers_90_to_120", "documentaries_75_to_120",
         "movies_1980s", "movies_before_1970", "science_fiction_mystery_movies", "comedy_series")
     val suggested = feature.rows.filter { it.preference.row_key in curatedKeys && it.source.source !is HomeSource.Collection }
     val basic = feature.rows.filter { it !in suggested && it.source.source !is HomeSource.Collection }
     val collections = feature.rows.filter { it.source.source is HomeSource.Collection }
-    Column(Modifier.fillMaxSize().padding(contentPadding).background(ModernBrowseTheme.Canvas).testTag("phone-home-management")) {
+    // Match the bounded phone/tablet workspace policy used by Account.
+    Column(Modifier.fillMaxSize().padding(contentPadding).background(ModernBrowseTheme.Canvas)
+        .wrapContentWidth(Alignment.CenterHorizontally).widthIn(max = 800.dp).fillMaxWidth().testTag("phone-home-management")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = feature.onCancel) { Text("Back") }
             Text(if (choosing) "Make Home yours" else "Manage Home", Modifier.weight(1f), fontSize = 20.sp, color = ModernBrowseTheme.Text)
@@ -104,11 +107,14 @@ internal fun PhoneHomeManagementScreen(
                 feature.message?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
             }
         }
-        if (choosing) Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("${feature.rows.count { !it.preference.hidden }} rows selected", Modifier.weight(1f), fontSize = 12.sp, color = ModernBrowseTheme.Muted)
-            if (feature.enrollment != HomeEnrollment.Configured) TextButton(enabled = feature.canEdit, onClick = onSkip) { Text("Skip") }
-            Button(enabled = feature.canEdit, onClick = feature.onSave) { Text("Save choices") }
+        if (choosing) FlowRow(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val selected = feature.rows.count { !it.preference.hidden }
+            Text("$selected ${if (selected == 1) "row" else "rows"} selected", Modifier.align(Alignment.CenterVertically), fontSize = 12.sp, color = ModernBrowseTheme.Muted)
+            FlowRow(Modifier.align(Alignment.CenterVertically), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (feature.enrollment != HomeEnrollment.Configured) TextButton(enabled = feature.canEdit, onClick = onSkip) { Text("Skip") }
+                Button(enabled = feature.canEdit, onClick = feature.onSave) { Text("Save choices") }
+            }
         }
     }
 }
