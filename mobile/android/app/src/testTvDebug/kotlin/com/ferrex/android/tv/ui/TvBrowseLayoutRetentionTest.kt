@@ -19,6 +19,24 @@ class TvBrowseLayoutRetentionTest {
     private val index = TvBrowseGridIndex(cards)
     private fun query(library: String) = TvBrowseQuery("Movies", library, "TitleAsc", "All")
 
+    @Test fun firstAppliedQueryEntersAtItsOpenerWithoutChangingOtherQueryHistory() {
+        val retained = TvBrowseLayoutRetention()
+        val ascending = query("A")
+        val previous = retained.layout(ascending, BrowseViewMode.Posters, index)
+        previous.focus.record(TvGridFocusPolicy.SURFACE_CARDS, cards[80].stableKey)
+        val descending = ascending.copy(sort = "TitleDesc")
+
+        // Apply acknowledges the new query before its first toolbar composition/entry.
+        retained.restoreOpener(descending, BrowseViewMode.Posters, index)
+        val applied = retained.layout(descending, BrowseViewMode.Posters, index)
+        val entry = applied.focus.beginEntry()
+        assertEquals("sort-filter", entry.history.lastTarget(applied.focus.screen)?.item)
+        assertEquals(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, entry.history.lastTarget(applied.focus.screen)?.surface)
+        assertEquals(cards[80].stableKey, previous.focus.state.lastTarget(previous.focus.screen)?.item)
+        val unrelated = retained.layout(query("B"), BrowseViewMode.Posters, index)
+        assertNull(unrelated.focus.state.lastTarget(unrelated.focus.screen))
+    }
+
     @Test fun choiceInAnotherQueryAppliesOnReturnWithoutDiscardingEitherLayoutPair() {
         val retained = TvBrowseLayoutRetention()
         val a = query("A"); val b = query("B")

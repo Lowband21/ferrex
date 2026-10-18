@@ -165,8 +165,6 @@ internal fun TvHomeScreen(
     var collectionActionRetry by remember { mutableStateOf<(() -> Unit)?>(null) }
     var hydratedDetail by remember(collectionAuthority) { mutableStateOf<DetailLoadResult?>(null) }
     val detailHydrations = remember(collectionAuthority) { androidx.compose.runtime.mutableStateMapOf<MediaRouteArgs, DetailLoadResult>() }
-    var browseEditorVisit by remember { mutableStateOf<TvBrowseEditorVisit?>(null) }
-    var browseRestoreOpener by remember { mutableStateOf(false) }
     val headerFocus = remember { FocusRequester() }
     val emptyLayoutState = remember { mutableStateOf(com.ferrex.android.core.browse.LayoutPreferenceState()) }
     val layoutPreferenceState by layoutPreferences?.state?.collectAsState() ?: emptyLayoutState
@@ -215,6 +213,11 @@ internal fun TvHomeScreen(
     var selectedMovieLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSeriesLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     val indexBinding = com.ferrex.android.core.browse.LibraryIndexBinding.current(state, indexAuthority)
+    val browseEditorAuthority = listOf(state.serverUrl, state.user.id, state.sessionKey, state.loginGeneration,
+        indexAuthority.epoch, indexAuthority.snapshot?.cacheKey).joinToString("|")
+    var browseEditorVisit by rememberSaveable(browseEditorAuthority,
+        stateSaver = tvBrowseEditorVisitSaver(browseEditorAuthority)) { mutableStateOf<TvBrowseEditorVisit?>(null) }
+    var browseRestoreOpener by remember { mutableStateOf(false) }
     val indexCacheCurrent = indexBinding?.matchesCache(repositoryState?.scope) == true
     var browseSelections by rememberSaveable(routePersistenceScope, indexAuthority.epoch) { mutableStateOf(hashMapOf<String, String>()) }
     val activePlaybackContract = playbackSession?.activeRoute
@@ -298,9 +301,10 @@ internal fun TvHomeScreen(
         (childScreen as? TvHomeChild.Grid)?.tab == browseTab && playbackSession?.activeRoute == null &&
         activeBrowseLibrary?.id == (if (browseTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId) &&
         activeBrowseLibrary?.id?.let { queryOwner.controls?.isBound(indexBinding, it) } == true
-    LaunchedEffect(indexBinding, browseTab, activeBrowseLibrary?.id, browseVisible) {
+    val browseLibraryId = if (browseTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId
+    LaunchedEffect(indexBinding, browseTab, browseLibraryId, browseVisible) {
         val visit = browseEditorVisit
-        if (visit != null && (!browseVisible || visit.binding != indexBinding || visit.tab != browseTab || visit.libraryId != activeBrowseLibrary?.id)) {
+        if (visit != null && (!browseVisible || !visit.matches(indexBinding, browseLibraryId, browseTab))) {
             browseEditorVisit = null
             browseRestoreOpener = false
         }
@@ -481,11 +485,17 @@ internal fun TvHomeScreen(
     val renderedBrowseVisit = browseEditorVisit
     fun currentBrowseVisit(): Boolean {
         val collections = collectionSaveController?.state?.value
-        return renderedBrowseVisit != null && browseEditorVisit == renderedBrowseVisit && browseViewCurrent() &&
+        return renderedBrowseVisit != null && browseEditorVisit == renderedBrowseVisit &&
+            renderedBrowseVisit.matches(indexBinding, browseLibraryId, browseTab) && browseViewCurrent() &&
             collections?.chooser == null && collections?.visibleOperation == null && collectionActionId == null
     }
     fun closeBrowseEditor() {
         if (!currentBrowseVisit()) return
+        val applied = queryOwner.controls?.state?.value?.applied ?: return
+        // Acknowledged Apply can create a previously unvisited query scope. Seed its
+        // existing focus owner before the toolbar composes its generic entry requester.
+        browseLayouts.restoreOpener(TvBrowseQuery(browseTab.name, activeBrowseLibrary?.id, applied.identityKey, "query-v1"),
+            browseMode, browseGridIndex)
         browseRestoreOpener = true
         browseEditorVisit = null
     }
@@ -1232,3 +1242,34 @@ internal fun TvHomeScreen(
     }
     }
 }
+
+/** Save UI visit admission only; live controls/transport still authorize every action. */
+internal fun tvBrowseEditorVisitSaver(authority: String) =
+    androidx.compose.runtime.saveable.Saver<TvBrowseEditorVisit?, android.os.Bundle>(save = { visit ->
+        visit?.binding?.let { binding -> android.os.Bundle().apply {
+            putString("authority", authority); putString("visit", visit.key)
+            putString("library", visit.libraryId); putString("tab", visit.tab.name)
+            putString("identity", kotlinx.serialization.json.Json.encodeToString(
+                com.ferrex.android.navigation.RouteRestoreIdentity.serializer(), binding.route.identity))
+            putString("session", binding.route.sessionKey); putString("grant", binding.route.grantKey)
+            putLong("epoch", binding.route.epoch); putLong("policy", binding.policy); putLong("corpus", binding.corpus)
+            putStringArrayList("libraries", ArrayList(binding.route.permittedLibraries.sorted()))
+        } }
+    }, restore = { saved -> runCatching {
+        if (saved.getString("authority") != authority) return@runCatching null
+        val identity = kotlinx.serialization.json.Json.decodeFromString(
+            com.ferrex.android.navigation.RouteRestoreIdentity.serializer(), saved.getString("identity") ?: return@runCatching null)
+        if (!identity.valid()) return@runCatching null
+        val session = saved.getString("session")?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val grant = saved.getString("grant")?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val libraries = saved.getStringArrayList("libraries")?.toSet() ?: return@runCatching null
+        val library = saved.getString("library")?.takeIf { it in libraries } ?: return@runCatching null
+        val key = saved.getString("visit")?.takeIf { it.isNotBlank() } ?: return@runCatching null
+        val tab = HomeLibraryTab.entries.firstOrNull { it.name == saved.getString("tab") } ?: return@runCatching null
+        val route = com.ferrex.android.navigation.RouteRestoreBinding(identity, session, grant, saved.getLong("epoch"), libraries)
+        TvBrowseEditorVisit(key, com.ferrex.android.core.browse.LibraryIndexBinding(route,
+            saved.getLong("policy"), saved.getLong("corpus")), library, tab)
+    }.getOrNull() })
+
+internal fun TvBrowseEditorVisit.matches(binding: com.ferrex.android.core.browse.LibraryIndexBinding?,
+    libraryId: String?, tab: HomeLibraryTab): Boolean = this.binding == binding && this.libraryId == libraryId && this.tab == tab

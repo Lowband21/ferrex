@@ -30,6 +30,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -105,9 +106,13 @@ private fun TvBrowseQueryDialogContent(
     autoFocus: Boolean,
     surfaceKey: String,
 ) {
-    var page by remember { mutableStateOf(TvBrowseQueryPage.Overview) }
-    var lastFocused by remember { mutableStateOf<String?>(null) }
-    var pendingFocus by remember { mutableStateOf<String?>(if (autoFocus) "sort" else null) }
+    var page by rememberSaveable { mutableStateOf(TvBrowseQueryPage.Overview) }
+    var lastFocused by rememberSaveable { mutableStateOf<String?>(null) }
+    // Dialog can focus its first button before effects restart. Restore the actual
+    // target as pending so that incidental observation cannot replace the saved one.
+    var pendingFocus by rememberSaveable(stateSaver = androidx.compose.runtime.saveable.Saver<String?, String>(
+        save = { it ?: lastFocused }, restore = { it },
+    )) { mutableStateOf<String?>(if (autoFocus) "sort" else null) }
     val kind = state.library?.kind
     val sortFields = tvBrowseSortFields.filter { kind?.let(it::visibleFor) == true }
     fun show(next: TvBrowseQueryPage, target: String = when (next) {
@@ -193,9 +198,13 @@ private fun TvBrowseQueryDialogContent(
     val requesters = remember(allKeys) { allKeys.associateWith { FocusRequester() } }
     val bodyEnabled = rows.filter { it.action?.enabled == true || it.input != null && pageEnabled }.map { it.key }
     val navigationKeys = headerKeys + bodyEnabled + footer.filter { it.enabled }.map { it.key }
-    val listState = remember(page) { LazyListState() }
+    val listState = rememberSaveable(page, saver = LazyListState.Saver) { LazyListState() }
     val gutter = with(LocalDensity.current) { 4.5.dp.toPx() }
-    fun focused(target: String) { lastFocused = target; focusRestorer.record(surfaceKey, target) }
+    fun focused(target: String) {
+        if (pendingFocus != null && pendingFocus != target) return
+        lastFocused = target
+        focusRestorer.record(surfaceKey, target)
+    }
     fun move(delta: Int) {
         if (navigationKeys.isEmpty()) return
         val index = navigationKeys.indexOf(lastFocused)
@@ -208,15 +217,19 @@ private fun TvBrowseQueryDialogContent(
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
             ModernBrowseTypography {
                 LaunchedEffect(autoFocus) {
-                    if (autoFocus && lastFocused == null && pendingFocus == null) pendingFocus = navigationKeys.firstOrNull()
+                    if (autoFocus && pendingFocus == null) pendingFocus = lastFocused ?: navigationKeys.firstOrNull()
                 }
-                LaunchedEffect(navigationKeys) {
-                    if (pendingFocus == null && lastFocused != null && lastFocused !in navigationKeys) {
+                LaunchedEffect(navigationKeys, state.loading, state.capabilities, state.error) {
+                    if (!state.loading && (state.capabilities != null || state.error != null) &&
+                        pendingFocus == null && lastFocused != null && lastFocused !in navigationKeys) {
                         pendingFocus = if (lastFocused == "apply" && "cancel" in navigationKeys) "cancel" else navigationKeys.firstOrNull()
                     }
                 }
-                LaunchedEffect(page, pendingFocus, requesters, navigationKeys) {
+                LaunchedEffect(page, pendingFocus, requesters, navigationKeys, state.loading, state.capabilities, state.error) {
                     val target = pendingFocus ?: return@LaunchedEffect
+                    // Recreation rebinds the existing controls asynchronously. Do not replace
+                    // the saved target with the first button while capabilities are pending.
+                    if (target !in navigationKeys && (state.loading || state.capabilities == null && state.error == null)) return@LaunchedEffect
                     val admittedTarget = target.takeIf { it in navigationKeys } ?: navigationKeys.firstOrNull() ?: return@LaunchedEffect
                     val index = rows.indexOfFirst { it.key == admittedTarget }
                     if (index >= 0) {

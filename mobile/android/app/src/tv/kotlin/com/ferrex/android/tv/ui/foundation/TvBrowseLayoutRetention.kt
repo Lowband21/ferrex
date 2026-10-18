@@ -70,6 +70,13 @@ internal class TvBrowseLayoutRetention(private val maxQueries: Int = 16) {
         pending = Intent(next, intentRevision)
     }
 
+    /** A modal close targets its acknowledged query, before that scope's first focus entry. */
+    fun restoreOpener(query: TvBrowseQuery, mode: BrowseViewMode, index: TvBrowseGridIndex) {
+        val target = layout(query, mode, index).focus
+        target.cancelPendingFocusForNavigation()
+        target.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, "sort-filter")
+    }
+
     companion object {
         fun saver(authority: String) = androidx.compose.runtime.saveable.Saver<TvBrowseLayoutRetention, android.os.Bundle>(save = { retained ->
             android.os.Bundle().apply {
