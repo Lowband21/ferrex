@@ -96,6 +96,10 @@ internal fun PhoneAccountWorkspace(
                     var restoreField by remember(reflow) { mutableStateOf(activeField) }
                     val inputValues = rememberSaveable(identity.origin, identity.userId, identity.sessionKey, saver = AccountInputValuesSaver) { mutableStateMapOf<String, TextFieldValue>() }
                     val inputFocus = AccountInputFocus(restoreField, inputValues, reflow) { field -> activeField = field; restoreField = null }
+                    // Lazy item state is omitted from recreation when its row
+                    // leaves composition. Keep these nonsecret drafts with the
+                    // authenticated target route, even while its catalogue loads.
+                    val permissionRows = rememberAccountPermissionRows()
                     // Feedback used to be fixed above the body; keep new results visible
                     // without allowing that chrome to exhaust a short IME viewport.
                     LaunchedEffect(model.notice, model.createMatch) {
@@ -222,16 +226,15 @@ internal fun PhoneAccountWorkspace(
                             model.route.startsWith("permissions:") -> {
                                 item { Text("Overrides take precedence over roles. Review the effective permission after each change.") }
                                 items(model.permissionCatalogue, key = { it.name }) { permission ->
-                                    var reason by rememberSaveable { mutableStateOf("") }
-                                    var expandedPermission by rememberSaveable { mutableStateOf(false) }
+                                    val draft = permissionRows[permission.name]
                                     FormColumn {
-                                        AccountLink(permissionLabel(permission.name), if (model.targetPermissions?.permissions?.get(permission.name) == true) "Allowed" else "Denied") { expandedPermission = !expandedPermission }
-                                        if (expandedPermission) {
+                                        AccountLink(permissionLabel(permission.name), if (model.targetPermissions?.permissions?.get(permission.name) == true) "Allowed" else "Denied") { permissionRows.toggle(permission.name) }
+                                        if (draft.expanded) {
                                             permission.description?.let { Text(it) }
-                                            Field("Reason (optional)", reason, { reason = it }, id = "permission:${permission.name}:reason")
+                                            Field("Reason (optional)", draft.reason, { permissionRows.editReason(permission.name, it) }, id = "permission:${permission.name}:reason")
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, true, reason) } }, enabled = !model.busy) { Text("Allow") }
-                                                OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, false, reason) } }, enabled = !model.busy) { Text("Deny") }
+                                                OutlinedButton(onClick = { ask("Allow ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, true, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Allow") }
+                                                OutlinedButton(onClick = { ask("Deny ${permissionLabel(permission.name)}?", "This overrides the account's role settings.") { model.overridePermission(permission.name, false, permissionRows[permission.name].reason) } }, enabled = !model.busy) { Text("Deny") }
                                             }
                                             HorizontalDivider()
                                         }
