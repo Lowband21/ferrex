@@ -52,11 +52,14 @@ internal fun AuthenticatedPhoneShell(
 ) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val selectDestination by rememberUpdatedState(onDestinationSelected)
+    val openNowPlaying by rememberUpdatedState(onOpenNowPlaying)
     var more by remember { mutableStateOf(false) }
     fun select(destination: PhoneShellDestination) {
-        scope.launch { drawer.close() }
         more = false
-        onDestinationSelected(destination)
+        // Destination changes replace this shell's saveable owner and cancel its scope.
+        // Save Closed before handing navigation to the current root callback.
+        scope.launch { drawer.close(); selectDestination(destination) }
     }
     LaunchedEffect(modalVisible) { if (modalVisible) { drawer.close(); more = false } }
     BackHandler(drawer.isOpen && !modalVisible) { scope.launch { drawer.close() } }
@@ -81,9 +84,10 @@ internal fun AuthenticatedPhoneShell(
                         listOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections, PhoneShellDestination.Channels).forEach { destination ->
                             DrawerRow(destination.shellLabel(), destination.shellIcon(), if (inspectionTitle != null) destination == PhoneShellDestination.Collections else selectedDestination == destination) { select(destination) }
                         }
-                        onOpenNowPlaying?.let { open ->
+                        onOpenNowPlaying?.let {
                             DrawerRow("Now Playing", "channels", nowPlayingSelected) {
-                                scope.launch { drawer.close() }; more = false; open()
+                                more = false
+                                scope.launch { drawer.close(); openNowPlaying?.invoke() }
                             }
                         }
                     }

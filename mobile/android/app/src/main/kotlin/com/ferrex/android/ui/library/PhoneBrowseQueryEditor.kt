@@ -41,10 +41,13 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -98,8 +101,21 @@ private fun BrowseInputField.group() = when (this) {
 
 private class EditorInputFocus(
     val restore: BrowseInputField?,
+    val values: SnapshotStateMap<BrowseInputField, TextFieldValue>,
     val onFocused: (BrowseInputField) -> Unit,
     val clear: () -> Unit,
+)
+
+private val EditorInputValuesSaver = mapSaver<SnapshotStateMap<BrowseInputField, TextFieldValue>>(
+    save = { values -> values.entries.associate { (field, value) ->
+        field.name to with(TextFieldValue.Saver) { save(value) }
+    } },
+    restore = { saved -> mutableStateMapOf<BrowseInputField, TextFieldValue>().apply {
+        saved.forEach { (name, value) ->
+            val field = BrowseInputField.entries.firstOrNull { it.name == name }
+            if (field != null && value != null) TextFieldValue.Saver.restore(value)?.let { put(field, it) }
+        }
+    } },
 )
 
 /** Controlled content only. The root owns modal/Back, B background, validation and request lifetime. */
@@ -115,8 +131,13 @@ internal fun PhoneBrowseQueryEditor(
     var expanded by rememberSaveable(editorScopeKey(state)) { mutableStateOf<FilterGroup?>(null) }
     var activeInput by rememberSaveable(editorScopeKey(state)) { mutableStateOf<BrowseInputField?>(null) }
     var restoreInput by remember(editorScopeKey(state)) { mutableStateOf(activeInput) }
+    // Lazy fields may leave composition while a changed viewport restores their group.
+    // Keep the full value/selection with this editor, alongside its logical focus target.
+    val inputValues = rememberSaveable(editorScopeKey(state), saver = EditorInputValuesSaver) {
+        mutableStateMapOf<BrowseInputField, TextFieldValue>()
+    }
     val listState = rememberLazyListState()
-    val inputFocus = EditorInputFocus(restoreInput, { field ->
+    val inputFocus = EditorInputFocus(restoreInput, inputValues, { field ->
         activeInput = field
         restoreInput = null
     }, {
@@ -320,12 +341,10 @@ private fun InputField(state: LibraryBrowseControlsState, callbacks: LibraryBrow
     var focused by remember { mutableStateOf(false) }
     // Feed the IME synchronously. The owner's StateFlow may publish after another key event;
     // echoing its previous String would reset the selection and reorder rapid input.
-    var input by rememberSaveable(editorScopeKey(state), field, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(state.inputs.value(field)))
-    }
+    val input = inputFocus.values[field] ?: TextFieldValue(state.inputs.value(field))
     val external = state.inputs.value(field)
     LaunchedEffect(external, focused) {
-        if (!focused && external != input.text) input = TextFieldValue(external, TextRange(external.length))
+        if (!focused && external != input.text) inputFocus.values[field] = TextFieldValue(external, TextRange(external.length))
     }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val orientation = LocalConfiguration.current.orientation
@@ -336,7 +355,7 @@ private fun InputField(state: LibraryBrowseControlsState, callbacks: LibraryBrow
         if (enabled && inputFocus.restore == field) requester.requestFocus()
     }
     OutlinedTextField(value = input, onValueChange = { value ->
-        input = value
+        inputFocus.values[field] = value
         callbacks.onInput(BrowseDraftInputIntent.Text(field, value.text))
     },
         modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).bringIntoViewRequester(bringIntoView).focusRequester(requester)
