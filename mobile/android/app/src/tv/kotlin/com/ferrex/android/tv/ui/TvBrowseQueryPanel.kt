@@ -98,6 +98,49 @@ private data class QueryAction(
 
 private data class QueryRow(val key: String, val action: QueryAction? = null, val input: BrowseInputField? = null, val copy: String? = null)
 
+/** Native focus can differ from the protected restoration target while controls rebind. */
+internal class TvBrowseQueryFocus(lastFocused: String? = null, pendingFocus: String? = null) {
+    var actual by mutableStateOf<String?>(null)
+        private set
+    var lastFocused by mutableStateOf(lastFocused)
+        private set
+    var pendingFocus by mutableStateOf(pendingFocus)
+
+    fun observed(target: String): Boolean {
+        actual = target
+        if (pendingFocus != null && pendingFocus != target) return false
+        lastFocused = target
+        return true
+    }
+
+    fun page(target: String) { actual = null; pendingFocus = target }
+
+    fun move(keys: List<String>, delta: Int): String? {
+        if (keys.isEmpty()) return null
+        val target = keys[(keys.indexOf(actual) + delta).coerceIn(0, keys.lastIndex)]
+        pendingFocus = target
+        // An explicit boundary press accepts current focus even without another focus event.
+        if (actual == target) lastFocused = target
+        return target
+    }
+
+    fun admittedTarget(keys: List<String>, waitingForCapabilities: Boolean): String? {
+        val target = pendingFocus ?: return null
+        if (target !in keys && waitingForCapabilities) return null
+        return target.takeIf { it in keys } ?: keys.firstOrNull()
+    }
+
+    fun requestFinished(target: String) { if (pendingFocus == target) pendingFocus = null }
+
+    companion object {
+        val Saver = androidx.compose.runtime.saveable.Saver<TvBrowseQueryFocus, List<String?>>(
+            // A delivered target becomes pending again for the recreated native view.
+            save = { listOf(it.lastFocused, it.pendingFocus ?: it.lastFocused) },
+            restore = { TvBrowseQueryFocus(it[0], it[1]) },
+        )
+    }
+}
+
 @Composable
 private fun TvBrowseQueryDialogContent(
     state: LibraryBrowseControlsState,
@@ -107,12 +150,9 @@ private fun TvBrowseQueryDialogContent(
     surfaceKey: String,
 ) {
     var page by rememberSaveable { mutableStateOf(TvBrowseQueryPage.Overview) }
-    var lastFocused by rememberSaveable { mutableStateOf<String?>(null) }
-    // Dialog can focus its first button before effects restart. Restore the actual
-    // target as pending so that incidental observation cannot replace the saved one.
-    var pendingFocus by rememberSaveable(stateSaver = androidx.compose.runtime.saveable.Saver<String?, String>(
-        save = { it ?: lastFocused }, restore = { it },
-    )) { mutableStateOf<String?>(if (autoFocus) "sort" else null) }
+    val focus = rememberSaveable(saver = TvBrowseQueryFocus.Saver) {
+        TvBrowseQueryFocus(pendingFocus = if (autoFocus) "sort" else null)
+    }
     val kind = state.library?.kind
     val sortFields = tvBrowseSortFields.filter { kind?.let(it::visibleFor) == true }
     fun show(next: TvBrowseQueryPage, target: String = when (next) {
@@ -121,7 +161,7 @@ private fun TvBrowseQueryDialogContent(
         TvBrowseQueryPage.Watch -> "watch-${state.inputs.watch.name}"
         TvBrowseQueryPage.Genres -> state.genreChoices.firstOrNull()?.let { "genre-${it.name}" } ?: "disclosure-back"
         else -> next.inputFields().firstOrNull()?.let { "input-${it.name}" } ?: "sort"
-    }) { page = next; pendingFocus = target }
+    }) { page = next; focus.page(target) }
     fun back() {
         if (page == TvBrowseQueryPage.Overview) callbacks.onCancel()
         else show(TvBrowseQueryPage.Overview, page.overviewKey)
@@ -201,14 +241,11 @@ private fun TvBrowseQueryDialogContent(
     val listState = rememberSaveable(page, saver = LazyListState.Saver) { LazyListState() }
     val gutter = with(LocalDensity.current) { 4.5.dp.toPx() }
     fun focused(target: String) {
-        if (pendingFocus != null && pendingFocus != target) return
-        lastFocused = target
-        focusRestorer.record(surfaceKey, target)
+        if (focus.observed(target)) focusRestorer.record(surfaceKey, target)
     }
     fun move(delta: Int) {
-        if (navigationKeys.isEmpty()) return
-        val index = navigationKeys.indexOf(lastFocused)
-        pendingFocus = navigationKeys[(index + delta).coerceIn(0, navigationKeys.lastIndex)]
+        val target = focus.move(navigationKeys, delta) ?: return
+        if (focus.actual == target) focusRestorer.record(surfaceKey, target)
     }
     Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val keyboard = LocalSoftwareKeyboardController.current
@@ -217,20 +254,20 @@ private fun TvBrowseQueryDialogContent(
         CompositionLocalProvider(LocalTvFocusAllowed provides true) {
             ModernBrowseTypography {
                 LaunchedEffect(autoFocus) {
-                    if (autoFocus && pendingFocus == null) pendingFocus = lastFocused ?: navigationKeys.firstOrNull()
+                    if (autoFocus && focus.pendingFocus == null) focus.pendingFocus = focus.lastFocused ?: navigationKeys.firstOrNull()
                 }
                 LaunchedEffect(navigationKeys, state.loading, state.capabilities, state.error) {
                     if (!state.loading && (state.capabilities != null || state.error != null) &&
-                        pendingFocus == null && lastFocused != null && lastFocused !in navigationKeys) {
-                        pendingFocus = if (lastFocused == "apply" && "cancel" in navigationKeys) "cancel" else navigationKeys.firstOrNull()
+                        focus.pendingFocus == null && focus.lastFocused != null && focus.lastFocused !in navigationKeys) {
+                        focus.pendingFocus = if (focus.lastFocused == "apply" && "cancel" in navigationKeys) "cancel" else navigationKeys.firstOrNull()
                     }
                 }
-                LaunchedEffect(page, pendingFocus, requesters, navigationKeys, state.loading, state.capabilities, state.error) {
-                    val target = pendingFocus ?: return@LaunchedEffect
+                LaunchedEffect(page, focus.pendingFocus, requesters, navigationKeys, state.loading, state.capabilities, state.error) {
+                    val target = focus.pendingFocus ?: return@LaunchedEffect
                     // Recreation rebinds the existing controls asynchronously. Do not replace
                     // the saved target with the first button while capabilities are pending.
-                    if (target !in navigationKeys && (state.loading || state.capabilities == null && state.error == null)) return@LaunchedEffect
-                    val admittedTarget = target.takeIf { it in navigationKeys } ?: navigationKeys.firstOrNull() ?: return@LaunchedEffect
+                    val admittedTarget = focus.admittedTarget(navigationKeys,
+                        state.loading || state.capabilities == null && state.error == null) ?: return@LaunchedEffect
                     val index = rows.indexOfFirst { it.key == admittedTarget }
                     if (index >= 0) {
                         val visible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == admittedTarget }
@@ -246,7 +283,7 @@ private fun TvBrowseQueryDialogContent(
                     }
                     withFrameNanos { }
                     runCatching { requesters[admittedTarget]?.requestFocus() }
-                    pendingFocus = null
+                    focus.requestFinished(target)
                 }
                 Surface(color = ModernBrowseTheme.Drawer, shape = RoundedCornerShape(4.dp),
                     border = BorderStroke(1.dp, Color(0xFF293C44)),
@@ -257,7 +294,7 @@ private fun TvBrowseQueryDialogContent(
                             Key.DirectionUp -> { move(-1); true }
                             Key.DirectionDown -> { move(1); true }
                             Key.DirectionLeft, Key.DirectionRight -> {
-                                if (lastFocused?.startsWith("input-") == true) false
+                                if (focus.actual?.startsWith("input-") == true) false
                                 else { move(if (event.key == Key.DirectionLeft) -1 else 1); true }
                             }
                             else -> false
@@ -291,7 +328,7 @@ private fun TvBrowseQueryDialogContent(
                                         requesters.getValue(row.key), FerrexQaTags.Tv.action(surfaceKey, row.key), callbacks.onInput,
                                         onFocused = { focused(row.key) }, onNext = { move(1) }, onDone = {
                                             keyboard?.hide()
-                                            pendingFocus = page.inputFields().firstOrNull { it in state.inputErrors }
+                                            focus.pendingFocus = page.inputFields().firstOrNull { it in state.inputErrors }
                                                 ?.let { "input-${it.name}" } ?: "done"
                                         })
                                     else -> TvCompactText(row.copy.orEmpty(), color = if (row.key.endsWith("error")) ModernBrowseTheme.Copper else ModernBrowseTheme.Muted)
