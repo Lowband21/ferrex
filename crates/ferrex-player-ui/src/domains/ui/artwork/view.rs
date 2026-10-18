@@ -333,12 +333,14 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                     );
                 let query = e.query.to_lowercase();
                 let mut choices = row![].spacing(12);
+                let mut has_choices = false;
                 for (title, iid) in e
                     .candidates
                     .iter()
                     .filter(|(title, _)| title.to_lowercase().contains(&query))
                     .take(30)
                 {
+                    has_choices = true;
                     let card = column![
                         artwork_image(
                             Some(*iid),
@@ -357,7 +359,26 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                         button(card).on_press(event.clone()).padding(6).style(theme::Button::MediaCard.style()),
                         event,scale,iced::widget::Id::from(format!("artwork-candidate:{iid}"))));
                 }
-                content = content.push(choices.wrap());
+                if has_choices {
+                    content = content.push(choices.wrap());
+                } else if e.error.is_none() {
+                    content = content.push(
+                        text(if e.query.is_empty() {
+                            "No existing artwork is available here. You can upload an image."
+                        } else {
+                            "No artwork matches your search. Clear the search or upload an image."
+                        })
+                        .size(sizes.font.body)
+                        .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                    );
+                    if !e.query.is_empty() {
+                        content = content.push(action(
+                            "Clear search",
+                            Message::Query(String::new()),
+                            true,
+                        ));
+                    }
+                }
             }
             if e.busy {
                 content = content.push(text("Working…").size(sizes.font.body));
