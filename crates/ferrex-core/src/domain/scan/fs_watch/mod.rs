@@ -23,7 +23,7 @@ use std::env;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -36,6 +36,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{RwLock, mpsc};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{Duration, MissedTickBehavior, interval};
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, trace, warn};
 use uuid::Uuid;
 
@@ -52,6 +53,27 @@ pub use event_bus::{FileChangeEventBus, PostgresFileChangeEventBus};
 pub const EVENT_VERSION: u16 = 1;
 
 const FS_WATCH_CONSUMER_GROUP: &str = "fs-watch-service";
+
+static PENDING_WATCH_IO: AtomicUsize = AtomicUsize::new(0);
+
+/// Blocking watcher owners (initialization, active handles or teardown).
+/// A nonzero value is not a completion receipt; process exit must bound the wait.
+pub fn pending_watch_io() -> usize {
+    PENDING_WATCH_IO.load(Ordering::SeqCst)
+}
+
+struct WatchIo;
+impl WatchIo {
+    fn track() -> Self {
+        PENDING_WATCH_IO.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for WatchIo {
+    fn drop(&mut self) {
+        PENDING_WATCH_IO.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Configuration knobs for watch processing.
 #[derive(Clone, Debug)]
@@ -131,6 +153,7 @@ pub struct FsWatchService<O: FsWatchObserver = NoopFsWatchObserver> {
     command_executor: Arc<dyn LibraryCommandExecutor>,
     event_bus: Option<Arc<dyn FileChangeEventBus>>,
     consumer_group: String,
+    stopping: CancellationToken,
     libraries: Arc<RwLock<HashMap<LibraryId, LibraryWatch>>>,
 }
 
@@ -176,6 +199,7 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
             command_executor,
             event_bus: None,
             consumer_group: FS_WATCH_CONSUMER_GROUP.to_owned(),
+            stopping: CancellationToken::new(),
             libraries: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -208,6 +232,7 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
             command_executor,
             event_bus: Some(event_bus),
             consumer_group: consumer_group.into(),
+            stopping: CancellationToken::new(),
             libraries: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -219,6 +244,34 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
         library_id: LibraryId,
         roots: Vec<(LibraryRootsId, PathBuf)>,
     ) -> Result<()> {
+        self.register_with_initializer(
+            library_id,
+            roots,
+            |config, roots, tx, cancel| {
+                init_watchers(config, roots, tx, cancel)
+            },
+        )
+        .await
+    }
+
+    async fn register_with_initializer(
+        &self,
+        library_id: LibraryId,
+        roots: Vec<(LibraryRootsId, PathBuf)>,
+        initialize: impl FnOnce(
+            FsWatchConfig,
+            Vec<(LibraryRootsId, PathBuf)>,
+            mpsc::Sender<WatchMessage>,
+            CancellationToken,
+        ) -> Result<Vec<ActiveWatcher>>
+        + Send
+        + 'static,
+    ) -> Result<()> {
+        if self.stopping.is_cancelled() {
+            return Err(MediaError::Internal(
+                "fs_watch service is stopping".into(),
+            ));
+        }
         {
             let guard = self.libraries.read().await;
             if guard.contains_key(&library_id) {
@@ -242,21 +295,24 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
         );
 
         let mut guard = self.libraries.write().await;
-        if guard.contains_key(&library_id) {
+        if self.stopping.is_cancelled() || guard.contains_key(&library_id) {
             flush_task.abort();
             return Ok(());
         }
+        let cancel = self.stopping.child_token();
 
         guard.insert(
             library_id,
             LibraryWatch {
                 watchers: None,
+                cancel: cancel.clone(),
+                init_task: None,
+                worker: None,
                 flush_task,
                 tx: tx.clone(),
                 root_count: resolved_roots.len(),
             },
         );
-        drop(guard);
 
         let libraries = Arc::clone(&self.libraries);
         let observer = Arc::clone(&self.observer);
@@ -264,56 +320,102 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
         let watcher_tx = tx.clone();
         let watcher_config = self.config.clone();
 
-        tokio::spawn(async move {
-            let build_result = spawn_blocking(move || {
-                init_watchers(watcher_config, watcher_roots, watcher_tx)
-            })
-            .await;
-
-            match build_result {
-                Ok(Ok(watchers)) => {
-                    let mut guard = libraries.write().await;
+        let registration_tx = tx.clone();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let work = WatchIo::track();
+        let worker_cancel = cancel.clone();
+        let worker = spawn_blocking(move || {
+            let _work = work;
+            if worker_cancel.is_cancelled() {
+                return;
+            }
+            match initialize(
+                watcher_config,
+                watcher_roots,
+                watcher_tx,
+                worker_cancel.clone(),
+            ) {
+                Ok(watchers) => {
+                    if !worker_cancel.is_cancelled() {
+                        let _ = ready_tx.send(Ok(watchers.len()));
+                        // Keep all notify handles on this blocking owner. Their
+                        // Drop can join notify threads, so must never block a
+                        // Tokio async worker (including late/stale results).
+                        tokio::runtime::Handle::current()
+                            .block_on(worker_cancel.cancelled());
+                    }
+                    drop(watchers);
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error.to_string()));
+                }
+            }
+        });
+        let init_task = tokio::spawn(async move {
+            let result = ready_rx.await;
+            let mut guard = libraries.write().await;
+            if cancel.is_cancelled()
+                || !guard.get(&library_id).is_some_and(|entry| {
+                    entry.tx.same_channel(&registration_tx)
+                })
+            {
+                return;
+            }
+            match result {
+                Ok(Ok(root_count)) => {
                     if let Some(entry) = guard.get_mut(&library_id) {
-                        entry.watchers = Some(watchers);
+                        entry.watchers = Some(root_count);
                         info!(%library_id, "fs_watch watchers initialized");
-                    } else {
-                        warn!(
-                            %library_id,
-                            "fs_watch init completed but library was already removed"
-                        );
                     }
                 }
-                Ok(Err(err)) => {
-                    let msg = err.to_string();
-                    error!(
-                        %library_id,
-                        "fs_watch initialization failed: {}", msg
-                    );
-                    observer.on_error(library_id, &msg);
-                    let mut guard = libraries.write().await;
+                result => {
+                    let message = match result {
+                        Ok(Err(error)) => error,
+                        Err(error) => format!(
+                            "watcher initialization ended before readiness: {error}"
+                        ),
+                        _ => unreachable!(),
+                    };
+                    error!(%library_id, "fs_watch initialization failed: {}", message);
+                    observer.on_error(library_id, &message);
                     if let Some(entry) = guard.remove(&library_id) {
-                        entry.flush_task.abort();
-                    }
-                }
-                Err(join_err) => {
-                    let msg =
-                        format!("watcher initialization panicked: {join_err}");
-                    error!(
-                        %library_id,
-                        "fs_watch initialization panicked: {}", join_err
-                    );
-                    observer.on_error(library_id, &msg);
-                    let mut guard = libraries.write().await;
-                    if let Some(entry) = guard.remove(&library_id) {
+                        entry.cancel.cancel();
                         entry.flush_task.abort();
                     }
                 }
             }
         });
-
+        let entry = guard
+            .get_mut(&library_id)
+            .expect("registration held under write lock");
+        entry.init_task = Some(init_task);
+        entry.worker = Some(worker);
+        drop(guard);
         drop(tx);
-
         Ok(())
+    }
+
+    /// A synthetic initializer barrier for process-level cold-start regression.
+    /// Uses the same owned initialization path; never enabled in release builds.
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub async fn register_with_init_barrier_for_test(
+        &self,
+        library_id: LibraryId,
+        roots: Vec<(LibraryRootsId, PathBuf)>,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) -> Result<()> {
+        self.register_with_initializer(
+            library_id,
+            roots,
+            move |config, roots, tx, cancel| {
+                let _ = entered.send(());
+                let _ = release.recv();
+                init_watchers(config, roots, tx, cancel)
+            },
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -356,6 +458,9 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
             library_id,
             LibraryWatch {
                 watchers: None,
+                cancel: self.stopping.child_token(),
+                init_task: None,
+                worker: None,
                 flush_task,
                 tx: tx.clone(),
                 root_count: resolved_roots.len(),
@@ -368,21 +473,33 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
         Ok(())
     }
 
-    /// Stop watching the specified library.
+    /// Stop admission immediately; existing durable events remain unacknowledged
+    /// if their dispatch has not completed when the flush task is canceled.
+    pub fn request_stop(&self) {
+        self.stopping.cancel();
+    }
+
+    /// Stop watching one incarnation of a library. A replacement is independent.
     pub async fn unregister_library(&self, library_id: LibraryId) {
-        if let Some(watch) = self.libraries.write().await.remove(&library_id) {
-            watch.shutdown();
+        let watch = self.libraries.write().await.remove(&library_id);
+        if let Some(watch) = watch {
+            let mut tasks = tokio::task::JoinSet::new();
+            watch.stop(&mut tasks);
+            finish_stopping(tasks).await;
         }
     }
 
-    /// Tear down all registered watchers.
+    /// Cancel and join async owners; bound OS watcher teardown separately.
     pub async fn shutdown(&self) {
+        self.request_stop();
         let mut guard = self.libraries.write().await;
         let watches: Vec<_> = guard.drain().map(|(_, watch)| watch).collect();
         drop(guard);
+        let mut tasks = tokio::task::JoinSet::new();
         for watch in watches {
-            watch.shutdown();
+            watch.stop(&mut tasks);
         }
+        finish_stopping(tasks).await;
     }
 
     pub async fn runtime_snapshot(&self) -> FsWatchRuntimeSnapshot {
@@ -394,10 +511,8 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
             .count();
         let registered_roots =
             guard.values().map(|watch| watch.root_count).sum();
-        let active_roots = guard
-            .values()
-            .filter_map(|watch| watch.watchers.as_ref().map(Vec::len))
-            .sum();
+        let active_roots =
+            guard.values().filter_map(|watch| watch.watchers).sum();
 
         FsWatchRuntimeSnapshot {
             registered_libraries,
@@ -458,34 +573,63 @@ impl<O: FsWatchObserver + 'static> FsWatchService<O> {
     }
 }
 
+impl<O: FsWatchObserver> Drop for FsWatchService<O> {
+    fn drop(&mut self) {
+        self.stopping.cancel();
+    }
+}
+
 struct LibraryWatch {
-    watchers: Option<Vec<ActiveWatcher>>,
+    watchers: Option<usize>,
+    cancel: CancellationToken,
+    init_task: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<()>>,
     flush_task: JoinHandle<()>,
     tx: mpsc::Sender<WatchMessage>,
     root_count: usize,
 }
 
 impl LibraryWatch {
-    fn shutdown(self) {
-        let Self {
-            watchers,
-            flush_task,
-            tx,
-            root_count: _,
-        } = self;
-        // Drop watchers first — this stops the notify streams and
-        // ensures all in-flight callbacks complete. Drop the retained sender
-        // before aborting the flush task so no new test messages can enter.
-        drop(watchers);
-        drop(tx);
-        flush_task.abort();
+    fn stop(self, tasks: &mut tokio::task::JoinSet<()>) {
+        self.cancel.cancel();
+        // Close the receiver first: notify callbacks can be blocked sending to
+        // a full channel, and dropping notify may wait for those callbacks.
+        self.flush_task.abort();
+        if let Some(task) = &self.init_task {
+            task.abort();
+        }
+        tasks.spawn(async move {
+            let _ = self.flush_task.await;
+            if let Some(task) = self.init_task {
+                let _ = task.await;
+            }
+            drop(self.tx);
+            if let Some(worker) = self.worker {
+                let _ = worker.await;
+            }
+        });
+    }
+}
+
+async fn finish_stopping(mut tasks: tokio::task::JoinSet<()>) {
+    if tokio::time::timeout(Duration::from_secs(1), async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+        warn!(
+            pending_watch_io = pending_watch_io(),
+            "fs_watch teardown wait expired; OS IO may remain until process exit"
+        );
     }
 }
 
 impl fmt::Debug for LibraryWatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let watcher_count =
-            self.watchers.as_ref().map(|watchers| watchers.len());
+        let watcher_count = self.watchers;
         f.debug_struct("LibraryWatch")
             .field("watcher_count", &watcher_count)
             .field("root_count", &self.root_count)
@@ -1298,9 +1442,13 @@ fn init_watchers(
     config: FsWatchConfig,
     watcher_roots: Vec<(LibraryRootsId, PathBuf)>,
     watcher_tx: mpsc::Sender<WatchMessage>,
+    cancel: CancellationToken,
 ) -> Result<Vec<ActiveWatcher>> {
     let mut watchers = Vec::with_capacity(watcher_roots.len());
     for (_root_id, root_path) in &watcher_roots {
+        if cancel.is_cancelled() {
+            break;
+        }
         let network_filesystem = network_filesystem_type(root_path);
         let strategy = effective_watch_strategy(
             config.strategy,
@@ -1322,6 +1470,9 @@ fn init_watchers(
             }
         }
 
+        if cancel.is_cancelled() {
+            break;
+        }
         match strategy {
             WatchStrategy::Native => {
                 let watcher =
@@ -2114,6 +2265,54 @@ mod tests {
             processing_attempts: 0,
             last_error: None,
         })
+    }
+
+    #[tokio::test]
+    async fn canceled_initialization_cannot_remove_a_replacement() -> Result<()>
+    {
+        let root = tempdir().unwrap();
+        let library = LibraryId::new();
+        let service = FsWatchService::new(
+            FsWatchConfig::default(),
+            Arc::new(NoopFsWatchObserver),
+            Arc::new(NoopCommandExecutor),
+        );
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        service
+            .register_with_initializer(
+                library,
+                vec![(LibraryRootsId(0), root.path().into())],
+                move |_, _, _, _| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    Err(MediaError::Internal(
+                        "late synthetic initialization failure".into(),
+                    ))
+                },
+            )
+            .await?;
+        time::timeout(Duration::from_secs(2), async {
+            while entered_rx.try_recv().is_err() {
+                time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        service.unregister_library(library).await;
+        service
+            .register_library_for_test(
+                library,
+                vec![(LibraryRootsId(0), root.path().into())],
+            )
+            .await?;
+        release_tx.send(()).unwrap();
+        time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(service.watcher_count().await, 1);
+        service.shutdown().await;
+        assert_eq!(service.watcher_count().await, 0);
+        assert!(service.register_library(library, vec![]).await.is_err());
+        Ok(())
     }
 
     #[tokio::test]

@@ -186,8 +186,14 @@ enum DbCommand {
     Migrate,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    ferrex_server::infra::lifecycle::run_with_bounded_runtime(
+        async_main(),
+        Duration::from_secs(1),
+    )?
+}
+
+async fn async_main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     if let Some(command) = cli.command {
@@ -1025,6 +1031,7 @@ where
     let signal_token = shutdown.clone();
     let signal_task = tokio::spawn(async move {
         shutdown_signal().await;
+        info!(phase = "signal", "server shutdown requested");
         signal_token.cancel();
     });
     let ServerSetup { router, mode } =
@@ -1068,7 +1075,23 @@ where
     .await;
     // Also cancel background ownership when binding or TLS setup fails.
     shutdown.cancel();
-    catalog_worker.shutdown().await;
+    let cleanup_started = std::time::Instant::now();
+    info!(
+        phase = "watchers_and_catalog",
+        "server shutdown phase started"
+    );
+    let orchestrator = context.scan_control().orchestrator();
+    tokio::join!(
+        orchestrator.shutdown_filesystem_watchers(),
+        catalog_worker.shutdown()
+    );
+    info!(
+        phase = "watchers_and_catalog",
+        elapsed_ms = cleanup_started.elapsed().as_millis() as u64,
+        watcher_owners =
+            ferrex_core::domain::scan::fs_watch::pending_watch_io(),
+        "server shutdown async owners joined"
+    );
     signal_task.abort();
     let _ = signal_task.await;
     result

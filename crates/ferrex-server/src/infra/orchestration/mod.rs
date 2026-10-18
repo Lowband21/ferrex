@@ -551,6 +551,12 @@ impl ScanOrchestrator {
         self.runtime.shutdown().await
     }
 
+    /// Process shutdown stops filesystem notification owners without declaring
+    /// leased scans complete or changing their durable recovery state.
+    pub async fn shutdown_filesystem_watchers(&self) {
+        self.watchers.shutdown().await;
+    }
+
     pub async fn enqueue(&self, request: EnqueueRequest) -> Result<JobHandle> {
         let enqueuer = PipelineEnqueuer::new(
             self.runtime.queue(),
