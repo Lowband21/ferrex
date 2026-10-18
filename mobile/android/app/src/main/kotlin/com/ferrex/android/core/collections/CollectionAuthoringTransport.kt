@@ -30,6 +30,8 @@ internal interface CollectionAuthoringTransport {
     suspend fun receipt(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringReceipt>
     suspend fun outcome(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringOperationResult>
     suspend fun resolve(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringOperationResult>
+    suspend fun submitProposal(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionProposalCreationReceipt> = CollectionAuthoringReply.Unsupported
+    suspend fun proposalReceipt(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionProposalCreationReceipt> = CollectionAuthoringReply.Unsupported
 }
 
 /** Mutations never follow redirects, retry transport, or capture a bearer outside current authority. */
@@ -53,18 +55,22 @@ internal class OkHttpCollectionAuthoringTransport(
         return execute(binding, "/api/v1/collections/$collectionId/authoring-members", maximum = 32 * 1024 * 1024)
     }
     override suspend fun submit(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringReceipt> {
+        require(command.protocol == CollectionAuthoringProtocol.BrowseEdit)
         command.validate()
         return execute(binding, command.endpoint, command.method, command.body)
     }
     override suspend fun receipt(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringReceipt> {
+        require(command.protocol == CollectionAuthoringProtocol.BrowseEdit)
         command.validate()
         return execute(binding, "/api/v1/collections/authoring-operations/${command.operation}")
     }
     override suspend fun outcome(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringOperationResult> {
+        require(command.protocol == CollectionAuthoringProtocol.BrowseEdit)
         command.validate()
         return execute(binding, "/api/v1/collections/authoring-operations/${command.operation}/outcome")
     }
     override suspend fun resolve(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringOperationResult> {
+        require(command.protocol == CollectionAuthoringProtocol.BrowseEdit)
         command.validate()
         val body = buildJsonObject {
             put("schema_version", 1); put("expected_server_id", binding.scope.server)
@@ -74,6 +80,16 @@ internal class OkHttpCollectionAuthoringTransport(
             }
         }
         return execute(binding, "/api/v1/collections/authoring-operations/${command.operation}/resolve", "POST", body.toString())
+    }
+    override suspend fun submitProposal(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionProposalCreationReceipt> {
+        require(command.protocol == CollectionAuthoringProtocol.ProposalCreation)
+        command.validate(); command.proposalRequest.validateBinding(binding)
+        return execute(binding, command.endpoint, command.method, command.body, maximum = COLLECTION_PROPOSAL_MAX_BYTES)
+    }
+    override suspend fun proposalReceipt(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionProposalCreationReceipt> {
+        require(command.protocol == CollectionAuthoringProtocol.ProposalCreation)
+        command.validate()
+        return execute(binding, "/api/v1/collections/live-creation-requests/${command.operation}", maximum = COLLECTION_PROPOSAL_MAX_BYTES)
     }
     private suspend inline fun <reified T> execute(
         binding: CollectionAuthoringBinding, path: String, method: String = "GET", body: String? = null,

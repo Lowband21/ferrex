@@ -13,6 +13,13 @@ import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchNextEpisode
 import com.ferrex.android.core.watch.WatchRepositoryState
+import com.ferrex.android.core.watch.WatchRepository
+import com.ferrex.android.core.watch.WatchParentResumeDemand
+import com.ferrex.android.core.watch.WatchParentResumeEpisode
+import com.ferrex.android.core.watch.WatchParentResumeRead
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.CoroutineStart
 import ferrex.details.CastCredit as FlatCastCredit
 import ferrex.details.CreditProfile as FlatCreditProfile
 import ferrex.details.CrewCredit as FlatCrewCredit
@@ -221,6 +228,29 @@ val MovieDetail.playbackTargetId: String?
 val EpisodeDetail.playbackTargetId: String?
     get() = fileId
 
+fun seasonResumeDemand(route: MediaRouteArgs, episodes: List<EpisodeDetail>) = WatchParentResumeDemand(route,
+    episodes.mapNotNull { episode -> episode.playbackTargetId?.let { target -> WatchParentResumeEpisode(episode.id, target, episode.libraryId) } })
+
+/** One detail entry/read seam; the caller supplies its captured route/visit/authority predicate. */
+suspend fun WatchRepository.refreshDetailProgress(
+    result: DetailLoadResult?,
+    stillCurrent: () -> Boolean = { true },
+): WatchRepositoryState {
+    if (!stillCurrent()) return state.value
+    return when (result) {
+        is DetailLoadResult.Movie -> refreshMediaProgress(result.detail.id, stillCurrent)
+        is DetailLoadResult.Episode -> refreshMediaProgress(result.detail.id, stillCurrent)
+        is DetailLoadResult.Series -> result.detail.series.tmdbId?.let { refreshSeries(it, stillCurrent) } ?: state.value
+        is DetailLoadResult.Season -> coroutineScope {
+            val parent = async(start = CoroutineStart.UNDISPATCHED) { refreshParentResume(seasonResumeDemand(result.route, result.episodes), stillCurrent) }
+            result.series?.tmdbId?.let { refreshSeries(it, stillCurrent) }
+            parent.await()
+            state.value
+        }
+        is DetailLoadResult.Missing, null -> state.value
+    }
+}
+
 object DetailRouteContracts {
     fun continuePlayback(result: DetailLoadResult, watchState: WatchRepositoryState): PlaybackRouteContract? = when (result) {
         is DetailLoadResult.Movie -> movieResume(result.detail, watchState.mediaProgress(result.detail.id), result.route)
@@ -232,14 +262,12 @@ object DetailRouteContracts {
             nextEpisode = result.detail.series.tmdbId?.let { watchState.seriesStatus(it)?.nextEpisode ?: watchState.nextEpisodes[it] },
             sourceRoute = result.route,
         ) ?: seriesStartOver(result.detail, result.route)
-        is DetailLoadResult.Season -> result.episodes.firstNotNullOfOrNull { episode ->
-            episodeResume(episode, watchState.mediaProgress(episode.id), result.route)
-        } ?: result.episodes.firstOrNull { it.playbackTargetId != null }?.let { episodeStartOver(it, result.route) }
+        is DetailLoadResult.Season -> seasonPlayback(result.route, result.episodes, watchState)
         is DetailLoadResult.Missing -> null
     }
 
     fun movieResume(movie: MovieDetail, progress: WatchMediaProgress?, sourceRoute: MediaRouteArgs): PlaybackRouteContract? {
-        if (progress == null || progress.isCompleted || progress.positionSeconds <= 0.0) return null
+        if (progress == null || progress.mediaId != movie.id || !progress.hasResumePosition) return null
         return movie.playbackTargetId?.let { target ->
             PlaybackRouteContract(
                 targetMediaId = target,
@@ -275,7 +303,7 @@ object DetailRouteContracts {
     }
 
     fun episodeResume(episode: EpisodeDetail, progress: WatchMediaProgress?, sourceRoute: MediaRouteArgs): PlaybackRouteContract? {
-        if (progress == null || progress.isCompleted || progress.positionSeconds <= 0.0) return null
+        if (progress == null || progress.mediaId != episode.id || !progress.hasResumePosition) return null
         return episode.playbackTargetId?.let { target ->
             PlaybackRouteContract(
                 targetMediaId = target,
@@ -297,6 +325,16 @@ object DetailRouteContracts {
             startOver = true,
             sourceDetailRoute = sourceRoute.toRouteString(),
         )
+    }
+
+    fun seasonResumeRead(route: MediaRouteArgs, episodes: List<EpisodeDetail>, watchState: WatchRepositoryState): WatchParentResumeRead? =
+        watchState.parentResume?.takeIf { it.demand == seasonResumeDemand(route, episodes) }
+
+    fun seasonPlayback(route: MediaRouteArgs, episodes: List<EpisodeDetail>, watchState: WatchRepositoryState): PlaybackRouteContract? {
+        val read = seasonResumeRead(route, episodes, watchState)?.takeIf { it.complete } ?: return null
+        val progress = read.resume
+        return if (progress == null) episodes.firstOrNull { it.playbackTargetId != null }?.let { episodeStartOver(it, route) }
+        else episodes.firstOrNull { it.id == progress.mediaId }?.let { episodeResume(it, progress, route) }
     }
 
     private fun episodeServerResume(episode: EpisodeDetail, sourceRoute: MediaRouteArgs): PlaybackRouteContract? = episode.playbackTargetId?.let { target ->

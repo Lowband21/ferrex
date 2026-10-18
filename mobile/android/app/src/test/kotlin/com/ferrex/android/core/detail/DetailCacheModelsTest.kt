@@ -287,7 +287,13 @@ class DetailCacheModelsTest {
         for ((kind, id) in listOf(BrowseMediaType.Series to ids.series, BrowseMediaType.Season to ids.season)) {
             val caller = MediaRouteArgs(kind, id.toString(), library.id, BrowseSourceSurface.LibraryGrid)
             val detail = DetailCache.resolve(state, caller)
-            val contract = requireNotNull(DetailRouteContracts.continuePlayback(detail, WatchRepositoryState()))
+            val progress = if (detail is DetailLoadResult.Season) {
+                assertNull(DetailRouteContracts.continuePlayback(detail, WatchRepositoryState()))
+                val demand = seasonResumeDemand(detail.route, detail.episodes)
+                WatchRepositoryState(parentResume = com.ferrex.android.core.watch.WatchParentResumeRead(demand,
+                    com.ferrex.android.core.watch.WatchParentResumePhase.Ready, demand.episodes.map { it.mediaId }))
+            } else WatchRepositoryState()
+            val contract = requireNotNull(DetailRouteContracts.continuePlayback(detail, progress))
             val selected = requireNotNull(ordinaryPlaybackTarget(contract))
             val episode = DetailCache.resolve(state, selected) as DetailLoadResult.Episode
             assertEquals(ids.episode.toString(), selected.mediaId)

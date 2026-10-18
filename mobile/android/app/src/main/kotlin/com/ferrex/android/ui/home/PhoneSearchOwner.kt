@@ -36,9 +36,15 @@ internal fun rememberPhoneSearchPresentation(
     selectionVisitKey: String? = null,
     retainedController: PhoneSearchController? = null,
     retainedList: ((String) -> LazyListState)? = null,
+    proposalSave: PhoneDiscoveryCollectionSaveState = PhoneDiscoveryCollectionSaveState(),
+    onSaveProposal: ((String, ReviewedDiscoveryForSave, String) -> Unit)? = null,
+    onViewSavedCollection: (() -> Unit)? = null,
+    onCheckProposalSave: (() -> Unit)? = null,
+    onRetryProposalSave: (() -> Unit)? = null,
+    onReviewCompletedSave: (() -> Unit)? = null,
 ): PhoneSearchPresentation {
     val jobs = rememberCoroutineScope()
-    val fallback = remember(shell, repository, retainedController) { if (shell == null && retainedController == null) repository?.let { PhoneSearchController(jobs, it) } else null }
+    val fallback = remember(shell, repository, retainedController) { if (shell == null && retainedController == null) repository?.let { PhoneSearchController(jobs, it, reviewedDiscovery = true) } else null }
     DisposableEffect(fallback) { onDispose { fallback?.close() } }
     val owner = retainedController ?: shell?.retainedSearch ?: fallback
     val authority by ContentAccessAuthority.state.collectAsState()
@@ -49,6 +55,12 @@ internal fun rememberPhoneSearchPresentation(
     val liveQuery by rememberUpdatedState(onQuery)
     val liveTab by rememberUpdatedState(onTab)
     val liveOpen by rememberUpdatedState(onOpenResult)
+    val liveSave by rememberUpdatedState(onSaveProposal)
+    val liveViewSaved by rememberUpdatedState(onViewSavedCollection)
+    val liveSaveState by rememberUpdatedState(proposalSave)
+    val liveCheckSave by rememberUpdatedState(onCheckProposalSave)
+    val liveRetrySave by rememberUpdatedState(onRetryProposalSave)
+    val liveReviewCompleted by rememberUpdatedState(onReviewCompletedSave)
     val empty = remember { mutableStateOf(PhoneSearchState()) }
     val observed by owner?.state?.collectAsState() ?: empty
     LaunchedEffect(owner, captured, query, resultTab, visible, online) {
@@ -101,23 +113,54 @@ internal fun rememberPhoneSearchPresentation(
     val liveSelectionVisit by rememberUpdatedState(selectionVisitKey)
     fun bound() = captured != null && liveBinding == captured && owner?.isBound(captured) == true && ContentAccessAuthority.isCurrent(scope) && liveView()
     fun action() = bound() && owner?.accepts(display.identityKey, display.generation) == true
+    fun reviewAction() = action() && !liveSaveState.busy
+    fun discoveryRow(key: String) = owner?.row(key)?.sourceId
     val callbacks = PhoneSearchActions(
-        onQueryChange = { value -> if (bound()) { owner?.editQuery(value); liveQuery(value) } },
+        onQueryChange = { value -> if (bound() && !liveSaveState.busy && owner?.editQuery(value) == true) liveQuery(value) },
         onResultTab = { tab -> if (bound()) { owner?.selectTab(tab); liveTab(tab) } },
         onHardFilters = { if (action()) owner?.editFilters(it) },
-        onClear = { if (bound()) { owner?.clear(); liveQuery("") } },
+        onClear = { if (bound() && !liveSaveState.busy && owner?.clear() == true) liveQuery("") },
         onRetry = { if (online && action()) owner?.retry() },
         onLoadMore = { if (online && action()) owner?.loadMore() },
-        onDiscover = { if (online && action()) owner?.discover() },
+        onDiscover = { if (online && reviewAction()) owner?.discover() },
         onCancelDiscovery = { if (action()) owner?.cancelDiscovery() },
-        onRerunDiscovery = { if (online && action()) owner?.rerunDiscovery() },
+        onRerunDiscovery = { if (online && reviewAction()) owner?.rerunDiscovery() },
         onOpenRow = { key -> if (selectionVisitKey == liveSelectionVisit && action()) owner?.row(key)?.takeIf { ContentAccessAuthority.permits(scope, it.libraryId) }?.let {
             if (onSelectSource != null) onSelectSource(it) else liveOpen(it.target)
         } },
         onVisibleRows = { keys -> if (action()) visibleRows = keys.take(PhoneSearchArtworkDemand.MAX_KEYS).filter { it in demand.indexByKey }.distinct() },
+        onSelectDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.toggleSelection(it) } },
+        onKeepDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.toggleKeep(it) } },
+        onExcludeDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.exclude(it) } },
+        onReconsiderDiscovery = { id -> if (reviewAction()) owner?.review?.reconsider(id) },
+        onRefineDiscovery = { key -> if (reviewAction()) {
+            if (key == null) owner?.review?.refine() else discoveryRow(key)?.let { owner?.review?.refine(DiscoveryRefinementTarget.Title(it)) }
+        } },
+        onRefineQuality = { key, quality -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.refine(DiscoveryRefinementTarget.Quality(it, quality)) } },
+        onRefinementText = { if (reviewAction()) owner?.review?.editDraft(it) },
+        onRefinementScope = { if (reviewAction()) owner?.review?.draftScope(it) },
+        onReviewRefinement = { if (reviewAction()) owner?.review?.reviewDraft() },
+        onCancelRefinement = { if (reviewAction()) owner?.review?.cancelDraft() },
+        onContinueRefinement = { if (online && reviewAction()) owner?.review?.continueRefinement() },
+        onContinueEvaluation = { if (online && reviewAction()) owner?.review?.continueRefinement(evaluation = true) },
+        onReviewSave = { if (reviewAction()) owner?.review?.reviewSave() },
+        onSaveTitle = { if (reviewAction()) owner?.review?.saveTitle(it) },
+        onSavePin = { if (reviewAction()) owner?.review?.toggleSavePin(it) },
+        onCancelSave = { if (reviewAction()) owner?.review?.closeSave() },
+        onSaveProposal = { if (online && reviewAction() && liveSaveState.canSubmit) owner?.review?.state?.value?.let { review ->
+            review.saveReview()?.let { capture -> review.record?.saveTitle?.let { title -> liveSave?.invoke(review.visitId, capture, title) } }
+        } },
+        onCheckDiscovery = { if (online && action()) owner?.review?.check() },
+        onRetryOriginalDiscovery = { if (online && action()) owner?.review?.retryOriginal() },
+        onViewSavedCollection = { if (online && action() && liveSaveState.canViewCollection) liveViewSaved?.invoke() },
+        onCheckProposalSave = { if (online && action() && liveSaveState.canCheckPending) liveCheckSave?.invoke() },
+        onRetryProposalSave = { if (online && action() && liveSaveState.canRetryPending) liveRetrySave?.invoke() },
+        onDiscoveryHistory = { if (online && reviewAction()) owner?.review?.visitHistory(it) },
+        onResumeDiscovery = { if (reviewAction()) owner?.resumeReviewedDiscovery()?.let(liveQuery) },
+        onReviewCompletedSave = { if (online && action() && liveSaveState.canReviewCompleted) liveReviewCompleted?.invoke() },
     )
     val artwork = PhoneSearchArtwork(display.identityKey, scope, imageLoader.takeIf { admitted }) { key ->
         if (ContentAccessAuthority.isCurrent(scope) && images.controllerState.scope == scope) images.controllerState.resolutionFor(key) else null
     }
-    return PhoneSearchPresentation(display, callbacks, list, artwork)
+    return PhoneSearchPresentation(display, callbacks, list, artwork, proposalSave)
 }

@@ -16,6 +16,7 @@ internal fun collectionTitleError(value: String): String? = when {
 }
 
 internal val collectionAuthoringJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = true }
+private val proposalCommandJson = Json { ignoreUnknownKeys = false }
 internal fun authoringUuid(value: String) { require(UUID.fromString(value).toString() == value) }
 internal fun authoringHash(value: String) { require(value.matches(Regex("v1:[0-9a-f]{64}"))) }
 
@@ -115,15 +116,27 @@ internal class CollectionAuthoringCredentials(val bearer: String, val stillCurre
 @Serializable internal data class CollectionAuthoringCommand(
     val kind: String, val operation: String, val collection: String?, val body: String,
 ) {
+    val protocol get() = if (kind == COLLECTION_PROPOSAL_COMMAND) CollectionAuthoringProtocol.ProposalCreation else CollectionAuthoringProtocol.BrowseEdit
+    val proposalRequest: CollectionProposalCreationRequest by lazy {
+        require(protocol == CollectionAuthoringProtocol.ProposalCreation)
+        proposalCommandJson.decodeFromString(CollectionProposalCreationRequest.serializer(), body)
+    }
     val method get() = if (kind == "update_browse") "PUT" else "POST"
     val endpoint get() = when (kind) {
         "create_browse" -> "/api/v1/collections/browse"
         "update_browse" -> "/api/v1/collections/$collection/browse"
         "save_edits" -> "/api/v1/collections/$collection/edits"
+        COLLECTION_PROPOSAL_COMMAND -> "/api/v1/collections/live:create-from-proposal"
         else -> error("Unsupported collection command")
     }
     fun validate() {
         authoringUuid(operation); collection?.let(::authoringUuid)
+        if (protocol == CollectionAuthoringProtocol.ProposalCreation) {
+            require(collection == null && body.toByteArray(Charsets.UTF_8).size <= COLLECTION_PROPOSAL_MAX_BYTES)
+            HomeJsonBounds.check(body, maxArray = 100_000)
+            proposalRequest.also { require(it.request_id == operation); it.validate() }
+            return
+        }
         require((kind == "create_browse") == (collection == null))
         require(kind in setOf("create_browse", "update_browse", "save_edits"))
         require(body.toByteArray(Charsets.UTF_8).size <= 1024 * 1024)
@@ -136,6 +149,7 @@ internal class CollectionAuthoringCredentials(val bearer: String, val stillCurre
         title?.let { require(collectionTitleError(it) == null) }
     }
     val payloadHash: String get() {
+        require(protocol == CollectionAuthoringProtocol.BrowseEdit)
         validate()
         val request = collectionAuthoringJson.parseToJsonElement(body)
         val tuple = if (kind == "create_browse") JsonArray(listOf(JsonPrimitive(kind), request))
@@ -143,6 +157,7 @@ internal class CollectionAuthoringCredentials(val bearer: String, val stillCurre
         return collectionCanonicalHash(tuple)
     }
     fun validateReceipt(receipt: CollectionAuthoringReceipt) {
+        require(protocol == CollectionAuthoringProtocol.BrowseEdit)
         validate(); require(receipt.schema_version == 1 && receipt.operation_id == operation && receipt.payload_hash == payloadHash)
         authoringUuid(receipt.collection_id); authoringHash(receipt.definition_hash); authoringHash(receipt.membership_hash)
         require(collection == null || receipt.collection_id == collection)

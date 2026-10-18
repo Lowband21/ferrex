@@ -40,10 +40,13 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
         when {
             state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
             state.pending != null -> {
-                Text(if (state.busy) "Saving…" else "Save result unknown", style = MaterialTheme.typography.bodyMedium)
+                Text(if (state.storageBlocked) state.message ?: "Recovery storage needs inspection"
+                    else if (state.busy) "Saving…" else "Save result unknown", style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(enabled = !state.busy, onClick = feature.onCheckSavedResult) { Text("Check saved result") }
-                    if (state.capabilities?.terminal_operation_resolution_v1 == true)
+                    TextButton(enabled = !state.busy && !state.storageBlocked, onClick = feature.onCheckSavedResult) { Text("Check saved result") }
+                    if (state.pendingProtocol == CollectionAuthoringProtocol.ProposalCreation)
+                        TextButton(enabled = state.canRetryPendingProposal, onClick = feature.onResolvePending) { Text("Retry original Save") }
+                    else if (state.capabilities?.terminal_operation_resolution_v1 == true)
                         TextButton(enabled = !state.busy, onClick = feature.onResolvePending) { Text("Resolve saved result") }
                 }
             }

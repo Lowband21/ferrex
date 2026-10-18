@@ -2,15 +2,15 @@ package com.ferrex.android.core.watch
 
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.messageOrFallback
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
+import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.browse.MediaRouteArgs
+import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
 
 sealed interface WatchMutationKind {
     val label: String
@@ -45,6 +45,7 @@ data class WatchMediaProgress(
 
     val isStarted: Boolean = progressRatio > 0f && !isCompleted
     val hasServerState: Boolean = isStarted || isCompleted || positionSeconds > 0.0 || percentage > 0.0
+    val hasResumePosition: Boolean get() = !pendingMutation && !isCompleted && positionSeconds.isFinite() && positionSeconds > 0.0
 
     companion object {
         fun unwatched(mediaId: String, pendingMutation: Boolean = false): WatchMediaProgress = WatchMediaProgress(
@@ -145,11 +146,32 @@ data class WatchSeriesStatus(
     }
 }
 
+/** Concrete playable identities from this Season only, in the existing parent playback order. */
+data class WatchParentResumeEpisode(val mediaId: String, val playbackTargetId: String, val libraryId: String)
+data class WatchParentResumeDemand(val route: MediaRouteArgs, val episodes: List<WatchParentResumeEpisode>)
+enum class WatchParentResumePhase { Loading, Ready, Unavailable }
+data class WatchParentResumeRead(
+    val demand: WatchParentResumeDemand,
+    val phase: WatchParentResumePhase,
+    val checkedIds: List<String> = emptyList(),
+    val resume: WatchMediaProgress? = null,
+    val message: String? = null,
+) {
+    /** A positive exact position proves the prefix; Play requires every playable child checked. */
+    val complete: Boolean get() {
+        if (phase != WatchParentResumePhase.Ready) return false
+        val ids = demand.episodes.map { it.mediaId }
+        val end = resume?.let { if (!it.hasResumePosition) return false else ids.indexOf(it.mediaId) + 1 } ?: ids.size
+        return end > 0 && checkedIds == ids.take(end)
+    }
+}
+
 data class WatchRepositoryState(
     val media: Map<String, WatchMediaProgress> = emptyMap(),
     val series: Map<Long, WatchSeriesStatus> = emptyMap(),
     val nextEpisodes: Map<Long, WatchNextEpisode?> = emptyMap(),
     val lastError: String? = null,
+    val parentResume: WatchParentResumeRead? = null,
 ) {
     fun mediaProgress(mediaId: String?): WatchMediaProgress? = mediaId?.let { media[it] }
     fun seriesStatus(tmdbSeriesId: Long?): WatchSeriesStatus? = tmdbSeriesId?.let { series[it] }
@@ -197,26 +219,126 @@ class WatchRepository(
     }
     internal fun globalWatchCommitted(receipt: ManualWatchReceipt) {
         // Re-read ordinary facts after the server's manual/compensation transaction; global count never fabricates Resume.
-        authorityEpoch.incrementAndGet()
-        _state.value = WatchRepositoryState()
+        clearFacts()
         invalidationBus.notifyWatchStateChanged("identified watch command:${receipt.commandId.value}")
     }
 
     private val authorityEpoch = java.util.concurrent.atomic.AtomicLong()
+    private val readLock = Any()
+    private var readSequence = 0L
+    private var parentSequence = 0L
+    private val mediaReads = mutableMapOf<String, Long>()
+    private val seriesReads = mutableMapOf<Long, Long>()
+    private fun clearFacts() = synchronized(readLock) {
+        authorityEpoch.incrementAndGet(); parentSequence++; mediaReads.clear(); seriesReads.clear(); _state.value = WatchRepositoryState()
+    }
     fun clearResidentAuthority() {
-        authorityEpoch.incrementAndGet(); _state.value = WatchRepositoryState(); globalOwner?.invalidateResident()
+        clearFacts(); globalOwner?.invalidateResident()
     }
 
-    suspend fun refreshMediaProgress(mediaId: String): WatchRepositoryState = withContext(ioDispatcher) {
+    suspend fun refreshMediaProgress(mediaId: String, stillCurrent: () -> Boolean = { true }): WatchRepositoryState = withContext(ioDispatcher) {
         val epoch = authorityEpoch.get()
-        when (val result = transport.fetchMediaProgress(mediaId)) {
+        if (!stillCurrent()) return@withContext _state.value
+        val token = synchronized(readLock) {
+            if (authorityEpoch.get() != epoch || !stillCurrent()) return@withContext _state.value
+            (++readSequence).also { mediaReads[mediaId] = it }
+        }
+        try { when (val result = transport.fetchMediaProgress(mediaId)) {
             is ApiResult.Success -> {
                 val progress = result.data ?: WatchMediaProgress.unwatched(mediaId)
-                publish(epoch, _state.value.copy(media = _state.value.media + (mediaId to progress), lastError = null))
+                synchronized(readLock) {
+                    if (authorityEpoch.get() == epoch && mediaReads[mediaId] == token && stillCurrent()) {
+                        mediaReads.remove(mediaId)
+                        val current = _state.value
+                        if (validProgress(mediaId, progress)) publish(epoch, current.copy(media = current.media + (mediaId to progress), lastError = null))
+                        else publish(epoch, current.copy(lastError = "Invalid watch progress identity or position"))
+                    }
+                }
             }
-            else -> publish(epoch, _state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch progress")))
-        }
+            else -> synchronized(readLock) {
+                if (authorityEpoch.get() == epoch && mediaReads[mediaId] == token && stillCurrent()) {
+                    mediaReads.remove(mediaId)
+                    publish(epoch, _state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch progress")))
+                }
+            }
+        } } finally { synchronized(readLock) { if (mediaReads[mediaId] == token) mediaReads.remove(mediaId) } }
+        _state.value
     }
+
+    /** No watch command, whole-account query, background polling or percentage-to-position conversion.
+     * At most four concrete GETs are in flight; only this Season's prefix is demanded, stopping once
+     * the first resumable child is proved. An unknown earlier child never becomes an assumed zero.
+     */
+    suspend fun refreshParentResume(
+        requested: WatchParentResumeDemand,
+        stillCurrent: () -> Boolean = { true },
+    ): WatchRepositoryState = withContext(ioDispatcher) {
+        val demand = requested.copy(episodes = requested.episodes.toList())
+        val epoch = authorityEpoch.get()
+        if (!stillCurrent()) return@withContext _state.value
+        val token = synchronized(readLock) {
+            if (authorityEpoch.get() != epoch || !stillCurrent()) return@withContext _state.value
+            (++parentSequence).also { _state.value = _state.value.copy(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Loading)) }
+        }
+        fun current() = synchronized(readLock) { authorityEpoch.get() == epoch && parentSequence == token && stillCurrent() }
+        fun finish(read: WatchParentResumeRead): WatchRepositoryState = synchronized(readLock) {
+            if (current()) _state.value = _state.value.copy(parentResume = read)
+            _state.value
+        }
+        if (demand.route.mediaType != BrowseMediaType.Season || demand.route.libraryId == null ||
+            demand.episodes.map { it.mediaId }.distinct().size != demand.episodes.size ||
+            demand.episodes.any { it.mediaId.isBlank() || it.playbackTargetId.isBlank() || it.libraryId != demand.route.libraryId })
+            return@withContext finish(WatchParentResumeRead(demand, WatchParentResumePhase.Unavailable, message = "Season playback identities could not be confirmed."))
+        val checked = mutableListOf<String>()
+        for (batch in demand.episodes.chunked(4)) {
+            currentCoroutineContext().ensureActive()
+            if (!current()) return@withContext _state.value
+            val versions = synchronized(readLock) {
+                if (!current()) return@withContext _state.value
+                batch.associate { it.mediaId to (++readSequence).also { version -> mediaReads[it.mediaId] = version } }
+            }
+            fun releaseVersions() = synchronized(readLock) { versions.forEach { (id, version) -> if (mediaReads[id] == version) mediaReads.remove(id) } }
+            val replies = try { coroutineScope { batch.map { item -> async { transport.fetchMediaProgress(item.mediaId) } }.awaitAll() } }
+            catch (cancelled: CancellationException) { releaseVersions(); throw cancelled }
+            catch (_: Exception) { batch.map { ApiResult.NetworkError("Watch progress unavailable") } }
+            if (!current()) { releaseVersions(); return@withContext _state.value }
+            val facts = linkedMapOf<String, WatchMediaProgress>()
+            var selected: WatchMediaProgress? = null
+            var failure: String? = null
+            for ((item, reply) in batch.zip(replies)) {
+                if (selected != null || failure != null) break
+                val progress = (reply as? ApiResult.Success)?.let { it.data ?: WatchMediaProgress.unwatched(item.mediaId) }
+                if (progress == null || !validProgress(item.mediaId, progress) || progress.pendingMutation) {
+                    failure = "Season resume could not be checked. Retry watch state before starting the season."
+                } else {
+                    facts[item.mediaId] = progress; checked += item.mediaId
+                    if (progress.hasResumePosition) selected = progress
+                }
+            }
+            val committed = synchronized(readLock) {
+                if (!current()) false
+                else if (versions.any { (id, version) -> mediaReads[id] != version }) {
+                    releaseVersions()
+                    _state.value = _state.value.copy(parentResume = WatchParentResumeRead(demand, WatchParentResumePhase.Unavailable,
+                        message = "Watch progress changed during the season check. Retry watch state.")); false
+                } else {
+                    versions.keys.forEach(mediaReads::remove)
+                    _state.value = _state.value.copy(media = _state.value.media + facts,
+                        parentResume = WatchParentResumeRead(demand,
+                            if (failure != null) WatchParentResumePhase.Unavailable else if (selected != null) WatchParentResumePhase.Ready else WatchParentResumePhase.Loading,
+                            checked.toList(), selected, failure))
+                    true
+                }
+            }
+            releaseVersions()
+            if (!committed || failure != null || selected != null) return@withContext _state.value
+        }
+        finish(WatchParentResumeRead(demand, WatchParentResumePhase.Ready, checked.toList()))
+    }
+
+    private fun validProgress(mediaId: String, progress: WatchMediaProgress) = progress.mediaId == mediaId &&
+        progress.positionSeconds.isFinite() && progress.positionSeconds >= 0.0 &&
+        progress.durationSeconds.isFinite() && progress.durationSeconds >= 0.0 && progress.percentage.isFinite() && progress.percentage >= 0.0
 
     suspend fun refreshWatchState(): WatchRepositoryState = withContext(ioDispatcher) {
         val epoch = authorityEpoch.get()
@@ -226,26 +348,43 @@ class WatchRepository(
                     putAll(result.data.inProgress)
                     result.data.completed.forEach { put(it, WatchMediaProgress.completed(it)) }
                 }
-                publish(epoch, _state.value.copy(media = _state.value.media + merged, lastError = null))
+                synchronized(readLock) { publish(epoch, _state.value.copy(media = _state.value.media + merged, lastError = null)) }
             }
-            else -> publish(epoch, _state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch state")))
+            else -> synchronized(readLock) { publish(epoch, _state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch state"))) }
         }
     }
 
-    suspend fun refreshSeries(tmdbSeriesId: Long): WatchRepositoryState = withContext(ioDispatcher) {
+    suspend fun refreshSeries(tmdbSeriesId: Long, stillCurrent: () -> Boolean = { true }): WatchRepositoryState = withContext(ioDispatcher) {
         val epoch = authorityEpoch.get()
-        val status = transport.fetchSeriesWatchStatus(tmdbSeriesId)
-        val next = transport.fetchSeriesNextEpisode(tmdbSeriesId)
-        val current = _state.value
-        val updated = when (status) {
-            is ApiResult.Success -> current.copy(series = current.series + (tmdbSeriesId to status.data), lastError = null)
-            else -> current.copy(lastError = status.messageOrFallback("Unable to refresh series watch state"))
+        val token = synchronized(readLock) {
+            if (authorityEpoch.get() != epoch || !stillCurrent()) return@withContext _state.value
+            (++readSequence).also { seriesReads[tmdbSeriesId] = it }
         }
-        val nextUpdated = when (next) {
-            is ApiResult.Success -> updated.copy(nextEpisodes = updated.nextEpisodes + (tmdbSeriesId to next.data), lastError = updated.lastError)
-            else -> updated.copy(lastError = next.messageOrFallback(updated.lastError ?: "Unable to refresh next episode"))
+        fun current() = authorityEpoch.get() == epoch && seriesReads[tmdbSeriesId] == token && stillCurrent()
+        try {
+            val status = transport.fetchSeriesWatchStatus(tmdbSeriesId)
+            if (!synchronized(readLock) { current() }) return@withContext _state.value
+            val next = transport.fetchSeriesNextEpisode(tmdbSeriesId)
+            synchronized(readLock) {
+                if (!current()) return@synchronized _state.value
+                val state = _state.value
+                val updated = when (status) {
+                    is ApiResult.Success -> if (status.data.tmdbSeriesId == tmdbSeriesId)
+                        state.copy(series = state.series + (tmdbSeriesId to status.data), lastError = null)
+                        else state.copy(lastError = "Series watch identity changed")
+                    else -> state.copy(lastError = status.messageOrFallback("Unable to refresh series watch state"))
+                }
+                val nextUpdated = when (next) {
+                    is ApiResult.Success -> if (next.data == null || next.data.key.tmdbSeriesId == tmdbSeriesId)
+                        updated.copy(nextEpisodes = updated.nextEpisodes + (tmdbSeriesId to next.data), lastError = updated.lastError)
+                        else updated.copy(lastError = "Next episode identity changed")
+                    else -> updated.copy(lastError = next.messageOrFallback(updated.lastError ?: "Unable to refresh next episode"))
+                }
+                publish(epoch, nextUpdated)
+            }
+        } finally {
+            synchronized(readLock) { if (seriesReads[tmdbSeriesId] == token) seriesReads.remove(tmdbSeriesId) }
         }
-        publish(epoch, nextUpdated)
     }
 
     suspend fun clearProgress(mediaId: String): ApiResult<Unit> = mutateMediaProgressClear(mediaId) {
@@ -346,9 +485,17 @@ class WatchRepository(
         }
     }
 
-    private fun publish(epoch: Long, state: WatchRepositoryState): WatchRepositoryState {
-        if (authorityEpoch.get() != epoch) return _state.value
-        _state.value = state
-        return state
+    private fun publish(epoch: Long, state: WatchRepositoryState): WatchRepositoryState = synchronized(readLock) {
+        if (authorityEpoch.get() != epoch) return@synchronized _state.value
+        val current = _state.value
+        val parent = current.parentResume
+        val changed = parent?.checkedIds?.any { current.media[it] != state.media[it] } == true
+        val nextParent = if (changed) {
+            parentSequence++
+            parent?.copy(phase = WatchParentResumePhase.Unavailable, resume = null,
+                message = "Watch progress changed. Retry the season watch state.")
+        } else parent
+        _state.value = state.copy(parentResume = nextParent)
+        _state.value
     }
 }

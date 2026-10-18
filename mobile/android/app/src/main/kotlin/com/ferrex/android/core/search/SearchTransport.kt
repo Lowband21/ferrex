@@ -2,7 +2,9 @@ package com.ferrex.android.core.search
 
 import com.ferrex.android.core.api.ApiEnvelope
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.mapSuccess
 import com.ferrex.android.core.api.ServerConfig
+import com.ferrex.android.core.library.ServerCacheScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,17 +23,28 @@ interface MediaSearchTransport {
     suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> = ApiResult.ServerError("Discovery is unavailable")
     suspend fun readDiscovery(id: String): ApiResult<DiscoveryRunRecord> = ApiResult.ServerError("Discovery is unavailable")
     suspend fun cancelDiscovery(id: String): ApiResult<kotlinx.serialization.json.JsonObject> = ApiResult.ServerError("Discovery is unavailable")
+    /** Mobile review lifecycle. Defaults preserve existing TV/read-only test consumers. */
+    suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand): ApiResult<DiscoverySubmission> = ApiResult.ServerError("Discovery review is unavailable")
+    suspend fun readDiscoveryOperation(scope: ServerCacheScope, requestId: String): ApiResult<DiscoveryOperation> = ApiResult.ServerError("Discovery review is unavailable")
+    suspend fun cancelReviewedDiscovery(scope: ServerCacheScope, proposalId: String): ApiResult<JsonObject> = ApiResult.ServerError("Discovery review is unavailable")
     val supportsGlobalSearch: Boolean get() = false
     suspend fun globalSearch(request: GlobalSearchRequest): ApiResult<GlobalSearchResponse> = ApiResult.ServerError("Global search is unavailable")
     suspend fun queryMedia(searchText: String, limit: Int = SearchLimits.DEFAULT): ApiResult<List<SearchMediaWithStatus>>
 }
+
+/** Captured bearer stays in memory and can never enter the review journal. */
+class DiscoveryReviewCredentials(val bearer: String, val stillCurrent: () -> Boolean)
 
 class OkHttpMediaSearchTransport(
     private val httpClient: OkHttpClient,
     private val serverConfig: ServerConfig,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val json: Json = SearchJson,
+    private val captureReview: (ServerCacheScope) -> DiscoveryReviewCredentials? = { null },
 ) : MediaSearchTransport {
+    private val reviewClient = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .authenticator(okhttp3.Authenticator.NONE).retryOnConnectionFailure(false)
+        .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS).build()
     override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = withContext(ioDispatcher) {
         val body = SearchMediaQuery(
             search = SearchQuery(text = searchText.trim()),
@@ -142,12 +155,50 @@ class OkHttpMediaSearchTransport(
     override suspend fun readDiscovery(id: String): ApiResult<DiscoveryRunRecord> = discoveryApi("/api/v1/discovery/proposals/$id", null)
     override suspend fun cancelDiscovery(id: String): ApiResult<kotlinx.serialization.json.JsonObject> = discoveryApi("/api/v1/discovery/proposals/$id/cancel", "{}")
 
-    private suspend inline fun <reified T> discoveryApi(path: String, body: String?): ApiResult<T> = withContext(ioDispatcher) {
+    override suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand): ApiResult<DiscoverySubmission> {
+        try { command.validate() } catch (_: IllegalArgumentException) { return ApiResult.ParseError("Saved Discovery request is not supported. Check its result before continuing.") }
+        return when (command.kind) {
+            DiscoveryCommandKind.Discover, DiscoveryCommandKind.Refine -> {
+                val path = if (command.kind == DiscoveryCommandKind.Discover) "/api/v1/discovery/runs" else "/api/v1/discovery/refinements"
+                scopedDiscoveryApi<DiscoveryStartResponse>(scope, path, command.body).mapSuccess { DiscoverySubmission.Started(it) }
+            }
+        }
+    }
+
+    override suspend fun readDiscoveryOperation(scope: ServerCacheScope, requestId: String): ApiResult<DiscoveryOperation> =
+        if (discoveryUuid(requestId)) scopedDiscoveryApi(scope, "/api/v1/discovery/requests/$requestId", null)
+        else ApiResult.ParseError("Invalid Discovery request identity")
+
+    override suspend fun cancelReviewedDiscovery(scope: ServerCacheScope, proposalId: String): ApiResult<JsonObject> =
+        if (discoveryUuid(proposalId)) scopedDiscoveryApi(scope, "/api/v1/discovery/proposals/$proposalId/cancel", "{}")
+        else ApiResult.ParseError("Invalid Discovery proposal identity")
+
+    private suspend inline fun <reified T> scopedDiscoveryApi(scope: ServerCacheScope, path: String, body: String?): ApiResult<T> {
+        val credentials = captureReview(scope) ?: return ApiResult.NetworkError("Library access changed; reconnect before checking Discovery.")
+        if (!credentials.stillCurrent()) return ApiResult.NetworkError("Library access changed.")
+        val origin = scope.canonicalServerUrl
+        val client = reviewClient.newBuilder().addNetworkInterceptor { chain ->
+            if (!credentials.stillCurrent() || !chain.request().url.toString().startsWith(origin.trimEnd('/') + "/"))
+                throw IOException("Discovery authority changed")
+            chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
+        }.build()
+        return discoveryApi(path, body, origin, client, credentials.stillCurrent)
+    }
+
+    private suspend inline fun <reified T> discoveryApi(path: String, body: String?, origin: String = serverConfig.requireUrl(), client: OkHttpClient = httpClient,
+        crossinline admitted: () -> Boolean = { true }): ApiResult<T> = withContext(ioDispatcher) {
         try {
-            val builder = Request.Builder().url("${serverConfig.requireUrl()}$path").header("Accept", JSON_MIME)
+            if (!admitted()) return@withContext ApiResult.NetworkError("Discovery authority changed")
+            val builder = Request.Builder().url("$origin$path").header("Accept", JSON_MIME)
             if (body == null) builder.get() else builder.post(body.toRequestBody(JSON_MEDIA_TYPE))
-            httpClient.newCall(builder.build()).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
+            client.newCall(builder.build()).execute().use { response ->
+                val raw = response.body?.byteStream()?.use { stream ->
+                    val bytes = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
+                    while (true) { val n = stream.read(buffer); if (n < 0) break
+                        require(bytes.size() + n <= 16 * 1024 * 1024); bytes.write(buffer, 0, n) }
+                    bytes.toString("UTF-8")
+                }.orEmpty()
+                if (!admitted()) return@withContext ApiResult.NetworkError("Discovery authority changed")
                 if (!response.isSuccessful) {
                     // Preserve the server's actionable rejection without displaying proxy HTML.
                     val error = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()?.get("error")

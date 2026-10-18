@@ -7,6 +7,7 @@ import java.security.MessageDigest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.*
 
 internal data class PhoneSearchBinding(val scope: ServerCacheScope, val route: RouteRestoreBinding)
@@ -19,11 +20,13 @@ internal class PhoneSearchController(
     private val current: (PhoneSearchBinding) -> Boolean = { ContentAccessAuthority.isCurrent(it.scope) },
     private val permitted: (PhoneSearchBinding, String) -> Boolean = { b, id -> ContentAccessAuthority.permits(b.scope, id) },
     private val debounceMillis: Long = 350,
+    internal val review: DiscoveryReviewController? = null,
 ) {
     constructor(jobs: CoroutineScope, repository: MediaSearchRepository,
+        reviewedDiscovery: Boolean = false,
         current: (PhoneSearchBinding) -> Boolean = { ContentAccessAuthority.isCurrent(it.scope) }) : this(jobs,
         { scope, query, cursor, filters -> repository.search(scope, query, cursor = cursor, filters = filters) },
-        repository::discover, current = current)
+        repository::discover, current = current, review = if (reviewedDiscovery) repository.reviewController(jobs, current) else null)
 
     private var binding: PhoneSearchBinding? = null
     private var presentationAccount: Pair<String, String?>? = null
@@ -35,6 +38,7 @@ internal class PhoneSearchController(
     private val consumedCursors = mutableSetOf<String>()
     private val mutable = MutableStateFlow(PhoneSearchState())
     val state = mutable.asStateFlow()
+    private val reviewJob = review?.let { owner -> jobs.launch { owner.state.collect { acceptReview(it) } } }
 
     fun bind(value: PhoneSearchBinding?, query: String, tab: PhoneSearchResultTab, filters: SearchMediaFilters, visible: Boolean) {
         if (closed) return
@@ -46,12 +50,14 @@ internal class PhoneSearchController(
         val old = mutable.value
         val same = binding == value && old.query.trim() == query.trim() && old.hardFilters == hard
         if (same && (old.mode == PhoneSearchMode.Discovery || old.resultTab == tab)) {
+            review?.bind(value, query, hard)
             if (old.query != query || old.resultTab != tab) publish(old.copy(query = query, resultTab = tab))
             if (visible && old.mode == PhoneSearchMode.Search && old.phase == PhoneSearchPhase.Idle && query.trim().length >= 2) startSearch(debounce = true)
             return
         }
         binding = value
         reset(query, tab, hard)
+        review?.bind(value, query, hard)
         if (visible && query.trim().length >= 2) startSearch(debounce = true)
     }
     private fun reset(query: String, tab: PhoneSearchResultTab, filters: SearchMediaFilters) {
@@ -64,9 +70,15 @@ internal class PhoneSearchController(
     fun accepts(identity: String, generation: Long): Boolean = !closed && binding?.let(current) == true &&
         mutable.value.identityKey == identity && mutable.value.generation == generation
     fun isBound(value: PhoneSearchBinding) = !closed && binding == value && current(value)
-    fun editQuery(value: String) { binding?.let { bind(it, value, state.value.resultTab, state.value.hardFilters, visible) } }
+    fun editQuery(value: String): Boolean {
+        if (review?.state?.value?.pending == true || review?.state?.value?.busy == true) return false
+        val b = binding ?: return false
+        bind(b, value, state.value.resultTab, state.value.hardFilters, visible)
+        return true
+    }
     fun selectTab(value: PhoneSearchResultTab) { binding?.let { bind(it, state.value.query, value, state.value.hardFilters, visible) } }
-    fun editFilters(value: SearchMediaFilters) { binding?.let { bind(it, state.value.query, state.value.resultTab, value, visible) } }
+    fun editFilters(value: SearchMediaFilters) { if (review?.state?.value?.pending != true && review?.state?.value?.busy != true)
+        binding?.let { bind(it, state.value.query, state.value.resultTab, value, visible) } }
     fun clear() = editQuery("")
     fun retry() {
         val old = state.value
@@ -78,6 +90,7 @@ internal class PhoneSearchController(
     fun discover() { if (state.value.canDiscover && state.value.discoveryStatus != PhoneDiscoveryStatus.Running) startDiscovery() }
     fun rerunDiscovery() { if (state.value.canRerunDiscovery) startDiscovery() }
     fun cancelDiscovery() {
+        if (review?.state?.value?.pending == true) { review.cancel(); return }
         if (state.value.mode != PhoneSearchMode.Discovery || state.value.discoveryStatus != PhoneDiscoveryStatus.Running) return
         generation++; job?.cancel(); job = null
         val old = state.value
@@ -92,12 +105,22 @@ internal class PhoneSearchController(
         normalBeforeDiscovery = null
     }
     fun row(key: String): SearchResultRow.Resolved? = state.value.rows.firstOrNull { it.key == key }?.row as? SearchResultRow.Resolved
+    fun resumeReviewedDiscovery(): String? {
+        val owner = review ?: return null
+        val record = owner.state.value.record ?: return null
+        if (binding?.let(current) != true || owner.state.value.busy) return null
+        generation++; job?.cancel(); job = null
+        mutable.value = state.value.copy(query = record.query, hardFilters = record.filters, generation = generation)
+        acceptReview(owner.state.value)
+        return record.query
+    }
     fun invalidate() {
+        review?.invalidate()
         generation++; job?.cancel(); job = null; binding = null; normalBeforeDiscovery = null; consumedCursors.clear()
         val old = mutable.value
         mutable.value = PhoneSearchState(generation = generation, query = old.query, resultTab = old.resultTab, hardFilters = old.hardFilters)
     }
-    fun close() { closed = true; invalidate() }
+    fun close() { closed = true; invalidate(); reviewJob?.cancel(); review?.close() }
 
     private fun startSearch(debounce: Boolean) {
         val b = binding?.takeIf(current) ?: return
@@ -149,6 +172,14 @@ internal class PhoneSearchController(
         val b = binding?.takeIf(current) ?: return
         val old = state.value
         if (old.query.trim().length < 2) return
+        review?.let { owner ->
+            if (owner.state.value.busy || owner.state.value.pending || owner.state.value.phase != DiscoveryReviewPhase.Ready &&
+                owner.state.value.phase != DiscoveryReviewPhase.Failed && owner.state.value.phase != DiscoveryReviewPhase.Retired) return
+            if (old.mode == PhoneSearchMode.Search) normalBeforeDiscovery = old
+            generation++; job?.cancel(); job = null
+            owner.start(old.query, old.hardFilters)
+            return
+        }
         if (old.mode == PhoneSearchMode.Search) normalBeforeDiscovery = old
         generation++; job?.cancel()
         val token = generation
@@ -162,6 +193,33 @@ internal class PhoneSearchController(
             if (!accepts(next.identityKey, token) || binding != b) return@launch
             acceptFirst(result, PhoneSearchMode.Discovery)
         }
+    }
+    private fun acceptReview(value: DiscoveryReviewState) {
+        if (closed || binding?.let(current) != true) return
+        val old = state.value
+        val record = value.record
+        if (record == null) {
+            mutable.value = old.copy(review = value, canDiscover = old.query.trim().length >= 2 &&
+                value.phase == DiscoveryReviewPhase.Ready && !value.busy)
+            return
+        }
+        // The human intention always comes from the retained rule/query, never an executable envelope.
+        if (record.query != old.query.trim()) {
+            mutable.value = old.copy(review = value, canDiscover = !value.pending && !value.busy && old.query.trim().length >= 2)
+            return
+        }
+        if (old.mode == PhoneSearchMode.Search) { normalBeforeDiscovery = old; generation++; job?.cancel(); job = null }
+        val outcome = record.current?.record?.proposal?.searchOutcome(record.query)?.let { result ->
+            result.copy(rows = result.rows.filter { it.sourceId !in record.excluded })
+        } ?: if (!value.pending && value.phase !in setOf(DiscoveryReviewPhase.Restoring, DiscoveryReviewPhase.Running))
+            failure(value.message ?: "Discover did not produce a review.") else null
+        publish(old.copy(identityKey = identity(old.query, old.hardFilters, old.resultTab, PhoneSearchMode.Discovery),
+            generation = generation, mode = PhoneSearchMode.Discovery, review = value,
+            phase = if (outcome == null && value.busy) PhoneSearchPhase.LoadingFirst else PhoneSearchPhase.Ready, outcome = outcome, rows = emptyList(),
+            nextCursor = null, canRetry = false, canLoadMore = false, canDiscover = false,
+            discoveryStatus = if (value.pending) PhoneDiscoveryStatus.Running else if (record.current != null) PhoneDiscoveryStatus.Complete else PhoneDiscoveryStatus.Failed,
+            canCancelDiscovery = value.pending && !record.cancelRequested && value.phase != DiscoveryReviewPhase.Blocked,
+            canRerunDiscovery = !value.pending && !value.busy && value.phase != DiscoveryReviewPhase.Blocked))
     }
     private suspend fun read(block: suspend () -> MediaSearchOutcome): MediaSearchOutcome = try { block() }
         catch (cancelled: CancellationException) { throw cancelled }

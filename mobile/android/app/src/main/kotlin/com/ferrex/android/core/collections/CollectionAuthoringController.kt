@@ -25,10 +25,15 @@ internal data class CollectionAuthoringState(
     val definition: CollectionAuthoringDefinitionState? = null, val draft: CollectionAuthoringDraft? = null,
     val draftNeedsReload: Boolean = false, val priorDraft: CollectionAuthoringDraft? = null,
     val pending: CollectionAuthoringRecord? = null, val lastReceipt: CollectionAuthoringReceipt? = null,
+    val lastProposalResult: CollectionProposalSaveResult? = null,
     val storageBlocked: Boolean = false, val message: String? = null,
 ) {
     val titleError get() = draft?.title?.let(::collectionTitleError)
     val canSave get() = binding != null && draft != null && titleError == null && !busy && !storageBlocked && pending == null && !draftNeedsReload
+    val pendingProtocol get() = pending?.command?.protocol
+    val canRetryPendingProposal get() = !busy && !storageBlocked && binding != null &&
+        pendingProtocol == CollectionAuthoringProtocol.ProposalCreation &&
+        proposalAuthorityMatches(requireNotNull(pending).command.proposalRequest.authority, binding)
 }
 internal data class CollectionAuthoringAddTarget(val binding: CollectionAuthoringBinding, val libraryId: String, val mediaId: CollectionMediaId)
 
@@ -45,17 +50,20 @@ internal class CollectionAuthoringController(
     private val mutable = MutableStateFlow(CollectionAuthoringState())
     val state: StateFlow<CollectionAuthoringState> = mutable.asStateFlow()
     private var closed = false
+    private data class ProposalOrigin(val binding: CollectionAuthoringBinding, val generation: Long, val requestId: String, val visitId: String)
+    private var proposalOrigin: ProposalOrigin? = null
     fun bind(binding: CollectionAuthoringBinding?) {
         val generation = synchronized(lock) {
             if (closed || mutable.value.binding == binding) return
             val generation = mutable.value.generation + 1
+            proposalOrigin = null
             mutable.value = CollectionAuthoringState(binding = binding, generation = generation)
             generation
         }
         if (binding != null) scope.launch(dispatcher) { io.withLock { restore(binding, generation) } }
     }
     fun close() = synchronized(lock) {
-        closed = true; mutable.value = CollectionAuthoringState(generation = mutable.value.generation + 1)
+        closed = true; proposalOrigin = null; mutable.value = CollectionAuthoringState(generation = mutable.value.generation + 1)
     }
     private fun current(binding: CollectionAuthoringBinding, generation: Long) = synchronized(lock) {
         !closed && mutable.value.binding == binding && mutable.value.generation == generation && transport.isCurrent(binding)
@@ -68,11 +76,17 @@ internal class CollectionAuthoringController(
         try {
             val saved = journal.read(binding.scope)
             publish(binding, generation) { it.copy(pending = saved?.takeIf { r -> r.resolution == null },
-                lastReceipt = saved?.resolution?.receipt, storageBlocked = false) }
+                lastReceipt = saved?.resolution?.receipt,
+                lastProposalResult = saved?.resolution?.proposalReceipt?.takeIf { r -> proposalAuthorityMatches(r.authority, binding) }
+                    ?.let { r -> proposalResult(binding, generation, r) }, storageBlocked = false) }
         } catch (failure: Exception) {
             onStorageFailure(failure)
             publish(binding, generation) { it.copy(storageBlocked = true, message = "Collection recovery storage needs inspection; Save is unavailable") }
         }
+    }
+    private fun proposalResult(binding: CollectionAuthoringBinding, generation: Long, receipt: CollectionProposalCreationReceipt): CollectionProposalSaveResult {
+        val origin = proposalOrigin?.takeIf { it.binding == binding && it.generation == generation && it.requestId == receipt.request_id }
+        return CollectionProposalSaveResult(receipt, binding, generation, origin?.visitId)
     }
     private fun action(expectedDraft: String? = null, work: suspend (CollectionAuthoringBinding, Long) -> Unit): Job? {
         val captured = synchronized(lock) {
@@ -221,10 +235,44 @@ internal class CollectionAuthoringController(
             else -> publish(binding, generation) { it.copy(message = "Save outcome unknown; Check saved result keeps this operation identity") }
         }
     }
+    /** Capture is detached at the action boundary; the creation ID is minted only after recovery admission. */
+    fun saveProposal(capture: CollectionProposalSaveCapture): Job? {
+        val frozen = capture.snapshot()
+        return action { binding, generation ->
+            require(frozen.binding == binding)
+            restore(binding, generation)
+            val s = synchronized(lock) { mutable.value }
+            require(s.binding == binding && s.generation == generation && s.pending == null && !s.storageBlocked)
+            if (!current(binding, generation)) return@action
+            val command = frozen.request(UUID.randomUUID().toString()).command()
+            val record = CollectionAuthoringRecord.pending(binding.scope, command)
+            try { journal.pending(record) }
+            catch (_: Exception) {
+                publish(binding, generation) { it.copy(storageBlocked = true, message = "Save was not sent; collection recovery could not be stored") }
+                return@action
+            }
+            publish(binding, generation) {
+                proposalOrigin = ProposalOrigin(binding, generation, command.operation, frozen.reviewVisitId)
+                it.copy(pending = record, lastProposalResult = null, lastReceipt = null)
+            }
+            if (!current(binding, generation)) return@action
+            when (val reply = transport.submitProposal(binding, command)) {
+                is CollectionAuthoringReply.Success -> accept(binding, generation, record, CollectionAuthoringResolution(proposalReceipt = reply.value))
+                else -> publish(binding, generation) { it.copy(message = "Save outcome unknown; Check saved result keeps this request identity") }
+            }
+        }
+    }
     /** GET only: absence, offline or generic rejection is not permission to send the write again. */
     fun checkPending() = action { binding, generation ->
         restore(binding, generation)
         val record = synchronized(lock) { mutable.value.pending } ?: return@action
+        if (record.command.protocol == CollectionAuthoringProtocol.ProposalCreation) {
+            val reply = transport.proposalReceipt(binding, record.command)
+            if (reply is CollectionAuthoringReply.Success)
+                accept(binding, generation, record, CollectionAuthoringResolution(proposalReceipt = reply.value))
+            else publish(binding, generation) { it.copy(message = "Saved result is still unknown; original request retained") }
+            return@action
+        }
         val supported = capabilities(binding, generation)
         if (supported.terminal_operation_resolution_v1) {
             val reply = transport.outcome(binding, record.command)
@@ -240,10 +288,23 @@ internal class CollectionAuthoringController(
     fun resolvePending() = action { binding, generation ->
         restore(binding, generation)
         val record = synchronized(lock) { mutable.value.pending } ?: return@action
+        require(record.command.protocol == CollectionAuthoringProtocol.BrowseEdit)
         require(capabilities(binding, generation).terminal_operation_resolution_v1)
         val reply = transport.resolve(binding, record.command)
         if (reply is CollectionAuthoringReply.Success) acceptOutcome(binding, generation, record, reply.value)
         else publish(binding, generation) { it.copy(message = "Resolution remains unknown; operation retained") }
+    }
+    /** Deliberate retry only: same stored ID/body, never a fresh creation or a legacy resolver. */
+    fun retryPendingProposal() = action { binding, generation ->
+        restore(binding, generation)
+        val record = synchronized(lock) { mutable.value.pending } ?: return@action
+        require(record.command.protocol == CollectionAuthoringProtocol.ProposalCreation)
+        record.command.validate(); record.command.proposalRequest.validateBinding(binding)
+        if (!current(binding, generation)) return@action
+        val reply = transport.submitProposal(binding, record.command)
+        if (reply is CollectionAuthoringReply.Success)
+            accept(binding, generation, record, CollectionAuthoringResolution(proposalReceipt = reply.value))
+        else publish(binding, generation) { it.copy(message = "Retry outcome unknown; original request retained") }
     }
     private fun acceptOutcome(binding: CollectionAuthoringBinding, generation: Long, record: CollectionAuthoringRecord, result: CollectionAuthoringOperationResult) {
         require(result.schema_version == 1 && result.server_id == record.scope.server && result.account_id == record.scope.account)
@@ -264,6 +325,7 @@ internal class CollectionAuthoringController(
     }
     private fun accept(binding: CollectionAuthoringBinding, generation: Long, record: CollectionAuthoringRecord, resolution: CollectionAuthoringResolution) {
         resolution.validate(record.command)
+        if (resolution.proposalReceipt != null) record.command.proposalRequest.validateBinding(binding)
         // Persist even if UI authority changed after a request completed; never disclose across scopes.
         try { journal.resolve(record, resolution) }
         catch (_: Exception) {
@@ -271,8 +333,13 @@ internal class CollectionAuthoringController(
             return
         }
         publish(binding, generation) { s -> s.copy(pending = null, lastReceipt = resolution.receipt,
+            lastProposalResult = resolution.proposalReceipt?.let { proposalResult(binding, generation, it) },
             draft = if (resolution.receipt != null) null else s.draft,
-            draftNeedsReload = resolution.rejection != null,
-            message = if (resolution.receipt != null) "Collection saved" else "Collection changed; reload and review before saving again") }
+            draftNeedsReload = if (resolution.proposalReceipt != null) s.draftNeedsReload else resolution.rejection != null,
+            message = when {
+                resolution.proposalReceipt?.collection_available == false -> "Collection was saved; it is no longer available"
+                resolution.proposalReceipt != null || resolution.receipt != null -> "Collection saved"
+                else -> "Collection changed; reload and review before saving again"
+            }) }
     }
 }

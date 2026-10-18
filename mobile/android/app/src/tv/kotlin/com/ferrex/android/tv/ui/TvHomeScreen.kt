@@ -48,6 +48,7 @@ import com.ferrex.android.core.browse.CollectionLayoutRetention
 import com.ferrex.android.core.mediaart.MediaRailIdentityResolver
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.detail.DetailPageMapper
+import com.ferrex.android.core.detail.refreshDetailProgress
 import com.ferrex.android.core.detail.DetailPageActionKind
 import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
@@ -546,26 +547,19 @@ internal fun TvHomeScreen(
         }
     }
     val detailResult = if (detailLoading) null else resolvedDetail
-    LaunchedEffect(detailResult, watchRepository) {
-        when (val detail = detailResult) {
-            is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Missing,
-            null -> Unit
-        }
+    val watchDetailVisit = childNavigation.visit
+    val detailWatchAuthority = collectionAuthority
+    fun watchReadAuthorityCurrent() = detailWatchAuthority != null &&
+        CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == detailWatchAuthority &&
+        com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope)
+    fun detailWatchCurrent(detail: DetailLoadResult?) = childNavigation.visit === watchDetailVisit &&
+        (childScreen as? TvHomeChild.Detail)?.route == detail?.route && playbackSession?.activeRoute == null && watchReadAuthorityCurrent()
+    LaunchedEffect(detailResult, watchRepository, watchDetailVisit) {
+        watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
     }
-    LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult) {
+    LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit) {
         watchStateInvalidationBus?.events?.collect {
-            when (val detail = detailResult) {
-                is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Missing,
-                null -> Unit
-            }
+            watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
         }
     }
 
@@ -661,14 +655,7 @@ internal fun TvHomeScreen(
 
     fun retryDetailWatch(detail: DetailLoadResult?) {
         coroutineScope.launch {
-            when (detail) {
-                is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Missing,
-                null -> Unit
-            }
+            watchRepository?.refreshDetailProgress(detail) { detailWatchCurrent(detail) }
         }
     }
 
@@ -680,15 +667,8 @@ internal fun TvHomeScreen(
         coroutineScope.launch { action() }
     }
 
-    suspend fun refreshVisibleWatchState(detail: DetailLoadResult?) {
-        when (detail) {
-            is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Missing,
-            null -> Unit
-        }
+    suspend fun refreshVisibleWatchState(detail: DetailLoadResult?, stillCurrent: () -> Boolean = { detailWatchCurrent(detail) }) {
+        watchRepository?.refreshDetailProgress(detail) { watchReadAuthorityCurrent() && stillCurrent() }
     }
 
     LaunchedEffect(state.connectionHealth, scope.directoryName) {
@@ -917,7 +897,7 @@ internal fun TvHomeScreen(
         coroutineScope.launch {
             val detail = withContext(Dispatchers.IO) { DetailCache.resolve(capturedRepository, card.route) }
             if (browsePlayRequest != request || !stillCurrent()) return@launch
-            refreshVisibleWatchState(detail)
+            refreshVisibleWatchState(detail) { browsePlayRequest == request && stillCurrent() }
             if (browsePlayRequest != request || !stillCurrent()) return@launch
             // Inline Play retains its actual grid, including scroll and focused occurrence.
             playResolved(detail)
@@ -933,11 +913,12 @@ internal fun TvHomeScreen(
         val capture = HomeFeatureState.capturePlay(homeController, state, libraryRepository?.state?.value, rowKey, itemKey) ?: return
         val request = java.util.UUID.randomUUID().toString()
         homePlayRequest = request
+        fun currentPlay() = homePlayRequest == request && homeActionAllowed() &&
+            HomeFeatureState.isCurrentPlay(capture, homeController, state, libraryRepository?.state?.value)
         coroutineScope.launch {
             val detail = withContext(Dispatchers.IO) { DetailCache.resolve(libraryRepository?.state?.value, capture.route) }
-            refreshVisibleWatchState(detail)
-            if (homePlayRequest != request || !homeActionAllowed() ||
-                !HomeFeatureState.isCurrentPlay(capture, homeController, state, libraryRepository?.state?.value)) return@launch
+            refreshVisibleWatchState(detail) { currentPlay() }
+            if (!currentPlay()) return@launch
             homePlayRequest = null
             // Inline Resume keeps Home as the caller; Details is a separate explicit action.
             playResolved(detail)
@@ -1012,7 +993,7 @@ internal fun TvHomeScreen(
             if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
             if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
                 val detail = result.data
-                if (play) refreshVisibleWatchState(detail)
+                if (play) refreshVisibleWatchState(detail) { current() }
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null

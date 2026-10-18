@@ -18,6 +18,7 @@ import com.ferrex.android.core.watch.WatchMediaProgress
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchSeasonStatus
 import com.ferrex.android.core.watch.WatchSeriesStatus
+import com.ferrex.android.core.watch.WatchParentResumePhase
 
 /**
  * Repository-free, shared model for Android phone and TV detail surfaces.
@@ -403,13 +404,12 @@ object DetailPageMapper {
             stillFallbackPath = season.images.stillFallbackPath,
         )
         val hero = heroFor(pageKey, season.title, images, imageResolutions)
-        val resumeEpisode = episodes.firstOrNull { episode ->
-            val progress = watchState.mediaProgress(episode.id)
-            progress != null && !progress.isCompleted && progress.positionSeconds > 0.0 && episode.playbackTargetId != null
-        }
+        val resumeRead = DetailRouteContracts.seasonResumeRead(route, episodes, watchState)
+        val resumeReady = resumeRead?.complete == true
+        val resumeEpisode = resumeRead?.resume?.takeIf { resumeReady }?.let { progress -> episodes.firstOrNull { it.id == progress.mediaId } }
         val firstPlayableEpisode = episodes.firstOrNull { it.playbackTargetId != null }
         val resumeContract = resumeEpisode?.let { episode ->
-            DetailRouteContracts.episodeResume(episode, watchState.mediaProgress(episode.id), route)
+            DetailRouteContracts.episodeResume(episode, resumeRead?.resume, route)
         }
         val startOverContract = firstPlayableEpisode?.let { DetailRouteContracts.episodeStartOver(it, route) }
         val rails = listOf(
@@ -429,7 +429,14 @@ object DetailPageMapper {
             ),
         )
         val actions = buildList {
-            addAll(
+            if (firstPlayableEpisode != null && !resumeReady) {
+                val unavailable = resumeRead?.phase == WatchParentResumePhase.Unavailable
+                add(DetailPageAction(kind = DetailPageActionKind.Play,
+                    label = if (unavailable) "Season playback unavailable" else "Checking watch progress…",
+                    role = DetailActionRole.Primary, enabled = false,
+                    disabledReason = resumeRead?.message ?: "Season progress has not been confirmed yet."))
+                if (resumeRead?.phase != WatchParentResumePhase.Loading) add(retryWatchAction(networkActionsEnabled, networkActionMessage))
+            } else addAll(
                 playbackActions(
                     resumeContract = resumeContract,
                     startOverContract = startOverContract,
@@ -451,7 +458,7 @@ object DetailPageMapper {
                     ),
                 )
             }
-            if (series?.tmdbId != null && seasonStatus == null) {
+            if (series?.tmdbId != null && seasonStatus == null && none { it.kind == DetailPageActionKind.RetryWatch }) {
                 add(retryWatchAction(networkActionsEnabled, networkActionMessage))
             }
         }
@@ -662,7 +669,7 @@ object DetailPageMapper {
                     playbackActions(
                         resumeContract = resumeContract,
                         startOverContract = startOverContract,
-                        watched = progress?.isCompleted == true || episodeStatus?.state == WatchEpisodeState.Completed,
+                        watched = progress?.isCompleted ?: (episodeStatus?.state == WatchEpisodeState.Completed),
                         playLabel = "Play episode",
                         unavailableCopy = "Playback is unavailable because this episode does not have a playable file in the cache.",
                         networkActionsEnabled = networkActionsEnabled,
@@ -673,7 +680,7 @@ object DetailPageMapper {
                     mediaWatchActions(
                         mediaId = episode.id,
                         progress = progress,
-                        watched = progress?.isCompleted == true || episodeStatus?.state == WatchEpisodeState.Completed,
+                        watched = progress?.isCompleted ?: (episodeStatus?.state == WatchEpisodeState.Completed),
                         pending = progress?.pendingMutation == true,
                         networkActionsEnabled = networkActionsEnabled,
                         networkActionMessage = networkActionMessage,
@@ -1285,8 +1292,8 @@ object DetailPageMapper {
     ): DetailRailItem {
         val progress = watchState.mediaProgress(episode.id)
         val episodeStatus = seriesStatus?.episodeStatus(episode.seasonNumber, episode.episodeNumber)
-        val ratio = progress?.progressRatio?.takeIf { it > 0f } ?: episodeStatus?.progress
-        val watched = progress?.isCompleted == true || episodeStatus?.state == WatchEpisodeState.Completed
+        val ratio = progress?.progressRatio ?: episodeStatus?.progress
+        val watched = progress?.isCompleted ?: (episodeStatus?.state == WatchEpisodeState.Completed)
         val route = MediaRouteArgs(
             mediaType = BrowseMediaType.Episode,
             mediaId = episode.id,
@@ -1299,7 +1306,7 @@ object DetailPageMapper {
             subtitle = episode.overview ?: episode.airDate,
             badge = when {
                 watched -> "Watched"
-                ratio != null && ratio > 0f -> "${(ratio * 100f).toInt()}% watched"
+                ratio != null && ratio > 0f -> "${watchPercent(ratio)} watched"
                 else -> null
             },
             progress = ratio,
@@ -1589,7 +1596,7 @@ object DetailPageMapper {
             state = DetailWatchStateKind.InProgress,
             progress = progress.progressRatio,
             pendingMutation = progress.pendingMutation,
-            message = "Resume from ${formatSeconds(progress.positionSeconds)} (${(progress.progressRatio * 100f).toInt()}% watched) or start over.",
+            message = "Resume from ${formatSeconds(progress.positionSeconds)} (${watchPercent(progress.progressRatio)} watched) or start over.",
         )
         else -> DetailWatchState(
             scopeKey = scopeKey,
@@ -1716,19 +1723,19 @@ object DetailPageMapper {
 
     private fun mediaWatchMetadata(progress: WatchMediaProgress): DetailMetadataItem = when {
         progress.isCompleted -> DetailMetadataItem("Watched", DetailTone.Success, DetailMetadataKind.WatchState)
-        progress.progressRatio > 0f -> DetailMetadataItem("${(progress.progressRatio * 100f).toInt()}% watched", DetailTone.Accent, DetailMetadataKind.WatchState)
+        progress.progressRatio > 0f -> DetailMetadataItem("${watchPercent(progress.progressRatio)} watched", DetailTone.Accent, DetailMetadataKind.WatchState)
         else -> DetailMetadataItem("Unwatched", DetailTone.Muted, DetailMetadataKind.WatchState)
     }
 
     private fun seriesWatchMetadata(status: WatchSeriesStatus): DetailMetadataItem = when {
         status.isCompleted -> DetailMetadataItem("Watched", DetailTone.Success, DetailMetadataKind.WatchState)
-        status.progressRatio > 0f -> DetailMetadataItem("${(status.progressRatio * 100f).toInt()}% watched", DetailTone.Accent, DetailMetadataKind.WatchState)
+        status.progressRatio > 0f -> DetailMetadataItem("${watchPercent(status.progressRatio)} watched", DetailTone.Accent, DetailMetadataKind.WatchState)
         else -> DetailMetadataItem("Unwatched", DetailTone.Muted, DetailMetadataKind.WatchState)
     }
 
     private fun episodeWatchMetadata(status: WatchEpisodeStatus): DetailMetadataItem = when (status.state) {
         WatchEpisodeState.Completed -> DetailMetadataItem("Watched", DetailTone.Success, DetailMetadataKind.WatchState)
-        WatchEpisodeState.InProgress -> DetailMetadataItem("${(status.progress * 100f).toInt()}% watched", DetailTone.Accent, DetailMetadataKind.WatchState)
+        WatchEpisodeState.InProgress -> DetailMetadataItem(if (status.progress > 0f) "${watchPercent(status.progress)} watched" else "In progress", DetailTone.Accent, DetailMetadataKind.WatchState)
         WatchEpisodeState.Unwatched -> DetailMetadataItem("Unwatched", DetailTone.Muted, DetailMetadataKind.WatchState)
     }
 
@@ -1758,6 +1765,9 @@ object DetailPageMapper {
         BrowseImageCategory.Profile -> DetailArtRole.Profile
         BrowseImageCategory.Episode -> DetailArtRole.Still
     }
+
+    private fun watchPercent(ratio: Float): String = if (ratio > 0f && ratio < 0.01f) "<1%"
+        else "${(ratio * 100f).toInt().coerceIn(0, 100)}%"
 
     private fun formatSeconds(seconds: Double): String {
         val total = seconds.toInt().coerceAtLeast(0)

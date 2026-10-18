@@ -48,7 +48,7 @@ class PhoneShellViewModel internal constructor(
     internal var collectionsPending by mutableStateOf(false)
         private set
     internal val retainedSearch = searchRepository?.let { repository ->
-        com.ferrex.android.core.search.PhoneSearchController(viewModelScope, repository) { captured ->
+        com.ferrex.android.core.search.PhoneSearchController(viewModelScope, repository, reviewedDiscovery = true) { captured ->
             accepts(captured.route) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(captured.scope)
         }
     }

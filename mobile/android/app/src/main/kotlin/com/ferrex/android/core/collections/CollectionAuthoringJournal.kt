@@ -3,7 +3,7 @@ package com.ferrex.android.core.collections
 import com.ferrex.android.core.home.HomeJsonBounds
 import com.ferrex.android.core.library.ServerCacheScope
 import kotlinx.serialization.*
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
@@ -14,9 +14,18 @@ import java.security.MessageDigest
 
 private val collectionJournalJson = Json { encodeDefaults = true; explicitNulls = true }
 
-@Serializable internal data class CollectionAuthoringResolution(val receipt: CollectionAuthoringReceipt? = null, val rejection: String? = null) {
+@Serializable internal data class CollectionAuthoringResolution(
+    val receipt: CollectionAuthoringReceipt? = null, val rejection: String? = null,
+    val proposalReceipt: CollectionProposalCreationReceipt? = null,
+) {
     fun validate(command: CollectionAuthoringCommand) {
-        require((receipt == null) != (rejection == null))
+        require(listOf(receipt, rejection, proposalReceipt).count { it != null } == 1)
+        if (command.protocol == CollectionAuthoringProtocol.ProposalCreation) {
+            require(receipt == null && rejection == null)
+            command.proposalRequest.validateReceipt(requireNotNull(proposalReceipt))
+            return
+        }
+        require(proposalReceipt == null)
         receipt?.let(command::validateReceipt)
         rejection?.let { require(it in setOf("collection_query_source_changed", "collection_revision_changed",
             "collection_edit_observation_changed", "collection_edit_version_changed")) }
@@ -27,14 +36,20 @@ private val collectionJournalJson = Json { encodeDefaults = true; explicitNulls 
     val resolution: CollectionAuthoringResolution? = null,
 ) {
     fun validate() {
-        require(version == 1 && scope.origin.length <= 2048)
+        require(version == (if (command.protocol == CollectionAuthoringProtocol.ProposalCreation) 2 else 1) && scope.origin.length <= 2048)
         require(scope.origin == ServerCacheScope.canonicalizeServerUrl(scope.origin))
         authoringUuid(scope.account); authoringUuid(scope.server); command.validate(); resolution?.validate(command)
+        if (command.protocol == CollectionAuthoringProtocol.ProposalCreation) {
+            val authority = command.proposalRequest.authority
+            require(authority.getValue("owner_id").jsonPrimitive.content == scope.account &&
+                authority.getValue("server_id").jsonPrimitive.content == scope.server)
+        }
         require(body_sha256 == bodyHash(command))
     }
     companion object {
         fun pending(scope: CollectionAuthoringScope, command: CollectionAuthoringCommand) =
-            CollectionAuthoringRecord(scope = scope, command = command, body_sha256 = bodyHash(command))
+            CollectionAuthoringRecord(version = if (command.protocol == CollectionAuthoringProtocol.ProposalCreation) 2 else 1,
+                scope = scope, command = command, body_sha256 = bodyHash(command))
         private fun bodyHash(command: CollectionAuthoringCommand) = MessageDigest.getInstance("SHA-256")
             .digest(command.body.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
@@ -103,7 +118,7 @@ internal class FileCollectionAuthoringJournal(
         }
         val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
-        HomeJsonBounds.check(text, maxString = 1024 * 1024, maxArray = 100_000)
+        HomeJsonBounds.check(text, maxString = COLLECTION_PROPOSAL_MAX_BYTES, maxArray = 100_000)
         return collectionJournalJson.decodeFromString<CollectionAuthoringRecord>(text).also { it.validate(); require(it.scope == scope) }
     }
     private fun mkdir(path: Path) {
@@ -137,5 +152,7 @@ internal class FileCollectionAuthoringJournal(
         require(saved.command == record.command && saved.resolution == null)
         replace(saved.copy(resolution = resolution))
     }
-    companion object { private const val MAX_BYTES = 4 * 1024 * 1024 }
+    // A full reviewed order and explicit Pins may each contain 100k work IDs. Resolution stores
+    // the exact original body plus its equally bounded receipt; never trim either to fit v1 limits.
+    companion object { private const val MAX_BYTES = 4 * COLLECTION_PROPOSAL_MAX_BYTES }
 }

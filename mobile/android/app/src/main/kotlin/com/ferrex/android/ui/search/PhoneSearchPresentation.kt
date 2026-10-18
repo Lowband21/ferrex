@@ -19,6 +19,43 @@ internal data class PhoneSearchActions(
     val onRerunDiscovery: () -> Unit,
     val onOpenRow: (String) -> Unit,
     val onVisibleRows: (List<String>) -> Unit,
+    val onSelectDiscovery: (String) -> Unit = {},
+    val onKeepDiscovery: (String) -> Unit = {},
+    val onExcludeDiscovery: (String) -> Unit = {},
+    val onReconsiderDiscovery: (SearchMediaId) -> Unit = {},
+    val onRefineDiscovery: (String?) -> Unit = {},
+    val onRefineQuality: (String, String) -> Unit = { _, _ -> },
+    val onRefinementText: (String) -> Unit = {},
+    val onRefinementScope: (DiscoveryDraftScope) -> Unit = {},
+    val onReviewRefinement: () -> Unit = {},
+    val onCancelRefinement: () -> Unit = {},
+    val onContinueRefinement: () -> Unit = {},
+    val onContinueEvaluation: () -> Unit = {},
+    val onReviewSave: () -> Unit = {},
+    val onSaveTitle: (String) -> Unit = {},
+    val onSavePin: (SearchMediaId) -> Unit = {},
+    val onCancelSave: () -> Unit = {},
+    val onSaveProposal: () -> Unit = {},
+    val onCheckDiscovery: () -> Unit = {},
+    val onRetryOriginalDiscovery: () -> Unit = {},
+    val onViewSavedCollection: () -> Unit = {},
+    val onCheckProposalSave: () -> Unit = {},
+    val onRetryProposalSave: () -> Unit = {},
+    val onDiscoveryHistory: (String) -> Unit = {},
+    val onResumeDiscovery: () -> Unit = {},
+    val onReviewCompletedSave: () -> Unit = {},
+)
+
+/** Projection of the existing collection actor; Search owns no creation writer or retry slot. */
+internal data class PhoneDiscoveryCollectionSaveState(
+    val canSubmit: Boolean = false,
+    val busy: Boolean = false,
+    val message: String? = null,
+    val canViewCollection: Boolean = false,
+    val canCheckPending: Boolean = false,
+    val canRetryPending: Boolean = false,
+    val completed: Boolean = false,
+    val canReviewCompleted: Boolean = false,
 )
 
 internal data class PhoneSearchArtwork(
@@ -33,4 +70,5 @@ internal data class PhoneSearchPresentation(
     val actions: PhoneSearchActions,
     val listState: LazyListState,
     val artwork: PhoneSearchArtwork,
+    val proposalSave: PhoneDiscoveryCollectionSaveState = PhoneDiscoveryCollectionSaveState(),
 )

@@ -31,6 +31,10 @@ class MediaSearchRepository(
     private val transport: MediaSearchTransport,
     private val cache: MediaSearchCache,
 ) {
+    internal var discoveryReviewStore: DiscoveryReviewStore? = null
+    internal fun reviewController(jobs: kotlinx.coroutines.CoroutineScope, current: (PhoneSearchBinding) -> Boolean) =
+        discoveryReviewStore?.let { DiscoveryReviewController(jobs, transport, it, current) }
+
     /** Only explicit Discover actions call this; typing and Search remain deterministic. */
     suspend fun discover(scope: ServerCacheScope, text: String, filters: SearchMediaFilters = SearchMediaFilters()): MediaSearchOutcome {
         val query = text.trim()
@@ -63,19 +67,7 @@ class MediaSearchRepository(
                             val proposal = result.data.proposal ?: return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Discovery finished without a proposal. Retry explicitly.", true)
                             if (proposal.choices.any { it.card == null || it.card.mediaId != it.mediaId }) return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Discovery returned incomplete cards. Retry explicitly.", true)
                             if (proposal.choices.any { !ContentAccessAuthority.permits(scope, it.card!!.libraryId) }) return@withTimeoutOrNull authorityFailure(query)
-                            val explanations = if (proposal.supportsCurrentExplanation) proposal.choices.mapNotNull { choice ->
-                                choice.selectionRationale?.displayText()?.let { choice.mediaId to it }
-                            }.toMap() else emptyMap()
-                            val rows = proposal.choices.map { choice -> choice.card!!.toServerRow(choice.card.id, false, "Discovery suggestion", 0).copy(discoveryFacts = choice.facts, discoveryInterpretation = if (proposal.selectionContractVersion == 2L) choice.interpretation else explanations[choice.mediaId]) }
-                            return@withTimeoutOrNull MediaSearchOutcome.Results(query, rows, staleCache = false, totalGroups = rows.size,
-                                discoveryCoverage = buildList {
-                                    add("${proposal.coverage.scannedWorks} scanned")
-                                    proposal.coverage.eligibleWorks?.let { add("$it eligible") }
-                                    add("${proposal.coverage.candidateWorks} considered")
-                                    if (!proposal.coverage.complete) add("Partial scan")
-                                }.joinToString(" · "), discoveryNotices = proposal.notices,
-                                discoverySelectionContractVersion = proposal.selectionContractVersion, discoveryEligibility = proposal.eligibility,
-                                discoveryCurrentExplanationSupported = proposal.supportsCurrentExplanation, discoveryCurrentExplanations = explanations)
+                            return@withTimeoutOrNull proposal.searchOutcome(query)
                         }
                         "failed", "cancelled" -> { terminal = true; return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.Server, result.data.error ?: "Discovery did not produce a proposal. Retry explicitly.", true) }
                         else -> return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Unknown Discovery state", true)
@@ -186,22 +178,6 @@ class MediaSearchRepository(
         return ContentAccessAuthority.isCurrent(scope)
     }
 
-    private fun GlobalSearchCard.toServerRow(groupId: String, child: Boolean, evidence: String, episodeCount: Int): SearchResultRow.Resolved = SearchResultRow.Resolved(
-        sourceId = mediaId,
-        title = if (child) "↳ $title" else title,
-        subtitle = listOfNotNull(
-            subtitle,
-            year?.toString(),
-            evidence.takeUnless { it == "Matching episodes" && episodeCount > 0 },
-            if (episodeCount > 0) "$episodeCount matching ${if (episodeCount == 1) "episode" else "episodes"}" else null,
-        ).joinToString(" • "),
-        libraryId = libraryId,
-        imageKey = posterIid?.let { ImageRequestKey(it, if (child) BrowseImageCategory.Episode else BrowseImageCategory.Poster) },
-        publicFallbackPath = posterPath,
-        target = SearchDetailTarget(mediaId.type, mediaId.id, libraryId),
-        groupId = groupId,
-        isEpisodeMatch = child,
-    )
 
     private fun ApiResult<*>.toFailure(query: String): MediaSearchOutcome.Failure = when (this) {
         is ApiResult.HttpError -> MediaSearchOutcome.Failure(query, SearchFailureKind.Http, "Server returned $code: $message", code == 408 || code == 409 || code == 425 || code == 429 || code >= 500)
@@ -450,4 +426,38 @@ internal fun SearchMediaFilters.toDiscoveryFilters(): DiscoveryHardFilters {
         min to max
     }
     return DiscoveryHardFilters(mediaKinds = kinds, genresAny = genres, minYear = range?.first, maxYear = range?.second, availableOnly = true)
+}
+
+internal fun GlobalSearchCard.toServerRow(groupId: String, child: Boolean, evidence: String, episodeCount: Int): SearchResultRow.Resolved = SearchResultRow.Resolved(
+        sourceId = mediaId,
+        title = if (child) "↳ $title" else title,
+        subtitle = listOfNotNull(
+            subtitle,
+            year?.toString(),
+            evidence.takeUnless { it == "Matching episodes" && episodeCount > 0 },
+            if (episodeCount > 0) "$episodeCount matching ${if (episodeCount == 1) "episode" else "episodes"}" else null,
+        ).joinToString(" • "),
+        libraryId = libraryId,
+        imageKey = posterIid?.let { ImageRequestKey(it, if (child) BrowseImageCategory.Episode else BrowseImageCategory.Poster) },
+        publicFallbackPath = posterPath,
+        target = SearchDetailTarget(mediaId.type, mediaId.id, libraryId),
+        groupId = groupId,
+        isEpisodeMatch = child,
+    )
+
+
+internal fun DiscoveryProposal.searchOutcome(query: String): MediaSearchOutcome.Results {
+    val explanations = if (supportsCurrentExplanation) choices.mapNotNull { choice ->
+        choice.selectionRationale?.displayText()?.let { choice.mediaId to it }
+    }.toMap() else emptyMap()
+    val rows = choices.map { choice -> choice.card!!.toServerRow(choice.card.id, false, "Discovery suggestion", 0).copy(discoveryFacts = choice.facts, discoveryInterpretation = if (selectionContractVersion == 2L) choice.interpretation else explanations[choice.mediaId]) }
+    return MediaSearchOutcome.Results(query, rows, staleCache = false, totalGroups = rows.size,
+        discoveryCoverage = buildList {
+            add("${coverage.scannedWorks} scanned")
+            coverage.eligibleWorks?.let { add("$it eligible") }
+            add("${coverage.candidateWorks} considered")
+            if (!coverage.complete) add("Partial scan")
+        }.joinToString(" · "), discoveryNotices = notices,
+        discoverySelectionContractVersion = selectionContractVersion, discoveryEligibility = eligibility,
+        discoveryCurrentExplanationSupported = supportsCurrentExplanation, discoveryCurrentExplanations = explanations)
 }

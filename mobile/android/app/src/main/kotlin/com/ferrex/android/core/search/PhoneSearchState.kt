@@ -26,4 +26,5 @@ internal data class PhoneSearchState(
     val canDiscover: Boolean = false,
     val canCancelDiscovery: Boolean = false,
     val canRerunDiscovery: Boolean = false,
+    val review: DiscoveryReviewState? = null,
 )

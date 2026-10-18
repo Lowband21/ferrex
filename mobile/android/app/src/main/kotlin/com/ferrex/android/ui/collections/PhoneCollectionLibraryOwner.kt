@@ -100,6 +100,9 @@ internal fun rememberPhoneCollectionLibrary(
     val renderedVisit = editorVisit
     fun authorityCurrent() = authoringAvailable && binding != null && controller?.state?.value?.binding == binding &&
         transport?.isCurrent(binding.index) == true
+    fun pendingCurrent() = authorityCurrent() && controller?.state?.value?.let {
+        it.generation == state.generation && it.pending == state.pending && !it.busy && !it.storageBlocked
+    } == true
     fun editableCurrent() = authorityCurrent() && liveCurrent() && !saving &&
         controller?.state?.value?.let { !it.busy && !it.storageBlocked && it.pending == null && !it.draftNeedsReload && it.definition == definition } == true
     fun queryCurrent() = editableCurrent() && library != null && query.controls?.isBound(binding!!.index, library.id) == true
@@ -170,7 +173,13 @@ internal fun rememberPhoneCollectionLibrary(
         } },
         { if (membersEditing && memberDirty && editableCurrent() && memberDraft != null) controller?.save(memberDraft.id) },
         { if (authorityCurrent() && collectionId != null && !state.busy) controller?.open(collectionId) },
-        { if (authorityCurrent() && !state.busy) controller?.checkPending() },
-        { if (authorityCurrent() && !state.busy && state.capabilities?.terminal_operation_resolution_v1 == true) controller?.resolvePending() },
+        { if (pendingCurrent()) controller?.checkPending() },
+        { if (pendingCurrent()) {
+            when (state.pendingProtocol) {
+                CollectionAuthoringProtocol.ProposalCreation -> if (state.canRetryPendingProposal) controller?.retryPendingProposal()
+                CollectionAuthoringProtocol.BrowseEdit -> if (state.capabilities?.terminal_operation_resolution_v1 == true) controller?.resolvePending()
+                null -> Unit
+            }
+        } },
     )
 }

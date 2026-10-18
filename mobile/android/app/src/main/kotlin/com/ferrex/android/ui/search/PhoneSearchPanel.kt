@@ -57,6 +57,10 @@ internal fun PhoneSearchPanel(
     showDiscovery: Boolean = true,
 ) {
     val state = presentation.state
+    androidx.activity.compose.BackHandler(enabled = state.review?.let { !it.pending && (it.record?.draft != null || it.record?.saveTitle != null) } == true &&
+        !presentation.proposalSave.busy) {
+        if (state.review?.record?.draft != null) presentation.actions.onCancelRefinement() else presentation.actions.onCancelSave()
+    }
     val focusManager = LocalFocusManager.current
     var queryFocused by remember { mutableStateOf(false) }
     // Own text, selection and IME composition synchronously; request StateFlow delivery may
@@ -111,7 +115,8 @@ internal fun PhoneSearchPanel(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                             singleLine = true,
-                            enabled = state.phase != PhoneSearchPhase.Unavailable,
+                            enabled = state.phase != PhoneSearchPhase.Unavailable && state.review?.pending != true &&
+                                state.review?.busy != true && !presentation.proposalSave.busy,
                         )
                     }
                 }
@@ -141,23 +146,27 @@ internal fun PhoneSearchPanel(
                                 state.canRerunDiscovery -> actions.onRerunDiscovery
                                 else -> actions.onDiscover
                             },
-                            enabled = state.canCancelDiscovery || state.canRerunDiscovery || state.canDiscover,
+                            enabled = (state.canCancelDiscovery || state.canRerunDiscovery || state.canDiscover) && !presentation.proposalSave.busy,
                             testTag = FerrexQaTags.Phone.searchAction("discover"),
                             contentDescription = "Explicit Discover action; watch history is off",
                         )
                         if (state.query.isNotEmpty()) FerrexActionButton(
                             label = "Clear", role = FerrexActionRole.Secondary,
                             onClick = actions.onClear,
+                            enabled = state.review?.pending != true && state.review?.busy != true && !presentation.proposalSave.busy,
                             testTag = FerrexQaTags.Phone.searchAction("clear"),
                         )
                     }
+                }
+                if (state.mode == PhoneSearchMode.Discovery || state.review?.record != null || state.review?.message != null) item(key = "search:discovery-review", contentType = "review") {
+                    PhoneDiscoveryReview(presentation)
                 }
                 item(key = "search:status", contentType = "status") {
                     when (state.phase) {
                         PhoneSearchPhase.Idle -> SearchCopy("Enter at least two characters to search the current server.", density)
                         PhoneSearchPhase.KeepTyping -> SearchCopy("Keep typing to start search.", density)
                         PhoneSearchPhase.Unavailable -> SearchCopy("Search is unavailable until the protected connection is ready.", density, error = true)
-                        PhoneSearchPhase.LoadingFirst -> SearchLoading(state.query, density)
+                        PhoneSearchPhase.LoadingFirst -> if (state.mode == PhoneSearchMode.Search) SearchLoading(state.query, density)
                         PhoneSearchPhase.Ready -> when (val outcome = state.outcome) {
                             is MediaSearchOutcome.NoResults -> SearchStatusCard("No results", "No available media matched “${outcome.query}”. Try a title, episode number, or person name.", density)
                             is MediaSearchOutcome.Failure -> SearchStatusCard(
@@ -192,6 +201,9 @@ internal fun PhoneSearchPanel(
                         }
                     }
                 }
+                if (state.mode == PhoneSearchMode.Discovery && state.review != null) item(key = "search:discovery-excluded", contentType = "review") {
+                    PhoneDiscoveryExclusions(presentation)
+                }
                 state.appendError?.let { failure -> item(key = "search:append-error", contentType = "status") {
                     SearchStatusCard("More results unavailable", failure.message, density, FerrexStatusTone.Error)
                 } }
@@ -203,7 +215,7 @@ internal fun PhoneSearchPanel(
                         testTag = FerrexQaTags.Phone.searchAction("more"),
                     )
                 }
-                if (state.outcome is MediaSearchOutcome.NoResults || state.outcome is MediaSearchOutcome.Failure) {
+                if (state.outcome is MediaSearchOutcome.Failure) {
                     item(key = "search:recovery", contentType = "actions") {
                         SearchActionRow(actions.onRetry, actions.onClear, state.canRetry, onOpenDiagnostics, density,
                             selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
@@ -220,11 +232,14 @@ private fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPr
     val row = entry.row as SearchResultRow.Resolved
     val artwork = rememberPhoneSearchRowArtwork(presentation.artwork, entry)
     val typographyDensity = density.toSearchTypographyDensity()
-    PhoneSearchResultMaterial(artwork, Modifier.fillMaxWidth()
+    val reviewed = presentation.state.mode == PhoneSearchMode.Discovery && presentation.state.review?.record?.current != null
+    val open = Modifier
         .clickable(role = Role.Button, onClickLabel = "$actionLabel ${row.title}") {
             presentation.actions.onOpenRow(entry.key)
-        }.testTag(FerrexQaTags.Phone.searchResult(entry.key))) {
-        Row(Modifier.fillMaxWidth().padding(FerrexDesignTokens.Space.Sm),
+        }.testTag(FerrexQaTags.Phone.searchResult(entry.key))
+    PhoneSearchResultMaterial(artwork, Modifier.fillMaxWidth().then(if (reviewed) Modifier else open)) {
+        Column {
+        Row(Modifier.fillMaxWidth().then(if (reviewed) open else Modifier).padding(FerrexDesignTokens.Space.Sm),
             horizontalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -240,6 +255,8 @@ private fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPr
             }
             Text(if (actionLabel == "Add") "+" else "›", color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 8.dp))
+        }
+        if (reviewed) PhoneDiscoveryRowActions(entry, presentation)
         }
     }
 }

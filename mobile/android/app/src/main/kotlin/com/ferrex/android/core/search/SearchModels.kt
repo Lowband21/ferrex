@@ -247,7 +247,11 @@ data class DiscoveryHardFilters(
 @Serializable
 data class DiscoveryStartResponse(@SerialName("proposal_id") val proposalId: String, @SerialName("run_id") val runId: String)
 @Serializable
-data class DiscoveryRunRecord(val status: String, val proposal: DiscoveryProposal? = null, val error: String? = null)
+data class DiscoveryRunRecord(
+    val status: String, val proposal: DiscoveryProposal? = null, val error: String? = null,
+    @SerialName("proposal_id") val proposalId: String? = null,
+    @SerialName("run_id") val runId: String? = null,
+)
 @Serializable
 data class DiscoveryEligibility(
     val version: Long,
@@ -263,6 +267,13 @@ data class DiscoveryProposal(
     val eligibility: DiscoveryEligibility? = null,
     @SerialName("query_plan") val queryPlan: JsonObject? = null,
     val evaluation: JsonObject? = null,
+    val id: String? = null,
+    @SerialName("run_id") val runId: String? = null,
+    @SerialName("owner_id") val ownerId: String? = null,
+    @SerialName("server_id") val serverId: String? = null,
+    @SerialName("policy_revision") val policyRevision: Long? = null,
+    @SerialName("corpus_revision") val corpusRevision: Long? = null,
+    val request: DiscoveryRequest? = null,
 ) {
     val supportsCurrentExplanation: Boolean get() = selectionContractVersion == 5L &&
         (queryPlan?.get("version") as? JsonPrimitive)?.intOrNull in listOf(3, 4) &&

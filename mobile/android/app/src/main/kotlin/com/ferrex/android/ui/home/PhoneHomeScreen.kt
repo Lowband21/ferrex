@@ -108,6 +108,7 @@ import com.ferrex.android.core.image.VisibleImageRequestPlanner
 import com.ferrex.android.core.detail.DetailCache
 import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.withSourceSurface
+import com.ferrex.android.core.detail.refreshDetailProgress
 import com.ferrex.android.core.mediaart.MediaArtGrounding
 import com.ferrex.android.core.mediaart.MediaArtObject
 import com.ferrex.android.core.mediaart.MediaArtRequest
@@ -134,6 +135,14 @@ import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.search.SearchDetailTarget
 import com.ferrex.android.core.search.SearchMediaFilters
 import com.ferrex.android.core.search.SearchMediaType
+import com.ferrex.android.core.search.DiscoveryReviewState
+import com.ferrex.android.core.search.acceptedCollectionResult
+import com.ferrex.android.core.search.collectionCapture
+import com.ferrex.android.core.search.completedCollectionResult
+import com.ferrex.android.core.search.completedCollectionTitle
+import com.ferrex.android.core.search.canSubmitCollection
+import com.ferrex.android.core.search.prepareCollectionRecoveryCheck
+import com.ferrex.android.core.search.acknowledgeCompletedCollection
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
 import com.ferrex.android.core.theaterplate.TheaterPlateColor
 import com.ferrex.android.core.theaterplate.TheaterPlateImageSource
@@ -859,31 +868,20 @@ internal fun PhoneHomeScreen(
     }
     val watchDetailVisit = routes.selectedDetailVisit
     val watchDetailCaller = routes.captureDetailCaller()
+    fun detailWatchCurrent(detail: DetailLoadResult?) = watchDetailCaller() && detail?.route == routes.selectedDetailRoute &&
+        routes.activePlaybackContract == null && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) &&
+        shell?.isAdmitted() != false
     val typedDetailWatch = com.ferrex.android.ui.detail.rememberPhoneDetailGlobalWatch(globalWatchPort,
         com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult), watchDetailVisit,
         selectedDetailRoute != null && activePlaybackContract == null) {
             watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         }
-    LaunchedEffect(detailResult, watchRepository) {
-        when (val detail = detailResult) {
-            is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Missing,
-            null -> Unit
-        }
+    LaunchedEffect(detailResult, watchRepository, watchDetailVisit) {
+        watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
     }
     LaunchedEffect(watchStateInvalidationBus, watchRepository, detailResult, watchDetailVisit, globalWatchPort) {
         watchStateInvalidationBus?.events?.collect {
-            when (val detail = detailResult) {
-                is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Missing,
-                null -> Unit
-            }
+            watchRepository?.refreshDetailProgress(detailResult) { detailWatchCurrent(detailResult) }
             refreshPhoneGlobalWatchAfterInvalidation(globalWatchPort, com.ferrex.android.ui.detail.phoneManualWatchTarget(detailResult)) {
                 watchDetailCaller() && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
             }
@@ -915,14 +913,7 @@ internal fun PhoneHomeScreen(
 
     fun retryDetailWatch(detail: DetailLoadResult?) {
         coroutineScope.launch {
-            when (detail) {
-                is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-                is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-                is DetailLoadResult.Missing,
-                null -> Unit
-            }
+            watchRepository?.refreshDetailProgress(detail) { detailWatchCurrent(detail) }
         }
     }
 
@@ -935,15 +926,8 @@ internal fun PhoneHomeScreen(
         coroutineScope.launch { action() }
     }
 
-    suspend fun refreshVisibleWatchState(detail: DetailLoadResult?) {
-        when (detail) {
-            is DetailLoadResult.Movie -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Series -> detail.detail.series.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Season -> detail.series?.tmdbId?.let { watchRepository?.refreshSeries(it) }
-            is DetailLoadResult.Episode -> watchRepository?.refreshMediaProgress(detail.detail.id)
-            is DetailLoadResult.Missing,
-            null -> Unit
-        }
+    suspend fun refreshVisibleWatchState(detail: DetailLoadResult?, stillCurrent: () -> Boolean = { detailWatchCurrent(detail) }) {
+        watchRepository?.refreshDetailProgress(detail, stillCurrent)
     }
 
     LaunchedEffect(state.connectionHealth, scope.directoryName) {
@@ -1028,9 +1012,12 @@ internal fun PhoneHomeScreen(
         val detail = hydratedDetail?.takeIf { it.route == card.route } ?: DetailCache.resolve(libraryRepository?.state?.value ?: repositoryState, card.route)
         routes.selectDetail(card.route)
         val detailVisit = routes.selectedDetailVisit
+        val detailCallerCurrent = routes.captureDetailCaller()
+        fun current() = detailCallerCurrent() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route &&
+            routes.activePlaybackContract == null && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
-            refreshVisibleWatchState(detail)
-            if (routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route) playResolved(detail)
+            refreshVisibleWatchState(detail, ::current)
+            if (current() && routes.selectedDetailVisit === detailVisit && routes.selectedDetailRoute == card.route) playResolved(detail)
         }
     }
     fun openBrowseCard(card: LibraryMediaCard, play: Boolean, fromCollection: Boolean = false) {
@@ -1053,7 +1040,8 @@ internal fun PhoneHomeScreen(
                 else routes.selectedDestination == PhoneShellDestination.Libraries && routes.selectedTab == HomeLibraryTab.Series && routes.selectedSeriesLibraryId == card.route.libraryId
             return collectionActionId == requestId && sourceCurrent && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
                 CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority && order === sourceOrder && controls.admitted(order) &&
-                order.items.any { it.media_id.id == card.route.mediaId && it.media_id.kind == "series" && it.library_id == card.route.libraryId }
+                order.items.any { it.media_id.id == card.route.mediaId && it.media_id.kind == "series" && it.library_id == card.route.libraryId } &&
+                com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         }
         coroutineScope.launch {
             val cachedState = libraryRepository?.state?.value
@@ -1064,7 +1052,7 @@ internal fun PhoneHomeScreen(
             if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
             if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
                 val detail = result.data
-                if (play) refreshVisibleWatchState(detail)
+                if (play) refreshVisibleWatchState(detail, ::current)
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
@@ -1087,11 +1075,13 @@ internal fun PhoneHomeScreen(
         val capture = HomeFeatureState.capturePlay(homeController, state, libraryRepository?.state?.value, rowKey, itemKey) ?: return
         val request = java.util.UUID.randomUUID().toString()
         homePlayRequest = request
+        fun current() = homePlayRequest == request && homeActionAllowed() &&
+            HomeFeatureState.isCurrentPlay(capture, homeController, state, libraryRepository?.state?.value) &&
+            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
             val detail = withContext(Dispatchers.IO) { DetailCache.resolve(libraryRepository?.state?.value, capture.route) }
-            refreshVisibleWatchState(detail)
-            if (homePlayRequest != request || !homeActionAllowed() ||
-                !HomeFeatureState.isCurrentPlay(capture, homeController, state, libraryRepository?.state?.value)) return@launch
+            refreshVisibleWatchState(detail, ::current)
+            if (!current()) return@launch
             homePlayRequest = null
             routes.selectDetail(capture.route)
             if (routes.selectedDetailRoute == capture.route) playResolved(detail)
@@ -1106,7 +1096,8 @@ internal fun PhoneHomeScreen(
         collectionActionId = requestId; collectionActionBusy = true; collectionActionError = null
         collectionActionRetry = { resolveCollectionMember(member, play, sourceCurrent) }
         fun current() = sourceCurrent() && collectionActionId == requestId && controller.isCurrentOccurrence(occurrence) &&
-            routes.selectedDestination == destination && routes.selectedDetailRoute == null && routes.activePlaybackContract == null
+            routes.selectedDestination == destination && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(scope) && shell?.isAdmitted() != false
         coroutineScope.launch {
             val displayCard = cachedBrowse.cardForMember(member)
             val cached = withContext(Dispatchers.IO) {
@@ -1121,7 +1112,7 @@ internal fun PhoneHomeScreen(
             if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
             if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
                 val detail = result.data
-                if (play) refreshVisibleWatchState(detail)
+                if (play) refreshVisibleWatchState(detail, ::current)
                 if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
                 hydratedDetail = detail
                 collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
@@ -1259,6 +1250,39 @@ internal fun PhoneHomeScreen(
 
     val searchVisible = approvedAuthoring.adding || (selectedDestination == PhoneShellDestination.Search &&
         selectedDetailRoute == null && activePlaybackContract == null && collectionState.inspection == null)
+    val emptyDiscoveryActor = remember { mutableStateOf(com.ferrex.android.core.collections.CollectionAuthoringState()) }
+    val discoveryActor by collectionAuthoringController?.state?.collectAsState() ?: emptyDiscoveryActor
+    val emptyDiscoveryReview = remember { mutableStateOf(DiscoveryReviewState()) }
+    val discoveryReview by shell?.retainedSearch?.review?.state?.collectAsState() ?: emptyDiscoveryReview
+    fun discoverySaveViewCurrent() = !approvedAuthoring.adding && routes.selectedDestination == PhoneShellDestination.Search &&
+        routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+        collectionSaveController?.state?.value?.inspection == null && shell?.isAdmitted() == true &&
+        collectionAuthoringBinding != null && libraryIndexTransport?.isCurrent(collectionAuthoringBinding.index) == true
+    val acceptedDiscoverySave = collectionAuthoringBinding?.let { discoveryReview.acceptedCollectionResult(discoveryActor, it) }
+    val completedDiscoverySave = collectionAuthoringBinding?.let { discoveryReview.completedCollectionResult(discoveryActor, it) }
+    val discoverySavePending = discoveryActor.pendingProtocol == com.ferrex.android.core.collections.CollectionAuthoringProtocol.ProposalCreation
+    var discoveryCheckedPending by remember(collectionAuthoringBinding) { mutableStateOf<String?>(null) }
+    val discoverySaveState = com.ferrex.android.ui.search.PhoneDiscoveryCollectionSaveState(
+        canSubmit = discoverySaveViewCurrent() && collectionAuthoringBinding?.let { discoveryReview.canSubmitCollection(discoveryActor, it) } == true,
+        busy = discoveryActor.busy || discoverySavePending,
+        message = when {
+            discoveryActor.storageBlocked -> "Collection recovery could not be saved. Reopen the app before continuing."
+            discoverySavePending -> discoveryActor.message ?: "The collection Save is not confirmed. Check its result before continuing."
+            completedDiscoverySave != null -> when {
+                !completedDiscoverySave.receipt.collection_available -> "This Save completed, but the collection is no longer available."
+                acceptedDiscoverySave != null -> "Collection saved."
+                else -> "This Save already completed. Review its saved result to continue."
+            }
+            discoveryActor.pending != null || discoveryActor.draft != null -> "Finish your current collection change before saving these suggestions."
+            else -> null
+        },
+        canViewCollection = acceptedDiscoverySave?.receipt?.collection_available == true && discoverySaveViewCurrent(),
+        canCheckPending = discoverySavePending && !discoveryActor.busy && !discoveryActor.storageBlocked && discoveryActor.binding == collectionAuthoringBinding,
+        canRetryPending = discoveryActor.canRetryPendingProposal && discoveryActor.binding == collectionAuthoringBinding &&
+            discoveryCheckedPending == discoveryActor.pending?.command?.operation,
+        completed = completedDiscoverySave != null,
+        canReviewCompleted = completedDiscoverySave?.receipt?.collection_available == true && acceptedDiscoverySave == null && discoverySaveViewCurrent(),
+    )
     val searchPresentation = rememberPhoneSearchPresentation(
         shell = shell, repository = searchRepository, scope = scope, binding = indexBinding?.route,
         query = routes.searchQuery, resultTab = routes.selectedSearchResultTab,
@@ -1273,6 +1297,66 @@ internal fun PhoneHomeScreen(
         onOpenResult = ::openSearchResult,
         onSelectSource = if (approvedAuthoring.adding) approvedAuthoring.selectAdd else null,
         selectionVisitKey = approvedAuthoring.addVisitKey,
+        proposalSave = discoverySaveState,
+        onSaveProposal = { visitId, reviewed, title ->
+            val live = shell?.retainedSearch?.review?.state?.value
+            val actor = collectionAuthoringController?.state?.value
+            val expected = collectionAuthoringBinding
+            if (discoverySaveViewCurrent() && live?.visitId == visitId && live.saveReview() == reviewed &&
+                live.record?.saveTitle == title && actor != null && actor.generation == discoveryActor.generation && expected != null &&
+                live.canSubmitCollection(actor, expected)) {
+                live.collectionCapture(expected)?.let { collectionAuthoringController?.saveProposal(it) }
+            }
+        },
+        onViewSavedCollection = {
+            val live = shell?.retainedSearch?.review?.state?.value
+            val actor = collectionAuthoringController?.state?.value
+            val expected = collectionAuthoringBinding
+            val accepted = if (live != null && actor != null && expected != null) live.acceptedCollectionResult(actor, expected) else null
+            if (discoverySaveViewCurrent() && accepted != null && accepted == acceptedDiscoverySave && accepted.receipt.collection_available) {
+                collectionSaveController?.loadDirectory()
+                collectionSaveController?.inspect(accepted.receipt.collection_id, live?.completedCollectionTitle(accepted) ?: "Saved collection",
+                    CollectionCaller(null, "Search"))
+                routes.selectDetail(null)
+            }
+        },
+        onCheckProposalSave = {
+            val actor = collectionAuthoringController?.state?.value
+            if (discoverySaveViewCurrent() && actor?.binding == collectionAuthoringBinding && actor?.generation == discoveryActor.generation &&
+                actor?.pending == discoveryActor.pending && actor?.pendingProtocol == com.ferrex.android.core.collections.CollectionAuthoringProtocol.ProposalCreation) {
+                val original = actor.pending
+                val generation = actor.generation
+                val recovery = collectionAuthoringBinding?.let { binding ->
+                    shell?.retainedSearch?.review?.state?.value?.prepareCollectionRecoveryCheck(actor, binding)
+                }
+                collectionAuthoringController?.checkPending()?.let { check -> coroutineScope.launch {
+                    check.join()
+                    val after = collectionAuthoringController.state.value
+                    if (discoverySaveViewCurrent() && after.binding == collectionAuthoringBinding && after.generation == generation && !after.busy && !after.storageBlocked) {
+                        if (after.pending == original) discoveryCheckedPending = original?.command?.operation
+                        else recovery?.confirmed(after)?.let { shell?.retainedSearch?.review?.acceptCollectionRecovery(it) }
+                    }
+                } }
+            }
+        },
+        onRetryProposalSave = {
+            val actor = collectionAuthoringController?.state?.value
+            if (discoverySaveViewCurrent() && actor?.binding == collectionAuthoringBinding && actor?.generation == discoveryActor.generation &&
+                actor?.pending == discoveryActor.pending && actor?.canRetryPendingProposal == true &&
+                discoveryCheckedPending == actor.pending?.command?.operation) {
+                discoveryCheckedPending = null
+                collectionAuthoringController?.retryPendingProposal()
+            }
+        },
+        onReviewCompletedSave = {
+            val reviewOwner = shell?.retainedSearch?.review
+            val live = reviewOwner?.state?.value
+            val actor = collectionAuthoringController?.state?.value
+            val expected = collectionAuthoringBinding
+            if (discoverySaveViewCurrent() && live != null && actor != null && expected != null && actor.generation == discoveryActor.generation &&
+                live.completedCollectionResult(actor, expected) == completedDiscoverySave)
+                live.acknowledgeCompletedCollection(actor, expected)?.let { reviewOwner.acceptCollectionRecovery(it) }
+        },
     )
 
     fun closeCollection() {

@@ -1,0 +1,218 @@
+package com.ferrex.android.ui.search
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import com.ferrex.android.core.search.*
+import com.ferrex.android.ui.components.FerrexActionButton
+import com.ferrex.android.ui.components.FerrexActionRole
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation) {
+    val review = presentation.state.review ?: return
+    val record = review.record
+    val actions = presentation.actions
+    val save = presentation.proposalSave
+    val canEdit = review.phase == DiscoveryReviewPhase.Ready && !review.pending && !save.busy
+    Column(Modifier.fillMaxWidth().testTag("phone-discovery-review"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (record != null && record.query != presentation.state.query.trim()) {
+            Text("Discover: ${record.query}")
+            FerrexActionButton("Resume this review", actions.onResumeDiscovery, enabled = !review.busy && !save.busy,
+                role = FerrexActionRole.Secondary, testTag = "phone-discovery-resume")
+        }
+        review.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (review.phase == DiscoveryReviewPhase.Restoring) Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text("Restoring your review…")
+        }
+        if (review.pending) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (review.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text(if (record?.cancelRequested == true) "Checking cancellation…" else if (review.busy) "Discovering…" else "Discover result needs checking")
+            }
+            if (!review.busy) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FerrexActionButton("Check result", actions.onCheckDiscovery, enabled = !review.busy, role = FerrexActionRole.Retry,
+                    testTag = "phone-discovery-check")
+                if (!review.busy && review.phase == DiscoveryReviewPhase.Unknown) FerrexActionButton("Retry original request", actions.onRetryOriginalDiscovery,
+                    role = FerrexActionRole.Secondary, testTag = "phone-discovery-retry-original")
+            }
+        }
+        if (review.editable && record?.draft == null && record?.saveTitle == null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FerrexActionButton("Refine results", { actions.onRefineDiscovery(null) }, enabled = canEdit, role = FerrexActionRole.Secondary,
+                    testTag = "phone-discovery-refine-results")
+                if (review.canContinueEvaluation) FerrexActionButton("Continue evaluating", actions.onContinueEvaluation, enabled = canEdit,
+                    role = FerrexActionRole.Secondary, testTag = "phone-discovery-continue-evaluation")
+                if (!save.completed) FerrexActionButton("Review & save", actions.onReviewSave, enabled = canEdit && review.canSave,
+                    testTag = "phone-discovery-review-save")
+            }
+        }
+        if (record != null && record.current != null) {
+            Text("${review.reviewedIds.size} suggestions · ${record.kept.size} kept · ${record.selected.size} selected",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (record.history.isNotEmpty()) {
+                var historyOpen by rememberSaveable(review.visitId) { mutableStateOf(false) }
+                TextButton({ historyOpen = !historyOpen }, modifier = Modifier.testTag("phone-discovery-history")) {
+                    Text(if (historyOpen) "Hide earlier reviews" else "Earlier reviews (${record.history.size})")
+                }
+                if (historyOpen) record.history.filter { it.operation.requestId != record.current.requestId }.forEach { checkpoint ->
+                    val label = checkpoint.operation.refinement?.steering?.instruction?.takeIf { it.isNotBlank() }
+                        ?: if (checkpoint.operation.refinement?.continueEvaluation == true) "Continued evaluation" else "Original suggestions"
+                    TextButton({ actions.onDiscoveryHistory(checkpoint.operation.requestId) }, enabled = canEdit && !review.busy,
+                        modifier = Modifier.fillMaxWidth().testTag("phone-discovery-history:${checkpoint.operation.requestId}")) { Text(label.take(100)) }
+                }
+            }
+        }
+        record?.draft?.let { draft ->
+            val targetId = when (val target = draft.target) {
+                DiscoveryRefinementTarget.Results -> null
+                is DiscoveryRefinementTarget.Title -> target.mediaId
+                is DiscoveryRefinementTarget.Quality -> target.mediaId
+            }
+            val title = targetId?.let { id -> record.retainedChoices.firstOrNull { it.mediaId == id }?.title }
+            val context = when (val target = draft.target) {
+                DiscoveryRefinementTarget.Results -> "Refine these suggestions"
+                is DiscoveryRefinementTarget.Title -> "Refine from ${title ?: "this title"}"
+                is DiscoveryRefinementTarget.Quality -> "Refine ${target.quality} in ${title ?: "this title"}"
+            }
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp).testTag("phone-discovery-refinement"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(context, style = MaterialTheme.typography.titleMedium)
+                    if (draft.reviewing) {
+                        Text(draft.instruction)
+                        Text(if (draft.scope != DiscoveryDraftScope.Selection) "Apply to remaining suggestions" else if (record.selected.size == 1)
+                            "Apply to the selected title" else "Apply to ${record.selected.size} selected titles")
+                        Text("${record.kept.size} kept ${if (record.kept.size == 1) "title stays" else "titles stay"}. " +
+                            "${record.excluded.size} excluded ${if (record.excluded.size == 1) "title stays" else "titles stay"} out.", style = MaterialTheme.typography.bodySmall)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FerrexActionButton("Continue", actions.onContinueRefinement, enabled = canEdit && !review.busy,
+                                testTag = "phone-discovery-refinement-continue")
+                            FerrexActionButton("Edit", { actions.onRefinementText(draft.instruction) }, enabled = canEdit,
+                                role = FerrexActionRole.Secondary)
+                            FerrexActionButton("Cancel", actions.onCancelRefinement, enabled = canEdit, role = FerrexActionRole.Secondary,
+                                testTag = "phone-discovery-refinement-cancel")
+                        }
+                    } else {
+                        var input by rememberSaveable(review.visitId, draft.proposalId, draft.target.toString(), stateSaver = TextFieldValue.Saver) {
+                            mutableStateOf(TextFieldValue(draft.instruction, TextRange(draft.instruction.length)))
+                        }
+                        OutlinedTextField(input, { value -> if (value.text.toByteArray().size <= 8192) { input = value; actions.onRefinementText(value.text) } },
+                            Modifier.fillMaxWidth().testTag("phone-discovery-refinement-text"), label = { Text("What should change?") },
+                            supportingText = { Text(review.draftError ?: "Keeps and exclusions are retained.") },
+                            isError = draft.instruction.isNotBlank() && review.draftError != null, enabled = canEdit, minLines = 2)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(draft.scope == DiscoveryDraftScope.Remaining, { actions.onRefinementScope(DiscoveryDraftScope.Remaining) },
+                                label = { Text("Remaining suggestions") }, enabled = canEdit)
+                            FilterChip(draft.scope == DiscoveryDraftScope.Selection, { actions.onRefinementScope(DiscoveryDraftScope.Selection) },
+                                label = { Text("Selection (${record.selected.size})") }, enabled = canEdit)
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FerrexActionButton("Review", actions.onReviewRefinement, enabled = canEdit && !review.busy && review.draftError == null,
+                                testTag = "phone-discovery-refinement-review")
+                            FerrexActionButton("Cancel", actions.onCancelRefinement, enabled = canEdit, role = FerrexActionRole.Secondary,
+                                testTag = "phone-discovery-refinement-cancel")
+                        }
+                    }
+                }
+            }
+        }
+        record?.saveTitle?.let { title ->
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp).testTag("phone-discovery-save-review"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Save a new live collection", style = MaterialTheme.typography.titleMedium)
+                    var input by rememberSaveable(review.visitId, record.current?.proposalRevision, stateSaver = TextFieldValue.Saver) {
+                        mutableStateOf(TextFieldValue(title, TextRange(title.length)))
+                    }
+                    val nameError = when { title.isBlank() -> "Enter a collection name."
+                        title.trim().toByteArray().size > 512 -> "Use up to 512 UTF-8 bytes."; else -> null }
+                    OutlinedTextField(input, { value -> if (value.text.toByteArray().size <= 8192) { input = value; actions.onSaveTitle(value.text) } },
+                        Modifier.fillMaxWidth().testTag("phone-discovery-save-title"), label = { Text("Collection name") },
+                        enabled = canEdit && !save.completed, isError = nameError != null, supportingText = { nameError?.let { Text(it) } }, singleLine = true)
+                    Text("${review.reviewedIds.size} titles in the order below · Refresh manually", style = MaterialTheme.typography.bodySmall)
+                    Text("Pin a title to keep it in the collection when suggestions refresh.", style = MaterialTheme.typography.bodySmall)
+                    review.choices.filter { it.mediaId in review.reviewedIds }.forEach { choice ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(choice.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Checkbox(choice.mediaId in record.savePinned, { actions.onSavePin(choice.mediaId) }, enabled = canEdit && !save.completed,
+                                modifier = Modifier.testTag("phone-discovery-save-pin:${choice.mediaId.type.routeSegment}:${choice.mediaId.id}"))
+                            Text("Pin", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FerrexActionButton(if (save.completed) "Saved" else if (save.busy) "Saving…" else "Save collection", actions.onSaveProposal,
+                            enabled = canEdit && !review.busy && save.canSubmit && nameError == null, testTag = "phone-discovery-save")
+                        FerrexActionButton("Cancel", actions.onCancelSave, enabled = canEdit, role = FerrexActionRole.Secondary)
+                    }
+                }
+            }
+        }
+        save.message?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (save.canReviewCompleted) FerrexActionButton("Review saved result", actions.onReviewCompletedSave, role = FerrexActionRole.Secondary,
+            testTag = "phone-discovery-review-saved-result")
+        if (save.canCheckPending || save.canRetryPending) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (save.canCheckPending) FerrexActionButton("Check saved result", actions.onCheckProposalSave, role = FerrexActionRole.Retry,
+                testTag = "phone-discovery-save-check")
+            if (save.canRetryPending) FerrexActionButton("Retry original Save", actions.onRetryProposalSave, role = FerrexActionRole.Secondary,
+                testTag = "phone-discovery-save-retry")
+        }
+        if (save.canViewCollection) FerrexActionButton("View collection", actions.onViewSavedCollection, role = FerrexActionRole.Secondary,
+            testTag = "phone-discovery-view-collection")
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PhoneDiscoveryRowActions(entry: PhoneSearchRow, presentation: PhoneSearchPresentation) {
+    val review = presentation.state.review ?: return
+    val record = review.record ?: return
+    val id = entry.row.sourceId
+    val enabled = review.phase == DiscoveryReviewPhase.Ready && !review.pending && !presentation.proposalSave.busy &&
+        record.draft == null && record.saveTitle == null
+    val actions = presentation.actions
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(id in record.selected, { actions.onSelectDiscovery(entry.key) }, label = { Text("Select") }, enabled = enabled,
+                modifier = Modifier.testTag("phone-discovery-select:${id.id}"))
+            FilterChip(id in record.kept, { actions.onKeepDiscovery(entry.key) }, label = { Text(if (id in record.kept) "Kept" else "Keep") }, enabled = enabled,
+                modifier = Modifier.testTag("phone-discovery-keep:${id.id}"))
+            FerrexActionButton("Exclude", { actions.onExcludeDiscovery(entry.key) }, role = FerrexActionRole.Secondary, enabled = enabled,
+                testTag = "phone-discovery-exclude:${id.id}")
+            FerrexActionButton("Refine title", { actions.onRefineDiscovery(entry.key) }, role = FerrexActionRole.Secondary, enabled = enabled,
+                testTag = "phone-discovery-refine:${id.id}")
+        }
+        val row = entry.row as? SearchResultRow.Resolved
+        if (id in record.selected && !row?.discoveryFacts.isNullOrEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row!!.discoveryFacts.filter { it.isNotBlank() && it.toByteArray(Charsets.UTF_8).size <= 160 }.take(4).forEach { quality ->
+                FerrexActionButton("Refine $quality", { actions.onRefineQuality(entry.key, quality) }, role = FerrexActionRole.Secondary, enabled = enabled)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PhoneDiscoveryExclusions(presentation: PhoneSearchPresentation) {
+    val review = presentation.state.review ?: return
+    val record = review.record ?: return
+    if (record.excluded.isEmpty()) return
+    Column(Modifier.fillMaxWidth().testTag("phone-discovery-exclusions"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Excluded (${record.excluded.size})", style = MaterialTheme.typography.titleSmall)
+        record.excluded.forEach { id ->
+            val title = record.retainedChoices.firstOrNull { it.mediaId == id }?.title ?: "Unavailable title"
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                FerrexActionButton("Reconsider", { presentation.actions.onReconsiderDiscovery(id) }, role = FerrexActionRole.Secondary,
+                    enabled = review.editable && !presentation.proposalSave.busy && record.draft == null && record.saveTitle == null,
+                    testTag = "phone-discovery-reconsider:${id.id}")
+            }
+        }
+    }
+}

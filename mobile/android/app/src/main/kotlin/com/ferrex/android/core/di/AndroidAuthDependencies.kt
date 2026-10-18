@@ -100,7 +100,20 @@ internal class AndroidAuthDependencies(
     private val imageCache = ImageDiskCache.fromContext(context)
     private val libraryTransport = OkHttpLibrarySyncTransport(httpClient, serverConfig)
     private val imageTransport = OkHttpImageManifestTransport(httpClient, serverConfig)
-    private val searchTransport = OkHttpMediaSearchTransport(httpClient, serverConfig)
+    private val searchTransport = OkHttpMediaSearchTransport(httpClient, serverConfig, captureReview = { scope ->
+        synchronized(authInterceptor) {
+            val session = authManager.sessionState.value as? com.ferrex.android.core.auth.SessionState.Authenticated
+            if (session == null || session.user.id != scope.userId ||
+                com.ferrex.android.core.library.ServerCacheScope.canonicalizeServerUrl(session.serverUrl) != scope.canonicalServerUrl ||
+                !ContentAccessAuthority.isCurrent(scope)) null else runCatching {
+                val credential = authInterceptor.bindAuthRequest(scope.canonicalServerUrl)
+                credential.bearer?.let { bearer -> com.ferrex.android.core.search.DiscoveryReviewCredentials(bearer) {
+                    ContentAccessAuthority.isCurrent(scope) && authInterceptor.isCurrent(credential) &&
+                        (authManager.sessionState.value as? com.ferrex.android.core.auth.SessionState.Authenticated)?.sessionKey == session.sessionKey
+                } }
+            }.getOrNull()
+        }
+    })
     private val continueWatchingTransport = OkHttpContinueWatchingTransport(httpClient, serverConfig)
     private val watchStateTransport = OkHttpWatchStateTransport(httpClient, serverConfig)
 
@@ -160,7 +173,9 @@ internal class AndroidAuthDependencies(
     val searchRepository = MediaSearchRepository(
         transport = searchTransport,
         cache = LibraryMediaSearchCache(libraryRepository),
-    )
+    ).also { repository -> repository.discoveryReviewStore = com.ferrex.android.core.search.FileDiscoveryReviewStore {
+        context.noBackupFilesDir.toPath()
+    } }
 
     val diagnostics = AndroidDiagnosticsCore(
         context = context,
