@@ -170,6 +170,9 @@ fun TvMediaDetailScreen(
     val focusPageKey = page?.stableKey ?: detailResult?.route?.stableKey ?: "loading"
     val localRestorer = rememberTvFocusRestorer(TvDetailFocusPolicy.screen(focusPageKey))
     val focusRestorer = retainedFocusRestorer ?: localRestorer
+    // Retained data belongs above the route; focus/layout nodes belong to this visit.
+    // Reusing a Season body for its Series caller can relocate the caller's viewport.
+    key(focusRestorer.screen) {
     com.ferrex.android.tv.ui.foundation.RememberTvFocusEntry(focusRestorer)
     val localRailStates = rememberTvHomeRailStates(scope to focusRestorer.screen)
     val railStates = retainedRailStates ?: localRailStates
@@ -291,6 +294,7 @@ fun TvMediaDetailScreen(
                 },
             )
         }
+    }
     }
     }
     }
@@ -626,7 +630,6 @@ private fun TvDetailRail(
                     focusRestorer.restoreItem(surfaceKey, keys, fallback)
                 }
                 val focusAllowed = LocalTvFocusAllowed.current
-                // Reuse the existing Home reveal-before-focus effect, with this rail's actual lazy keys.
                 RestoreTvHomeRailFocus(listState, keys, restoredKey, focusAllowed && autoFocus,
                     visibleKeys = { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String } },
                     reveal = { listState.scrollToItem(it) },

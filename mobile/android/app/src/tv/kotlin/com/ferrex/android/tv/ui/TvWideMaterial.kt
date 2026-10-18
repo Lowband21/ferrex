@@ -6,12 +6,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.image.*
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Shared normal Wide substrate: the same sharp source and reflected reading-plane treatment. */
 @Composable
@@ -24,14 +24,14 @@ internal fun TvWideMaterial(entry: TvPosterEntry, images: Map<ImageRequestKey, I
                 shape = RectangleShape)
             entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
                 Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
-                    drawRect(Color(0xFF1B343C)); drawRect(Color(0xFF85C6C8), size = size.copy(width = size.width * progress))
+                    drawRect(ModernBrowseTheme.DetailsAction); drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
                 }
             }
         }
         Box(Modifier.fillMaxWidth()) {
             TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, images, loader, scope,
                 Modifier.matchParentSize(), reflection = true, shape = RectangleShape)
-            Box(Modifier.matchParentSize().background(Color(0xB80A1117)))
+            Box(Modifier.matchParentSize().background(ModernBrowseTheme.Canvas.copy(alpha = .72f)))
             content()
         }
     }
@@ -43,8 +43,9 @@ internal fun TvResumeWideContent(entry: TvPosterEntry, images: Map<ImageRequestK
     loader: ImageLoader?, scope: ServerCacheScope) {
     TvWideMaterial(entry, images, loader, scope, Modifier.fillMaxWidth()) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            TvCompactText(entry.title, TvCompactTextRole.WideTitle, maxLines = 2)
-            entry.subtitle.takeIf { it.isNotBlank() }?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
+            // Text reserves measured line slots at the current font scale for the whole rail.
+            TvCompactText(entry.title, TvCompactTextRole.WideTitle, maxLines = 2, minLines = 2)
+            TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 2, minLines = 2)
             TvCompactText(entry.playbackLabel ?: entry.actionLabel, TvCompactTextRole.Body, maxLines = 1)
         }
     }

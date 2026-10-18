@@ -54,7 +54,8 @@ internal fun TvCollectionSaveOverlay(state: CollectionSaveState, controller: Col
                     TvCompactText(target.title, TvCompactTextRole.Heading, maxLines = 2)
                     TvCompactText(operation?.destination?.title ?: "Save to collection", TvCompactTextRole.Section, maxLines = 2)
                     if (operation != null) TvCompactText(operation.tvStatus())
-                    if (chooser?.loading == true || operation?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (chooser?.loading == true || operation?.busy == true) LinearProgressIndicator(Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.surfaceVariant)
                     if (chooser?.error != null) TvCompactText("Couldn't load collections. Try again.")
                     if (chooser != null && !chooser.loading && chooser.error == null && chooser.destinations.isEmpty())
                         TvCompactText("No collections available. Create one from Browse on your phone or desktop.")

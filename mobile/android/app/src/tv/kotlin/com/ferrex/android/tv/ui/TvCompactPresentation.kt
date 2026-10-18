@@ -72,6 +72,7 @@ internal fun TvCompactText(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     color: Color? = null,
+    minLines: Int = 1,
 ) {
     Text(
         text = text,
@@ -85,6 +86,7 @@ internal fun TvCompactText(
             ModernBrowseTheme.Muted
         } else ModernBrowseTheme.Text,
         maxLines = maxLines,
+        minLines = minLines,
         overflow = TextOverflow.Ellipsis,
     )
 }

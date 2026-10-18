@@ -50,5 +50,5 @@ internal fun TvArtworkReadingPlane(material: TvArtworkMaterial, modifier: Modifi
 internal fun TvArtworkForeground(material: TvArtworkMaterial, title: String, modifier: Modifier) {
     if (material.loader != null && ContentAccessAuthority.isCurrent(material.scope))
         FerrexMediaArt(material.art, material.resolution, material.loader, title, modifier, shape = TvCompactGeometry.artShape, imageState = material.owner)
-    else Box(modifier.background(Color(0xFF111B23))) { TvCompactText(material.art.fallbackLabel) }
+    else Box(modifier.background(androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant)) { TvCompactText(material.art.fallbackLabel) }
 }

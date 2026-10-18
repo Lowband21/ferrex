@@ -62,7 +62,7 @@ internal fun TvBackdrop(
                 } else null,
             )
         } else if (!reflection) {
-            Box(Modifier.fillMaxSize().background(FerrexDesignTokens.Palette.PosterFallback, shape), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant, shape), contentAlignment = Alignment.Center) {
                 TvCompactText(placeholderLabel)
             }
         }

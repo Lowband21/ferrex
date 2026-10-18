@@ -297,7 +297,7 @@ internal fun PosterPlaceholder(label: String, shape: Shape = TvCompactGeometry.a
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(FerrexDesignTokens.Poster.AspectRatio)
-            .background(FerrexDesignTokens.Palette.PosterFallback, shape),
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape),
         contentAlignment = Alignment.Center,
     ) {
         TvCompactText(label, TvCompactTextRole.Body)
