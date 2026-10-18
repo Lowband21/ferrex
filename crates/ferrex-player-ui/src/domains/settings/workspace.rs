@@ -30,6 +30,7 @@ pub const POLICY_GROUPS: [(&str, &str); 4] = [
     ("device_trust_policy", "Remembered devices"),
 ];
 use uuid::Uuid;
+use super::SettingsSection;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Route {
@@ -43,6 +44,62 @@ pub enum Route {
     Sessions(Option<Uuid>),
     Devices,
     Policy,
+}
+
+/// The rendered settings page, including sections outside the account workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    Section(SettingsSection),
+    Account { section: SettingsSection, route: Route },
+}
+impl Location {
+    pub fn new(section: SettingsSection, route: &Route) -> Self {
+        match section {
+            SettingsSection::Profile | SettingsSection::Users
+            | SettingsSection::Devices | SettingsSection::Server =>
+                Self::Account { section, route: route.clone() },
+            _ => Self::Section(section),
+        }
+    }
+    pub fn section(&self) -> SettingsSection {
+        match self {
+            Self::Section(section) | Self::Account { section, .. } => *section,
+        }
+    }
+    pub fn scroll_id(&self) -> Option<iced::widget::Id> {
+        match self {
+            Self::Account { section, route } => Some(iced::widget::Id::from(
+                format!("settings-{section:?}-{route:?}"),
+            )),
+            Self::Section(section @ (SettingsSection::Playback | SettingsSection::Security)) =>
+                Some(iced::widget::Id::from(format!("settings-{section:?}"))),
+            _ => None,
+        }
+    }
+    fn scroll_to(&self, offset: f32) -> Task<DomainMessage> {
+        self.scroll_id().map_or_else(Task::none, |id| {
+            iced::widget::operation::scroll_to(
+                id, iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
+            )
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewportScope {
+    pub location: Location,
+    pub epoch: u64,
+}
+#[derive(Debug, Clone)]
+pub struct Viewport {
+    pub scope: ViewportScope,
+    pub offset: f32,
+    restore_after_load: bool,
+}
+#[derive(Debug, Clone)]
+pub struct ReturnPoint {
+    pub location: Location,
+    pub offset: f32,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
@@ -73,6 +130,8 @@ pub enum Message {
     ConfirmPrepareScan,
     CancelPrepareScan,
     Open(Route),
+    OpenSection(SettingsSection, Route),
+    Scrolled(ViewportScope, f32),
     Back,
     Refresh,
     Edit(String, String),
@@ -124,7 +183,9 @@ pub struct Workspace {
     pub performance_scroll_y: f32,
     pub scan_confirmation: Option<ferrex_model::LibraryId>,
     pub route: Route,
-    pub stack: Vec<Route>,
+    pub stack: Vec<ReturnPoint>,
+    pub viewport: Option<Viewport>,
+    registered_focus_generation: Option<u64>,
     pub drafts: BTreeMap<Route, Draft>,
     pub loaded: Loaded,
     pub content_account: Option<ManagedUser>,
@@ -197,20 +258,101 @@ pub fn allowed(state: &State, permission: &str) -> bool {
         .is_some_and(|p| p.has_permission(permission))
 }
 pub fn enter(state: &mut State, route: Route) -> DomainUpdateResult {
-    let was_busy = state.domains.settings.workspace.busy;
-    let result = update(state, Message::Open(route));
-    // Opening a section is a root entry even if identity validation reset the
-    // workspace while handling Open. Nested pages use Message::Open directly.
-    if !was_busy {
-        state.domains.settings.workspace.stack.clear();
+    update_with_entry(state, Message::Open(route), true)
+}
+pub fn location(state: &State) -> Location {
+    Location::new(state.domains.settings.current_section, &state.domains.settings.workspace.route)
+}
+fn bind_workspace_identity(state: &mut State) {
+    let account = state.domains.auth.state.user_permissions.as_ref().map(|p| p.user_id);
+    let stale = state.domains.settings.workspace.identity != account
+        || state.domains.settings.workspace.session.as_ref().is_some_and(|s| !s.is_current());
+    if stale {
+        state.domains.settings.workspace = Workspace {
+            identity: account,
+            generation: next_request(),
+            ..Default::default()
+        };
     }
-    result
+    if state.domains.settings.workspace.session.is_none() {
+        state.domains.settings.workspace.session = state.companion_api.admin_session().ok();
+    }
+}
+fn unregister_fields(state: &mut State) {
+    if let Some(generation) = state.domains.settings.workspace.registered_focus_generation.take()
+        && state.focus.is_generation(generation)
+    {
+        state.focus.clear();
+    }
+}
+fn begin_viewport(state: &mut State, offset: f32) -> Task<DomainMessage> {
+    let location = location(state);
+    let w = &mut state.domains.settings.workspace;
+    w.viewport = Some(Viewport {
+        scope: ViewportScope { location: location.clone(), epoch: next_request() },
+        offset,
+        restore_after_load: w.busy,
+    });
+    location.scroll_to(offset)
+}
+/// A deliberate sidebar/root entry starts its own viewport, without discarding drafts.
+pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
+    bind_workspace_identity(state);
+    state.domains.settings.workspace.stack.clear();
+    if matches!(location(state), Location::Section(_)) {
+        unregister_fields(state);
+    }
+    begin_viewport(state, 0.0)
+}
+fn record_viewport(state: &mut State, scope: ViewportScope, offset: f32) -> DomainUpdateResult {
+    let current = location(state);
+    let account = state.domains.auth.state.user_permissions.as_ref().map(|p| p.user_id);
+    let w = &mut state.domains.settings.workspace;
+    if !offset.is_finite() || scope.location != current || w.identity != account
+        || w.session.as_ref().is_some_and(|s| !s.is_current())
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if let Some(viewport) = &mut w.viewport
+        && viewport.scope == scope && !viewport.restore_after_load
+    {
+        viewport.offset = offset.max(0.0);
+    }
+    DomainUpdateResult::task(Task::none())
 }
 pub fn field_id(key: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("settings.workspace.{key}"))
 }
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
-    let result = update_inner(state, msg);
+    update_with_entry(state, msg, false)
+}
+fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> DomainUpdateResult {
+    let msg = match msg {
+        Message::Scrolled(scope, offset) => return record_viewport(state, scope, offset),
+        msg => msg,
+    };
+    bind_workspace_identity(state);
+    let leaving_workspace = matches!(&msg, Message::Back)
+        && !state.domains.settings.workspace.busy
+        && state.domains.settings.workspace.stack.is_empty();
+    let loaded = matches!(&msg, Message::Loaded(..));
+    let mut result = update_inner(state, msg, root_entry);
+    let current = location(state);
+    let w = &mut state.domains.settings.workspace;
+    if loaded && !w.busy
+        && let Some(viewport) = &mut w.viewport
+        && viewport.restore_after_load && viewport.scope.location == current
+    {
+        viewport.restore_after_load = false;
+        result.task = Task::batch([result.task, current.scroll_to(viewport.offset)]);
+    }
+    if leaving_workspace
+        || !matches!(state.domains.ui.state.view, crate::common::ViewState::UserSettings)
+        || !matches!(current, Location::Account { .. })
+    {
+        unregister_fields(state);
+        return result;
+    }
     let w = &state.domains.settings.workspace;
     let mut keys = match &w.route {
         Route::Profile => vec![
@@ -270,8 +412,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         keys.clear();
     }
     let scope = format!(
-        "{:?}:{:?}:{}:{}",
+        "{:?}:{:?}:{:?}:{}:{}",
         w.identity,
+        state.domains.settings.current_section,
         w.route,
         w.confirm.is_some(),
         w.busy
@@ -280,9 +423,14 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         scope,
         keys.iter().map(|k| field_id(k)).collect(),
     );
+    state.domains.settings.workspace.registered_focus_generation = Some(state.focus.generation());
     result
 }
-fn update_inner(state: &mut State, msg: Message) -> DomainUpdateResult {
+fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpdateResult {
+    let (msg, target_section) = match msg {
+        Message::OpenSection(section, route) => (Message::Open(route), Some(section)),
+        msg => (msg, None),
+    };
     let msg = match msg {
         Message::SubmitFromField(generation) => {
             if generation != state.focus.input_generation()
@@ -308,35 +456,9 @@ fn update_inner(state: &mut State, msg: Message) -> DomainUpdateResult {
         }
         msg => msg,
     };
-    let account = state
-        .domains
-        .auth
-        .state
-        .user_permissions
-        .as_ref()
-        .map(|p| p.user_id);
-    let stale = state.domains.settings.workspace.identity != account
-        || state
-            .domains
-            .settings
-            .workspace
-            .session
-            .as_ref()
-            .is_some_and(|s| !s.is_current());
-    if stale {
-        let generation = next_request();
-        state.domains.settings.workspace = Workspace {
-            identity: account,
-            generation,
-            ..Default::default()
-        };
-    }
-    if state.domains.settings.workspace.session.is_none() {
-        state.domains.settings.workspace.session =
-            state.companion_api.admin_session().ok();
-    }
     let can_roles = allowed(state, "users:manage_roles");
     let broad = broad_admin(state);
+    let section = state.domains.settings.current_section;
     let w = &mut state.domains.settings.workspace;
     match msg {
         Message::PrepareScan(id) => w.scan_confirmation = Some(id),
@@ -417,6 +539,9 @@ fn update_inner(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::Loaded(..) | Message::Finished(..) => {}
         _ if w.busy => {}
         Message::Open(route) => {
+            let target_section = target_section.unwrap_or(section);
+            let caller = Location::new(section, &w.route);
+            let changed = w.route != route || section != target_section;
             if let Route::Content(id) = &route {
                 // Retain the target's saved identity before the policy read
                 // replaces the account page's loaded data. Never use its draft
@@ -424,30 +549,57 @@ fn update_inner(state: &mut State, msg: Message) -> DomainUpdateResult {
                 w.content_account =
                     w.loaded.users.iter().find(|u| u.id == *id).cloned();
             }
-            if w.route != route {
-                w.stack.push(w.route.clone());
-                w.route = route;
+            if root_entry {
+                // Clear after identity validation too: this is a fresh root.
+                w.stack.clear();
+            } else if changed {
+                let offset = w.viewport.as_ref()
+                    .filter(|v| v.scope.location == caller)
+                    .map_or(0.0, |v| v.offset);
+                w.stack.push(ReturnPoint { location: caller, offset });
             }
+            w.route = route;
             w.clear_secrets();
             w.confirm = None;
             w.error = None;
             w.notice = None;
             w.conflict = false;
-            return load(state, can_roles, broad);
+            let section_update = if section != target_section {
+                super::update::navigation::handle_navigate_to_section(state, target_section)
+            } else {
+                DomainUpdateResult::task(Task::none())
+            };
+            let mut result = load(state, can_roles, broad);
+            result.task = Task::batch([result.task, section_update.task]);
+            result.events.extend(section_update.events);
+            if root_entry || changed {
+                result.task = Task::batch([result.task, begin_viewport(state, 0.0)]);
+            }
+            return result;
         }
         Message::Back => {
-            if w.stack.is_empty() {
+            let Some(caller) = w.stack.pop() else {
                 w.clear_secrets();
                 return DomainUpdateResult::task(Task::done(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack.into())));
+            };
+            if let Location::Account { route, .. } = &caller.location {
+                w.route = route.clone();
             }
-            w.route = w.stack.pop().unwrap_or_default();
             w.clear_secrets();
             w.confirm = None;
             w.error = None;
             w.notice = None;
             w.conflict = false;
-            return load(state, can_roles, broad);
+            state.domains.settings.current_section = caller.location.section();
+            let mut result = if matches!(caller.location, Location::Account { .. }) {
+                load(state, can_roles, broad)
+            } else {
+                DomainUpdateResult::task(Task::none())
+            };
+            result.task = Task::batch([result.task, begin_viewport(state, caller.offset)]);
+            return result;
         }
+        Message::OpenSection(..) | Message::Scrolled(..) => unreachable!("normalized settings navigation message"),
         Message::Refresh => {
             w.error = None;
             return load(state, can_roles, broad);

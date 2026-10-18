@@ -44,7 +44,8 @@ pub fn update_settings_ui(
             state.domains.settings.current_section = section;
             let account_route = match section { SettingsSection::Profile=>Some(Route::Profile), SettingsSection::Users=>Some(Route::Users),SettingsSection::Server=>Some(Route::Policy),SettingsSection::Devices=>Some(Route::Devices),_=>None };
             if let Some(route)=account_route { return workspace::enter(state,route); }
-            if section==SettingsSection::Libraries { return DomainUpdateResult::task(Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans))); }
+            let scroll = workspace::begin_root_section(state);
+            if section==SettingsSection::Libraries { return DomainUpdateResult::task(Task::batch([Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll])); }
 
             // Check if any in-use setting was modified and show toast
             let was_dirty = state.runtime_config.take_dirty();
@@ -57,9 +58,9 @@ pub fn update_settings_ui(
                     FeedbackMessage::ShowToast(ToastNotification::success("Settings applied"))
                         .into(),
                 ));
-                DomainUpdateResult::task(Task::batch([nav_task, toast_task]))
+                DomainUpdateResult::task(Task::batch([nav_task, toast_task, scroll]))
             } else {
-                DomainUpdateResult::task(nav_task)
+                DomainUpdateResult::task(Task::batch([nav_task, scroll]))
             }
         }
 
@@ -141,11 +142,12 @@ pub fn update_settings_ui(
                 if matches!(state.domains.settings.current_section, crate::domains::settings::SettingsSection::Profile) {
                     return crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Profile);
                 }
+                let scroll = crate::domains::settings::workspace::begin_root_section(state);
 
                 // Load auto-login preference when showing settings
                 let svc = state.domains.auth.state.auth_service.clone();
 
-                DomainUpdateResult::task(
+                DomainUpdateResult::task(Task::batch([
                     Task::perform(
                         async move {
                             svc.is_current_user_auto_login_enabled()
@@ -155,7 +157,8 @@ pub fn update_settings_ui(
                         |enabled| SettingsUiMessage::AutoLoginToggled(Ok(enabled)).into(),
                     )
                     .map(DomainMessage::Ui),
-                )
+                    scroll,
+                ]))
             }
         SettingsUiMessage::ShowUserManagement => {
             state.domains.ui.state.view = ViewState::UserSettings;
@@ -230,8 +233,11 @@ pub fn update_settings_ui(
                 DomainUpdateResult::task(task)
             }
         SettingsUiMessage::ShowChangePassword => {
-                state.domains.settings.current_section = crate::domains::settings::SettingsSection::Profile;
-                crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Profile)
+                crate::domains::settings::workspace::update(state,
+                    crate::domains::settings::workspace::Message::OpenSection(
+                        crate::domains::settings::SettingsSection::Profile,
+                        crate::domains::settings::workspace::Route::Profile,
+                    ))
             }
         SettingsUiMessage::UpdatePasswordCurrent(value) => {
                 crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordCurrent(value))

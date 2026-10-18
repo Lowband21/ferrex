@@ -62,23 +62,23 @@ pub fn build_settings_layout<'a>(
     let sizes = &state.domains.ui.state.size_provider;
     let viewport =
         sizes.viewport(state.window_size.width, state.window_size.height);
-    let owns_scroll = matches!(
-        active,
-        SettingsSection::Display
-            | SettingsSection::Performance
-            | SettingsSection::Theme
-            | SettingsSection::Libraries
-    );
-    let content = if owns_scroll {
-        content
+    let location = workspace::Location::new(active, &state.domains.settings.workspace.route);
+    let content = if let Some(id) = location.scroll_id() {
+        let body = scrollable(content).id(id).height(Length::Fill);
+        if let Some(viewport) = state.domains.settings.workspace.viewport.as_ref()
+            .filter(|viewport| viewport.scope.location == location)
+        {
+            let scope = viewport.scope.clone();
+            body.on_scroll(move |viewport| {
+                SettingsUiMessage::Workspace(workspace::Message::Scrolled(
+                    scope.clone(), viewport.absolute_offset().y,
+                )).into()
+            }).into()
+        } else {
+            body.into()
+        }
     } else {
-        scrollable(content)
-            .id(format!(
-                "settings-{:?}-{:?}",
-                active, state.domains.settings.workspace.route
-            ))
-            .height(Length::Fill)
-            .into()
+        content
     };
     let area = container(
         column![

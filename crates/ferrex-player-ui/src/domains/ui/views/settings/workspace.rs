@@ -693,43 +693,79 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         Action::RevokeDevice(_, false) => "Remove this device’s access?",
         Action::SaveRoles => "Replace this account’s roles?",
     };
+    let consequence = match a {
+        Action::Save => match &w.route {
+            Route::Profile if w.password.is_empty() => {
+                "Update your display name.".to_owned()
+            }
+            Route::Profile => "Update your display name and password. Changing your password signs out all your sessions.".to_owned(),
+            Route::User(None) => {
+                let mut consequence = if workspace::allowed(state, "users:manage_roles") {
+                    "Create this account with the entered details, password and selected roles."
+                } else {
+                    "Create this account with the entered details and password."
+                }.to_owned();
+                if !w.draft().flag("is_active") {
+                    consequence.push_str(" It cannot sign in until activated.");
+                }
+                consequence
+            }
+            Route::User(Some(_)) => {
+                let mut consequence = "Update this account’s details".to_owned();
+                if workspace::allowed(state, "users:manage_roles") {
+                    consequence.push_str(" and selected roles");
+                }
+                consequence.push('.');
+                if !w.draft().flag("is_active") {
+                    consequence.push_str(" The account will be inactive and all of its sessions will end.");
+                } else if !w.password.is_empty() {
+                    consequence.push_str(" Changing its password signs out all of its sessions.");
+                }
+                consequence
+            }
+            Route::Policy => "These password, PIN and remembered-device rules will apply across the server.".to_owned(),
+            _ => "Changes are checked against saved state.".to_owned(),
+        },
+        Action::Delete(_) => "Permanently delete this account and its watch progress. This cannot be undone.".to_owned(),
+        Action::RevokeSession(_) => "End this session’s access. Other sessions stay signed in.".to_owned(),
+        Action::Override(permission, true) => format!("Allow “{permission}” for this account, even if its roles do not grant it."),
+        Action::Override(permission, false) => format!("Deny “{permission}” for this account, even if its roles grant it."),
+        Action::RevokeDevice(_, true) => "Forget this device’s remembered trust and end this account’s sessions on it.".to_owned(),
+        Action::RevokeDevice(_, false) => "Remove this device’s remembered access and end this account’s sessions on it.".to_owned(),
+        Action::SaveRoles => "Replace this account’s current roles with the selected roles. Its permission overrides stay in place.".to_owned(),
+    };
     let mut body = column![text(title).size(fonts.body_lg)].spacing(16);
     if let (Action::Save, Route::Content(id)) = (a, &w.route) {
         body =
             body.push(text(w.content_account_label(*id)).size(fonts.caption));
     }
-    body = body
-        .push(
-            text("Changes are checked against saved state.")
-                .size(fonts.caption),
-        )
-        .push(
-            row![
-                button(text("Cancel").size(fonts.caption))
-                    .padding([10, 14])
-                    .style(
-                        if state.domains.settings.workspace.confirm_selected {
-                            theme::Button::Secondary
-                        } else {
-                            theme::Button::Primary
-                        }
-                        .style()
-                    )
-                    .on_press(msg(Message::Cancel)),
-                button(text("Confirm").size(fonts.caption))
-                    .padding([10, 14])
-                    .style(
-                        if state.domains.settings.workspace.confirm_selected {
-                            theme::Button::Primary
-                        } else {
-                            theme::Button::Secondary
-                        }
-                        .style()
-                    )
-                    .on_press(msg(Message::Execute))
-            ]
-            .spacing(12),
-        );
+    body = body.push(text(consequence).size(fonts.caption)).push(
+        row![
+            button(text("Cancel").size(fonts.caption))
+                .padding([10, 14])
+                .style(
+                    if state.domains.settings.workspace.confirm_selected {
+                        theme::Button::Secondary
+                    } else {
+                        theme::Button::Primary
+                    }
+                    .style()
+                )
+                .on_press(msg(Message::Cancel)),
+            button(text("Confirm").size(fonts.caption))
+                .padding([10, 14])
+                .style(
+                    if state.domains.settings.workspace.confirm_selected {
+                        theme::Button::Primary
+                    } else {
+                        theme::Button::Secondary
+                    }
+                    .style()
+                )
+                .on_press(msg(Message::Execute))
+        ]
+        .spacing(12),
+    );
     Some(
         container(
             container(iced::widget::scrollable(body).height(Length::Shrink))
