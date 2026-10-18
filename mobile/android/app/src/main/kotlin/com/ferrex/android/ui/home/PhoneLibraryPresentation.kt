@@ -190,7 +190,8 @@ internal fun LibraryDestinationContent(
                             FerrexMobileMediaCard(card.title, card.subtitle, null,
                                 mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
                                 card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(), onClick = { onSelect(card) },
+                                layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
+                                state = MobileMediaCardState(), onClick = { onSelect(card) },
                                 testTag = "browse-member-${card.stableKey}")
                         }
                     }

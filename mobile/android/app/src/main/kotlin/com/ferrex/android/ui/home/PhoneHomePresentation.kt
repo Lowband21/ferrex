@@ -313,7 +313,7 @@ internal fun HomeShelfSection(
                 title = card.title, subtitle = card.subtitle, metadata = null,
                 art = mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", shelf.surfaceKey, identity.renderKey, card.title),
                 resolution = card.imageKey?.let(imageResolutions::get), imageLoader = imageLoader.takeIf { imageLoaderAvailable },
-                serverUrl = scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid,
+                serverUrl = scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid, alignTitleRows = true,
                 state = MobileMediaCardState(enabled = item.openRoute != null), modifier = Modifier.width(cardWidth),
                 onClick = { onSelect(item) },
             )

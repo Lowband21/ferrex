@@ -116,7 +116,7 @@ internal fun PhoneCollectionViewLibrary(
                         } else {
                             FerrexMobileMediaCard(title, card?.subtitle, if (!available) item.availability else if (!executable) "Details not loaded" else null, poster,
                                 card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,
-                                layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(),
+                                layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1, state = MobileMediaCardState(),
                                 onClick = { if (executable) onDetails(item) }, testTag = "collection-view-${item.item_key}")
                         }
                     }

@@ -195,7 +195,8 @@ internal fun PhoneCollectionMemberEditLibrary(
                                 backdropKnown = card != null && available, alignActionRows = columns > 1)
                         } else {
                             FerrexMobileMediaCard(title, card?.subtitle, item.availability.takeUnless { available }, poster,
-                                card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid,
+                                card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,
+                                layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
                                 state = MobileMediaCardState(), onClick = { if (actionsCurrent()) selectedKey = key },
                                 modifier = Modifier.semantics { this.selected = key == selected },
                                 testTag = "collection-edit-$key")

@@ -111,9 +111,10 @@ pub fn container_playback_status(_theme: &iced::Theme) -> container::Style {
 
 pub fn container_settings_panel(_theme: &iced::Theme) -> container::Style {
     container::Style {
-        background: Some(Background::Color(Color::from_rgba(
-            0.043, 0.082, 0.102, 0.97,
-        ))),
+        // A menu is a reading surface. Even a small transparent contribution
+        // leaves bright video/HUD primitives visible after linear blending.
+        background: Some(Background::Color(Color::from_rgb8(11, 21, 26))),
+        text_color: Some(Color::WHITE),
         border: Border {
             color: Color::from_rgba(1.0, 1.0, 1.0, 0.2),
             width: 1.0,
@@ -135,20 +136,16 @@ pub fn container_settings_panel_wrapper(
 }
 
 pub fn container_subtitle_menu(_theme: &iced::Theme) -> container::Style {
+    container_settings_panel(_theme)
+}
+
+pub fn container_playback_menu_backdrop(
+    _theme: &iced::Theme,
+) -> container::Style {
     container::Style {
         background: Some(Background::Color(Color::from_rgba(
-            0.043, 0.082, 0.102, 0.98,
+            0.0, 0.0, 0.0, 0.55,
         ))),
-        border: Border {
-            color: Color::from_rgba(1.0, 1.0, 1.0, 0.3),
-            width: 1.0,
-            radius: 8.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.8),
-            offset: Vector::new(0.0, 4.0),
-            blur_radius: 12.0,
-        },
         ..Default::default()
     }
 }

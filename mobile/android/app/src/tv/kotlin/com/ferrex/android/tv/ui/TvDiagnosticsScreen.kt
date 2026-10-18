@@ -3,6 +3,8 @@ package com.ferrex.android.tv.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +22,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
@@ -46,6 +50,7 @@ import com.ferrex.android.ui.theaterplate.FerrexStageSurface
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -244,13 +249,23 @@ private fun DiagnosticsStatusRow(
     row: DiagnosticsSummaryRow,
     error: Boolean = false,
 ) {
+    var focused by remember { mutableStateOf(false) }
+
     FerrexStageSurface(
         variant = FerrexStageSurfaceVariant.StatusSlab,
         density = FerrexStageDensityFamily.TenFoot,
         tone = if (error) FerrexStageSurfaceTone.Error else FerrexStageSurfaceTone.StaleOffline,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = FerrexDesignTokens.Space.Md),
+            .padding(bottom = FerrexDesignTokens.Space.Md)
+            .onFocusChanged { focused = it.isFocused }
+            .border(
+                width = FerrexDesignTokens.Focus.TvFocusedBorder,
+                color = if (focused) ModernBrowseTheme.Teal else Color.Transparent,
+                shape = FerrexDesignTokens.Shapes.Card,
+            )
+            // Focus brings each read-only summary into the scaffold's scroll viewport.
+            .focusable(),
         contentDescription = "${row.label}. ${row.value}",
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {

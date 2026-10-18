@@ -12,7 +12,7 @@ use crate::contract::{
 };
 use iced::Theme;
 use iced::{
-    Element, Length, Padding,
+    Element, Length,
     widget::{
         Space, column, container, mouse_area, responsive, scrollable, text,
     },
@@ -286,84 +286,51 @@ impl PlayerDomainState {
         if let Some(video) = self.playback_widget(native_host_window) {
             let clickable_video = self.video_view(video);
 
-            // Overlay stack: video, snapshot-derived transient status, then
-            // controls. The status plate is static and never drives redraws.
-            let mut children: Vec<
-                iced::Element<PlayerMessage, Theme, iced_wgpu::Renderer>,
-            > = vec![clickable_video];
-
+            // Keep the background tree stable across menu visits. Modal menus
+            // own the visible reading surface; HUD/title/track notices return
+            // when the menu closes instead of competing underneath its content.
+            let menu_open = self.menu_is_open();
+            let mut children: Vec<Element<PlayerMessage>> =
+                vec![clickable_video];
             if let Some(status) = playback_surface_status(self) {
                 children.push(playback_status_overlay_at_scale(status, scale));
             }
-            if self.controls {
+            if self.controls && !menu_open {
                 children.push(self.controls_overlay(size, scale));
             }
+            if !menu_open && let Some(notification) = &self.track_notification {
+                children.push(self.notification_overlay(notification, scale));
+            }
+            let background = iced::widget::Stack::with_children(children);
 
-            let player_with_overlay: iced::Element<PlayerMessage, Theme> =
-                iced::widget::Stack::with_children(children).into();
-
-            let player_with_settings: iced::Element<PlayerMessage, Theme> =
-                if self.show_settings {
-                    let positioned_settings = self.menu_overlay(
-                        self.settings_panel(scale),
-                        size,
-                        scale,
-                    );
-
-                    iced::widget::Stack::with_children(vec![
-                        player_with_overlay,
-                        positioned_settings.into(),
-                    ])
-                    .into()
-                } else {
-                    player_with_overlay
-                };
-
-            let player_with_menus: iced::Element<
-                PlayerMessage,
-                Theme,
-                iced_wgpu::Renderer,
-            > = if self.show_quality_menu {
-                let quality_menu = self.menu_overlay(
+            let active_menu = if self.show_quality_menu {
+                Some((
                     self.build_quality_menu_at_scale(scale),
-                    size,
-                    scale,
-                );
-                iced::widget::Stack::with_children(vec![
-                    player_with_settings,
-                    quality_menu,
-                ])
-                .into()
+                    PlayerMessage::ToggleQualityMenu,
+                ))
             } else if self.show_subtitle_menu {
-                let subtitle_menu = self.menu_overlay(
+                Some((
                     self.build_subtitle_menu_at_scale(scale),
-                    size,
-                    scale,
-                );
-                iced::widget::Stack::with_children(vec![
-                    player_with_settings,
-                    subtitle_menu,
-                ])
-                .into()
+                    PlayerMessage::ToggleSubtitleMenu,
+                ))
+            } else if self.show_settings {
+                Some((
+                    self.settings_panel(scale),
+                    PlayerMessage::ToggleSettings,
+                ))
             } else {
-                player_with_settings
+                None
             };
-
-            let player_with_notification: iced::Element<
-                PlayerMessage,
-                Theme,
-                iced_wgpu::Renderer,
-            > = if let Some(notification) = &self.track_notification {
-                let notification_overlay =
-                    self.notification_overlay(notification, scale);
-                iced::widget::Stack::with_children(vec![
-                    player_with_menus,
-                    notification_overlay,
-                ])
-                .into()
-            } else {
-                player_with_menus
-            };
+            let menu = active_menu
+                .map(|(content, close)| {
+                    Element::new(PlaybackMenuInput {
+                        content: self.menu_overlay(content, size, scale),
+                        scope: PlaybackInputScope::Menu(close),
+                    })
+                })
+                .unwrap_or_else(|| Space::new().into());
+            let player_with_notification =
+                iced::widget::Stack::with_children([background.into(), menu]);
 
             // Wrap with mouse movement detection and release handling for seek bar
             let interactive = mouse_area(player_with_notification)
@@ -461,36 +428,22 @@ impl PlayerDomainState {
         size: iced::Size,
         scale: f32,
     ) -> Element<'a, PlayerMessage> {
-        let reserved_transport = if size.width < 860.0 * scale {
-            190.0
-        } else {
-            140.0
-        } * scale;
-        // At a short logical height, reserving the full scaled HUD can leave
-        // no usable menu viewport. Let the scrollable menu use the playback
-        // area for this visit; its top Close action stays reachable.
         let inset = (16.0 * scale).min(size.width / 4.0).min(size.height / 4.0);
-        let bottom = if size.height - reserved_transport - inset < 180.0 * scale
-        {
-            inset
-        } else {
-            reserved_transport
-        };
         container(
             container(scrollable(menu))
                 .max_width((size.width - 2.0 * inset).max(1.0))
-                .max_height((size.height - bottom - inset).max(1.0)),
+                .max_height((size.height - 2.0 * inset).max(1.0))
+                // Style the bounded viewport, not the translated long content.
+                // The surface, border and clipping remain fixed while it scrolls.
+                .style(theme::container_settings_panel)
+                .clip(true),
         )
         .width(Length::Fill)
         .height(Length::Fill)
         .align_x(iced::Alignment::End)
         .align_y(iced::Alignment::End)
-        .padding(Padding {
-            top: inset,
-            right: inset,
-            bottom,
-            left: inset,
-        })
+        .padding(inset)
+        .style(theme::container_playback_menu_backdrop)
         .into()
     }
 
@@ -502,6 +455,194 @@ impl PlayerDomainState {
                 .style(theme::container_player)
                 .into()
         })
+    }
+}
+
+/// The visible menu owns all input while open. Children keep their normal
+/// keyboard/scroll/dropdown behavior; only an unclaimed Escape closes the menu.
+/// In particular, blank content and the backdrop cannot click or seek the video.
+struct PlaybackMenuInput<'a, Renderer> {
+    content: Element<'a, PlayerMessage, Theme, Renderer>,
+    scope: PlaybackInputScope,
+}
+
+enum PlaybackInputScope {
+    Menu(PlayerMessage),
+    Picker,
+}
+
+/// Give an open picker first Escape ownership without touching its parent scroll state.
+pub(crate) fn playback_menu_picker<
+    'a,
+    Renderer: iced::advanced::Renderer + 'a,
+>(
+    picker: impl Into<Element<'a, PlayerMessage, Theme, Renderer>>,
+) -> Element<'a, PlayerMessage, Theme, Renderer> {
+    Element::new(PlaybackMenuInput {
+        content: picker.into(),
+        scope: PlaybackInputScope::Picker,
+    })
+}
+
+impl<Renderer: iced::advanced::Renderer>
+    iced::advanced::Widget<PlayerMessage, Theme, Renderer>
+    for PlaybackMenuInput<'_, Renderer>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        self.content.as_widget().tag()
+    }
+
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        self.content.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        self.content.as_widget().children()
+    }
+
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        self.content.as_widget().diff(tree);
+    }
+
+    fn size(&self) -> iced::Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> iced::Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        self.content.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(tree, layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, PlayerMessage>,
+        viewport: &iced::Rectangle,
+    ) {
+        // Iced's picker exposes an overlay but no keyboard cancel handler.
+        // Reset only this picker's widget-local open/hover state on Escape;
+        // the selected value lives in PlayerDomainState, and parent scroll
+        // state remains intact. No synthetic pointer event or command is sent.
+        if matches!(self.scope, PlaybackInputScope::Picker)
+            && let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key:
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                repeat,
+                ..
+            }) = event
+            && self
+                .content
+                .as_widget_mut()
+                .overlay(tree, layout, renderer, viewport, iced::Vector::ZERO)
+                .is_some()
+        {
+            if !repeat {
+                *tree = iced::advanced::widget::Tree::new(&self.content);
+                shell.invalidate_layout();
+                shell.request_redraw();
+            }
+            shell.capture_event();
+            return;
+        }
+        self.content.as_widget_mut().update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+
+        let PlaybackInputScope::Menu(close) = &self.scope else {
+            return;
+        };
+        if !shell.is_event_captured()
+            && let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key:
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                repeat: false,
+                ..
+            }) = event
+        {
+            shell.publish(close.clone());
+        }
+
+        if matches!(
+            event,
+            iced::Event::Mouse(_)
+                | iced::Event::Touch(_)
+                | iced::Event::Keyboard(_)
+                | iced::Event::InputMethod(_)
+        ) {
+            shell.capture_event();
+        }
+    }
+
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.content
+            .as_widget()
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &Renderer,
+    ) -> iced::mouse::Interaction {
+        self.content
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<
+        iced::advanced::overlay::Element<'b, PlayerMessage, Theme, Renderer>,
+    > {
+        self.content.as_widget_mut().overlay(
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
     }
 }
 
@@ -532,6 +673,185 @@ mod tests {
         BufferState, PlaybackCapabilities, PlaybackError, PlaybackErrorKind,
         PlaybackTarget, SessionGeneration,
     };
+
+    fn menu_input_fixture() -> Element<'static, PlayerMessage, Theme, ()> {
+        menu_input_scene(
+            iced::widget::button(Space::new().width(80.0).height(30.0))
+                .on_press(PlayerMessage::SetPlaybackSpeed(1.25))
+                .into(),
+        )
+    }
+
+    fn menu_input_scene(
+        child: Element<'static, PlayerMessage, Theme, ()>,
+    ) -> Element<'static, PlayerMessage, Theme, ()> {
+        let background =
+            mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+                .on_press(PlayerMessage::VideoClicked)
+                .on_release(PlayerMessage::SeekRelease)
+                .on_scroll(|_| PlayerMessage::SeekRelative(10.0));
+        let content = container(child).width(Length::Fill).height(Length::Fill);
+        iced::widget::Stack::with_children([
+            background.into(),
+            Element::new(PlaybackMenuInput {
+                content: content.into(),
+                scope: PlaybackInputScope::Menu(PlayerMessage::ToggleSettings),
+            }),
+        ])
+        .into()
+    }
+
+    fn menu_key(key: iced::keyboard::key::Named, repeat: bool) -> iced::Event {
+        use iced::keyboard::{
+            self, Key,
+            key::{Code, Named, Physical},
+        };
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(key),
+            modified_key: Key::Named(key),
+            physical_key: Physical::Code(match key {
+                Named::Space => Code::Space,
+                Named::ArrowRight => Code::ArrowRight,
+                _ => Code::Escape,
+            }),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::default(),
+            text: None,
+            repeat,
+        })
+    }
+
+    #[test]
+    fn playback_menu_input_blocks_video_and_shortcuts_then_closes_once() {
+        use iced::{Event, keyboard::key::Named, mouse};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let mut renderer = ();
+        let mut ui = UserInterface::build(
+            menu_input_fixture(),
+            iced::Size::new(200.0, 120.0),
+            Cache::new(),
+            &mut renderer,
+        );
+        let events = [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: 20.0 },
+            }),
+            menu_key(Named::Space, false),
+            menu_key(Named::ArrowRight, false),
+            menu_key(Named::Escape, true),
+            menu_key(Named::Escape, false),
+        ];
+        let mut messages = Vec::new();
+        let (_, statuses) = ui.update(
+            &events,
+            mouse::Cursor::Available(iced::Point::new(150.0, 80.0)),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        assert!(
+            statuses
+                .iter()
+                .all(|status| *status == iced::event::Status::Captured)
+        );
+        assert_eq!(messages.len(), 1);
+        assert!(matches!(messages[0], PlayerMessage::ToggleSettings));
+    }
+
+    #[test]
+    fn playback_menu_input_preserves_child_selection() {
+        use iced::{Event, mouse};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let mut renderer = ();
+        let mut ui = UserInterface::build(
+            menu_input_fixture(),
+            iced::Size::new(200.0, 120.0),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let (_, statuses) = ui.update(
+            &[
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            ],
+            mouse::Cursor::Available(iced::Point::new(8.0, 8.0)),
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        assert!(
+            statuses
+                .iter()
+                .all(|status| *status == iced::event::Status::Captured)
+        );
+        assert_eq!(messages.len(), 1);
+        assert!(
+            matches!(messages[0], PlayerMessage::SetPlaybackSpeed(speed) if speed == 1.25)
+        );
+    }
+
+    #[test]
+    fn playback_menu_input_escape_closes_picker_before_menu() {
+        use iced::{Event, keyboard::key::Named, mouse};
+        use iced_runtime::user_interface::{Cache, UserInterface};
+        let picker = playback_menu_picker(
+            iced::widget::pick_list(
+                [1.0, 1.25, 2.0],
+                Some(1.0),
+                PlayerMessage::SetPlaybackSpeed,
+            )
+            .width(100.0),
+        );
+        let mut renderer = ();
+        let mut ui = UserInterface::build(
+            menu_input_scene(picker),
+            iced::Size::new(200.0, 120.0),
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut messages = Vec::new();
+        let cursor = mouse::Cursor::Available(iced::Point::new(8.0, 8.0));
+        ui.update(
+            &[Event::Mouse(mouse::Event::ButtonPressed(
+                mouse::Button::Left,
+            ))],
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        let (_, statuses) = ui.update(
+            &[menu_key(Named::Escape, false)],
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        assert!(
+            statuses
+                .iter()
+                .all(|status| *status == iced::event::Status::Captured)
+        );
+        assert!(
+            messages.is_empty(),
+            "picker Escape must not close the menu or issue a playback setting"
+        );
+        ui.update(
+            &[
+                menu_key(Named::Escape, true),
+                menu_key(Named::Escape, false),
+            ],
+            cursor,
+            &mut renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        assert_eq!(messages.len(), 1);
+        assert!(matches!(messages[0], PlayerMessage::ToggleSettings));
+    }
 
     fn snapshot(target: PlaybackTarget) -> PlaybackSnapshot {
         PlaybackSnapshot::new(

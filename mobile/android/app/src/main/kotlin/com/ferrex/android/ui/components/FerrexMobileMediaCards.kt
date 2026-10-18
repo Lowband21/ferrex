@@ -198,6 +198,7 @@ fun FerrexMobileMediaCard(
     fallbackPolicy: MediaArtFallbackPolicy = MediaArtFallbackPolicy(),
     testTag: String? = null,
     contentDescription: String? = null,
+    alignTitleRows: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     val fallback = remember(art, resolution, serverUrl, fallbackPolicy) {
@@ -226,7 +227,9 @@ fun FerrexMobileMediaCard(
         Text(
             title, modifier = Modifier.padding(top = 4.dp),
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight(550)),
-            color = PhoneMediaColors.Primary, maxLines = layout.titleMaxLines, overflow = TextOverflow.Ellipsis,
+            // Peer cards reserve measured lines at the current font scale; single columns stay natural.
+            color = PhoneMediaColors.Primary, minLines = if (alignTitleRows) layout.titleMaxLines else 1,
+            maxLines = layout.titleMaxLines, overflow = TextOverflow.Ellipsis,
         )
         listOfNotNull(subtitle?.takeIf(String::isNotBlank), metadata?.takeIf(String::isNotBlank)).distinct().forEach { copy ->
             Text(copy, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 15.sp),

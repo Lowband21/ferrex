@@ -7,6 +7,7 @@ use super::theme;
 use super::track_selection::{
     chapter_at_position, format_chapter, format_edition,
 };
+use super::view::playback_menu_picker;
 use crate::{
     constants::seeking::*,
     contract::{ChapterId, EditionId, TrackId},
@@ -82,13 +83,19 @@ impl PlayerDomainState {
         self.build_controls_at_scale(width, 1.0)
     }
     pub fn build_settings_panel(&self) -> Element<'_, PlayerMessage> {
-        self.build_settings_panel_at_scale(1.0)
+        container(self.build_settings_panel_at_scale(1.0))
+            .style(theme::container_settings_panel)
+            .into()
     }
     pub fn build_quality_menu(&self) -> Element<'_, PlayerMessage> {
-        self.build_quality_menu_at_scale(1.0)
+        container(self.build_quality_menu_at_scale(1.0))
+            .style(theme::container_subtitle_menu)
+            .into()
     }
     pub fn build_subtitle_menu(&self) -> Element<'_, PlayerMessage> {
-        self.build_subtitle_menu_at_scale(1.0)
+        container(self.build_subtitle_menu_at_scale(1.0))
+            .style(theme::container_subtitle_menu)
+            .into()
     }
 
     /// Build the full controls overlay
@@ -398,7 +405,7 @@ impl PlayerDomainState {
                 row![
                     text("Speed:").size(14.0 * scale),
                     Space::new().width(Length::Fill),
-                    pick_list(
+                    playback_menu_picker(pick_list(
                         &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0][..],
                         Some(self.playback_speed),
                         PlayerMessage::SetPlaybackSpeed
@@ -406,7 +413,7 @@ impl PlayerDomainState {
                     .width(Length::Fixed(100.0 * scale))
                     .text_size(14.0 * scale)
                     .padding(5.0 * scale)
-                    .style(theme::pick_list_dark::<f64>),
+                    .style(theme::pick_list_dark::<f64>)),
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fixed(10.0 * scale)),
@@ -414,7 +421,7 @@ impl PlayerDomainState {
                 row![
                     text("Aspect Ratio:").size(14.0 * scale),
                     Space::new().width(Length::Fill),
-                    pick_list(
+                    playback_menu_picker(pick_list(
                         &[
                             ContentFit::Contain,
                             ContentFit::Cover,
@@ -428,7 +435,7 @@ impl PlayerDomainState {
                     .width(Length::Fixed(120.0 * scale))
                     .text_size(14.0 * scale)
                     .padding(5.0 * scale)
-                    .style(theme::pick_list_dark::<ContentFit>),
+                    .style(theme::pick_list_dark::<ContentFit>)),
                 ]
                 .align_y(Alignment::Center),
                 Space::new().height(Length::Fixed(15.0 * scale)),
@@ -593,7 +600,6 @@ impl PlayerDomainState {
         )
         .width(Length::Fixed(300.0 * scale))
         .height(Length::Shrink)
-        .style(theme::container_settings_panel)
         .into()
     }
 
@@ -691,29 +697,34 @@ impl PlayerDomainState {
             column![
                 text("Audio Track:").size(14.0 * scale),
                 Space::new().width(Length::Fill),
-                pick_list(
-                    self.available_audio_tracks
-                        .iter()
-                        .map(|track| TrackOption {
-                            id: track.id.clone(),
-                            label: self.format_audio_track(&track.id),
-                        })
-                        .collect::<Vec<_>>(),
-                    self.current_audio_track.as_ref().and_then(|selected| {
+                playback_menu_picker(
+                    pick_list(
                         self.available_audio_tracks
                             .iter()
-                            .find(|track| &track.id == selected)
                             .map(|track| TrackOption {
                                 id: track.id.clone(),
                                 label: self.format_audio_track(&track.id),
                             })
-                    }),
-                    |track| PlayerMessage::AudioTrackSelected(track.id)
-                )
-                .width(Length::Fill)
-                .style(theme::pick_list_dark::<TrackOption>)
-                .text_size(14.0 * scale)
-                .padding(5.0 * scale),
+                            .collect::<Vec<_>>(),
+                        self.current_audio_track.as_ref().and_then(
+                            |selected| {
+                                self.available_audio_tracks
+                                    .iter()
+                                    .find(|track| &track.id == selected)
+                                    .map(|track| TrackOption {
+                                        id: track.id.clone(),
+                                        label: self
+                                            .format_audio_track(&track.id),
+                                    })
+                            }
+                        ),
+                        |track| PlayerMessage::AudioTrackSelected(track.id)
+                    )
+                    .width(Length::Fill)
+                    .style(theme::pick_list_dark::<TrackOption>)
+                    .text_size(14.0 * scale)
+                    .padding(5.0 * scale)
+                ),
             ]
             .align_x(Alignment::Start)
             .into()
@@ -760,20 +771,24 @@ impl PlayerDomainState {
             column![
                 text("Subtitles:").size(14.0 * scale),
                 Space::new().width(Length::Fill),
-                pick_list(subtitle_options, current_selection, |option| {
-                    match option {
-                        SubtitleOption::Disabled => {
-                            PlayerMessage::SubtitleTrackSelected(None)
+                playback_menu_picker(
+                    pick_list(subtitle_options, current_selection, |option| {
+                        match option {
+                            SubtitleOption::Disabled => {
+                                PlayerMessage::SubtitleTrackSelected(None)
+                            }
+                            SubtitleOption::Track(track) => {
+                                PlayerMessage::SubtitleTrackSelected(Some(
+                                    track.id,
+                                ))
+                            }
                         }
-                        SubtitleOption::Track(track) => {
-                            PlayerMessage::SubtitleTrackSelected(Some(track.id))
-                        }
-                    }
-                })
-                .width(Length::Fill)
-                .style(theme::pick_list_dark::<SubtitleOption>)
-                .text_size(14.0 * scale)
-                .padding(5.0 * scale),
+                    })
+                    .width(Length::Fill)
+                    .style(theme::pick_list_dark::<SubtitleOption>)
+                    .text_size(14.0 * scale)
+                    .padding(5.0 * scale)
+                ),
             ]
             .align_x(Alignment::Start)
             .into()
@@ -832,14 +847,16 @@ impl PlayerDomainState {
                 column![
                     text("Chapter:").size(14.0 * scale),
                     Space::new().width(Length::Fill),
-                    pick_list(options, selected, |option| {
-                        PlayerMessage::ChapterSelected(option.id)
-                    })
-                    .width(Length::Fill)
-                    .placeholder("Choose chapter")
-                    .style(theme::pick_list_dark::<ChapterOption>)
-                    .text_size(14.0 * scale)
-                    .padding(5.0 * scale),
+                    playback_menu_picker(
+                        pick_list(options, selected, |option| {
+                            PlayerMessage::ChapterSelected(option.id)
+                        })
+                        .width(Length::Fill)
+                        .placeholder("Choose chapter")
+                        .style(theme::pick_list_dark::<ChapterOption>)
+                        .text_size(14.0 * scale)
+                        .padding(5.0 * scale)
+                    ),
                 ]
                 .align_x(Alignment::Start),
             );
@@ -869,14 +886,16 @@ impl PlayerDomainState {
                 column![
                     text("Edition:").size(14.0 * scale),
                     Space::new().width(Length::Fill),
-                    pick_list(options, selected, |option| {
-                        PlayerMessage::EditionSelected(option.id)
-                    })
-                    .width(Length::Fill)
-                    .placeholder("Choose edition")
-                    .style(theme::pick_list_dark::<EditionOption>)
-                    .text_size(14.0 * scale)
-                    .padding(5.0 * scale),
+                    playback_menu_picker(
+                        pick_list(options, selected, |option| {
+                            PlayerMessage::EditionSelected(option.id)
+                        })
+                        .width(Length::Fill)
+                        .placeholder("Choose edition")
+                        .style(theme::pick_list_dark::<EditionOption>)
+                        .text_size(14.0 * scale)
+                        .padding(5.0 * scale)
+                    ),
                 ]
                 .align_x(Alignment::Start),
             );
@@ -919,7 +938,6 @@ impl PlayerDomainState {
         );
 
         container(content.padding(20.0 * scale))
-            .style(theme::container_subtitle_menu)
             .width(Length::Fixed(350.0 * scale))
             .into()
     }
@@ -1020,7 +1038,6 @@ impl PlayerDomainState {
             .padding(15.0 * scale),
         )
         .width(Length::Fixed(280.0 * scale))
-        .style(theme::container_subtitle_menu)
         .into()
     }
 }

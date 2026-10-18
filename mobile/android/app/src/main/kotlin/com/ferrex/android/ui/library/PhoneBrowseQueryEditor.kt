@@ -26,10 +26,11 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
@@ -46,6 +47,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -85,6 +88,20 @@ private enum class FilterGroup(val title: String, val field: BrowseFilterField) 
     Watch("Watch status", BrowseFilterField.WatchStatus), Search("Title or overview", BrowseFilterField.Search),
 }
 
+private fun BrowseInputField.group() = when (this) {
+    BrowseInputField.YearMin, BrowseInputField.YearMax -> FilterGroup.Year
+    BrowseInputField.RatingMin, BrowseInputField.RatingMax -> FilterGroup.Rating
+    BrowseInputField.ResolutionMin, BrowseInputField.ResolutionMax -> FilterGroup.Resolution
+    BrowseInputField.RecentDays -> FilterGroup.Watch
+    BrowseInputField.Search -> FilterGroup.Search
+}
+
+private class EditorInputFocus(
+    val restore: BrowseInputField?,
+    val onFocused: (BrowseInputField) -> Unit,
+    val clear: () -> Unit,
+)
+
 /** Controlled content only. The root owns modal/Back, B background, validation and request lifetime. */
 @Composable
 internal fun PhoneBrowseQueryEditor(
@@ -96,6 +113,21 @@ internal fun PhoneBrowseQueryEditor(
     val library = state.library
     val collection = state.collection
     var expanded by rememberSaveable(editorScopeKey(state)) { mutableStateOf<FilterGroup?>(null) }
+    var activeInput by rememberSaveable(editorScopeKey(state)) { mutableStateOf<BrowseInputField?>(null) }
+    var restoreInput by remember(editorScopeKey(state)) { mutableStateOf(activeInput) }
+    val listState = rememberLazyListState()
+    val inputFocus = EditorInputFocus(restoreInput, { field ->
+        activeInput = field
+        restoreInput = null
+    }, {
+        activeInput = null
+        restoreInput = null
+        focusManager.clearFocus()
+    })
+    // Restore the logical input before asking its lazily composed node for focus.
+    LaunchedEffect(restoreInput) {
+        restoreInput?.let { field -> listState.scrollToItem(1 + FilterGroup.entries.indexOf(field.group())) }
+    }
     BoxWithConstraints(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))) {
         val shortWindow = maxHeight < 300.dp
         Column(Modifier.fillMaxSize().testTag("phone-browse-query-editor")) {
@@ -109,7 +141,8 @@ internal fun PhoneBrowseQueryEditor(
                 if (shortWindow) EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
                     Modifier.padding(end = 12.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
                 item("library") {
                     val scopeLabel = if (collection != null) listOf(collection.title, when (collection.mediaType) {
                         BrowseMediaType.Movie -> "Movies"
@@ -121,12 +154,12 @@ internal fun PhoneBrowseQueryEditor(
                     }).joinToString(" · ")
                     Text(scopeLabel, color = ModernBrowseTheme.Muted, fontSize = 13.sp, lineHeight = 18.sp)
                     Spacer(Modifier.height(16.dp))
-                    SortControls(state, callbacks)
+                    SortControls(state, callbacks, inputFocus.clear)
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Filters", Modifier.weight(1f), color = ModernBrowseTheme.Text, fontSize = 15.sp,
                             lineHeight = 21.sp, fontWeight = FontWeight.SemiBold)
-                        Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = { focusManager.clearFocus(); callbacks.onClearFilters() })
+                        Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = { inputFocus.clear(); callbacks.onClearFilters() })
                             .padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
                             Text("Clear filters", color = ModernBrowseTheme.Teal, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight(550))
                         }
@@ -138,7 +171,7 @@ internal fun PhoneBrowseQueryEditor(
                         Column {
                             HorizontalDivider(color = EditorLine)
                             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                                .clickable(role = Role.Button) { expanded = if (expanded == group) null else group }
+                                .clickable(role = Role.Button) { inputFocus.clear(); expanded = if (expanded == group) null else group }
                                 .semantics { contentDescription = "${group.title}, ${reason ?: group.summary(state)}, ${if (expanded == group) "expanded" else "collapsed"}" }
                                 .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -149,7 +182,7 @@ internal fun PhoneBrowseQueryEditor(
                             }
                             if (expanded == group) {
                                 Spacer(Modifier.height(8.dp))
-                                FilterContent(group, state, callbacks, enabled = reason == null)
+                                FilterContent(group, state, callbacks, enabled = reason == null, inputFocus = inputFocus)
                                 Spacer(Modifier.height(16.dp))
                             }
                         }
@@ -164,10 +197,10 @@ internal fun PhoneBrowseQueryEditor(
                 HorizontalDivider(color = EditorLine)
                 Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    EditorButton("Cancel", callbacks.onCancel, Modifier.width(105.dp).testTag("phone-browse-query-cancel"))
+                    EditorButton("Cancel", callbacks.onCancel, Modifier.widthIn(min = 105.dp).testTag("phone-browse-query-cancel"))
                     Spacer(Modifier.weight(1f))
                     EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
-                        Modifier.width(140.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
+                        Modifier.widthIn(min = 140.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
                 }
             }
         }
@@ -175,11 +208,11 @@ internal fun PhoneBrowseQueryEditor(
 }
 
 @Composable
-private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks) {
+private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks, clearInputFocus: () -> Unit) {
     var open by rememberSaveable(editorScopeKey(state)) { mutableStateOf(false) }
     Box {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(EditorField, RoundedCornerShape(4.dp))
-            .border(1.dp, EditorLine, RoundedCornerShape(4.dp)).clickable(role = Role.Button) { open = true }
+            .border(1.dp, EditorLine, RoundedCornerShape(4.dp)).clickable(role = Role.Button) { clearInputFocus(); open = true }
             .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Sort by", color = ModernBrowseTheme.Muted, fontSize = 12.sp, lineHeight = 18.sp)
@@ -207,7 +240,7 @@ private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBr
     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BrowseSortDirection.entries.forEach { direction ->
             EditorButton(if (direction == BrowseSortDirection.Ascending) "Ascending" else "Descending",
-                { callbacks.onDraftChange(state.draft.copy(direction = direction)) }, Modifier.weight(1f),
+                { clearInputFocus(); callbacks.onDraftChange(state.draft.copy(direction = direction)) }, Modifier.weight(1f),
                 enabled = state.draft.sort in state.allowedSortFields, selected = state.draft.direction == direction)
         }
     }
@@ -216,7 +249,8 @@ private fun SortControls(state: LibraryBrowseControlsState, callbacks: LibraryBr
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks, enabled: Boolean) {
+private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks,
+    enabled: Boolean, inputFocus: EditorInputFocus) {
     when (group) {
         FilterGroup.Genres -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             state.genreChoices.forEach { genre ->
@@ -229,13 +263,13 @@ private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState,
                 EditorButton("$name ×", { callbacks.onDraftChange(state.draft.copy(genres = state.draft.genres - name)) }, enabled = enabled, selected = true)
             }
         }
-        FilterGroup.Year -> RangeFields(state, callbacks, BrowseInputField.YearMin, BrowseInputField.YearMax, enabled)
+        FilterGroup.Year -> RangeFields(state, callbacks, BrowseInputField.YearMin, BrowseInputField.YearMax, enabled, inputFocus)
         FilterGroup.Rating -> {
-            RangeFields(state, callbacks, BrowseInputField.RatingMin, BrowseInputField.RatingMax, enabled, KeyboardType.Decimal)
+            RangeFields(state, callbacks, BrowseInputField.RatingMin, BrowseInputField.RatingMax, enabled, inputFocus, KeyboardType.Decimal)
             Helper("Rating from 0.0 to 10.0")
         }
         FilterGroup.Resolution -> {
-            RangeFields(state, callbacks, BrowseInputField.ResolutionMin, BrowseInputField.ResolutionMax, enabled)
+            RangeFields(state, callbacks, BrowseInputField.ResolutionMin, BrowseInputField.ResolutionMax, enabled, inputFocus)
             Helper(when {
                 state.collection?.mediaType == BrowseMediaType.Series || (state.collection == null && state.library?.kind == LibraryKind.Series) -> "Maximum episode-file height, in pixels"
                 state.collection != null && state.collection.mediaType == null -> "Movie video height or maximum episode-file height, in pixels"
@@ -246,6 +280,7 @@ private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState,
             Column {
                 BrowseWatchChoice.entries.forEach { choice ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.RadioButton) {
+                        inputFocus.clear()
                         callbacks.onInput(BrowseDraftInputIntent.Watch(choice))
                     }.semantics { selected = state.inputs.watch == choice }, verticalAlignment = Alignment.CenterVertically) {
                         Text(if (state.inputs.watch == choice) "●" else "○", Modifier.padding(end = 12.dp), color = ModernBrowseTheme.Teal, fontSize = 18.sp)
@@ -253,13 +288,13 @@ private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState,
                     }
                 }
                 if (state.inputs.watch == BrowseWatchChoice.RecentlyWatched) {
-                    InputField(state, callbacks, BrowseInputField.RecentDays, "Days", enabled = enabled, keyboardType = KeyboardType.Number)
+                    InputField(state, callbacks, BrowseInputField.RecentDays, "Days", enabled = enabled, keyboardType = KeyboardType.Number, inputFocus = inputFocus)
                     InputErrors(state, listOf(BrowseInputField.RecentDays))
                 }
             }
         }
         FilterGroup.Search -> {
-            InputField(state, callbacks, BrowseInputField.Search, "Title or overview", enabled = enabled, keyboardType = KeyboardType.Text)
+            InputField(state, callbacks, BrowseInputField.Search, "Title or overview", enabled = enabled, keyboardType = KeyboardType.Text, inputFocus = inputFocus)
             InputErrors(state, listOf(BrowseInputField.Search))
         }
     }
@@ -267,10 +302,10 @@ private fun FilterContent(group: FilterGroup, state: LibraryBrowseControlsState,
 
 @Composable
 private fun RangeFields(state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks,
-    from: BrowseInputField, to: BrowseInputField, enabled: Boolean, keyboardType: KeyboardType = KeyboardType.Number) {
+    from: BrowseInputField, to: BrowseInputField, enabled: Boolean, inputFocus: EditorInputFocus, keyboardType: KeyboardType = KeyboardType.Number) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        InputField(state, callbacks, from, "From", Modifier.weight(1f), enabled, keyboardType)
-        InputField(state, callbacks, to, "To", Modifier.weight(1f), enabled, keyboardType)
+        InputField(state, callbacks, from, "From", Modifier.weight(1f), enabled, keyboardType, inputFocus)
+        InputField(state, callbacks, to, "To", Modifier.weight(1f), enabled, keyboardType, inputFocus)
     }
     InputErrors(state, listOf(from, to))
 }
@@ -278,8 +313,10 @@ private fun RangeFields(state: LibraryBrowseControlsState, callbacks: LibraryBro
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun InputField(state: LibraryBrowseControlsState, callbacks: LibraryBrowseControlsCallbacks,
-    field: BrowseInputField, label: String, modifier: Modifier = Modifier, enabled: Boolean, keyboardType: KeyboardType) {
+    field: BrowseInputField, label: String, modifier: Modifier = Modifier, enabled: Boolean, keyboardType: KeyboardType,
+    inputFocus: EditorInputFocus) {
     val bringIntoView = remember { BringIntoViewRequester() }
+    val requester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     // Feed the IME synchronously. The owner's StateFlow may publish after another key event;
     // echoing its previous String would reset the selection and reorder rapid input.
@@ -295,12 +332,16 @@ private fun InputField(state: LibraryBrowseControlsState, callbacks: LibraryBrow
     LaunchedEffect(focused, imeBottom, orientation) {
         if (focused) bringIntoView.bringIntoView()
     }
+    LaunchedEffect(inputFocus.restore, enabled) {
+        if (enabled && inputFocus.restore == field) requester.requestFocus()
+    }
     OutlinedTextField(value = input, onValueChange = { value ->
         input = value
         callbacks.onInput(BrowseDraftInputIntent.Text(field, value.text))
     },
-        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).bringIntoViewRequester(bringIntoView)
-            .onFocusChanged { focused = it.isFocused }.testTag("phone-browse-field-${field.name}"),
+        modifier = modifier.fillMaxWidth().heightIn(min = 56.dp).bringIntoViewRequester(bringIntoView).focusRequester(requester)
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) inputFocus.onFocused(field) }
+            .testTag("phone-browse-field-${field.name}"),
         label = { Text(label, fontSize = 12.sp) }, singleLine = true, enabled = enabled,
         isError = field in state.inputErrors, keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 21.sp),

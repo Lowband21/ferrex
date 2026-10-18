@@ -73,7 +73,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     val settingsList = key(binding, form?.key?.generation, sourceEditor, picked?.option?.key) {
         rememberLazyListState(navigation.settingsViewport.index, navigation.settingsViewport.offset)
     }
-    val pickerList = key(binding, form?.key?.generation, navigation.pickerState) {
+    // Query edits must not replace the LazyColumn/TextField owner while IME input is active.
+    val pickerList = key(binding, form?.key?.generation) {
         rememberLazyListState(navigation.pickerViewport.index, navigation.pickerViewport.offset)
     }
     LaunchedEffect(feature, binding, form?.key?.generation, sourceEditor, picked, settingsList) {

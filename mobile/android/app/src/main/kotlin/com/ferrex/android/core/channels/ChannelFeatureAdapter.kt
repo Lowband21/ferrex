@@ -131,7 +131,6 @@ internal class ChannelFeatureAdapter(
         if (!active.visible || active.key.binding != expected.binding || active.key.generation != expected.generation ||
             controller.admittedState().binding != expected.binding) return false
         var next = change(active.navigation)
-        if (next.pickerState != active.navigation.pickerState) next = next.copy(pickerViewport = ChannelAuthoringViewport())
         if (next.sourceEditor != active.navigation.sourceEditor || next.pickedSource != active.navigation.pickedSource)
             next = next.copy(settingsViewport = ChannelAuthoringViewport())
         if (next.picker != null && next.picker !in setOf("personal", "collection", "manual")) return false

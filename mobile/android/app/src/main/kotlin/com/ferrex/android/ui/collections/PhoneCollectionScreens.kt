@@ -218,7 +218,7 @@ fun PhoneCollectionsScreen(
                                     FerrexMobileMediaCard(member.title, member.subtitle ?: card?.subtitle,
                                         if (!available) member.availability.status else if (card == null) "Details not loaded" else null, poster,
                                         card?.imageKey?.let(imageResolutions::get), imageLoader, serverUrl,
-                                        layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(),
+                                        layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1, state = MobileMediaCardState(),
                                         onClick = openDetails, testTag = "collection-member-${member.itemKey}")
                                 }
                             }
