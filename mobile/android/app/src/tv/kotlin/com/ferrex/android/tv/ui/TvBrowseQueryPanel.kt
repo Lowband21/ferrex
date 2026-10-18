@@ -166,7 +166,9 @@ private fun TvBrowseQueryDialogContent(
             }
         }
         page.filter?.let { state.unsupportedFilterReasons[it] }?.let { add(QueryRow("unsupported", copy = it)) }
-        state.draftError?.let { add(QueryRow("draft-error", copy = it)) }
+        state.draftError?.takeUnless { message ->
+            page.inputFields().any { state.inputErrors[it] == message }
+        }?.let { add(QueryRow("draft-error", copy = it)) }
         state.error?.let { add(QueryRow("read-error", copy = it)) }
         if (state.loading) add(QueryRow("loading", copy = "Updating Browse…"))
     }

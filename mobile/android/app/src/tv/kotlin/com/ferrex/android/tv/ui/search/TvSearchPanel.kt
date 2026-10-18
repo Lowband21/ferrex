@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -20,7 +21,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.search.*
@@ -48,6 +51,17 @@ internal fun TvSearchPanel(
     BackHandler(onBack = onBack)
     val p = presentation
     val input = remember { FocusRequester() }
+    var queryFocused by remember(p.scope.directoryName) { mutableStateOf(false) }
+    // Preserve the IME's text, selection and composition before asynchronous
+    // search state can publish an older value between consecutive key events.
+    var queryInput by rememberSaveable(p.scope.directoryName, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(p.query, TextRange(p.query.length)))
+    }
+    LaunchedEffect(p.query, queryFocused) {
+        if (!queryFocused && queryInput.text != p.query) {
+            queryInput = TextFieldValue(p.query, TextRange(p.query.length))
+        }
+    }
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
     val ime = WindowInsets.ime
@@ -72,14 +86,20 @@ internal fun TvSearchPanel(
     TvFullScreenSurface(contentPadding = contentPadding) {
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (showHeader) TvCompactText("Search", TvCompactTextRole.Heading)
-            OutlinedTextField(p.query, p.actions.queryChanged,
+            OutlinedTextField(queryInput, { value ->
+                queryInput = value
+                p.actions.queryChanged(value.text)
+            },
                 Modifier.fillMaxWidth().heightIn(min = 36.dp).focusRequester(input)
                     .onPreviewKeyEvent { event ->
                         val direction = when (event.key) { Key.DirectionDown -> FocusDirection.Next; Key.DirectionUp -> FocusDirection.Previous; else -> null }
                         if (direction == null || ime.getBottom(density) > 0) false
                         else when (event.type) { KeyEventType.KeyDown -> focusManager.moveFocus(direction); KeyEventType.KeyUp -> true; else -> false }
                     }
-                    .onFocusChanged { if (it.isFocused) focus.record(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.ITEM_QUERY) },
+                    .onFocusChanged {
+                        queryFocused = it.isFocused
+                        if (it.isFocused) focus.record(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.ITEM_QUERY)
+                    },
                 enabled = p.enabled, singleLine = true, label = { Text("Search") },
                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ModernBrowseTheme.Teal,
                     unfocusedBorderColor = ModernBrowseTheme.Muted.copy(alpha = .4f), cursorColor = ModernBrowseTheme.Teal),
@@ -95,6 +115,7 @@ internal fun TvSearchPanel(
                 } ?: Spacer(Modifier.weight(1f))
                 TvButtonRow(actions = listOf(
                     TvButtonAction("clear", "Clear", TvActionRole.Cache, enabled = p.enabled && p.query.isNotEmpty()) {
+                        queryInput = TextFieldValue("")
                         p.actions.clear()
                         if (liveAllowed) {
                             focus.record(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.ITEM_QUERY)
