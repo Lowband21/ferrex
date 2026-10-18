@@ -44,6 +44,15 @@ internal data class PhoneSearchActions(
     val onDiscoveryHistory: (String) -> Unit = {},
     val onResumeDiscovery: () -> Unit = {},
     val onReviewCompletedSave: () -> Unit = {},
+    val onOpenConsidered: () -> Unit = {},
+    val onCloseConsidered: () -> Unit = {},
+    val onNextConsidered: () -> Unit = {},
+    val onPreviousConsidered: () -> Unit = {},
+    val onSortConsidered: (DiscoveryConsideredSort) -> Unit = {},
+    val onRetryConsidered: () -> Unit = {},
+    val onToggleConsidered: (String) -> Unit = {},
+    val onAddConsideredPage: () -> Unit = {},
+    val onRetryAddedTitles: () -> Unit = {},
 )
 
 /** Projection of the existing collection actor; Search owns no creation writer or retry slot. */

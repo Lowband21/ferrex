@@ -35,6 +35,7 @@ internal class DiscoveryReviewController(
         // A durable review belongs to this authority, independently of the ordinary Search query.
         // Read it once per binding; typing must neither forget it nor restart its readback.
         if (binding == b) return
+        cancelConsideredRead(); consideredTotal = null
         generation++; job?.cancel(); binding = b
         val token = generation
         mutable.value = DiscoveryReviewState()
@@ -55,13 +56,13 @@ internal class DiscoveryReviewController(
                 else {
                     mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Blocked, busy = true,
                         record = restored.copy(current = null, retainedChoices = emptyList(), selected = emptyList(), kept = emptyList(),
-                            excluded = emptyList(), history = emptyList(), draft = null, saveTitle = null, savePinned = emptyList()),
+                            excluded = emptyList(), history = emptyList(), draft = null, saveTitle = null, savePinned = emptyList(), additions = emptyList(), consideredView = null),
                         message = "Library access changed. Only checking the original request is available.")
                     reconcile(b, token, retry = false)
                 }
                 return@launch
             }
-            mutable.value = state.value.copy(record = restored.copy(current = null), phase = DiscoveryReviewPhase.Restoring, busy = true)
+            mutable.value = state.value.copy(record = restored.copy(current = null), phase = DiscoveryReviewPhase.Restoring, busy = true, additionsVerified = restored.additions.isEmpty())
             if (restored.pending != null) {
                 val previous = restored.current?.let { stored ->
                     val read = transport.readDiscoveryOperation(b.scope, stored.requestId)
@@ -76,9 +77,13 @@ internal class DiscoveryReviewController(
                     is ApiResult.Success -> {
                         if (!valid(b, token)) return@launch
                         val error = admission(read.data, restored, restored.current.requestId, b)
-                        if (error == null && read.data.record.status == "succeeded")
-                            mutable.value = state.value.copy(record = restored.copy(current = read.data), phase = DiscoveryReviewPhase.Ready, busy = false)
-                        else mutable.value = state.value.copy(record = null, phase = DiscoveryReviewPhase.Blocked, busy = false,
+                        if (error == null && read.data.record.status == "succeeded") {
+                            val admittedOperation = restored.copy(current = read.data)
+                            mutable.value = state.value.copy(record = admittedOperation)
+                            val admitted = restoreAdded(b, token, admittedOperation) ?: return@launch
+                            mutable.value = state.value.copy(record = admitted, phase = DiscoveryReviewPhase.Ready, busy = false, additionsVerified = true)
+                            fetchConsidered()
+                        } else mutable.value = state.value.copy(record = null, phase = DiscoveryReviewPhase.Blocked, busy = false,
                             message = error ?: "This saved Discover result is no longer available.")
                     }
                     else -> if (valid(b, token)) mutable.value = state.value.copy(record = null, phase = DiscoveryReviewPhase.Blocked, busy = false,
@@ -90,7 +95,7 @@ internal class DiscoveryReviewController(
 
     fun start(query: String, filters: SearchMediaFilters) {
         val b = binding?.takeIf(current) ?: return
-        if (state.value.busy || state.value.pending || state.value.phase == DiscoveryReviewPhase.Blocked) return
+        if (state.value.busy || state.value.pending || !state.value.additionsVerified || state.value.phase == DiscoveryReviewPhase.Blocked) return
         if (query.trim().toByteArray(Charsets.UTF_8).size > 2048) {
             mutable.value = state.value.copy(message = "Use up to 2048 UTF-8 bytes for a Discover intention."); return
         }
@@ -111,6 +116,7 @@ internal class DiscoveryReviewController(
     private fun begin(record: DiscoveryReviewRecord) {
         val b = binding?.takeIf(current) ?: return
         if (state.value.busy || state.value.pending) return
+        cancelConsideredRead()
         generation++; job?.cancel(); val token = generation
         mutable.value = state.value.copy(busy = true, message = null)
         job = jobs.launch {
@@ -198,10 +204,12 @@ internal class DiscoveryReviewController(
                                 excluded = if (success && newDiscovery) emptyList() else record.excluded,
                                 selected = if (!success) record.selected else if (newDiscovery) emptyList() else record.selected.filter { id -> choices.any { it.mediaId == id } },
                                 retainedChoices = (choices + record.retainedChoices).distinctBy { it.mediaId }.take(512),
-                                history = if (success) record.archivedCurrent() else record.history)
+                                history = if (success) record.archivedCurrent() else record.history,
+                                additions = if (success) emptyList() else record.additions, consideredView = null)
                             if (!persist(b, token, settled)) return
                             mutable.value = state.value.copy(record = settled, busy = false,
                                 phase = if (settled.current != null) DiscoveryReviewPhase.Ready else DiscoveryReviewPhase.Failed,
+                                additionsVerified = success || state.value.additionsVerified,
                                 message = when { success -> null; record.cancelRequested -> "Discover cancelled. Your previous review is retained."
                                     else -> operation.record.error?.take(512) ?: "Discover could not complete. Your previous review is retained." })
                             return
@@ -264,7 +272,7 @@ internal class DiscoveryReviewController(
     }
 
     private fun unknown(message: String, blocked: Boolean = false) {
-        mutable.value = state.value.copy(phase = if (blocked) DiscoveryReviewPhase.Blocked else DiscoveryReviewPhase.Unknown, busy = false, message = message)
+        mutable.value = state.value.copy(phase = if (blocked) DiscoveryReviewPhase.Blocked else DiscoveryReviewPhase.Unknown, busy = false, message = message, considered = state.value.considered.copy(loading = false))
     }
     private suspend fun persist(b: PhoneSearchBinding, token: Long, record: DiscoveryReviewRecord): Boolean {
         if (!valid(b, token)) return false
@@ -280,17 +288,19 @@ internal class DiscoveryReviewController(
     }
 
     /** Local edits are durably serialized before another command or Save capture can be admitted. */
-    private fun edit(transform: (DiscoveryReviewRecord) -> DiscoveryReviewRecord) {
+    private fun edit(transform: (DiscoveryReviewRecord) -> DiscoveryReviewRecord) = editThen(transform, {})
+    private fun editThen(transform: (DiscoveryReviewRecord) -> DiscoveryReviewRecord, after: () -> Unit) {
         val b = binding?.takeIf(current) ?: return
-        if (state.value.phase != DiscoveryReviewPhase.Ready || state.value.pending || state.value.record?.current == null) return
+        if (state.value.phase != DiscoveryReviewPhase.Ready || !state.value.additionsVerified || state.value.pending || state.value.record?.current == null) return
         val record = state.value.record ?: return
+        if (!record.authority.matches(grant(b) ?: return)) return
         val next = transform(record)
         if (next == record) return
         generation++; val token = generation
         // Publish text/decisions synchronously for IME and repeated touch events. Writes remain ordered.
         mutable.value = state.value.copy(record = next, busy = true, message = null)
         job = jobs.launch {
-            if (persist(b, token, next)) mutable.value = state.value.copy(busy = false)
+            if (persist(b, token, next)) { mutable.value = state.value.copy(busy = false); after() }
         }
     }
     fun toggleSelection(id: SearchMediaId) = edit { record -> if (id !in state.value.reviewedIds) record else
@@ -302,7 +312,7 @@ internal class DiscoveryReviewController(
     fun reconsider(id: SearchMediaId) {
         val record = state.value.record ?: return
         if (record.current?.rule?.filters?.excludeMediaIds?.contains(id) == true) {
-            val earlier = record.history.lastOrNull { checkpoint -> checkpoint.operation.record.proposal?.choices?.any { it.mediaId == id } == true &&
+            val earlier = record.history.lastOrNull { checkpoint -> (checkpoint.operation.record.proposal?.choices.orEmpty().map { it.mediaId } + checkpoint.additions.map { it.mediaId }).contains(id) &&
                 id !in checkpoint.operation.rule.filters.excludeMediaIds }
             if (earlier != null) visitHistory(earlier.operation.requestId, reconsider = id)
             else mutable.value = state.value.copy(message = "This title was excluded by the original intention. Run Discover again to change that intention.")
@@ -315,6 +325,8 @@ internal class DiscoveryReviewController(
         val record = state.value.record ?: return
         if (!state.value.editable) return
         val checkpoint = record.history.firstOrNull { it.operation.requestId == requestId } ?: return
+        val previousPhase = state.value.phase
+        val previousVerification = state.value.additionsVerified
         generation++; val token = generation
         mutable.value = state.value.copy(busy = true)
         job = jobs.launch {
@@ -328,16 +340,22 @@ internal class DiscoveryReviewController(
             }
             val next = record.copy(current = read.data, selected = checkpoint.selected, kept = checkpoint.kept,
                 excluded = checkpoint.excluded - listOfNotNull(reconsider).toSet(), draft = null, saveTitle = null, savePinned = emptyList(),
-                history = record.archivedCurrent())
-            if (!persist(b, token, next)) return@launch
-            mutable.value = state.value.copy(record = next, busy = false, visitId = UUID.randomUUID().toString(),
+                history = record.archivedCurrent(), additions = checkpoint.additions, consideredView = null)
+            val rebuilt = restoreAdded(b, token, next, publishFailure = false)
+            if (rebuilt == null) {
+                if (valid(b, token)) mutable.value = state.value.copy(phase = previousPhase, busy = false, additionsVerified = previousVerification,
+                    message = "This earlier review's added titles could not be verified. Your current review is retained.")
+                return@launch
+            }
+            if (!persist(b, token, rebuilt)) return@launch
+            mutable.value = state.value.copy(record = rebuilt, busy = false, additionsVerified = true, considered = DiscoveryConsideredState(), visitId = UUID.randomUUID().toString(),
                 message = if (reconsider == null) "Earlier review restored. Later refinements remain in history." else
                     "Returned to the earlier review so this title can be reconsidered. Later refinements remain in history.")
         }
     }
     fun refine(target: DiscoveryRefinementTarget = DiscoveryRefinementTarget.Results, instruction: String = "") = edit { record ->
         val operation = record.current!!
-        record.copy(draft = DiscoveryRefinementDraft(operation.record.proposalId!!, operation.proposalRevision!!, target, instruction), saveTitle = null)
+        record.copy(draft = DiscoveryRefinementDraft(operation.record.proposalId!!, operation.proposalRevision!!, target, instruction), saveTitle = null, consideredView = null)
     }
     fun editDraft(instruction: String) = edit { record -> record.copy(draft = record.draft?.copy(instruction = instruction, reviewing = false)) }
     fun draftScope(scope: DiscoveryDraftScope) = edit { record -> record.copy(draft = record.draft?.copy(scope = scope, reviewing = false)) }
@@ -350,29 +368,165 @@ internal class DiscoveryReviewController(
         val operation = record.current ?: return
         val draft = record.draft
         if (!evaluation && (draft?.proposalId != operation.record.proposalId || draft?.proposalRevision != operation.proposalRevision)) return
-        val parentIds = review.choices.map { it.mediaId }
+        val parentIds = review.workingIds
+        val selectedScope = !evaluation && draft?.scope == DiscoveryDraftScope.Selection
+        val protectedAdditions = record.additions.map { it.mediaId }.filter { it !in record.excluded && (!selectedScope || it !in record.selected) }
         val command = DiscoveryPreparedCommand.refine(DiscoveryRefinementRequest(UUID.randomUUID().toString(), operation.record.proposalId!!,
             operation.proposalRevision!!, parentIds, continueEvaluation = evaluation,
             scope = if (!evaluation && draft?.scope == DiscoveryDraftScope.Selection) DiscoveryRefinementScope.Selection(record.selected.filter { it in review.reviewedIds }) else DiscoveryRefinementScope.Remaining,
             steering = if (evaluation) DiscoverySteering(DiscoveryRefinementTarget.Results, "") else DiscoverySteering(draft!!.target, draft.instruction.trim()),
-            keepMediaIds = record.kept.filter { it in parentIds }, excludeMediaIds = record.excluded.filter { it in parentIds }))
-        begin(record.copy(pending = command, cancelRequested = false, submissionRejected = false, saveTitle = null))
+            keepMediaIds = (record.kept + protectedAdditions).distinct().filter { it in parentIds }, excludeMediaIds = record.excluded.filter { it in parentIds }))
+        begin(record.copy(pending = command, cancelRequested = false, submissionRejected = false, saveTitle = null, consideredView = null))
     }
     fun reviewSave() {
         if (!state.value.editable) return
         mutable.value = state.value.copy(visitId = UUID.randomUUID().toString())
-        edit { it.copy(draft = null, saveTitle = it.current!!.rule.prompt.take(100), savePinned = emptyList()) }
+        edit { it.copy(draft = null, saveTitle = it.current!!.rule.prompt.take(100), savePinned = emptyList(), consideredView = null) }
     }
     fun saveTitle(title: String) = edit { it.copy(saveTitle = title) }
     fun toggleSavePin(id: SearchMediaId) = edit { if (it.saveTitle == null || id !in state.value.reviewedIds) it else
         it.copy(savePinned = if (id in it.savePinned) it.savePinned - id else it.savePinned + id) }
     fun closeSave() = edit { it.copy(saveTitle = null, savePinned = emptyList()) }
+    private var consideredJob: Job? = null
+    private var consideredGeneration = 0L
+    private var consideredTotal: Pair<DiscoveryConsideredBinding, Long>? = null
+    private fun cancelConsideredRead() { consideredGeneration++; consideredJob?.cancel(); consideredJob = null }
+    private fun consideredCurrent(b: PhoneSearchBinding, token: Long, operation: DiscoveryOperation, view: DiscoveryConsideredView): Boolean =
+        !closed && binding == b && current(b) && consideredGeneration == token &&
+            state.value.record?.current?.let { it.authority == operation.authority && it.consideredBinding() == operation.consideredBinding() } == true &&
+            grant(b)?.let(operation.authority::matches) == true && state.value.record?.consideredView == view && !state.value.pending
+
+    fun openConsidered() {
+        if (!state.value.canBrowseConsidered) return
+        if (state.value.consideredOpen) { fetchConsidered(); return }
+        navigateConsidered(DiscoveryConsideredView())
+    }
+    fun closeConsidered() {
+        cancelConsideredRead()
+        if (state.value.record?.consideredView == null) return
+        if (state.value.phase == DiscoveryReviewPhase.Ready && state.value.additionsVerified && !state.value.pending) edit { it.copy(consideredView = null) }
+        else mutable.value = state.value.copy(record = state.value.record?.copy(consideredView = null))
+    }
+    fun nextConsidered() {
+        val view = state.value.record?.consideredView ?: return
+        val page = state.value.considered.takeIf { it.view == view && !it.loading }?.page ?: return
+        val cursor = page.nextCursor ?: return
+        if (cursor == view.cursor || cursor in view.history) {
+            mutable.value = state.value.copy(considered = state.value.considered.copy(error = "These stored pages could not advance. Return to your review.")); return
+        }
+        navigateConsidered(view.copy(cursor = cursor, history = view.history + listOf(view.cursor)))
+    }
+    fun previousConsidered() {
+        val view = state.value.record?.consideredView ?: return
+        if (view.history.isEmpty() || state.value.considered.loading) return
+        navigateConsidered(view.copy(cursor = view.history.last(), history = view.history.dropLast(1)))
+    }
+    fun sortConsidered(sort: DiscoveryConsideredSort) {
+        if (state.value.record?.consideredView?.sort == sort) return
+        navigateConsidered(DiscoveryConsideredView(sort = sort))
+    }
+    private fun navigateConsidered(view: DiscoveryConsideredView) {
+        if (!state.value.canBrowseConsidered) return
+        cancelConsideredRead()
+        mutable.value = state.value.copy(considered = state.value.considered.copy(loading = true, error = null))
+        editThen({ it.copy(consideredView = view) }) { fetchConsidered() }
+    }
+    fun retryConsidered() { if (state.value.canBrowseConsidered && !state.value.considered.loading) fetchConsidered(force = true) }
+    private fun fetchConsidered(force: Boolean = false) {
+        val b = binding?.takeIf(current) ?: return
+        val record = state.value.record ?: return
+        val operation = record.current ?: return
+        val snapshot = operation.consideredBinding() ?: return
+        val view = record.consideredView ?: return
+        if (!state.value.editable) return
+        val old = state.value.considered
+        if (!force && old.binding == snapshot && old.view == view && old.page != null) {
+            mutable.value = state.value.copy(considered = old.copy(loading = false, error = null)); return
+        }
+        cancelConsideredRead(); val token = consideredGeneration
+        mutable.value = state.value.copy(considered = DiscoveryConsideredState(snapshot, view, loading = true))
+        consideredJob = jobs.launch {
+            val result = transport.readConsidered(b.scope, snapshot.proposalId, view.cursor, view.sort)
+            if (!consideredCurrent(b, token, operation, view)) return@launch
+            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { ContentAccessAuthority.invalidate(b.scope); invalidate(); return@launch }
+            val access = grant(b) ?: return@launch
+            val page = (result as? ApiResult.Success)?.data
+            val accepted = page?.takeIf { snapshot.admits(it, operation, access, view.cursor) && (it.nextCursor == null || it.nextCursor !in view.history) &&
+                (consideredTotal?.takeIf { known -> known.first == snapshot }?.second?.let { total -> total == it.total } != false) }
+            if (accepted != null) consideredTotal = snapshot to accepted.total
+            mutable.value = state.value.copy(considered = DiscoveryConsideredState(snapshot, view, accepted, error = if (accepted != null) null else
+                if (page != null || result is ApiResult.HttpError && result.code in listOf(409, 410)) "These stored titles no longer match this review. Return to your review."
+                else "Stored titles could not be loaded. Retry this page."))
+        }
+    }
+    fun toggleConsidered(id: SearchMediaId) {
+        val review = state.value
+        val view = review.record?.consideredView ?: return
+        val page = review.considered.takeIf { !it.loading && it.view == view && it.binding == review.record.current?.consideredBinding() }?.page ?: return
+        val candidate = page.items.firstOrNull { it.mediaId == id && it.addable } ?: return
+        val primary = review.record.current?.record?.proposal?.choices.orEmpty().map { it.mediaId }
+        if (id in primary || id in review.record.excluded) return
+        edit { record ->
+            if (record.additions.any { it.mediaId == id }) record.copy(additions = record.additions.filter { it.mediaId != id },
+                selected = record.selected - id, kept = record.kept - id, excluded = record.excluded - id, savePinned = record.savePinned - id,
+                draft = record.draft?.let { draft -> if (when (val target = draft.target) {
+                    DiscoveryRefinementTarget.Results -> false
+                    is DiscoveryRefinementTarget.Title -> target.mediaId == id
+                    is DiscoveryRefinementTarget.Quality -> target.mediaId == id
+                }) draft.copy(target = DiscoveryRefinementTarget.Results) else draft })
+            else record.copy(additions = record.additions + candidate)
+        }
+    }
+    fun addConsideredPage(type: SearchMediaType) {
+        val review = state.value
+        val view = review.record?.consideredView ?: return
+        val page = review.considered.takeIf { !it.loading && it.view == view && it.binding == review.record.current?.consideredBinding() }?.page ?: return
+        val currentIds = review.workingIds.toSet()
+        val candidates = page.items.filter { it.mediaId.type == type && it.addable && it.mediaId !in currentIds && it.mediaId !in review.record.excluded }
+        if (candidates.isNotEmpty()) edit { it.copy(additions = it.additions + candidates) }
+    }
+    private suspend fun restoreAdded(b: PhoneSearchBinding, token: Long, record: DiscoveryReviewRecord, publishFailure: Boolean = true): DiscoveryReviewRecord? {
+        if (record.additions.isEmpty()) return record
+        val operation = record.current ?: return null
+        val snapshot = operation.consideredBinding() ?: return null
+        val rebuilt = ArrayList<DiscoveryConsideredCandidate>(record.additions.size)
+        for (chunk in record.additions.chunked(CONSIDERED_PAGE_SIZE)) {
+            if (!valid(b, token)) return null
+            val ids = chunk.map { it.mediaId }
+            val result = transport.lookupConsidered(b.scope, snapshot.proposalId, ids)
+            if (!valid(b, token)) return null
+            if (result is ApiResult.HttpError && result.code in listOf(401, 403)) { ContentAccessAuthority.invalidate(b.scope); invalidate(); return null }
+            val page = (result as? ApiResult.Success)?.data
+            val access = grant(b) ?: return null
+            if (page == null || !snapshot.admits(page, operation, access, null, ids) || page.items.any { !it.addable } ||
+                page.items.any { fresh -> chunk.first { it.mediaId == fresh.mediaId }.evidenceHash != fresh.evidenceHash }) {
+                if (publishFailure) mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Blocked, busy = false, additionsVerified = false,
+                    message = "Added titles could not be verified for this review. Retry their read before editing or saving.")
+                return null
+            }
+            val byId = page.items.associateBy { it.mediaId }
+            ids.forEach { rebuilt += byId.getValue(it) }
+        }
+        return record.copy(additions = rebuilt)
+    }
+    fun retryAddedTitles() {
+        val b = binding?.takeIf(current) ?: return
+        val record = state.value.record?.takeIf { it.current != null && it.pending == null && it.additions.isNotEmpty() } ?: return
+        if (state.value.busy || state.value.additionsVerified || !record.authority.matches(grant(b) ?: return)) return
+        generation++; val token = generation
+        mutable.value = state.value.copy(phase = DiscoveryReviewPhase.Restoring, busy = true, message = null)
+        job = jobs.launch {
+            val restored = restoreAdded(b, token, record) ?: return@launch
+            if (valid(b, token)) { mutable.value = state.value.copy(record = restored, phase = DiscoveryReviewPhase.Ready, busy = false, additionsVerified = true); fetchConsidered() }
+        }
+    }
+
     fun acceptCollectionRecovery(outcome: DiscoveryCollectionRecoveryOutcome) {
         val b = binding?.takeIf(current) ?: return
         if (state.value.visitId != outcome.reviewVisitId || !outcome.binding.index.matchesCache(b.scope)) return
         mutable.value = state.value.copy(collectionRecovery = outcome)
     }
-    fun invalidate() { generation++; job?.cancel(); job = null; binding = null; mutable.value = DiscoveryReviewState() }
+    fun invalidate() { cancelConsideredRead(); consideredTotal = null; generation++; job?.cancel(); job = null; binding = null; mutable.value = DiscoveryReviewState() }
     fun close() { closed = true; invalidate() }
 }
 

@@ -13,6 +13,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -27,6 +28,8 @@ interface MediaSearchTransport {
     suspend fun submitDiscoveryCommand(scope: ServerCacheScope, command: DiscoveryPreparedCommand): ApiResult<DiscoverySubmission> = ApiResult.ServerError("Discovery review is unavailable")
     suspend fun readDiscoveryOperation(scope: ServerCacheScope, requestId: String): ApiResult<DiscoveryOperation> = ApiResult.ServerError("Discovery review is unavailable")
     suspend fun cancelReviewedDiscovery(scope: ServerCacheScope, proposalId: String): ApiResult<JsonObject> = ApiResult.ServerError("Discovery review is unavailable")
+    suspend fun readConsidered(scope: ServerCacheScope, proposalId: String, cursor: String?, sort: DiscoveryConsideredSort): ApiResult<DiscoveryConsideredPage> = ApiResult.ServerError("Stored candidates are unavailable")
+    suspend fun lookupConsidered(scope: ServerCacheScope, proposalId: String, mediaIds: List<SearchMediaId>): ApiResult<DiscoveryConsideredPage> = ApiResult.ServerError("Stored candidates are unavailable")
     val supportsGlobalSearch: Boolean get() = false
     suspend fun globalSearch(request: GlobalSearchRequest): ApiResult<GlobalSearchResponse> = ApiResult.ServerError("Global search is unavailable")
     suspend fun queryMedia(searchText: String, limit: Int = SearchLimits.DEFAULT): ApiResult<List<SearchMediaWithStatus>>
@@ -172,6 +175,19 @@ class OkHttpMediaSearchTransport(
     override suspend fun cancelReviewedDiscovery(scope: ServerCacheScope, proposalId: String): ApiResult<JsonObject> =
         if (discoveryUuid(proposalId)) scopedDiscoveryApi(scope, "/api/v1/discovery/proposals/$proposalId/cancel", "{}")
         else ApiResult.ParseError("Invalid Discovery proposal identity")
+
+    override suspend fun readConsidered(scope: ServerCacheScope, proposalId: String, cursor: String?, sort: DiscoveryConsideredSort): ApiResult<DiscoveryConsideredPage> {
+        if (!discoveryUuid(proposalId) || cursor?.length?.let { it !in 1..4096 } == true) return ApiResult.ParseError("Invalid candidate page")
+        val url = "${scope.canonicalServerUrl}/api/v1/discovery/proposals/$proposalId/considered".toHttpUrl().newBuilder()
+            .addQueryParameter("page_size", CONSIDERED_PAGE_SIZE.toString()).addQueryParameter("sort", sort.name.lowercase())
+            .apply { cursor?.let { addQueryParameter("cursor", it) } }.build()
+        return scopedDiscoveryApi(scope, url.encodedPath + "?" + url.encodedQuery, null)
+    }
+    override suspend fun lookupConsidered(scope: ServerCacheScope, proposalId: String, mediaIds: List<SearchMediaId>): ApiResult<DiscoveryConsideredPage> {
+        if (!discoveryUuid(proposalId) || mediaIds.size !in 1..CONSIDERED_PAGE_SIZE || mediaIds.distinct().size != mediaIds.size || mediaIds.any { !it.isDiscoveryWork() })
+            return ApiResult.ParseError("Invalid added title identities")
+        return scopedDiscoveryApi(scope, "/api/v1/discovery/proposals/$proposalId/considered:lookup", json.encodeToString(DiscoveryConsideredIdentitiesRequest(mediaIds)))
+    }
 
     private suspend inline fun <reified T> scopedDiscoveryApi(scope: ServerCacheScope, path: String, body: String?): ApiResult<T> {
         val credentials = captureReview(scope) ?: return ApiResult.NetworkError("Library access changed; reconnect before checking Discovery.")

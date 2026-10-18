@@ -217,10 +217,15 @@ internal class PhoneSearchController(
         }
         if (old.mode == PhoneSearchMode.Search) { normalBeforeDiscovery = old; generation++; job?.cancel(); job = null }
         val outcome = record.current?.record?.proposal?.searchOutcome(record.query)?.let { result ->
-            result.copy(rows = result.rows.filter { it.sourceId !in record.excluded })
+            val projected = if (value.consideredOpen) value.considered.page?.takeIf {
+                value.considered.binding == record.current.consideredBinding() && value.considered.view == record.consideredView && !value.considered.loading
+            }?.items.orEmpty().filter { !it.selected && it.mediaId !in record.current.record.proposal!!.choices.map { choice -> choice.mediaId } }.map { it.searchRow() }
+            else result.rows + if (value.additionsVerified) record.additions.map { it.searchRow() } else emptyList()
+            result.copy(rows = if (value.consideredOpen) projected else projected.filter { it.sourceId !in record.excluded }, totalGroups = projected.size)
         } ?: if (!value.pending && value.phase !in setOf(DiscoveryReviewPhase.Restoring, DiscoveryReviewPhase.Running))
             failure(value.message ?: "Discover did not produce a review.") else null
-        publish(old.copy(identityKey = identity(old.query, old.hardFilters, old.resultTab, PhoneSearchMode.Discovery),
+        publish(old.copy(identityKey = identity(old.query, old.hardFilters, old.resultTab, PhoneSearchMode.Discovery,
+                if (value.consideredOpen) value.considered.key else record.current?.let { "review:${it.requestId}:${it.proposalRevision}" }),
             generation = generation, mode = PhoneSearchMode.Discovery, review = value,
             phase = if (outcome == null && value.busy) PhoneSearchPhase.LoadingFirst else PhoneSearchPhase.Ready, outcome = outcome, rows = emptyList(),
             nextCursor = null, canRetry = false, canLoadMore = false, canDiscover = false,
@@ -286,10 +291,10 @@ internal class PhoneSearchController(
             value.copy(rows = rows(outcome, value.resultTab, value.mode).orEmpty()) else value
     }
     private fun failure(message: String) = MediaSearchOutcome.Failure(state.value.query.trim(), SearchFailureKind.InvalidResponse, message, true)
-    private fun identity(query: String, filters: SearchMediaFilters, tab: PhoneSearchResultTab, mode: PhoneSearchMode): String {
+    private fun identity(query: String, filters: SearchMediaFilters, tab: PhoneSearchResultTab, mode: PhoneSearchMode, presentation: String? = null): String {
         val b = binding
         val values = listOf(b?.scope?.directoryName, query.trim(), Json.encodeToString(SearchMediaFilters.serializer(), filters), mode.name,
-            tab.name.takeIf { mode == PhoneSearchMode.Search })
+            tab.name.takeIf { mode == PhoneSearchMode.Search }) + listOfNotNull(presentation)
         return "search:" + digest(JsonArray(values.map { it?.let(::JsonPrimitive) ?: JsonNull }).toString())
     }
     private fun digest(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }

@@ -57,6 +57,20 @@ internal fun PhoneSearchPanel(
     showDiscovery: Boolean = true,
 ) {
     val state = presentation.state
+    val rowKeys = remember(state.rows) { state.rows.mapTo(HashSet()) { it.key } }
+    val onVisibleRows by rememberUpdatedState(presentation.actions.onVisibleRows)
+    // Both list branches publish into the same scoped, bounded artwork owner.
+    LaunchedEffect(presentation.listState, state.identityKey, state.generation, rowKeys) {
+        snapshotFlow {
+            presentation.listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+                (item.key as? String)?.takeIf { it in rowKeys }
+            }
+        }.distinctUntilChanged().collect { onVisibleRows(it) }
+    }
+    if (state.mode == PhoneSearchMode.Discovery && state.review?.consideredOpen == true) {
+        PhoneDiscoveryConsideredPanel(presentation, modifier, density)
+        return
+    }
     androidx.activity.compose.BackHandler(enabled = state.mode == PhoneSearchMode.Discovery &&
         state.review?.let { !it.pending && (it.record?.draft != null || it.record?.saveTitle != null) } == true &&
         !presentation.proposalSave.busy) {
@@ -79,15 +93,6 @@ internal fun PhoneSearchPanel(
         focusManager.clearFocus()
         presentation.actions.onClear()
     })
-    val rowKeys = remember(state.rows) { state.rows.mapTo(HashSet()) { it.key } }
-    val onVisibleRows by rememberUpdatedState(actions.onVisibleRows)
-    LaunchedEffect(presentation.listState, state.identityKey, state.generation, rowKeys) {
-        snapshotFlow {
-            presentation.listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
-                (item.key as? String)?.takeIf { it in rowKeys }
-            }
-        }.distinctUntilChanged().collect { onVisibleRows(it) }
-    }
     ModernBrowseTypography {
         MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(secondary = MaterialTheme.colorScheme.primary)) {
             LazyColumn(
@@ -162,6 +167,9 @@ internal fun PhoneSearchPanel(
                 if (state.mode == PhoneSearchMode.Discovery || state.review?.record != null || state.review?.message != null) item(key = "search:discovery-review", contentType = "review") {
                     PhoneDiscoveryReview(presentation)
                 }
+                if (state.mode == PhoneSearchMode.Discovery && state.review?.record?.saveTitle != null) {
+                    discoverySaveMembers(presentation)
+                } else {
                 item(key = "search:status", contentType = "status") {
                     when (state.phase) {
                         PhoneSearchPhase.Idle -> SearchCopy("Enter at least two characters to search the current server.", density)
@@ -222,6 +230,7 @@ internal fun PhoneSearchPanel(
                             selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
                     }
                 }
+                }
                 trailingContent()
             }
         }
@@ -229,7 +238,7 @@ internal fun PhoneSearchPanel(
 }
 
 @Composable
-private fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPresentation, density: FerrexStageDensityFamily, actionLabel: String) {
+internal fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchPresentation, density: FerrexStageDensityFamily, actionLabel: String) {
     val row = entry.row as SearchResultRow.Resolved
     val artwork = rememberPhoneSearchRowArtwork(presentation.artwork, entry)
     val typographyDensity = density.toSearchTypographyDensity()

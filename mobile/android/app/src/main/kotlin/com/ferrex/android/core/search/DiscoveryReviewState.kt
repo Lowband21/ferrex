@@ -1,6 +1,9 @@
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+
 package com.ferrex.android.core.search
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.json.*
 import java.security.MessageDigest
 
@@ -11,6 +14,7 @@ internal enum class DiscoveryReviewPhase { Restoring, Ready, Running, Unknown, F
     val selected: List<SearchMediaId>,
     val kept: List<SearchMediaId>,
     val excluded: List<SearchMediaId>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val additions: List<DiscoveryConsideredCandidate> = emptyList(),
 )
 @Serializable internal data class DiscoveryRefinementDraft(
     val proposalId: String,
@@ -41,6 +45,8 @@ internal enum class DiscoveryReviewPhase { Restoring, Ready, Running, Unknown, F
     val saveTitle: String? = null,
     val savePinned: List<SearchMediaId> = emptyList(),
     val history: List<DiscoveryReviewCheckpoint> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val additions: List<DiscoveryConsideredCandidate> = emptyList(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val consideredView: DiscoveryConsideredView? = null,
 ) {
     fun validate() {
         require(version == 1 && origin.length <= 2048 && query.isNotBlank() && query.toByteArray().size <= 32768)
@@ -53,11 +59,15 @@ internal enum class DiscoveryReviewPhase { Restoring, Ready, Running, Unknown, F
         require(draft == null || draft.instruction.toByteArray().size <= 8192)
         require(saveTitle == null || saveTitle.toByteArray().size <= 8192)
         require(savePinned.distinct().size == savePinned.size && savePinned.all { it.isDiscoveryWork() && it !in excluded })
+        require(additions.size <= 100_000 && additions.map { it.mediaId }.distinct().size == additions.size)
+        require(additions.all { it.mediaId.isDiscoveryWork() && it.addable && current?.record?.proposal?.choices?.none { c -> c.mediaId == it.mediaId } == true })
+        require(additions.isEmpty() || current?.consideredBinding() != null)
+        consideredView?.let { view -> require(view.history.size <= 100_000 && (view.history + listOf(view.cursor)).all { it == null || it.length in 1..4096 }) }
         require(history.size <= 50 && history.map { it.operation.requestId }.distinct().size == history.size)
         require(history.all { it.operation.authority == authority })
     }
     override fun toString() = "DiscoveryReviewRecord(version=$version, pending=${pending?.kind})"
-    fun checkpoint() = current?.let { DiscoveryReviewCheckpoint(it, selected.toList(), kept.toList(), excluded.toList()) }
+    fun checkpoint() = current?.let { DiscoveryReviewCheckpoint(it, selected.toList(), kept.toList(), excluded.toList(), additions.toList()) }
     fun archivedCurrent() = (history + listOfNotNull(checkpoint())).asReversed().distinctBy { it.operation.requestId }.asReversed().takeLast(50)
 }
 
@@ -70,11 +80,16 @@ internal data class DiscoveryReviewState(
     val visitId: String = java.util.UUID.randomUUID().toString(),
     /** Read-only collection receipt handoff; the existing collection journal remains sole writer. */
     val collectionRecovery: DiscoveryCollectionRecoveryOutcome? = null,
+    val considered: DiscoveryConsideredState = DiscoveryConsideredState(),
+    val additionsVerified: Boolean = true,
 ) {
-    val editable get() = phase == DiscoveryReviewPhase.Ready && !busy && record?.pending == null && record?.current != null
+    val editable get() = phase == DiscoveryReviewPhase.Ready && additionsVerified && !busy && record?.pending == null && record?.current != null
     val pending get() = record?.pending != null
-    val choices get() = record?.current?.record?.proposal?.choices.orEmpty()
-    val reviewedIds get() = choices.map { it.mediaId }.filter { it !in record?.excluded.orEmpty() }
+    val choices get() = record?.current?.record?.proposal?.choices.orEmpty() + if (additionsVerified) record?.additions.orEmpty().map { it.choice() } else emptyList()
+    val workingIds get() = record?.current?.record?.proposal?.choices.orEmpty().map { it.mediaId } + record?.additions.orEmpty().map { it.mediaId }
+    val consideredOpen get() = record?.consideredView != null && !pending
+    val canBrowseConsidered get() = editable && record?.current?.consideredBinding() != null
+    val reviewedIds get() = workingIds.filter { it !in record?.excluded.orEmpty() }
     val canContinueEvaluation get() = editable && record?.current?.record?.proposal?.canContinueEvaluation == true &&
         record.excluded.none { excluded -> choices.any { it.mediaId == excluded } }
     val canSave get() = editable && reviewedIds.isNotEmpty() && record?.current?.rule?.useWatchHistory == false

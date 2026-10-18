@@ -158,6 +158,15 @@ internal fun rememberPhoneSearchPresentation(
         onDiscoveryHistory = { if (online && reviewAction()) owner?.review?.visitHistory(it) },
         onResumeDiscovery = { if (reviewAction()) owner?.resumeReviewedDiscovery()?.let(liveQuery) },
         onReviewCompletedSave = { if (online && action() && liveSaveState.canReviewCompleted) liveReviewCompleted?.invoke() },
+        onOpenConsidered = { if (online && reviewAction()) owner?.review?.openConsidered() },
+        onCloseConsidered = { if (reviewAction()) owner?.review?.closeConsidered() },
+        onNextConsidered = { if (online && reviewAction()) owner?.review?.nextConsidered() },
+        onPreviousConsidered = { if (online && reviewAction()) owner?.review?.previousConsidered() },
+        onSortConsidered = { if (online && reviewAction()) owner?.review?.sortConsidered(it) },
+        onRetryConsidered = { if (online && reviewAction()) owner?.review?.retryConsidered() },
+        onToggleConsidered = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.toggleConsidered(it) } },
+        onAddConsideredPage = { if (reviewAction()) owner?.review?.addConsideredPage(if (display.resultTab == PhoneSearchResultTab.Movies) SearchMediaType.Movie else SearchMediaType.Series) },
+        onRetryAddedTitles = { if (online && reviewAction()) owner?.review?.retryAddedTitles() },
     )
     val artwork = PhoneSearchArtwork(display.identityKey, scope, imageLoader.takeIf { admitted }) { key ->
         if (ContentAccessAuthority.isCurrent(scope) && images.controllerState.scope == scope) images.controllerState.resolutionFor(key) else null

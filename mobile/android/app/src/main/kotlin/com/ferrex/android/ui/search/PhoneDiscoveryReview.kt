@@ -39,6 +39,10 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation) {
             // Ordinary Search must not edit or dismiss a draft belonging to the separate review.
             return@Column
         }
+        if (review.canBrowseConsidered) FerrexActionButton("Also considered", { focus.clearFocus(); actions.onOpenConsidered() },
+            enabled = !save.busy, role = FerrexActionRole.Secondary, testTag = "phone-discovery-considered-entry")
+        if (!review.additionsVerified && !review.pending && !review.busy) FerrexActionButton("Retry added titles", actions.onRetryAddedTitles,
+            enabled = !save.busy, role = FerrexActionRole.Retry, testTag = "phone-discovery-added-retry")
         if (review.pending) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (review.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -144,19 +148,6 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation) {
                         enabled = canEdit && !save.completed, isError = nameError != null, supportingText = { nameError?.let { Text(it) } }, singleLine = true)
                     Text("${review.reviewedIds.size} titles in the order below · Refresh manually", style = MaterialTheme.typography.bodySmall)
                     Text("Pin a title to keep it in the collection when suggestions refresh.", style = MaterialTheme.typography.bodySmall)
-                    review.choices.filter { it.mediaId in review.reviewedIds }.forEach { choice ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(choice.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Checkbox(choice.mediaId in record.savePinned, { actions.onSavePin(choice.mediaId) }, enabled = canEdit && !save.completed,
-                                modifier = Modifier.testTag("phone-discovery-save-pin:${choice.mediaId.type.routeSegment}:${choice.mediaId.id}"))
-                            Text("Pin", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FerrexActionButton(if (save.completed) "Saved" else if (save.busy) "Saving…" else "Save collection", actions.onSaveProposal,
-                            enabled = canEdit && !review.busy && save.canSubmit && nameError == null, testTag = "phone-discovery-save")
-                        FerrexActionButton("Cancel", actions.onCancelSave, enabled = canEdit, role = FerrexActionRole.Secondary)
-                    }
                 }
             }
         }
@@ -180,10 +171,21 @@ internal fun PhoneDiscoveryRowActions(entry: PhoneSearchRow, presentation: Phone
     val review = presentation.state.review ?: return
     val record = review.record ?: return
     val id = entry.row.sourceId
-    val enabled = review.phase == DiscoveryReviewPhase.Ready && !review.pending && !presentation.proposalSave.busy &&
-        record.draft == null && record.saveTitle == null
+    val enabled = review.editable && !presentation.proposalSave.busy &&
+        record.draft == null && record.saveTitle == null && id !in record.excluded
     val actions = presentation.actions
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val candidate = if (review.consideredOpen) review.considered.page?.items?.firstOrNull { it.mediaId == id } else record.additions.firstOrNull { it.mediaId == id }
+        candidate?.let { Text(it.status, style = MaterialTheme.typography.bodySmall) }
+        if (review.consideredOpen) {
+            val added = record.additions.any { it.mediaId == id }
+            FerrexActionButton(if (added) "Remove addition" else "Add to review", { actions.onToggleConsidered(entry.key) },
+                enabled = review.editable && !presentation.proposalSave.busy && !review.considered.loading && candidate?.addable == true && id !in record.excluded,
+                role = FerrexActionRole.Secondary, testTag = "phone-considered-add:${id.id}")
+            if (id in record.excluded) FerrexActionButton("Reconsider", { actions.onReconsiderDiscovery(id) }, enabled = review.editable && !presentation.proposalSave.busy,
+                role = FerrexActionRole.Secondary, testTag = "phone-considered-reconsider:${id.id}")
+            if (id !in review.workingIds) return@Column
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             FilterChip(id in record.selected, { actions.onSelectDiscovery(entry.key) }, label = { Text("Select") }, enabled = enabled,
                 modifier = Modifier.testTag("phone-discovery-select:${id.id}"))
