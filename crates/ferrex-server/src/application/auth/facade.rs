@@ -280,7 +280,20 @@ impl AuthApplicationFacade {
         user_id: Uuid,
     ) -> Result<Vec<UserSession>, AuthFacadeError> {
         let records = self.auth_service.list_sessions_for_user(user_id).await?;
-        Ok(records.into_iter().map(Self::map_session_record).collect())
+        let devices = self.device_trust_service.list_devices(user_id).await?;
+        let names: HashMap<_, _> = devices
+            .into_iter()
+            .map(|device| (device.id(), device.device_name().to_owned()))
+            .collect();
+        Ok(records
+            .into_iter()
+            .map(|record| {
+                let device_name = record
+                    .device_session_id
+                    .and_then(|id| names.get(&id).cloned());
+                Self::map_session_record(record, device_name)
+            })
+            .collect())
     }
 
     pub async fn revoke_user_session(
@@ -361,12 +374,16 @@ impl AuthApplicationFacade {
 }
 
 impl AuthApplicationFacade {
-    fn map_session_record(record: AuthSessionRecord) -> UserSession {
+    fn map_session_record(
+        record: AuthSessionRecord,
+        registered_name: Option<String>,
+    ) -> UserSession {
         let device_name = record
             .metadata
             .get("device_name")
             .and_then(Value::as_str)
-            .map(|s| s.to_string());
+            .map(|s| s.to_string())
+            .or(registered_name);
 
         UserSession {
             id: record.id,

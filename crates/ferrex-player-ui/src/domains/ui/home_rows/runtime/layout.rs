@@ -248,7 +248,10 @@ fn home_scene(
         && !crate::domains::ui::collections::authoring::browse_save_visible(
             state,
         )
-        && !shell_ui::tenfoot::editor_active(state)
+        // A retained couch return point must not suspend Home after the user
+        // deliberately navigates there in the same-app Desktop editor.
+        && (!shell_ui::tenfoot::editor_active(state)
+            || !state.interface_mode.is_tenfoot())
         && !crate::domains::ui::views::tenfoot::access::server_editing(state)
         && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
         && state

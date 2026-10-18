@@ -927,6 +927,61 @@ async fn account_retries_conflicts_and_concurrent_admin_removal(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn session_lists_include_the_registered_device_name(
+    pool: PgPool,
+) -> Result<()> {
+    let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let (user_id, _, _) =
+        register_user(&server, &state, "named_sessions", "Session#Pass123")
+            .await?;
+    let login = server.post("/api/v1/auth/device/login").json(&json!({
+        "username":"named_sessions", "password":"Session#Pass123", "remember_device":false,
+        "device_info":{"device_id":Uuid::new_v4(), "device_name":"Living room QA", "platform":"linux", "app_version":"test"}
+    })).await;
+    login.assert_status_ok();
+    let login: Value = login.json();
+    let access = extract_token_field(&login, "access_token");
+    let session_id = extract_token_field(&login, "session_id");
+    let own: Value = server
+        .get("/api/v1/users/sessions")
+        .add_header("Authorization", bearer(access))
+        .await
+        .json();
+    assert_eq!(
+        own.as_array()
+            .unwrap()
+            .iter()
+            .find(|session| session["id"] == session_id)
+            .unwrap()["device_name"],
+        "Living room QA"
+    );
+    promote_to_admin(&state, Uuid::parse_str(&user_id)?).await?;
+    let admin: Value = server
+        .get(&format!("/api/v1/admin/users/{user_id}/sessions"))
+        .add_header("Authorization", bearer(access))
+        .await
+        .json();
+    let sessions = admin.get("data").unwrap_or(&admin).as_array().unwrap();
+    assert_eq!(
+        sessions
+            .iter()
+            .find(|session| session["id"] == session_id)
+            .unwrap()["device_name"],
+        "Living room QA"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn self_sessions_enforce_ownership_and_logout_rolls_back_on_failure(
     pool: PgPool,
 ) -> Result<()> {

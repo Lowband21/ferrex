@@ -43,6 +43,7 @@ use crate::{
     state::State,
 };
 
+use super::components::measure::{self, LayoutWitness};
 use ferrex_core::player_prelude::{
     EpisodeID, ImageSize, Media, MediaID, MediaIDLike, MovieID, MovieLike,
     Priority, SeasonID, SeriesID, SeriesLike,
@@ -100,6 +101,18 @@ fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
     plan.typography.fact_label.measure = label_width;
     plan.typography.fact_value.measure =
         (plan.typography.metrics.overview_measure - label_width).max(1.0);
+    if let Some((_, _, _, _, height)) =
+        state.domains.ui.state.tenfoot_detail.hero_measure.filter(
+            |(media, width, viewport_height, scale, _)| {
+                Some(*media) == detail_media(state)
+                    && *width == plan.content_width.to_bits()
+                    && *viewport_height == plan.viewport_height.to_bits()
+                    && *scale == plan.scale.to_bits()
+            },
+        )
+    {
+        plan.backdrop.height = plan.backdrop.height.max(height);
+    }
     plan
 }
 
@@ -628,6 +641,7 @@ pub struct TenFootDetailState {
     panel_windows: HashMap<TenFootDetailPanelId, usize>,
     panel_positions: HashMap<TenFootDetailPanelId, usize>,
     channel_opener: Option<TenFootDetailAction>,
+    hero_measure: Option<(MediaID, u32, u32, u32, f32)>,
     channel_measure: Option<(MediaID, u32, u32, f32)>,
     metadata_measure: Option<(MediaID, u32, u32, f32)>,
     credit_measures: HashMap<TenFootDetailPanelId, CreditBandMeasure>,
@@ -643,6 +657,7 @@ impl Default for TenFootDetailState {
             panel_windows: HashMap::new(),
             panel_positions: HashMap::new(),
             channel_opener: None,
+            hero_measure: None,
             channel_measure: None,
             metadata_measure: None,
             credit_measures: HashMap::new(),
@@ -771,6 +786,25 @@ impl TenFootDetailState {
 
 #[derive(Debug, Clone)]
 pub enum TenFootDetailMessage {
+    LayoutReady {
+        media: MediaID,
+        focus: TenFootDetailFocusId,
+        witness: LayoutWitness,
+    },
+    HeroMeasured {
+        media: MediaID,
+        width: u32,
+        viewport_height: u32,
+        scale: u32,
+        height: f32,
+        witness: LayoutWitness,
+    },
+    ActionRevealed {
+        media: MediaID,
+        focus: TenFootDetailFocusId,
+        witness: LayoutWitness,
+        measurement: crate::common::input_focus::RevealMeasurement,
+    },
     Move(SpatialDirection),
     ActivateFocused,
     Activate(TenFootDetailFocusId),
@@ -2081,11 +2115,142 @@ pub fn at_header_boundary(state: &State, direction: SpatialDirection) -> bool {
         )
 }
 
+fn presentation_active(state: &State) -> bool {
+    is_tenfoot_detail_route(state)
+        && !state.domains.search.state.presentation.is_open()
+        && !state.domains.ui.state.collection_save.visible
+        && !crate::domains::ui::collections::authoring::browse_save_visible(
+            state,
+        )
+        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
+        && !super::access::server_editing(state)
+        && !crate::domains::ui::shell_ui::tenfoot::editor_active(state)
+        && state.windows.player_overlay_state()
+            == crate::domains::ui::windows::PlayerOverlayWindowState::Closed
+}
+
+fn focus_reveal_id(focus: &TenFootDetailFocusId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("tenfoot-detail-focus:{focus:?}"))
+}
+
+fn reveal_current_focus(
+    state: &mut State,
+    media: MediaID,
+    focus: TenFootDetailFocusId,
+    witness: LayoutWitness,
+) -> DomainUpdateResult {
+    let data = TenFootDetailData::from_state(state);
+    if !presentation_active(state)
+        || state.domains.ui.state.tenfoot_shell.header_focus.is_some()
+        || !witness.is_current(state)
+        || detail_media(state) != Some(media)
+        || state.domains.ui.state.tenfoot_detail.resolved_focus(&data)
+            != Some(focus.clone())
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if matches!(focus, TenFootDetailFocusId::Action(_)) {
+        let id = state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
+        return DomainUpdateResult::task(
+            crate::common::input_focus::measure_reveal(
+                state,
+                focus_reveal_id(&focus),
+                id,
+            )
+            .map(move |measurement| {
+                DomainMessage::Ui(
+                    TenFootDetailMessage::ActionRevealed {
+                        media,
+                        focus: focus.clone(),
+                        witness: witness.clone(),
+                        measurement,
+                    }
+                    .into(),
+                )
+            }),
+        );
+    }
+    let plan = tenfoot_detail_layout_plan(state);
+    let task = state.domains.ui.state.tenfoot_detail.scroll_task_for_focus(
+        &data,
+        &focus,
+        &plan,
+        plan.available_height,
+    );
+    DomainUpdateResult::task(task.map(DomainMessage::Ui))
+}
+
 pub fn update_tenfoot_detail(
     state: &mut State,
     message: TenFootDetailMessage,
 ) -> DomainUpdateResult {
     match message {
+        TenFootDetailMessage::LayoutReady {
+            media,
+            focus,
+            witness,
+        } => {
+            return reveal_current_focus(state, media, focus, witness);
+        }
+        TenFootDetailMessage::HeroMeasured {
+            media,
+            width,
+            viewport_height,
+            scale,
+            height,
+            witness,
+        } => {
+            if !presentation_active(state)
+                || !witness.is_current(state)
+                || detail_media(state) != Some(media)
+                || !height.is_finite()
+                || height < 0.0
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let plan = tenfoot_detail_layout_plan(state);
+            if width != plan.content_width.to_bits()
+                || viewport_height != plan.viewport_height.to_bits()
+                || scale != plan.scale.to_bits()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.domains.ui.state.tenfoot_detail.hero_measure =
+                Some((media, width, viewport_height, scale, height));
+            let data = TenFootDetailData::from_state(state);
+            return state
+                .domains
+                .ui
+                .state
+                .tenfoot_detail
+                .resolved_focus(&data)
+                .map(|focus| reveal_current_focus(state, media, focus, witness))
+                .unwrap_or_else(|| DomainUpdateResult::task(Task::none()));
+        }
+        TenFootDetailMessage::ActionRevealed {
+            media,
+            focus,
+            witness,
+            measurement,
+        } => {
+            let data = TenFootDetailData::from_state(state);
+            if presentation_active(state)
+                && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+                && matches!(focus, TenFootDetailFocusId::Action(_))
+                && witness.is_current(state)
+                && measurement.is_current(state)
+                && detail_media(state) == Some(media)
+                && state.domains.ui.state.tenfoot_detail.resolved_focus(&data)
+                    == Some(focus)
+            {
+                let detail = &mut state.domains.ui.state.tenfoot_detail;
+                detail.scroll_y = measurement.y;
+                detail.viewport_height = measurement.viewport_height;
+                let id = detail.scrollable_id.clone();
+                return DomainUpdateResult::task(measurement.apply(state, id));
+            }
+            return DomainUpdateResult::task(Task::none());
+        }
         TenFootDetailMessage::ChannelCommand { media, message } => {
             if !channel_facade_activation(media, &message)
                 || channel_controls_target(state) != Some(media)
@@ -2385,7 +2550,36 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
         ));
     }
 
-    let mut stage = column![view_hero(state, &data, focused.as_ref(), &plan)];
+    let witness = presentation_active(state)
+        .then(|| LayoutWitness::capture(state))
+        .flatten();
+    let hero = view_hero(state, &data, focused.as_ref(), &plan);
+    let hero = if let (Some(media), Some(witness)) =
+        (detail_media(state), witness.clone())
+    {
+        let width = plan.content_width.to_bits();
+        let viewport_height = plan.viewport_height.to_bits();
+        let scale = plan.scale.to_bits();
+        measure::height_at_least(
+            hero,
+            format!("hero:{media:?}:{}", witness.key()),
+            hero_height(&plan),
+            move |height| {
+                TenFootDetailMessage::HeroMeasured {
+                    media,
+                    width,
+                    viewport_height,
+                    scale,
+                    height,
+                    witness: witness.clone(),
+                }
+                .into()
+            },
+        )
+    } else {
+        hero
+    };
+    let mut stage = column![hero];
     if let Some(media) = data.channel_media {
         stage = stage.push(view_channel_controls(state, media, &plan));
     } else if data.channel_height > 0.0 {
@@ -2453,7 +2647,7 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
         .width(Length::Fill)
         .height(Length::Fill);
 
-    container(scroll)
+    let view: Element<'_, UiMessage> = container(scroll)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(tenfoot_surface_style(tenfoot_surface_tokens(
@@ -2461,7 +2655,25 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
             DetailForegroundSurface::StageField,
             DetailTone::Neutral,
         )))
-        .into()
+        .into();
+    if state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+        && let (Some(media), Some(focus), Some(witness)) =
+            (detail_media(state), focused, witness)
+    {
+        return measure::height(
+            view,
+            format!("detail-layout:{media:?}:{focus:?}:{}", witness.key()),
+            move |_| {
+                TenFootDetailMessage::LayoutReady {
+                    media,
+                    focus: focus.clone(),
+                    witness: witness.clone(),
+                }
+                .into()
+            },
+        );
+    }
+    view
 }
 
 fn view_channel_controls<'a>(
@@ -2730,7 +2942,9 @@ fn view_hero<'a>(
             .spacing(plan.hero_gap)
             .align_y(iced::Alignment::End),
     )
-    .height(Length::Fixed(hero_height(plan)))
+    // Text and the primary actions may exceed the artwork budget at short
+    // heights/large scale. Grow in the existing vertical scroll surface.
+    .height(Length::Shrink)
     .width(Length::Fill)
     .padding(hero_padding(plan))
     .clip(true)
@@ -2792,7 +3006,9 @@ fn focusable_action_button<'a>(
         ))
         .on_press(TenFootDetailMessage::Activate(focus_id.clone()).into());
 
-    button_element.into()
+    container(button_element)
+        .id(focus_reveal_id(&focus_id))
+        .into()
 }
 
 fn view_panel<'a>(
@@ -3965,6 +4181,49 @@ mod tests {
                 &layout,
             ),
         )
+    }
+
+    #[tokio::test]
+    async fn d6_short_hero_keeps_primary_action_inside_native_content_after_wrapping()
+     {
+        let state = State::new("http://127.0.0.1:9".into());
+        let mut data = detail_data(&[]);
+        data.title = "A deliberately long title that wraps across the constrained couch hero".into();
+        data.subtitle =
+            "Movie · Adventure, Science Fiction, Family, Animation".into();
+        data.metadata = vec![
+            "2026".into(),
+            "1h 44m".into(),
+            "Resume at 1m · 1% watched".into(),
+        ];
+        data.overview = "A long supplied overview retains its reading budget while the primary action remains reachable. ".repeat(8);
+        let focus = TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
+        for scale in [1.0, 1.5] {
+            let plan = layout_plan(960.0, 540.0, scale);
+            let hero = measure::height_at_least(
+                view_hero(&state, &data, Some(&focus), &plan),
+                "short-hero".into(),
+                hero_height(&plan),
+                |_| UiMessage::NoOp,
+            );
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 4096.0),
+                hero,
+            );
+            let action = ui
+                .find(focus_reveal_id(&focus))
+                .expect("primary action in native layout");
+            let bounds = action.bounds();
+            let visible = action
+                .visible_bounds()
+                .expect("primary action not clipped by hero");
+            assert!(
+                (bounds.height - visible.height).abs() < 0.01
+                    && (bounds.width - visible.width).abs() < 0.01,
+                "wrapping must grow the hero, not clip its action at scale {scale}: {bounds:?}, {visible:?}"
+            );
+        }
     }
 
     fn season_id(value: u128) -> SeasonID {

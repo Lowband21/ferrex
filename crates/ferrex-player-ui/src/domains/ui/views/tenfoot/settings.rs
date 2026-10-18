@@ -1,4 +1,5 @@
 //! Remote viewing preferences over the existing settings and playback owners.
+use super::components::measure::{self, LayoutWitness};
 use crate::{
     common::{
         focus::{
@@ -19,8 +20,10 @@ use crate::{
                 UiShellMessage,
                 tenfoot::{EditorTarget, Message},
             },
-            theme,
             types::ViewState,
+            views::components::primitives::{
+                ControlRole, ControlState, ControlStyle,
+            },
         },
     },
     state::State,
@@ -269,6 +272,69 @@ fn register(state: &mut State, actions: &[Action]) {
         .register(scene, targets);
 }
 
+/// Observe a reflow/return through the existing selected semantic control.
+/// No field-index estimates or separate remembered focus participate.
+pub fn layout_ready(
+    state: &mut State,
+    key: SemanticFocusKey,
+    witness: LayoutWitness,
+) -> DomainUpdateResult {
+    if !witness.is_current(state)
+        || !matches!(
+            super::route(state),
+            Some(super::Route::Settings | super::Route::Management(_))
+        )
+        || state.domains.ui.state.tenfoot_shell.header_focus.is_some()
+        || state.domains.ui.state.tenfoot_shell.confirm_sign_out
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let actions = actions(state);
+    register(state, &actions);
+    if state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .settings
+        .focus
+        .focused()
+        != Some(&key)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    reveal(state, key, witness)
+}
+
+fn reveal(
+    state: &State,
+    key: SemanticFocusKey,
+    witness: LayoutWitness,
+) -> DomainUpdateResult {
+    let id = state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .settings
+        .scrollable_id
+        .clone();
+    DomainUpdateResult::task(
+        crate::common::input_focus::measure_reveal(
+            state,
+            crate::common::input_focus::reveal_id(&key),
+            id,
+        )
+        .map(move |measurement| {
+            shell(UiShellMessage::TenFoot(Message::SettingsRevealed {
+                key: key.clone(),
+                witness: witness.clone(),
+                measurement,
+            }))
+        }),
+    )
+}
+
 pub fn activate(
     state: &mut State,
     expected_scene: &str,
@@ -323,20 +389,10 @@ pub fn input(state: &mut State, action: SpatialAction) -> DomainUpdateResult {
             let Some(key) = retained.focus.focused().cloned() else {
                 return DomainUpdateResult::task(Task::none());
             };
-            let id = retained.scrollable_id.clone();
-            DomainUpdateResult::task(
-                crate::common::input_focus::measure_reveal(
-                    state,
-                    crate::common::input_focus::reveal_id(&key),
-                    id,
-                )
-                .map(move |measurement| {
-                    shell(UiShellMessage::TenFoot(Message::SettingsRevealed {
-                        key: key.clone(),
-                        measurement,
-                    }))
-                }),
-            )
+            let Some(witness) = LayoutWitness::capture(state) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            reveal(state, key, witness)
         }
         SpatialAction::Activate => {
             let focused = state
@@ -404,20 +460,13 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
                         authority: ContentTaskAuthority::capture(state),
                     },
                 )))
-                .style(move |theme: &iced::Theme, status| {
-                    let mut style =
-                        iced::widget::button::secondary(theme, status);
-                    style.border = iced::Border {
-                        color: if has_focus {
-                            theme::MediaServerTheme::TEXT_PRIMARY
-                        } else {
-                            iced::Color::TRANSPARENT
-                        },
-                        width: if has_focus { 2.0 * scale } else { 0.0 },
-                        radius: (8.0 * scale).into(),
-                    };
-                    style
-                }),
+                .style(ControlStyle::new(sizes).contextual().button(
+                    ControlRole::Secondary,
+                    ControlState {
+                        focused: has_focus,
+                        selected: false,
+                    },
+                )),
         )
         .width(Length::Fill);
         // Widget operations can run on the cached view before its new highlight.
@@ -426,7 +475,7 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
             control.id(crate::common::input_focus::reveal_id(&action_key));
         content = content.push(control);
     }
-    let content = scrollable(
+    let content: Element<'_, DomainMessage> = scrollable(
         container(content)
             .max_width(1100.0 * scale)
             .padding([24.0 * scale, 48.0 * scale]),
@@ -436,8 +485,25 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
         shell(UiShellMessage::TenFoot(Message::SettingsScrolled(viewport)))
     })
     .width(Length::Fill)
-    .height(Length::Fill);
-    content.into()
+    .height(Length::Fill)
+    .into();
+    if state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
+        && let (Some(key), Some(witness)) =
+            (focused, LayoutWitness::capture(state))
+    {
+        return measure::height(
+            content,
+            format!("{}:{key:?}:{}", scene(state), witness.key()),
+            move |_| {
+                shell(UiShellMessage::TenFoot(Message::SettingsLayoutReady {
+                    key: key.clone(),
+                    witness: witness.clone(),
+                }))
+            },
+        );
+    }
+    content
 }
 
 #[cfg(test)]
@@ -449,6 +515,74 @@ mod tests {
     use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
     use futures::StreamExt;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn d6_settings_reflow_reveals_current_control_and_refuses_old_viewport_or_focus()
+     {
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user,
+                mode: AuthenticationMode::Online,
+            };
+        state.domains.ui.state.view = ViewState::UserSettings;
+        let main = iced::window::Id::unique();
+        state
+            .windows
+            .set(crate::domains::ui::windows::WindowKind::Main, main);
+        state.windows.focused = Some(main);
+        crate::common::input_focus::synchronize(&mut state);
+        crate::domains::ui::shell_ui::tenfoot::synchronize_controller(
+            &mut state,
+        );
+        let controls = actions(&state);
+        register(&mut state, &controls);
+        let selected = key(&controls[1]);
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .settings
+            .focus
+            .focus(selected.clone());
+        let before_resize = LayoutWitness::capture(&state).unwrap();
+        state.window_size = iced::Size::new(960.0, 540.0);
+        let rejected =
+            layout_ready(&mut state, selected.clone(), before_resize);
+        assert!(iced_runtime::task::into_stream(rejected.task).is_none());
+        let current = LayoutWitness::capture(&state).unwrap();
+        let revealed =
+            layout_ready(&mut state, selected.clone(), current.clone());
+        let mut stream = iced_runtime::task::into_stream(revealed.task)
+            .expect("current reflow must measure the real selected widget");
+        assert!(matches!(
+            stream.next().await,
+            Some(iced_runtime::Action::Widget(_))
+        ));
+        state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .settings
+            .focus
+            .focus(key(&controls[2]));
+        let moved = layout_ready(&mut state, selected, current.clone());
+        assert!(iced_runtime::task::into_stream(moved.task).is_none());
+        state.domains.ui.state.tenfoot_shell.controller_epoch.0 =
+            uuid::Uuid::new_v4();
+        assert!(
+            !current.is_current(&state),
+            "a reopened scene must reject its old presentation receipt"
+        );
+    }
 
     #[tokio::test]
     async fn completion_settings_pointer_opener_is_restored_and_stale_actions_are_refused()

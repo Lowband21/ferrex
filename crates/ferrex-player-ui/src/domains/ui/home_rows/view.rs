@@ -508,7 +508,21 @@ fn source_media_card<'a>(
             controls = controls.push(keyboard_action_with_id(
                 button(text(label).size(14.0 * layout.scale))
                     .padding([6.0 * layout.scale, 10.0 * layout.scale])
-                    .on_press(message.clone()),
+                    .on_press(message.clone())
+                    .style(
+                        crate::domains::ui::views::components::primitives::ControlStyle::new(
+                            &state.domains.ui.state.size_provider,
+                        )
+                        .contextual()
+                        .button(
+                            if matches!(action, Action::Play) {
+                                crate::domains::ui::views::components::primitives::ControlRole::Primary
+                            } else {
+                                crate::domains::ui::views::components::primitives::ControlRole::Secondary
+                            },
+                            Default::default(),
+                        ),
+                    ),
                 message,
                 layout.scale,
                 Id::from(format!(

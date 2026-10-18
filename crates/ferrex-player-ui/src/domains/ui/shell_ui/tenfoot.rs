@@ -136,8 +136,13 @@ pub enum Message {
     Access(tenfoot::access::Message),
     SearchKeyboard(super::search_keyboard::Message),
     SettingsScrolled(iced::widget::scrollable::Viewport),
+    SettingsLayoutReady {
+        key: crate::common::focus::SemanticFocusKey,
+        witness: tenfoot::components::measure::LayoutWitness,
+    },
     SettingsRevealed {
         key: crate::common::focus::SemanticFocusKey,
+        witness: tenfoot::components::measure::LayoutWitness,
         measurement: crate::common::input_focus::RevealMeasurement,
     },
     SettingsAction {
@@ -1211,8 +1216,22 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             retained.scroll_y = viewport.absolute_offset().y;
             retained.viewport_height = viewport.bounds().height;
         }
-        Message::SettingsRevealed { key, measurement } => {
-            if measurement.is_current(state)
+        Message::SettingsLayoutReady { key, witness } => {
+            return tenfoot::settings::layout_ready(state, key, witness);
+        }
+        Message::SettingsRevealed {
+            key,
+            witness,
+            measurement,
+        } => {
+            if witness.is_current(state)
+                && measurement.is_current(state)
+                && matches!(
+                    tenfoot::route(state),
+                    Some(Route::Settings | Route::Management(_))
+                )
+                && state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+                && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
                 && state
                     .domains
                     .ui
@@ -1800,4 +1819,127 @@ pub fn synchronize_follow(state: &mut State) -> Task<DomainMessage> {
         );
     }
     Task::batch(tasks)
+}
+
+#[cfg(test)]
+mod polish_tests {
+    use super::*;
+    use crate::domains::ui::home_rows::runtime::{self, layout};
+    use futures::StreamExt;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn d6_desktop_home_inside_editor_reads_then_returns_to_couch_with_authority_fence()
+     {
+        let body = Arc::new(Mutex::new(Vec::new()));
+        let capability = Arc::new(Mutex::new(Vec::new()));
+        let prepared = body.clone();
+        let prepared_capability = capability.clone();
+        let capability_response = capability.clone();
+        let response = body.clone();
+        let (mut state, server) = layout::tests::fixture_transport(
+            move |wire| {
+                *prepared_capability.lock().unwrap() = serde_json::to_vec(&serde_json::json!({
+                    "status": "success", "data": {"schema_version": 1, "server_id": wire.server_id, "home": {"version": 1}}
+                })).unwrap();
+                *prepared.lock().unwrap() = serde_json::to_vec(
+                    &ferrex_core::api::types::ApiResponse::success(wire.clone()),
+                ).unwrap();
+            },
+            vec![
+                Box::new(move |request| {
+                    assert!(request.starts_with(b"GET /api/v1/native-capabilities HTTP/1.1\r\n"));
+                    capability_response.lock().unwrap().clone()
+                }),
+                Box::new(move |request| {
+                    assert!(request.starts_with(b"GET /api/v1/home?include_hidden=true&limit=20 HTTP/1.1\r\n"));
+                    response.lock().unwrap().clone()
+                }),
+            ],
+        ).await;
+        let main = iced::window::Id::unique();
+        state
+            .windows
+            .set(crate::domains::ui::windows::WindowKind::Main, main);
+        state.domains.ui.state.view = ViewState::UserSettings;
+        state.domains.ui.state.tenfoot_shell.settings.scroll_y = 617.0;
+        let retained_scroll = state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .settings
+            .scrollable_id
+            .clone();
+        drop(enter_editor(
+            &mut state,
+            EditorTarget::Settings(SettingsSection::Display),
+        ));
+        assert!(editor_active(&state));
+        drop(super::super::destinations::select(
+            &mut state,
+            Destination::Home,
+        ));
+        let task = layout::reconcile(&mut state);
+        assert!(
+            layout::loading(&state),
+            "Desktop Home must read while the couch caller is retained"
+        );
+        assert!(runtime::channels::eligible(&state));
+        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+            while let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+                UiMessage::Library(
+                    crate::domains::ui::library_ui::LibraryUiMessage::HomeRows(
+                        message,
+                    ),
+                ),
+            ))) = stream.next().await
+            {
+                drop(runtime::update(&mut state, message));
+            }
+        }
+        server.join().unwrap();
+        assert!(layout::snapshot(&state).is_some());
+        assert!(!layout::loading(&state));
+        state.domains.ui.state.collection_save.visible = true;
+        assert!(
+            !runtime::channels::eligible(&state),
+            "editor exception cannot bypass a modal"
+        );
+        state.domains.ui.state.collection_save.visible = false;
+        drop(return_from_editor(&mut state));
+        assert!(state.interface_mode.is_tenfoot());
+        assert!(matches!(
+            state.domains.ui.state.view,
+            ViewState::UserSettings
+        ));
+        assert_eq!(
+            state.domains.ui.state.tenfoot_shell.settings.scrollable_id,
+            retained_scroll
+        );
+        assert_eq!(
+            state.domains.ui.state.tenfoot_shell.settings.scroll_y,
+            617.0
+        );
+        assert!(!editor_active(&state));
+
+        drop(enter_editor(
+            &mut state,
+            EditorTarget::Settings(SettingsSection::Display),
+        ));
+        if let crate::domains::auth::types::AuthenticationFlow::Authenticated { user, .. } =
+            &mut state.domains.auth.state.auth_flow
+        {
+            user.id = Uuid::new_v4();
+        }
+        state.content_access = None;
+        drop(return_from_editor(&mut state));
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        assert_eq!(state.domains.ui.state.scope, super::super::Scope::Home);
+        assert_eq!(
+            state.domains.ui.state.tenfoot_shell.notice.as_deref(),
+            Some("Account or server changed.")
+        );
+        assert!(layout::snapshot(&state).is_none());
+    }
 }

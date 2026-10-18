@@ -1,6 +1,5 @@
 //! Observe the existing native section's actual layout, without changing it.
 //! This uses the same Widget/Shell measurement seam as Browse's native host.
-use crate::domains::ui::messages::UiMessage;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget,
     layout::{Limits, Node},
@@ -9,22 +8,22 @@ use iced::advanced::{
 };
 use iced::{Element, Event, Length, Rectangle, Size, Vector};
 
-pub fn height<'a>(
-    content: Element<'a, UiMessage>,
+pub fn height<'a, Message: 'a>(
+    content: Element<'a, Message>,
     key: String,
-    measured: impl Fn(f32) -> UiMessage + 'a,
-) -> Element<'a, UiMessage> {
+    measured: impl Fn(f32) -> Message + 'a,
+) -> Element<'a, Message> {
     height_at_least(content, key, 0.0, measured)
 }
 
 /// Preserve a solved minimum band height while allowing native wrapped text
 /// to expand it. The observation remains the actual native layout height.
-pub fn height_at_least<'a>(
-    content: Element<'a, UiMessage>,
+pub fn height_at_least<'a, Message: 'a>(
+    content: Element<'a, Message>,
     key: String,
     minimum: f32,
-    measured: impl Fn(f32) -> UiMessage + 'a,
-) -> Element<'a, UiMessage> {
+    measured: impl Fn(f32) -> Message + 'a,
+) -> Element<'a, Message> {
     Element::new(Measure {
         content,
         key,
@@ -32,18 +31,20 @@ pub fn height_at_least<'a>(
         measured: Box::new(measured),
     })
 }
-struct Measure<'a> {
-    content: Element<'a, UiMessage>,
+struct Measure<'a, Message> {
+    content: Element<'a, Message>,
     key: String,
     minimum: f32,
-    measured: Box<dyn Fn(f32) -> UiMessage + 'a>,
+    measured: Box<dyn Fn(f32) -> Message + 'a>,
 }
 #[derive(Default)]
 struct State {
     key: String,
     height: Option<f32>,
 }
-impl Widget<UiMessage, iced::Theme, iced::Renderer> for Measure<'_> {
+impl<Message> Widget<Message, iced::Theme, iced::Renderer>
+    for Measure<'_, Message>
+{
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -101,7 +102,7 @@ impl Widget<UiMessage, iced::Theme, iced::Renderer> for Measure<'_> {
         cursor: mouse::Cursor,
         renderer: &iced::Renderer,
         clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, UiMessage>,
+        shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
         let height = layout.bounds().height;
@@ -166,7 +167,7 @@ impl Widget<UiMessage, iced::Theme, iced::Renderer> for Measure<'_> {
         renderer: &iced::Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, UiMessage, iced::Theme, iced::Renderer>>
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>>
     {
         self.content.as_widget_mut().overlay(
             &mut tree.children[0],
@@ -174,6 +175,55 @@ impl Widget<UiMessage, iced::Theme, iced::Renderer> for Measure<'_> {
             renderer,
             viewport,
             translation,
+        )
+    }
+}
+
+/// A presentation receipt is valid only for the current native scene and
+/// viewport. This carries no focus state; the caller checks its existing owner.
+#[derive(Debug, Clone)]
+pub struct LayoutWitness {
+    binding: crate::domains::ui::shell_ui::tenfoot::ControllerBinding,
+    authority: crate::common::messages::ContentTaskAuthority,
+    width: u32,
+    height: u32,
+    scale: u32,
+}
+impl LayoutWitness {
+    pub fn capture(state: &crate::state::State) -> Option<Self> {
+        let binding =
+            crate::domains::ui::shell_ui::tenfoot::controller_binding(state)?;
+        if state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+            != Some(binding.window)
+        {
+            return None;
+        }
+        let authority =
+            crate::common::messages::ContentTaskAuthority::capture(state)
+                .filter(|authority| authority.is_current(state))?;
+        Some(Self {
+            binding,
+            authority,
+            width: state.window_size.width.to_bits(),
+            height: state.window_size.height.to_bits(),
+            scale: state.domains.ui.state.size_provider.scale.to_bits(),
+        })
+    }
+    pub fn is_current(&self, state: &crate::state::State) -> bool {
+        crate::domains::ui::shell_ui::tenfoot::controller_binding(state)
+            == Some(self.binding)
+            && self.authority.is_current(state)
+            && self.width == state.window_size.width.to_bits()
+            && self.height == state.window_size.height.to_bits()
+            && self.scale
+                == state.domains.ui.state.size_provider.scale.to_bits()
+    }
+    pub fn key(&self) -> String {
+        format!(
+            "{:?}:{}:{}:{}",
+            self.binding, self.width, self.height, self.scale
         )
     }
 }

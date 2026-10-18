@@ -747,7 +747,7 @@ fn update_runtime_config(
         == crate::domains::settings::SettingsSection::Performance
         && offset > 0.0
     {
-        DomainUpdateResult::task(iced::widget::scrollable::scroll_to(
+        DomainUpdateResult::task(iced::widget::operation::scroll_to(
             "settings-performance",
             iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
         ))
