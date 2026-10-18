@@ -24,6 +24,16 @@ pub fn height_at_least<'a, Message: 'a>(
     minimum: f32,
     measured: impl Fn(f32) -> Message + 'a,
 ) -> Element<'a, Message> {
+    observe_height(content, key, minimum, move |height| Some(measured(height)))
+}
+
+/// Suspend a receipt without replacing its native content/widget tree.
+pub fn observe_height<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    key: String,
+    minimum: f32,
+    measured: impl Fn(f32) -> Option<Message> + 'a,
+) -> Element<'a, Message> {
     Element::new(Measure {
         content,
         key,
@@ -35,7 +45,7 @@ struct Measure<'a, Message> {
     content: Element<'a, Message>,
     key: String,
     minimum: f32,
-    measured: Box<dyn Fn(f32) -> Message + 'a>,
+    measured: Box<dyn Fn(f32) -> Option<Message> + 'a>,
 }
 #[derive(Default)]
 struct State {
@@ -111,7 +121,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer>
             && state.height.is_none_or(|old| (old - height).abs() > 0.25)
         {
             state.height = Some(height);
-            shell.publish((self.measured)(height));
+            if let Some(message) = (self.measured)(height) {
+                shell.publish(message);
+            }
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],

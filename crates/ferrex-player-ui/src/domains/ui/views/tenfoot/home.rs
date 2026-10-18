@@ -2152,6 +2152,7 @@ fn view_layout_row<'a>(
         label(row.title.clone(), 30.0 * layout.scale),
         Space::new().width(Length::Fill)
     ]
+    .spacing(12.0 * layout.scale)
     .align_y(iced::Alignment::Center);
     if layout_row_has_items(row) {
         let visible = layout

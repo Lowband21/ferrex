@@ -750,6 +750,11 @@ impl TenFootDetailState {
         plan: &DetailLayoutPlan,
         fallback_height: f32,
     ) -> Task<UiMessage> {
+        // Hero actions use their actual widget bounds. A later rail/metadata
+        // measurement must not undo that reveal by following the whole hero.
+        if matches!(focus, TenFootDetailFocusId::Action(_)) {
+            return Task::none();
+        }
         let Some((top, height)) = data.focus_vertical_bounds(focus, plan)
         else {
             return Task::none();
@@ -2554,19 +2559,22 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
         .then(|| LayoutWitness::capture(state))
         .flatten();
     let hero = view_hero(state, &data, focused.as_ref(), &plan);
-    let hero = if let (Some(media), Some(witness)) =
-        (detail_media(state), witness.clone())
-    {
-        let width = plan.content_width.to_bits();
-        let viewport_height = plan.viewport_height.to_bits();
-        let scale = plan.scale.to_bits();
-        measure::height_at_least(
-            hero,
-            format!("hero:{media:?}:{}", witness.key()),
-            hero_height(&plan),
-            move |height| {
+    let hero_receipt = detail_media(state).zip(witness.clone());
+    let hero_key = hero_receipt.as_ref().map_or_else(
+        || "hero:inactive".to_owned(),
+        |(media, witness)| format!("hero:{media:?}:{}", witness.key()),
+    );
+    let width = plan.content_width.to_bits();
+    let viewport_height = plan.viewport_height.to_bits();
+    let scale = plan.scale.to_bits();
+    let hero = measure::observe_height(
+        hero,
+        hero_key,
+        hero_height(&plan),
+        move |height| {
+            hero_receipt.as_ref().map(|(media, witness)| {
                 TenFootDetailMessage::HeroMeasured {
-                    media,
+                    media: *media,
                     width,
                     viewport_height,
                     scale,
@@ -2574,11 +2582,9 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
                     witness: witness.clone(),
                 }
                 .into()
-            },
-        )
-    } else {
-        hero
-    };
+            })
+        },
+    );
     let mut stage = column![hero];
     if let Some(media) = data.channel_media {
         stage = stage.push(view_channel_controls(state, media, &plan));
@@ -2656,24 +2662,27 @@ pub fn view_tenfoot_detail(state: &State) -> Element<'_, UiMessage> {
             DetailTone::Neutral,
         )))
         .into();
-    if state.domains.ui.state.tenfoot_shell.header_focus.is_none()
-        && let (Some(media), Some(focus), Some(witness)) =
-            (detail_media(state), focused, witness)
-    {
-        return measure::height(
-            view,
-            format!("detail-layout:{media:?}:{focus:?}:{}", witness.key()),
-            move |_| {
-                TenFootDetailMessage::LayoutReady {
-                    media,
-                    focus: focus.clone(),
-                    witness: witness.clone(),
-                }
-                .into()
-            },
-        );
-    }
-    view
+    let receipt = detail_media(state).zip(focused).zip(witness).filter(|_| {
+        state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+    });
+    let observed = receipt.as_ref().map_or_else(
+        || "detail-layout:inactive".to_owned(),
+        |((media, focus), witness)| {
+            format!("detail-layout:{media:?}:{focus:?}:{}", witness.key())
+        },
+    );
+    // Retain the same native scroll subtree when the header or a child takes
+    // input. Scene/viewport changes reset the observer receipt, not its child.
+    measure::observe_height(view, observed, 0.0, move |_| {
+        receipt.as_ref().map(|((media, focus), witness)| {
+            TenFootDetailMessage::LayoutReady {
+                media: *media,
+                focus: focus.clone(),
+                witness: witness.clone(),
+            }
+            .into()
+        })
+    })
 }
 
 fn view_channel_controls<'a>(
@@ -2835,30 +2844,56 @@ fn view_hero<'a>(
         DetailForegroundSurface::ControlShelf,
         DetailTone::Neutral,
     );
-    let action_shelf = container(action_row)
+    let compact = plan.available_height < 520.0 * plan.scale;
+    let action_focus = focused
+        .filter(|focus| matches!(focus, TenFootDetailFocusId::Action(_)));
+    let mut action_shelf = container(action_row)
         .padding([action_shelf_padding(plan), 0.0])
         .width(Length::Shrink)
         .style(tenfoot_surface_style(action_shelf_tokens));
+    if !compact && let Some(focus) = action_focus {
+        // The shelf includes the existing focus-paint breathing room, unlike
+        // the bare button whose outline can sit flush against the viewport.
+        action_shelf = action_shelf.id(focus_reveal_id(focus));
+    }
+    let text_gap = plan
+        .typography
+        .hero_title
+        .spacing_after
+        .max(plan.typography.hero_eyebrow.spacing_after)
+        .clamp(8.0, 18.0);
+    let title = budgeted_text(
+        data.title.clone(),
+        role_text_style(plan, DetailTextRole::HeroTitle, hero_measure),
+        hero_width,
+    );
+    let (title_group, tail_action_shelf): (
+        Element<'a, UiMessage>,
+        Option<Element<'a, UiMessage>>,
+    ) = if compact {
+        // At short heights the existing title and action shelf travel as one
+        // measured target. Descriptive copy follows, without duplicating title
+        // text or changing the action graph/identity.
+        let mut group =
+            container(column![title, action_shelf].spacing(text_gap))
+                .width(hero_width);
+        if let Some(focus) = action_focus {
+            group = group.id(focus_reveal_id(focus));
+        }
+        (group.into(), None)
+    } else {
+        (title, Some(action_shelf.into()))
+    };
 
     let mut text_column = Column::new()
-        .spacing(
-            plan.typography
-                .hero_title
-                .spacing_after
-                .max(plan.typography.hero_eyebrow.spacing_after)
-                .clamp(8.0, 18.0),
-        )
+        .spacing(text_gap)
         .width(hero_width)
         .push(budgeted_text(
             data.eyebrow.clone(),
             role_text_style(plan, DetailTextRole::HeroEyebrow, hero_measure),
             hero_width,
         ))
-        .push(budgeted_text(
-            data.title.clone(),
-            role_text_style(plan, DetailTextRole::HeroTitle, hero_measure),
-            hero_width,
-        ));
+        .push(title_group);
     if !data.subtitle.is_empty() {
         text_column = text_column.push(budgeted_text(
             data.subtitle.clone(),
@@ -2916,7 +2951,9 @@ fn view_hero<'a>(
             hero_width,
         ));
     }
-    text_column = text_column.push(action_shelf);
+    if let Some(action_shelf) = tail_action_shelf {
+        text_column = text_column.push(action_shelf);
+    }
 
     if let Some(notice) = data.notice.as_ref() {
         let notice_text_style =
@@ -2937,11 +2974,13 @@ fn view_hero<'a>(
         );
     }
 
-    container(
-        row![image, text_column]
-            .spacing(plan.hero_gap)
-            .align_y(iced::Alignment::End),
-    )
+    container(row![image, text_column].spacing(plan.hero_gap).align_y(
+        if compact {
+            iced::Alignment::Start
+        } else {
+            iced::Alignment::End
+        },
+    ))
     // Text and the primary actions may exceed the artwork budget at short
     // heights/large scale. Grow in the existing vertical scroll surface.
     .height(Length::Shrink)
@@ -3006,9 +3045,7 @@ fn focusable_action_button<'a>(
         ))
         .on_press(TenFootDetailMessage::Activate(focus_id.clone()).into());
 
-    container(button_element)
-        .id(focus_reveal_id(&focus_id))
-        .into()
+    button_element.into()
 }
 
 fn view_panel<'a>(
@@ -4186,7 +4223,6 @@ mod tests {
     #[tokio::test]
     async fn d6_short_hero_keeps_primary_action_inside_native_content_after_wrapping()
      {
-        let state = State::new("http://127.0.0.1:9".into());
         let mut data = detail_data(&[]);
         data.title = "A deliberately long title that wraps across the constrained couch hero".into();
         data.subtitle =
@@ -4199,7 +4235,15 @@ mod tests {
         data.overview = "A long supplied overview retains its reading budget while the primary action remains reachable. ".repeat(8);
         let focus = TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
         for scale in [1.0, 1.5] {
-            let plan = layout_plan(960.0, 540.0, scale);
+            let mut state = State::new("http://127.0.0.1:9".into());
+            state.window_size = iced::Size::new(960.0, 540.0);
+            state.domains.ui.state.size_provider =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            state.domains.ui.state.scaled_layout = ScaledLayout::new(
+                state.domains.ui.state.size_provider.scale,
+                grid::EFFECTIVE_SPACING,
+            );
+            let plan = tenfoot_detail_layout_plan(&state);
             let hero = measure::height_at_least(
                 view_hero(&state, &data, Some(&focus), &plan),
                 "short-hero".into(),
@@ -4222,6 +4266,25 @@ mod tests {
                 (bounds.height - visible.height).abs() < 0.01
                     && (bounds.width - visible.width).abs() < 0.01,
                 "wrapping must grow the hero, not clip its action at scale {scale}: {bounds:?}, {visible:?}"
+            );
+            assert!(
+                bounds.height <= plan.available_height,
+                "short title/action context must fit below the measured shell header at scale {scale}: {bounds:?}"
+            );
+            let mut presentation = TenFootDetailState::new();
+            presentation.viewport_height = plan.available_height;
+            presentation.scroll_y =
+                (bounds.y + bounds.height - plan.available_height).max(0.0);
+            let revealed_y = presentation.scroll_y;
+            let _ = presentation.scroll_task_for_focus(
+                &data,
+                &focus,
+                &plan,
+                plan.available_height,
+            );
+            assert_eq!(
+                presentation.scroll_y, revealed_y,
+                "late panel measurements must retain the native action reveal"
             );
         }
     }

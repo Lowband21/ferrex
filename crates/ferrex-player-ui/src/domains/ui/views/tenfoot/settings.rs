@@ -487,23 +487,24 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     .width(Length::Fill)
     .height(Length::Fill)
     .into();
-    if state.domains.ui.state.tenfoot_shell.header_focus.is_none()
-        && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
-        && let (Some(key), Some(witness)) =
-            (focused, LayoutWitness::capture(state))
-    {
-        return measure::height(
-            content,
-            format!("{}:{key:?}:{}", scene(state), witness.key()),
-            move |_| {
-                shell(UiShellMessage::TenFoot(Message::SettingsLayoutReady {
-                    key: key.clone(),
-                    witness: witness.clone(),
-                }))
-            },
-        );
-    }
-    content
+    // Keep the native scroll widget tree stable while header/modal ownership
+    // changes. Only the receipt is suspended; the wrapper is never replaced.
+    let receipt = focused.zip(LayoutWitness::capture(state)).filter(|_| {
+        state.domains.ui.state.tenfoot_shell.header_focus.is_none()
+            && !state.domains.ui.state.tenfoot_shell.confirm_sign_out
+    });
+    let observed = receipt.as_ref().map_or_else(
+        || format!("{}:inactive", scene(state)),
+        |(key, witness)| format!("{}:{key:?}:{}", scene(state), witness.key()),
+    );
+    measure::observe_height(content, observed, 0.0, move |_| {
+        receipt.as_ref().map(|(key, witness)| {
+            shell(UiShellMessage::TenFoot(Message::SettingsLayoutReady {
+                key: key.clone(),
+                witness: witness.clone(),
+            }))
+        })
+    })
 }
 
 #[cfg(test)]
