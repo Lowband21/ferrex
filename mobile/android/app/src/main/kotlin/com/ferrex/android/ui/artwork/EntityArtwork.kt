@@ -11,8 +11,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.*
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.ferrex.android.core.artwork.*
 import com.ferrex.android.core.image.*
 import com.ferrex.android.ui.components.FerrexAsyncImage
@@ -38,6 +40,7 @@ import kotlin.math.roundToInt
 
 @Composable internal fun ArtworkImage(variant: ArtworkVariant?, slot: ArtworkSlot, title: String, modifier: Modifier = Modifier, localPath: String? = null) {
     val ui = LocalArtworkUi.current
+    val context = LocalContext.current
     val key = variant?.let { ImageRequestKey(it.iid, slot.category) }
     DisposableEffect(ui?.demand, key, localPath) {
         if(key != null && localPath == null && ui != null) ui.demand[key] = (ui.demand[key] ?: 0) + 1
@@ -47,7 +50,13 @@ import kotlin.math.roundToInt
     val crop = variant?.crop ?: ArtworkCrop()
     Box(modifier.clip(RoundedCornerShape(4.dp)).background(com.ferrex.android.ui.theme.ModernBrowseTheme.DetailsAction), contentAlignment = Alignment.Center) {
         if(ui?.loader != null && (localPath != null || resolution is ImageResolution.Ready)) {
-            AsyncImage(model = localPath?.let { java.io.File(it) } ?: (resolution as ImageResolution.Ready).url,
+            val source = localPath?.let { java.io.File(it) } ?: (resolution as ImageResolution.Ready).url
+            val request = remember(context, source) {
+                // Coil 2.7's CrossfadePainter rescales with the load-time ContentScale.
+                // Keep the normalized artwork crop in the single outer draw pass.
+                ImageRequest.Builder(context).data(source).crossfade(false).build()
+            }
+            AsyncImage(model = request,
                 imageLoader = ui.loader, contentDescription = title, modifier = Modifier.fillMaxSize(),
                 contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
         } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = slot.category)

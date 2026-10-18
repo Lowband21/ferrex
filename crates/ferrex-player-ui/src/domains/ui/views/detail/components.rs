@@ -2772,9 +2772,43 @@ pub fn view_detail_media_rail_card(
     sizes: &SizeProvider,
     priority: Priority,
 ) -> Element<'static, UiMessage> {
+    media_rail_card_content(rail, item, metrics, plan, sizes, priority, None)
+}
+
+/// The same artwork/identity factory with a natural native caption for a
+/// caller that owns measured focus and viewport reveal.
+pub fn view_detail_media_rail_card_with_native_caption(
+    rail: &DetailMediaRail,
+    item: &DetailMediaRailItem,
+    metrics: DetailRailMetrics,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+    priority: Priority,
+    caption_id: iced::widget::Id,
+) -> Element<'static, UiMessage> {
+    media_rail_card_content(
+        rail,
+        item,
+        metrics,
+        plan,
+        sizes,
+        priority,
+        Some(caption_id),
+    )
+}
+
+fn media_rail_card_content(
+    rail: &DetailMediaRail,
+    item: &DetailMediaRailItem,
+    metrics: DetailRailMetrics,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+    priority: Priority,
+    native_caption: Option<iced::widget::Id>,
+) -> Element<'static, UiMessage> {
     let image_layout = rail_art_layout(rail.card_variant, metrics, sizes);
-    let uses_shader_text =
-        rail_item_uses_shader_text(rail.card_variant, &item.artwork);
+    let uses_shader_text = native_caption.is_none()
+        && rail_item_uses_shader_text(rail.card_variant, &item.artwork);
     let item_identity = format!("{}:{}", rail.stable_key, item.stable_id);
     let image_request_size = item.request_size();
     let meta = media_rail_item_meta(item);
@@ -2785,7 +2819,8 @@ pub fn view_detail_media_rail_card(
         Length::Fixed(image_layout.width),
         Length::Fixed(image_layout.height),
         DetailArtworkRenderOptions {
-            item_identity: uses_shader_text.then_some(item_identity.as_str()),
+            item_identity: (uses_shader_text || native_caption.is_some())
+                .then_some(item_identity.as_str()),
             carousel_key: rail.carousel_key.as_ref(),
             request_size: image_request_size,
             skip_request: image_request_size.is_none(),
@@ -2805,14 +2840,43 @@ pub fn view_detail_media_rail_card(
             sizes.spacing.xs
         })
         .width(Length::Fixed(metrics.card_width))
-        .height(Length::Fixed(metrics.card_height))
+        .height(if native_caption.is_some() {
+            Length::Shrink
+        } else {
+            Length::Fixed(metrics.card_height)
+        })
         .push(image);
 
     if matches!(rail.card_variant, DetailRailCardVariant::Profile) {
         content = content.align_x(Alignment::Center);
     }
 
-    if !uses_shader_text {
+    if let Some(caption_id) = native_caption {
+        let mut title_style = title_style;
+        let mut subtitle_style = subtitle_style;
+        title_style.overflow = DetailTextOverflow::Wrap;
+        subtitle_style.overflow = DetailTextOverflow::Wrap;
+        let mut captions = column![styled_text(
+            item.title.clone(),
+            title_style,
+            detail_text_color(title_style.color_intent),
+            Length::Fill,
+            false,
+        )]
+        .spacing(sizes.spacing.xs)
+        .width(Length::Fill);
+        if let Some(meta) = meta {
+            captions = captions.push(styled_text(
+                meta,
+                subtitle_style,
+                detail_text_color(subtitle_style.color_intent),
+                Length::Fill,
+                false,
+            ));
+        }
+        content = content
+            .push(container(captions).id(caption_id).width(Length::Fill));
+    } else if !uses_shader_text {
         content = content
             .push(styled_text(
                 item.title.clone(),
