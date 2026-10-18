@@ -27,5 +27,6 @@ async fn retire(
             )
             .await,
         true,
+        "receiver.retire",
     )
 }

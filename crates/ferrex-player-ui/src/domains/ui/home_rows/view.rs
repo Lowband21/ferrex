@@ -357,11 +357,16 @@ pub(super) fn layout_card_geometry(
     let layout = &state.domains.ui.state.scaled_layout;
     if wide {
         let scale = layout.scale;
+        // Continue cards have a two-line heading, progress and compact actions;
+        // unlike discovery cards they do not need a reserved synopsis region.
+        // Keep reflection behind those controls without an empty body pushing
+        // subsequent Home rows below the viewport at larger interface scales.
+        let card_height = (424.0_f32 * 0.41 + 192.0) * scale;
         SurfaceGeometry {
             columns: 1,
             card_width: 424.0 * scale,
-            card_height: (424.0_f32 * 0.41 + 290.0) * scale,
-            row_height: (424.0_f32 * 0.41 + 306.0) * scale,
+            card_height,
+            row_height: card_height + 16.0 * scale,
             gap: 16.0 * scale,
         }
     } else {
@@ -501,7 +506,9 @@ fn source_media_card<'a>(
     ] {
         if let Some(message) = message {
             controls = controls.push(keyboard_action_with_id(
-                button(label).on_press(message.clone()),
+                button(text(label).size(14.0 * layout.scale))
+                    .padding([6.0 * layout.scale, 10.0 * layout.scale])
+                    .on_press(message.clone()),
                 message,
                 layout.scale,
                 Id::from(format!(

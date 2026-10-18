@@ -444,3 +444,219 @@ async fn connected_ordinary_status_requires_real_binding_and_never_writes_progre
     ));
     Ok(())
 }
+
+// A sequence is deliberately not transactional: it records each actual attempt
+// while the AFTER INSERT trigger proves the snapshot write itself rolls back.
+async fn snapshot_failure_trigger(
+    pool: &PgPool,
+    code: &str,
+    count: i64,
+) -> Result<()> {
+    assert!(matches!(code, "40001" | "40P01" | "08006"));
+    sqlx::query("CREATE SEQUENCE snapshot_attempts")
+        .execute(pool)
+        .await?;
+    sqlx::query(&format!(r#"
+        CREATE FUNCTION fail_snapshot_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF nextval('snapshot_attempts') <= {count} THEN
+                RAISE EXCEPTION 'injected snapshot failure' USING ERRCODE = '{code}';
+            END IF;
+            RETURN NEW;
+        END $$
+    "#)).execute(pool).await?;
+    sqlx::query("CREATE TRIGGER fail_snapshot_attempt AFTER INSERT OR UPDATE ON companion_connected_states FOR EACH ROW EXECUTE FUNCTION fail_snapshot_attempt()")
+        .execute(pool).await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn snapshot_retries_aborted_write_with_original_identity(
+    pool: PgPool,
+) -> Result<()> {
+    let account = owner(&pool).await?;
+    let actor = actor(&pool, account).await?;
+    let repo = PostgresCompanionRepository::new(pool.clone());
+    let receiver = receiver(&repo, actor).await?;
+    let snapshot = idle(receiver.incarnation);
+    snapshot_failure_trigger(&pool, "40001", 1).await?;
+    let actual = repo
+        .publish_connected_state(actor, receiver.incarnation, snapshot.clone())
+        .await?;
+    assert_eq!(actual, snapshot);
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT last_value FROM snapshot_attempts")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(attempts, 2);
+    let saved: serde_json::Value = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+        .bind(account).bind(receiver.incarnation).fetch_one(&pool).await?;
+    assert_eq!(saved, serde_json::to_value(&snapshot)?);
+    // A caller replay stays on the existing sequence; it cannot produce another write.
+    assert_eq!(
+        repo.publish_connected_state(
+            actor,
+            receiver.incarnation,
+            snapshot.clone()
+        )
+        .await?,
+        snapshot
+    );
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT last_value FROM snapshot_attempts")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(attempts, 2);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn snapshot_aborted_retry_budget_is_finite_and_rolls_back(
+    pool: PgPool,
+) -> Result<()> {
+    let account = owner(&pool).await?;
+    let actor = actor(&pool, account).await?;
+    let repo = PostgresCompanionRepository::new(pool.clone());
+    let receiver = receiver(&repo, actor).await?;
+    snapshot_failure_trigger(&pool, "40P01", 10).await?;
+    let result = repo
+        .publish_connected_state(
+            actor,
+            receiver.incarnation,
+            idle(receiver.incarnation),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(CompanionError::Storage(sqlx::Error::Database(e))) if e.code().as_deref() == Some("40P01"))
+    );
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT last_value FROM snapshot_attempts")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(attempts, 3);
+    let saved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_states WHERE owner_id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(saved, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn snapshot_connection_failure_is_never_retried(
+    pool: PgPool,
+) -> Result<()> {
+    let account = owner(&pool).await?;
+    let actor = actor(&pool, account).await?;
+    let repo = PostgresCompanionRepository::new(pool.clone());
+    let receiver = receiver(&repo, actor).await?;
+    snapshot_failure_trigger(&pool, "08006", 1).await?;
+    let result = repo
+        .publish_connected_state(
+            actor,
+            receiver.incarnation,
+            idle(receiver.incarnation),
+        )
+        .await;
+    assert!(
+        matches!(result, Err(CompanionError::Storage(sqlx::Error::Database(e))) if e.code().as_deref() == Some("08006"))
+    );
+    let attempts: i64 =
+        sqlx::query_scalar("SELECT last_value FROM snapshot_attempts")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(attempts, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn snapshot_recovers_from_concurrent_account_update(
+    pool: PgPool,
+) -> Result<()> {
+    let account = owner(&pool).await?;
+    let actor = actor(&pool, account).await?;
+    let repo = PostgresCompanionRepository::new(pool.clone());
+    let receiver = receiver(&repo, actor).await?;
+    let snapshot = idle(receiver.incarnation);
+    let original = snapshot.clone();
+    let mut blocker = pool.begin().await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await?;
+    sqlx::query(
+        "UPDATE users SET display_name='Concurrent account update' WHERE id=$1",
+    )
+    .bind(account)
+    .execute(&mut *blocker)
+    .await?;
+    let publish = tokio::spawn(async move {
+        repo.publish_connected_state(actor, receiver.incarnation, snapshot)
+            .await
+    });
+    // Release only after publication acquired its repeatable-read snapshot and
+    // is actually waiting on the updated account row. This produces ExecLockRows
+    // 40001 at the production begin_on boundary, without timing assumptions.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1 = ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&pool).await?;
+            if waiting { break Ok::<_, sqlx::Error>(()); }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await??;
+    blocker.commit().await?;
+    let actual =
+        tokio::time::timeout(std::time::Duration::from_secs(3), publish)
+            .await???;
+    assert_eq!(actual, original);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn snapshot_retry_rechecks_concurrently_revoked_authority(
+    pool: PgPool,
+) -> Result<()> {
+    let account = owner(&pool).await?;
+    let actor = actor(&pool, account).await?;
+    let repo = PostgresCompanionRepository::new(pool.clone());
+    let receiver = receiver(&repo, actor).await?;
+    let mut blocker = pool.begin().await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *blocker)
+        .await?;
+    sqlx::query("UPDATE auth_sessions SET revoked=true WHERE id=$1")
+        .bind(actor.auth_session_id)
+        .execute(&mut *blocker)
+        .await?;
+    let publish = tokio::spawn(async move {
+        repo.publish_connected_state(
+            actor,
+            receiver.incarnation,
+            idle(receiver.incarnation),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1 = ANY(pg_blocking_pids(pid)))")
+                .bind(pid).fetch_one(&pool).await?;
+            if waiting { break Ok::<_, sqlx::Error>(()); }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await??;
+    blocker.commit().await?;
+    let result =
+        tokio::time::timeout(std::time::Duration::from_secs(3), publish)
+            .await??;
+    assert!(matches!(result, Err(CompanionError::Unauthorized)));
+    let saved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_states WHERE owner_id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(saved, 0);
+    Ok(())
+}

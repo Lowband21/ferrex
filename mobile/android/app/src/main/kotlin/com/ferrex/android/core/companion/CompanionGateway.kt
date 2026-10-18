@@ -414,7 +414,13 @@ class CompanionGateway(
     }
     /** Synchronous immutable pair capture for the released adapter; called inside existing command admission. */
     fun captureTransfer(operation: CompanionOperation): SubmitTransfer? {
-        val p = publication ?: return null
+        fun rejected(reason: String): SubmitTransfer? {
+            val message = "stage=capture reason=$reason"
+            com.ferrex.android.core.diagnostics.DiagnosticLog.info("CompanionTransfer", message)
+            if (com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexTransfer", message)
+            return null
+        }
+        val p = publication ?: return rejected("publication")
         val command = operation.command as? CompanionCommand.Transfer ?: return null
         val frame = command.frame ?: return null
         return synchronized(p) {
@@ -424,22 +430,35 @@ class CompanionGateway(
                 command.destinationBusy || frame.destination.snapshot.state != RuntimeState.Idle || frame.destination.snapshot.context != null ||
                 frame.destination.observation.oneOffs.isNotEmpty() || frame.destination.observation.continuation != null ||
                 frame.source.observation.queueBoundaryPending || frame.destination.observation.queueBoundaryPending)
-                return@synchronized null
+                return@synchronized rejected("frame_or_authority")
             val now = nowMillis()
-            for (endpoint in listOf(frame.source, frame.destination)) {
-                val sample = p.samples[endpoint.selection.target.key] ?: return@synchronized null
+            for ((index, endpoint) in listOf(frame.source, frame.destination).withIndex()) {
+                val sample = p.samples[endpoint.selection.target.key] ?: return@synchronized rejected("sample_or_identity")
                 if (endpoint.grant == null || endpoint.selectionGrant == null || endpoint.grant.grantId.value != endpoint.selection.grantId ||
                     endpoint.grant.revision != endpoint.selection.grantRevision || endpoint.selection.authority != operation.authority || endpoint.observation.freshUntilMillis <= now || endpoint.selection.validUntilMillis <= now ||
                     endpoint.selection.target.key.incarnation in p.unresolvedIncarnations || endpoint.observation.queueRevision <= 0 ||
                     sample.snapshot.fence != endpoint.snapshot.fence || sample.snapshot.context != endpoint.snapshot.context ||
-                    sample.snapshot.sequence < endpoint.snapshot.sequence || sample.validatedUntilMillis <= now) return@synchronized null
+                    sample.snapshot.sequence < endpoint.snapshot.sequence || sample.validatedUntilMillis <= now) {
+                    val reason = when {
+                        endpoint.grant == null || endpoint.selectionGrant == null -> "grant_absent"
+                        endpoint.grant.grantId.value != endpoint.selection.grantId || endpoint.grant.revision != endpoint.selection.grantRevision -> "grant_changed"
+                        endpoint.selection.authority != operation.authority -> "authority"
+                        endpoint.observation.freshUntilMillis <= now || endpoint.selection.validUntilMillis <= now || sample.validatedUntilMillis <= now -> "expired"
+                        endpoint.selection.target.key.incarnation in p.unresolvedIncarnations -> "unresolved"
+                        endpoint.observation.queueRevision <= 0 -> "queue_revision"
+                        sample.snapshot.fence != endpoint.snapshot.fence -> "fence_changed"
+                        sample.snapshot.context != endpoint.snapshot.context -> "context_changed"
+                        else -> "sequence_regressed"
+                    }
+                    return@synchronized rejected("endpoint${index}_$reason")
+                }
             }
-            if (frame.source.snapshot.state !in setOf(RuntimeState.Playing, RuntimeState.Paused)) return@synchronized null
-            val issued = p.commandIssues.remove(operation.id) ?: return@synchronized null
-            val expiry = minOf(Math.addExact(issued.monotonicMillis, (p.service?.commandSeconds ?: return@synchronized null) * 1000),
+            if (frame.source.snapshot.state !in setOf(RuntimeState.Playing, RuntimeState.Paused)) return@synchronized rejected("state_or_expiry")
+            val issued = p.commandIssues.remove(operation.id) ?: return@synchronized rejected("sample_or_identity")
+            val expiry = minOf(Math.addExact(issued.monotonicMillis, (p.service?.commandSeconds ?: return@synchronized rejected("sample_or_identity")) * 1000),
                 frame.source.selection.validUntilMillis, frame.destination.selection.validUntilMillis,
                 frame.source.observation.freshUntilMillis, frame.destination.observation.freshUntilMillis)
-            if (expiry <= now) return@synchronized null
+            if (expiry <= now) return@synchronized rejected("state_or_expiry")
             fun endpoint(e: CompanionPairEndpoint) = TransferEndpoint(WireUuid(e.selection.grantId), e.selection.grantRevision,
                 e.snapshot.expected(), e.observation.queueRevision)
             SubmitTransfer(1, WireUuid(operation.id), issued.issuedAt, java.time.Instant.parse(issued.issuedAt).plusMillis(expiry - issued.monotonicMillis).toString(),

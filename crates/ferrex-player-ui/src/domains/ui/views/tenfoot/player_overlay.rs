@@ -188,12 +188,12 @@ fn overlay_runtime() -> MutexGuard<'static, OverlayRuntime> {
 struct PlayerOverlayLayout;
 
 impl PlayerOverlayLayout {
-    const MIN_VIEWPORT_W: f32 = 800.0;
-    const MIN_VIEWPORT_H: f32 = 480.0;
+    const STACKED_BELOW: f32 = 1300.0;
+    const STACKED_GAP: f32 = 12.0;
 
     const TOP_PAD_TOP: f32 = 28.0;
     const TOP_PAD_X: f32 = 44.0;
-    const TOP_PAD_BOTTOM: f32 = 62.0;
+    const TOP_PAD_BOTTOM: f32 = 18.0;
 
     const PANEL_PAD_TOP: f32 = 18.0;
     const PANEL_PAD_RIGHT: f32 = 44.0;
@@ -240,11 +240,11 @@ impl PlayerOverlayLayout {
     }
 
     fn viewport_width(width: f32) -> f32 {
-        width.max(Self::MIN_VIEWPORT_W)
+        width.max(1.0)
     }
 
     fn viewport_height(height: f32) -> f32 {
-        height.max(Self::MIN_VIEWPORT_H)
+        height.max(1.0)
     }
 
     fn top_bar_padding() -> Padding {
@@ -265,8 +265,22 @@ impl PlayerOverlayLayout {
         }
     }
 
-    fn panel_y(viewport_height: f32) -> f32 {
-        Self::viewport_height(viewport_height) - Self::PANEL_H
+    fn stacked(width: f32) -> bool {
+        width < Self::STACKED_BELOW
+    }
+
+    fn panel_height(width: f32) -> f32 {
+        Self::PANEL_H
+            + if Self::stacked(width) {
+                Self::STACKED_GAP + Self::COMMAND_H
+            } else {
+                0.0
+            }
+    }
+
+    fn panel_y(viewport_width: f32, viewport_height: f32) -> f32 {
+        Self::viewport_height(viewport_height)
+            - Self::panel_height(viewport_width)
     }
 
     fn content_width(viewport_width: f32) -> f32 {
@@ -283,7 +297,7 @@ impl PlayerOverlayLayout {
         let content_width = Self::content_width(viewport_width);
         FocusLayoutRect::new(
             Self::PANEL_PAD_LEFT + Self::TIME_LABEL_W + Self::PROGRESS_ROW_GAP,
-            Self::panel_y(viewport_height)
+            Self::panel_y(viewport_width, viewport_height)
                 + Self::PANEL_PAD_TOP
                 + (Self::PROGRESS_ROW_H - Self::PROGRESS_H) / 2.0,
             (content_width
@@ -294,8 +308,8 @@ impl PlayerOverlayLayout {
         )
     }
 
-    fn control_row_y(viewport_height: f32) -> f32 {
-        Self::panel_y(viewport_height)
+    fn control_row_y(viewport_width: f32, viewport_height: f32) -> f32 {
+        Self::panel_y(viewport_width, viewport_height)
             + Self::PANEL_PAD_TOP
             + Self::PROGRESS_ROW_H
             + Self::PANEL_COLUMN_GAP
@@ -352,7 +366,7 @@ impl PlayerOverlayLayout {
 
         FocusLayoutRect::new(
             x,
-            Self::control_row_y(viewport_height)
+            Self::control_row_y(viewport_width, viewport_height)
                 + (Self::CONTROL_ROW_H - height) / 2.0,
             width,
             height,
@@ -378,8 +392,12 @@ impl PlayerOverlayLayout {
     }
 
     fn command_row_x(viewport_width: f32) -> f32 {
-        Self::PANEL_PAD_LEFT + Self::content_width(viewport_width)
-            - Self::command_row_width()
+        if Self::stacked(viewport_width) {
+            (viewport_width - Self::command_row_width()) / 2.0
+        } else {
+            Self::PANEL_PAD_LEFT + Self::content_width(viewport_width)
+                - Self::command_row_width()
+        }
     }
 
     fn command_button_rect(
@@ -416,8 +434,12 @@ impl PlayerOverlayLayout {
 
         FocusLayoutRect::new(
             x,
-            Self::control_row_y(viewport_height)
-                + (Self::CONTROL_ROW_H - Self::COMMAND_H) / 2.0,
+            Self::control_row_y(viewport_width, viewport_height)
+                + if Self::stacked(viewport_width) {
+                    Self::CONTROL_ROW_H + Self::STACKED_GAP
+                } else {
+                    (Self::CONTROL_ROW_H - Self::COMMAND_H) / 2.0
+                },
             width,
             Self::COMMAND_H,
         )
@@ -431,6 +453,7 @@ struct TenFootPlayerInputSnapshot {
     overlay_visible: bool,
     viewport_width_bits: u32,
     viewport_height_bits: u32,
+    scale_bits: u32,
     menu: Option<PlayerMenu>,
     choices: Vec<TrackChoice>,
     selected: Option<TrackChoice>,
@@ -451,6 +474,7 @@ impl TenFootPlayerInputSnapshot {
             overlay_visible,
             viewport_width_bits: viewport.width.to_bits(),
             viewport_height_bits: viewport.height.to_bits(),
+            scale_bits: state.domains.ui.state.size_provider.scale.to_bits(),
             menu,
             choices: menu
                 .map_or_else(Vec::new, |menu| track_choices(player, menu)),
@@ -469,9 +493,10 @@ impl TenFootPlayerInputSnapshot {
     }
 
     fn focusables(&self) -> Vec<SpatialFocusable> {
-        focusables_for_viewport(
+        scaled_focusables_for_viewport(
             f32::from_bits(self.viewport_width_bits),
             f32::from_bits(self.viewport_height_bits),
+            f32::from_bits(self.scale_bits),
             self.has_internal_video && self.overlay_visible,
         )
     }
@@ -738,18 +763,34 @@ pub fn view_loading_status(
     centered_status_view("Loading video…", target)
 }
 
+fn scale_padding(padding: Padding, scale: f32) -> Padding {
+    Padding {
+        top: padding.top * scale,
+        right: padding.right * scale,
+        bottom: padding.bottom * scale,
+        left: padding.left * scale,
+    }
+}
+
 fn overlay(
     state: &State,
 ) -> Element<'_, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let player = &state.domains.player.state;
     let viewport = player_viewport_size(state);
+    let scale = state.domains.ui.state.size_provider.scale;
+    let width = viewport.width / scale;
+    let height = viewport.height / scale;
+    let stacked = PlayerOverlayLayout::stacked(width);
     let focused_id =
-        focused_id_for_viewport(viewport.width, viewport.height, true);
-    let title = player
-        .current_media
-        .as_ref()
-        .map(|media| media.filename.clone())
-        .unwrap_or_else(|| "Now playing".to_string());
+        focused_id_for_focusables(&scaled_focusables_for_viewport(
+            viewport.width,
+            viewport.height,
+            scale,
+            true,
+        ))
+        .as_str()
+        .to_string();
+    let title = player.display_title().unwrap_or("Now playing");
 
     let status = player_status_label(player);
     let duration = player.source_duration.unwrap_or(player.last_valid_duration);
@@ -766,27 +807,27 @@ fn overlay(
     let top_bar = container(
         row![
             column![
-                text(status).size(14).color(MediaServerTheme::ACCENT),
-                text(title).size(28).color(Color::WHITE),
+                text(status)
+                    .size(14.0 * scale)
+                    .color(MediaServerTheme::ACCENT),
+                container(text(title).size(28.0 * scale).color(Color::WHITE))
+                    .height(68.0 * scale)
+                    .clip(true),
             ]
-            .spacing(2),
-            Space::new().width(Length::Fill),
-            text("10-foot player")
-                .size(18)
-                .color(MediaServerTheme::TEXT_SECONDARY),
+            .spacing(2.0 * scale),
         ]
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
-    .padding(PlayerOverlayLayout::top_bar_padding())
+    .padding(scale_padding(PlayerOverlayLayout::top_bar_padding(), scale))
     .style(top_gradient_style);
 
-    let progress_layout =
-        PlayerOverlayLayout::progress_rect(viewport.width, viewport.height);
+    let progress_layout = PlayerOverlayLayout::progress_rect(width, height);
     let seek = container(
-        mouse_area(progress_bar(ratio)).on_press(PlayerMessage::SeekBarPressed),
+        mouse_area(progress_bar(ratio, scale))
+            .on_press(PlayerMessage::SeekBarPressed),
     )
-    .width(Length::Fixed(progress_layout.width));
+    .width(Length::Fixed(progress_layout.width * scale));
 
     let transport = row![
         transport_button(
@@ -795,6 +836,7 @@ fn overlay(
             PlayerMessage::PreviousEpisode,
             &focused_id,
             false,
+            scale,
         ),
         transport_button(
             REWIND_ID,
@@ -802,6 +844,7 @@ fn overlay(
             PlayerMessage::SeekRelative(SEEK_BACKWARD_COURSE),
             &focused_id,
             false,
+            scale,
         ),
         transport_button(
             PLAY_ID,
@@ -813,6 +856,7 @@ fn overlay(
             PlayerMessage::PlayPause,
             &focused_id,
             true,
+            scale,
         ),
         transport_button(
             FORWARD_ID,
@@ -820,6 +864,7 @@ fn overlay(
             PlayerMessage::SeekRelative(SEEK_FORWARD_COURSE),
             &focused_id,
             false,
+            scale,
         ),
         transport_button(
             NEXT_ID,
@@ -827,9 +872,10 @@ fn overlay(
             PlayerMessage::NextEpisode,
             &focused_id,
             false,
+            scale,
         ),
     ]
-    .spacing(PlayerOverlayLayout::TRANSPORT_GAP)
+    .spacing(PlayerOverlayLayout::TRANSPORT_GAP * scale)
     .align_y(Alignment::Center);
 
     let subtitle_label = if player.subtitles_enabled {
@@ -844,12 +890,14 @@ fn overlay(
             subtitle_label,
             PlayerMessage::ToggleSubtitleMenu,
             &focused_id,
+            scale,
         ),
         command_button(
             AUDIO_ID,
             "Audio",
             PlayerMessage::ToggleSettings,
             &focused_id,
+            scale,
         ),
         command_button(
             FULLSCREEN_ID,
@@ -860,59 +908,73 @@ fn overlay(
             },
             PlayerMessage::ToggleFullscreen,
             &focused_id,
+            scale,
         ),
         command_button(
             EXIT_ID,
             "Exit",
             PlayerMessage::NavigateBack,
             &focused_id,
+            scale,
         ),
     ]
-    .spacing(PlayerOverlayLayout::COMMAND_GAP)
+    .spacing(PlayerOverlayLayout::COMMAND_GAP * scale)
     .align_y(Alignment::Center);
 
-    let bottom_panel = container(
+    let progress = row![
+        container(text(elapsed_time).size(24.0 * scale).color(Color::WHITE))
+            .width(PlayerOverlayLayout::TIME_LABEL_W * scale)
+            .align_x(iced::alignment::Horizontal::Right),
+        seek,
+        container(text(remaining_time).size(24.0 * scale).color(Color::WHITE))
+            .width(PlayerOverlayLayout::TIME_LABEL_W * scale)
+            .align_x(iced::alignment::Horizontal::Left),
+    ]
+    .spacing(PlayerOverlayLayout::PROGRESS_ROW_GAP * scale)
+    .align_y(Alignment::Center)
+    .height(PlayerOverlayLayout::PROGRESS_ROW_H * scale);
+    let controls: Element<'_, PlayerMessage> = if stacked {
         column![
-            row![
-                container(text(elapsed_time).size(24).color(Color::WHITE))
-                    .width(Length::Fixed(PlayerOverlayLayout::TIME_LABEL_W))
-                    .align_x(iced::alignment::Horizontal::Right),
-                seek,
-                container(text(remaining_time).size(24).color(Color::WHITE))
-                    .width(Length::Fixed(PlayerOverlayLayout::TIME_LABEL_W))
-                    .align_x(iced::alignment::Horizontal::Left),
-            ]
-            .spacing(PlayerOverlayLayout::PROGRESS_ROW_GAP)
-            .align_y(Alignment::Center)
-            .height(Length::Fixed(PlayerOverlayLayout::PROGRESS_ROW_H)),
-            row![
-                container(
-                    column![
-                        text(action_label(&focused_id))
-                            .size(22)
-                            .color(MediaServerTheme::ACCENT),
-                        text("Esc hides • Enter selects • / or S searches")
-                            .size(15)
-                            .color(MediaServerTheme::TEXT_SECONDARY),
-                    ]
-                    .spacing(2),
-                )
-                .width(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Left),
-                container(transport).width(Length::Shrink),
-                container(command_row)
-                    .width(Length::Fill)
-                    .align_x(iced::alignment::Horizontal::Right),
-            ]
-            .spacing(PlayerOverlayLayout::CONTROL_ROW_GAP)
-            .align_y(Alignment::Center)
-            .height(Length::Fixed(PlayerOverlayLayout::CONTROL_ROW_H)),
+            container(transport)
+                .center_x(Length::Fill)
+                .height(PlayerOverlayLayout::CONTROL_ROW_H * scale),
+            container(command_row)
+                .center_x(Length::Fill)
+                .height(PlayerOverlayLayout::COMMAND_H * scale),
         ]
-        .spacing(PlayerOverlayLayout::PANEL_COLUMN_GAP),
+        .spacing(PlayerOverlayLayout::STACKED_GAP * scale)
+        .into()
+    } else {
+        row![
+            container(
+                column![
+                    text(action_label(&focused_id))
+                        .size(22.0 * scale)
+                        .color(MediaServerTheme::ACCENT),
+                    text("Back hides · OK selects")
+                        .size(15.0 * scale)
+                        .color(MediaServerTheme::TEXT_SECONDARY),
+                ]
+                .spacing(2.0 * scale)
+            )
+            .width(Length::Fill),
+            container(transport).width(Length::Shrink),
+            container(command_row)
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right),
+        ]
+        .spacing(PlayerOverlayLayout::CONTROL_ROW_GAP * scale)
+        .align_y(Alignment::Center)
+        .height(PlayerOverlayLayout::CONTROL_ROW_H * scale)
+        .into()
+    };
+    let bottom_panel = container(
+        column![progress, controls]
+            .spacing(PlayerOverlayLayout::PANEL_COLUMN_GAP * scale),
     )
     .width(Length::Fill)
-    .height(Length::Fixed(PlayerOverlayLayout::PANEL_H))
-    .padding(PlayerOverlayLayout::panel_padding())
+    .height(PlayerOverlayLayout::panel_height(width) * scale)
+    .padding(scale_padding(PlayerOverlayLayout::panel_padding(), scale))
     .style(panel_style);
 
     container(column![
@@ -1062,8 +1124,8 @@ fn action_label(focused_id: &str) -> &'static str {
         FORWARD_ID => "Seek forward 30 seconds",
         PREVIOUS_ID => "Previous episode",
         NEXT_ID => "Next episode",
-        SUBTITLE_ID => "Cycle subtitles",
-        AUDIO_ID => "Cycle audio track",
+        SUBTITLE_ID => "Choose subtitles",
+        AUDIO_ID => "Choose audio track",
         FULLSCREEN_ID => "Toggle fullscreen",
         EXIT_ID => "Exit player",
         _ => "Player controls",
@@ -1072,25 +1134,24 @@ fn action_label(focused_id: &str) -> &'static str {
 
 fn progress_bar(
     ratio: f64,
+    scale: f32,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let (played, remaining) = progress_portions(ratio);
 
     container(row![
-        container(
-            Space::new()
-                .height(Length::Fixed(PlayerOverlayLayout::PROGRESS_VISUAL_H,))
-        )
+        container(Space::new().height(Length::Fixed(
+            PlayerOverlayLayout::PROGRESS_VISUAL_H * scale,
+        )))
         .width(Length::FillPortion(played))
         .style(progress_style),
-        container(
-            Space::new()
-                .height(Length::Fixed(PlayerOverlayLayout::PROGRESS_VISUAL_H,))
-        )
+        container(Space::new().height(Length::Fixed(
+            PlayerOverlayLayout::PROGRESS_VISUAL_H * scale,
+        )))
         .width(Length::FillPortion(remaining))
         .style(progress_track_style),
     ])
     .width(Length::Fill)
-    .height(Length::Fixed(PlayerOverlayLayout::PROGRESS_H))
+    .height(Length::Fixed(PlayerOverlayLayout::PROGRESS_H * scale))
     .center_y(Length::Fill)
     .into()
 }
@@ -1114,9 +1175,10 @@ fn transport_button(
     message: PlayerMessage,
     focused_id: &str,
     prominent: bool,
+    scale: f32,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let focused = focused_id == id;
-    let size = if prominent { 34 } else { 27 };
+    let size = if prominent { 34.0 } else { 27.0 } * scale;
     let (width, height) = PlayerOverlayLayout::transport_button_size(id);
 
     let glyph = text(icon.unicode())
@@ -1129,8 +1191,8 @@ fn transport_button(
 
     button(glyph)
         .on_press(message)
-        .width(Length::Fixed(width))
-        .height(Length::Fixed(height))
+        .width(Length::Fixed(width * scale))
+        .height(Length::Fixed(height * scale))
         .padding(0)
         .style(move |theme, status| {
             overlay_button_style(theme, status, focused, prominent)
@@ -1143,12 +1205,13 @@ fn command_button(
     label: impl Into<String>,
     message: PlayerMessage,
     focused_id: &str,
+    scale: f32,
 ) -> Element<'static, PlayerMessage, Theme, iced_wgpu::Renderer> {
     let focused = focused_id == id;
     let width = PlayerOverlayLayout::command_button_width(id);
 
     let label = text(label.into())
-        .size(18)
+        .size(18.0 * scale)
         .line_height(1.0)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1156,8 +1219,8 @@ fn command_button(
 
     button(label)
         .on_press(message)
-        .width(Length::Fixed(width))
-        .height(Length::Fixed(PlayerOverlayLayout::COMMAND_H))
+        .width(Length::Fixed(width * scale))
+        .height(Length::Fixed(PlayerOverlayLayout::COMMAND_H * scale))
         .padding(0)
         .style(move |theme, status| {
             overlay_button_style(theme, status, focused, false)
@@ -1387,14 +1450,21 @@ fn focusables_for_viewport(
     builder.build()
 }
 
-fn focused_id_for_viewport(
-    viewport_width: f32,
-    viewport_height: f32,
+fn scaled_focusables_for_viewport(
+    width: f32,
+    height: f32,
+    scale: f32,
     visible: bool,
-) -> String {
-    let focusables =
-        focusables_for_viewport(viewport_width, viewport_height, visible);
-    focused_id_for_focusables(&focusables).as_str().to_string()
+) -> Vec<SpatialFocusable> {
+    let mut controls =
+        focusables_for_viewport(width / scale, height / scale, visible);
+    for control in &mut controls {
+        control.rect.x *= scale;
+        control.rect.y *= scale;
+        control.rect.width *= scale;
+        control.rect.height *= scale;
+    }
+    controls
 }
 
 fn focused_id_for_focusables(
@@ -1500,37 +1570,13 @@ fn player_container_style(_theme: &Theme) -> container::Style {
 fn top_gradient_style(_theme: &Theme) -> container::Style {
     container::Style {
         text_color: Some(Color::WHITE),
-        background: Some(Background::Gradient(
-            iced::gradient::Linear::new(iced::Radians(
-                std::f32::consts::PI / 2.0,
-            ))
-            .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.82))
-            .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.0))
-            .into(),
-        )),
+        background: Some(Color::from_rgba8(10, 17, 23, 0.96).into()),
         ..Default::default()
     }
 }
 
 fn panel_style(_theme: &Theme) -> container::Style {
-    container::Style {
-        text_color: Some(Color::WHITE),
-        background: Some(Background::Gradient(
-            iced::gradient::Linear::new(iced::Radians(
-                3.0 * std::f32::consts::PI / 2.0,
-            ))
-            .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.90))
-            .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.48))
-            .into(),
-        )),
-        border: Border::default(),
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
-            offset: Vector::new(0.0, -4.0),
-            blur_radius: 18.0,
-        },
-        ..Default::default()
-    }
+    top_gradient_style(_theme)
 }
 
 fn notification_style(_theme: &Theme) -> container::Style {
@@ -1581,10 +1627,9 @@ fn overlay_button_style(
     let hovered =
         matches!(status, button::Status::Hovered | button::Status::Pressed);
     let accent = MediaServerTheme::ACCENT;
+    let primary = ferrex_player_playback::theme::button_play(_theme, status);
     let background = if focused {
-        Color::from_rgba(0.55, 0.12, 0.72, 0.20)
-    } else if prominent {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.09)
+        Color::from_rgb8(28, 54, 62)
     } else if hovered {
         Color::from_rgba(1.0, 1.0, 1.0, 0.08)
     } else {
@@ -1592,8 +1637,18 @@ fn overlay_button_style(
     };
 
     button::Style {
-        background: Some(Background::Color(background)),
-        text_color: if focused { accent } else { Color::WHITE },
+        background: if prominent {
+            primary.background
+        } else {
+            Some(background.into())
+        },
+        text_color: if prominent {
+            primary.text_color
+        } else if focused {
+            accent
+        } else {
+            Color::WHITE
+        },
         border: Border {
             color: if focused {
                 accent
@@ -1709,7 +1764,7 @@ mod tests {
         );
         assert_eq!(
             play.rect.y,
-            PlayerOverlayLayout::control_row_y(1080.0)
+            PlayerOverlayLayout::control_row_y(1920.0, 1080.0)
                 - PlayerOverlayLayout::FOCUS_MARGIN_Y
         );
     }
@@ -1772,7 +1827,7 @@ mod tests {
         );
         assert_eq!(
             rect.y,
-            PlayerOverlayLayout::panel_y(800.0)
+            PlayerOverlayLayout::panel_y(1280.0, 800.0)
                 + PlayerOverlayLayout::PANEL_PAD_TOP
                 + (PlayerOverlayLayout::PROGRESS_ROW_H
                     - PlayerOverlayLayout::PROGRESS_H)
@@ -1826,6 +1881,67 @@ mod tests {
     }
 
     #[test]
+    fn player_focus_survives_reflow_and_reaches_every_visible_control() {
+        for (width, height, scale) in [
+            (960.0, 540.0, 1.0),
+            (1440.0, 900.0, 1.5),
+            (1920.0, 1080.0, 2.0),
+            (3840.0, 2160.0, 2.0),
+        ] {
+            let controls =
+                scaled_focusables_for_viewport(width, height, scale, true);
+            for target in &controls {
+                assert!(
+                    target.rect.x >= 0.0 && target.rect.y >= 0.0,
+                    "{target:?}"
+                );
+                assert!(
+                    target.rect.x + target.rect.width <= width,
+                    "{target:?}"
+                );
+                assert!(
+                    target.rect.y + target.rect.height <= height,
+                    "{target:?}"
+                );
+            }
+            let mut runtime = OverlayRuntime {
+                focused: Some(SpatialFocusId::from(AUDIO_ID)),
+                ..Default::default()
+            };
+            assert_eq!(
+                resolve_runtime_focus(&mut runtime, &controls).as_str(),
+                AUDIO_ID
+            );
+            let mut reached =
+                std::collections::HashSet::from([PLAY_ID.to_owned()]);
+            let mut pending = vec![PLAY_ID.to_owned()];
+            while let Some(id) = pending.pop() {
+                for direction in [
+                    SpatialDirection::Up,
+                    SpatialDirection::Down,
+                    SpatialDirection::Left,
+                    SpatialDirection::Right,
+                ] {
+                    let mut navigation = SpatialFocusState::default();
+                    navigation.set_focusables(controls.clone());
+                    assert!(navigation.focus(id.clone()));
+                    if let Some(next) = navigation.move_focus(direction) {
+                        let next = next.as_str().to_owned();
+                        if reached.insert(next.clone()) {
+                            pending.push(next);
+                        }
+                    }
+                }
+            }
+            assert_eq!(
+                reached.len(),
+                controls.len(),
+                "unreachable control at {width}x{height}/{scale}: {reached:?}"
+            );
+        }
+    }
+
+    #[test]
     fn overlay_focus_ids_map_to_existing_player_messages() {
         assert!(matches!(
             player_message_for_focus(PLAY_ID),
@@ -1855,6 +1971,7 @@ mod tests {
             overlay_visible: true,
             viewport_width_bits: 1920.0_f32.to_bits(),
             viewport_height_bits: 1080.0_f32.to_bits(),
+            scale_bits: 1.0_f32.to_bits(),
             menu,
             choices,
             selected: None,

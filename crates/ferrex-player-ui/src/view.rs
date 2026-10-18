@@ -468,15 +468,14 @@ fn view_content(
     };
 
     // Use ViewState helper methods for cleaner logic
-    let static_background = !state.interface_mode.is_tenfoot()
-        && matches!(
-            state.domains.ui.state.view,
-            ui::types::ViewState::Library
-                | ui::types::ViewState::CollectionDetail { .. }
-                | ui::types::ViewState::Channels
-                | ui::types::ViewState::Search(_)
-                | ui::types::ViewState::UserSettings
-        );
+    let static_background = matches!(
+        state.domains.ui.state.view,
+        ui::types::ViewState::Library
+            | ui::types::ViewState::CollectionDetail { .. }
+            | ui::types::ViewState::Channels
+            | ui::types::ViewState::Search(_)
+            | ui::types::ViewState::UserSettings
+    );
     let result = if static_background {
         Stack::new()
             .push(crate::infra::background::view::layer::<DomainMessage>(

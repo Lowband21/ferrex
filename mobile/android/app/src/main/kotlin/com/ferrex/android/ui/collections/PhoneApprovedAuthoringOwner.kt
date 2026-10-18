@@ -55,6 +55,7 @@ internal fun rememberPhoneApprovedAuthoring(
     val scope = rememberCoroutineScope()
     var homeVisit by remember(binding) { mutableStateOf<String?>(null) }
     var choosing by remember(binding) { mutableStateOf(false) }
+    var choosingFromManagement by remember(binding) { mutableStateOf(false) }
     var homeRecoveryBusy by remember(binding) { mutableStateOf(false) }
     var copyPendingOperation by remember(binding) { mutableStateOf<String?>(null) }
     var homeActionMessage by remember(binding) { mutableStateOf<String?>(null) }
@@ -100,13 +101,22 @@ internal fun rememberPhoneApprovedAuthoring(
     val unchangedHome = homeOrigin != null && homeDraft != null &&
         homeDraft.rows.sortedBy { it.position } == homeOrigin.rows.map { it.preference() }.sortedBy { it.position }
     val homeNeedsReload = homeDraft?.let { it.staleBase || homeOrigin == null || it.baseRevision != homeOrigin.layout_revision || it.baseCatalogRevision != homeOrigin.catalog_revision } == true
-    fun closeHome() { if (homeVisit == homeToken) { homeVisit = null; choosing = false } }
+    fun closeHome() { if (homeVisit == homeToken) { homeVisit = null; choosing = false; choosingFromManagement = false } }
     fun dismissHome() {
         if (homeVisit != homeToken) return
         if (homeDraft == null || homePorts == null) { closeHome(); return }
         scope.launch {
             if (current() && homeVisit == homeToken && homePorts.discard(homeDraft.id).await() == HomeActionResult.Done && homeVisit == homeToken) closeHome()
         }
+    }
+    fun backHome() {
+        if (homeVisit != homeToken) return
+        if (choosing && choosingFromManagement) {
+            // Choose rows edits the same draft as its Manage Home parent.
+            // Returning to that parent must not discard staged row changes.
+            choosing = false
+            choosingFromManagement = false
+        } else dismissHome()
     }
     val recovery = phoneHomeRecoveryBinding(homeState, currentHome, current, homeRecoveryBusy) { operation ->
         if (!homeRecoveryBusy && current() && currentHome()?.recovery?.operation == operation && homePorts != null) {
@@ -134,7 +144,7 @@ internal fun rememberPhoneApprovedAuthoring(
             }
         } },
         cancel = { id -> scope.launch { if (homeVisit == homeToken && current()) { homePorts.discard(id).await(); closeHome() } } }).let { it.copy(canEdit = it.canEdit && !homeNeedsReload && !homeSourceSaving,
-            message = homeActionMessage ?: if (homeNeedsReload) "Home changed; reload choices" else it.message, onCancel = ::dismissHome) } else null
+            message = homeActionMessage ?: if (homeNeedsReload) "Home changed; reload choices" else it.message, onCancel = ::backHome) } else null
     val capturedName = nameVisit
     fun nameSourceCurrent() = (capturedName?.origin as? CollectionAuthoringDraft.Browse)?.let {
         browseAdmitted(it.capture.order)
@@ -232,9 +242,9 @@ internal fun rememberPhoneApprovedAuthoring(
     return PhoneApprovedAuthoringBinding(recovery, home, choosing, sheet, capturedAdd != null, capturedAdd?.id,
         homeVisit != null || sheet != null || capturedAdd != null,
         openHome = { first -> if (current() && homePorts != null) {
-            val token = UUID.randomUUID().toString(); homeVisit = token; choosing = first; homeActionMessage = null
+            val token = UUID.randomUUID().toString(); homeVisit = token; choosing = first; choosingFromManagement = false; homeActionMessage = null
             scope.launch { if (homeVisit == token && current()) homePorts.begin().await() }
-        } }, chooseHomeRows = { if (homeVisit == homeToken) choosing = true },
+        } }, chooseHomeRows = { if (homeVisit == homeToken && current() && !choosing) { choosingFromManagement = true; choosing = true } },
         skipHome = { val draft = homeState.draft; val homeValue = homeState.home
             if (homeToken != null && draft != null && homeValue != null && homePorts != null && current()) scope.launch {
                 val rows = homeValue.rows.map { it.preference().let { value -> if (value.row_key == "continue_watching") value else value.copy(hidden = true) } }
@@ -262,7 +272,7 @@ internal fun rememberPhoneApprovedAuthoring(
             collectionAddTargetFromSearch(binding!!, row, selectionCurrent)?.let { target ->
                 add.onAdd(target); staged = staged + (target.mediaId to row); if (addVisit?.id == capturedAdd?.id) addVisit = null
             }
-        } }, closeHome = ::dismissHome, leaveHome = { closeHome() },
+        } }, closeHome = ::backHome, leaveHome = { closeHome() },
         homeNeedsReload = homeNeedsReload,
         reloadHome = { if (homeNeedsReload && homeDraft != null && homePorts != null && current() && homeVisit == homeToken && !homeSourceSaving) {
             homeSourceSaving = true

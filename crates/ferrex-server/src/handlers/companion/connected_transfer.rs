@@ -68,6 +68,7 @@ async fn submit_recovery(
             .submit_connected_transfer_recovery(actor(u, c), &corpus, request)
             .await,
         false,
+        "transfer.submit_recovery",
     )
 }
 
@@ -86,6 +87,7 @@ async fn cancel(
             .cancel_connected_transfer(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "cancel",
     )
 }
 async fn source_failed(
@@ -103,6 +105,7 @@ async fn source_failed(
             .fail_connected_transfer_source(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "source_failed",
     )
 }
 async fn destination_failed(
@@ -125,6 +128,7 @@ async fn destination_failed(
             )
             .await,
         true,
+        "destination_failed",
     )
 }
 async fn recovery(
@@ -142,6 +146,7 @@ async fn recovery(
             .recover_connected_transfer(actor(u, c), &corpus, id, request)
             .await,
         false,
+        "recovery",
     )
 }
 async fn retire(
@@ -164,6 +169,7 @@ async fn retire(
             )
             .await,
         true,
+        "transfer.retire",
     )
 }
 
@@ -181,6 +187,7 @@ async fn submit(
             .submit_connected_transfer(actor(u, c), &corpus, request)
             .await,
         true,
+        "submit",
     )
 }
 async fn receipt(
@@ -197,6 +204,7 @@ async fn receipt(
             .connected_transfer_receipt(actor(u, c), &corpus, id)
             .await,
         false,
+        "receipt",
     )
 }
 #[derive(serde::Deserialize)]
@@ -224,6 +232,7 @@ async fn events(
             )
             .await,
         false,
+        "events",
     )
 }
 async fn delivered(
@@ -238,6 +247,7 @@ async fn delivered(
             .connected_transfer_delivered(actor(u, c), id, request)
             .await,
         true,
+        "delivered",
     )
 }
 async fn authorize_source(
@@ -260,6 +270,7 @@ async fn authorize_source(
             )
             .await,
         true,
+        "authorize_source",
     )
 }
 async fn source_quiesced(
@@ -282,6 +293,7 @@ async fn source_quiesced(
             )
             .await,
         true,
+        "source_quiesced",
     )
 }
 async fn prepare_destination(
@@ -304,6 +316,7 @@ async fn prepare_destination(
             )
             .await,
         true,
+        "prepare_destination",
     )
 }
 async fn observed(
@@ -326,5 +339,6 @@ async fn observed(
             )
             .await,
         true,
+        "observed",
     )
 }

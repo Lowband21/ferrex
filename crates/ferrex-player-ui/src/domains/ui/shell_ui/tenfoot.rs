@@ -1377,7 +1377,24 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             if let Some(target) =
                 state.domains.ui.state.tenfoot_shell.header_focus
             {
+                let header_index = HEADER_TARGETS
+                    .iter()
+                    .position(|item| *item == target)
+                    .unwrap_or(0);
                 match action {
+                    SpatialAction::Move(SpatialDirection::Down)
+                        if tenfoot::header_wraps(state) && header_index < 3 =>
+                    {
+                        state.domains.ui.state.tenfoot_shell.header_focus =
+                            Some(HEADER_TARGETS[header_index + 3]);
+                    }
+                    SpatialAction::Move(SpatialDirection::Up)
+                        if tenfoot::header_wraps(state)
+                            && header_index >= 3 =>
+                    {
+                        state.domains.ui.state.tenfoot_shell.header_focus =
+                            Some(HEADER_TARGETS[header_index - 3]);
+                    }
                     SpatialAction::Move(
                         SpatialDirection::Left | SpatialDirection::Right,
                     ) => {

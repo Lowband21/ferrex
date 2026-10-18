@@ -1030,53 +1030,47 @@ where
     let ServerSetup { router, mode } =
         build_server_setup(state, Arc::clone(&config), &args);
     let result: anyhow::Result<()> = async {
-
-    match mode {
-        ServerMode::Https { addr, tls } => {
-            info!("TLS enabled - starting HTTPS server");
-            info!("Certificate path: {:?}", tls.cert_path);
-            info!("Private key path: {:?}", tls.key_path);
-            info!(
-                "Starting Ferrex Media Server (HTTPS) on {}:{}",
-                config.server.host, config.server.port
-            );
-            let rustls_config = create_tls_acceptor(tls).await?;
-            let handle = axum_server::Handle::new();
-            let stop_handle = handle.clone();
-            let stop_token = shutdown.clone();
-            let stop_task = tokio::spawn(async move {
-                stop_token.cancelled().await;
-                stop_handle.graceful_shutdown(Some(Duration::from_secs(5)));
-            });
-            let serve_result = axum_server::bind_rustls(addr, rustls_config)
-                .handle(handle)
-                .serve(
-                    router.into_make_service_with_connect_info::<SocketAddr>(),
+        let handle = axum_server::Handle::new();
+        let make_service =
+            router.into_make_service_with_connect_info::<SocketAddr>();
+        match mode {
+            ServerMode::Https { addr, tls } => {
+                info!("TLS enabled - starting HTTPS server on {addr}");
+                let rustls_config = create_tls_acceptor(tls).await?;
+                ferrex_server::infra::lifecycle::serve_with_shutdown(
+                    axum_server::bind_rustls(addr, rustls_config)
+                        .handle(handle.clone())
+                        .serve(make_service),
+                    handle,
+                    shutdown.clone(),
+                    Duration::from_secs(5),
                 )
-                .await;
-            stop_task.abort();
-            serve_result?;
+                .await?;
+            }
+            ServerMode::Http { addr } => {
+                info!("Starting Ferrex Media Server (HTTP) on {addr}");
+                warn!(
+                    "TLS is not configured. For WAN use, set TLS_CERT_PATH and TLS_KEY_PATH environment variables."
+                );
+                ferrex_server::infra::lifecycle::serve_with_shutdown(
+                    axum_server::bind(addr)
+                        .handle(handle.clone())
+                        .serve(make_service),
+                    handle,
+                    shutdown.clone(),
+                    Duration::from_secs(5),
+                )
+                .await?;
+            }
         }
-        ServerMode::Http { addr } => {
-            info!(
-                "Starting Ferrex Media Server (HTTP) on {}:{}",
-                config.server.host, config.server.port
-            );
-            warn!(
-                "TLS is not configured. For WAN use, set TLS_CERT_PATH and TLS_KEY_PATH environment variables."
-            );
-
-            let listener = tokio::net::TcpListener::bind(addr).await?;
-            let make_service =
-                router.into_make_service_with_connect_info::<SocketAddr>();
-            axum::serve(listener, make_service)
-                .with_graceful_shutdown(shutdown.clone().cancelled_owned()).await?;
-        }
+        Ok(())
     }
-    Ok(())
-    }.await;
+    .await;
+    // Also cancel background ownership when binding or TLS setup fails.
+    shutdown.cancel();
     catalog_worker.shutdown().await;
     signal_task.abort();
+    let _ = signal_task.await;
     result
 }
 

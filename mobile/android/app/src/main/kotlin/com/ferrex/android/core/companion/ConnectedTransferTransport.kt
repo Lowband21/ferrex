@@ -1,6 +1,7 @@
 package com.ferrex.android.core.companion
 
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.diagnostics.DiagnosticLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,12 +15,17 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
     private val capture: (CompanionOperation) -> SubmitTransfer?,
     private val confirmed: suspend (CompanionOperation, TransferReceipt) -> Boolean,
     private val followCurrent: (CompanionOperation) -> Boolean) : CompanionOperationTransport, CompanionTransferCompletionPort {
+    private fun diagnostic(message: String) {
+        DiagnosticLog.info("CompanionTransfer", message)
+        if (com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexTransfer", message)
+    }
     private val readbackActive = AtomicBoolean()
     private data class PendingFollow(val operation: CompanionOperation, val receipt: TransferReceipt)
     private val pendingFollow = AtomicReference<PendingFollow?>()
     override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
         val request = runCatching { capture(operation) }.getOrNull()
         if (operation.command !is CompanionCommand.Transfer || operation.authority != client.authority || request?.operationId?.value != operation.id) {
+            diagnostic("stage=capture result=rejected")
             complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
         }
         scope.launch {
@@ -53,6 +59,13 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
     }
     private suspend fun deliver(operation: CompanionOperation, result: CompanionHttpResult<TransferReceipt>,
         complete: (CompanionReceipt) -> Unit, readback: Boolean) {
+        when (result) {
+            is CompanionHttpResult.Failure -> {
+                val code = result.code?.takeIf { it.length <= 96 && it.matches(Regex("[a-z0-9_]+")) } ?: "unknown"
+                diagnostic("stage=${if (readback) "readback" else "submit"} reason=${result.reason} delivery=${result.delivery} status=${result.status} code=$code")
+            }
+            is CompanionHttpResult.Success -> diagnostic("stage=${if (readback) "readback" else "submit"} state=${result.value.state}")
+        }
         val status = when (result) {
             is CompanionHttpResult.Success -> when (result.value.state) {
                 TransferState.Accepted, TransferState.SourcePauseAuthorized, TransferState.SourcePausedObserved,

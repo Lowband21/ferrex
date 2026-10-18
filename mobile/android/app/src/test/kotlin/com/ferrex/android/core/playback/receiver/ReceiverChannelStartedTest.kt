@@ -30,12 +30,16 @@ class ReceiverChannelStartedTest {
     @Test fun finiteFreshDispatchKeepsOriginalDeliveryAllocatedFenceAndActualStarted() = exercise(false)
     @Test fun personalFreshDispatchKeepsFullIndependentTicketAndActualStarted() = exercise(true)
 
-    private fun exercise(personal: Boolean) = runTest {
+    @Test fun coldPersonalReceiverPreparesCanonicalMetadataInsideOriginalDispatch() = exercise(true, cold = true)
+    @Test fun retiredColdReceiverPreparationCannotLoadTheAllocatedPlayer() = exercise(false, cold = true, retireDuringPreparation = true)
+
+    private fun exercise(personal: Boolean, cold: Boolean = false, retireDuringPreparation: Boolean = false) = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("build", "receiver-fixtures")), "channel-start-")
         val realQueue = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build()
         val changes = MutableStateFlow(0)
         var loads = 0; var creations = 0; var ready = false
+        var metadataReady = !cold; var metadataReads = 0; var authorityCurrent = true
         lateinit var events: SessionPlayer.Events
         val commands = Player.Commands.Builder().add(Player.COMMAND_PLAY_PAUSE).build()
         val native = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { self, method, args -> when (method.name) {
@@ -77,7 +81,7 @@ class ReceiverChannelStartedTest {
             val ticket = finiteTicket()
             val route = PlaybackRouteContract("file", CH_MEDIA, BrowseMediaType.Episode, 0.1, false, "source")
             val channel = ChannelRuntimeControllerBinding(host, transport, MemoryChannelStore(), backgroundScope, { true }, changes,
-                { 60000 }, { route }, { _, resolved, position ->
+                { 60000 }, { route.takeIf { metadataReady } }, { _, resolved, position ->
                     assertEquals(711L, position)
                     ApiResult.Success(com.ferrex.android.core.playback.PreparedPlayback(resolved, "https://example.test/unused", position ?: 0, 60))
                 }, { _, _, _ -> }, {}, {}, { 100 })
@@ -94,7 +98,13 @@ class ReceiverChannelStartedTest {
             val enrollment = ReceiverEnrollmentFacts(endpoint, ReceiverPresence(scope.incarnation, endpoint.deviceSessionId, endpoint.clientDeviceId,
                 "Fixture", ReceiverPlatform.AndroidPhone, 1, "2026-10-14T12:00:30Z", PresenceState.Fresh), 4, 3, null, "2026-10-14T12:00:00Z")
             val snapshots = ReceiverNativeSnapshotOwner(host, scope, enrollment, backgroundScope, idleChannelStartAvailable = { it == kind })
-            val port = Media3ReceiverNativePort(host, snapshots, channels = channel); runCurrent()
+            val port = Media3ReceiverNativePort(host, snapshots, channels = channel, prepareOrdinaryTarget = { media ->
+                assertEquals(CH_MEDIA, media.id.value)
+                metadataReads++
+                metadataReady = true
+                if (retireDuringPreparation) authorityCurrent = false
+                true
+            }); runCurrent()
             val idle = port.snapshot()!!
             assertEquals(listOf(kind), idle.capabilities.contexts)
             val target = if (personal) StartTarget.PersonalChannel(WireUuid(CH_CHANNEL)) else StartTarget.FiniteChannel(WireUuid(CH_CHANNEL))
@@ -108,7 +118,7 @@ class ReceiverChannelStartedTest {
                     connectedJson.decodeFromString<ChannelPlaybackTicket>(connectedJson.encodeToString(ticket)), 17, 711)
             val permit = ExecutionPermit(rxId(12), rxId(13), "2026-10-14T12:00:15Z", allocated.expected(), action, prepared)
             val store = ReceiverExecutionFileStore({ root.resolve("execution") }, Dispatchers.Unconfined)
-            val executor = ReceiverNativeExecutor(scope, store, port, backgroundScope, { true }, { 100 })
+            val executor = ReceiverNativeExecutor(scope, store, port, backgroundScope, { authorityCurrent }, { 100 })
             assertTrue(executor.initialize())
             val captured = executor.authorizationSnapshot(scope)!!
             val authorization = connectedJson.encodeToString(AuthorizeCommand("digest", captured.snapshot))
@@ -117,6 +127,16 @@ class ReceiverChannelStartedTest {
             val result = executor.enqueueFreshAuthorization(scope, captured, connectedJson.encodeToString(permit), authorization, 1000, pending.expected)
             runCurrent()
             val record = withContext(Dispatchers.Default) { withTimeout(5000) { result.await() } }!!
+            assertEquals(1, metadataReads)
+            if (retireDuringPreparation) {
+                assertEquals(ReceiverExecutionStage.Unknown, record.stage)
+                assertEquals(0, loads)
+                assertNull(record.observedPacketJson)
+                assertNull(host.context)
+                executor.fence(); assertEquals(1L, executor.drain().dispatchBarrier)
+                snapshots.close()
+                return@runTest
+            }
             assertEquals(ReceiverExecutionStage.Observed, record.stage)
             assertEquals(pending.expected, record.originalExpected)
             assertEquals(allocated.expected(), connectedJson.decodeFromString<ExecutionPermit>(record.permitJson).expected)

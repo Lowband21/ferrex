@@ -36,6 +36,7 @@ async fn submit_playback_recovery(
             .submit_connected_playback_recovery(actor(u, c), &corpus, request)
             .await,
         false,
+        "submit_playback_recovery",
     )
 }
 
@@ -54,6 +55,7 @@ async fn authorize_channel_next(
             .authorize_connected_channel_next(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "authorize_channel_next",
     )
 }
 
@@ -77,6 +79,7 @@ async fn authorize_channel_start(
             )
             .await,
         true,
+        "authorize_channel_start",
     )
 }
 
@@ -91,6 +94,7 @@ async fn channel_start_facts(
             .connected_channel_start_facts(actor(u, c), id)
             .await,
         false,
+        "channel_start_facts",
     )
 }
 
@@ -114,6 +118,7 @@ async fn authorize_replacement(
             )
             .await,
         true,
+        "authorize_replacement",
     )
 }
 
@@ -131,6 +136,7 @@ async fn submit_recovery(
             .submit_connected_channel_recovery(actor(u, c), &corpus, request)
             .await,
         false,
+        "selected.submit_recovery",
     )
 }
 
@@ -154,6 +160,7 @@ async fn authorize_channel_replacement(
             )
             .await,
         true,
+        "authorize_channel_replacement",
     )
 }
 
@@ -177,6 +184,7 @@ async fn authorize_channel_source_replacement(
             )
             .await,
         true,
+        "authorize_channel_source_replacement",
     )
 }
 
@@ -194,6 +202,7 @@ async fn submit_queue_return_resume(
             .submit_connected_queue_return_resume(actor(u, c), &corpus, request)
             .await,
         false,
+        "submit_queue_return_resume",
     )
 }
 
@@ -215,5 +224,6 @@ async fn submit_queued_playback_recovery(
             )
             .await,
         false,
+        "submit_queued_playback_recovery",
     )
 }

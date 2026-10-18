@@ -25,6 +25,8 @@ pub mod demo_mode;
 pub mod errors;
 /// FlatBuffers request body parsing helpers.
 pub mod fb_request_parsing;
+/// Bounded HTTP/HTTPS draining using the shared shutdown owner.
+pub mod lifecycle;
 /// HTTP middleware layers.
 pub mod middleware;
 /// Durable scan-orchestrator server wiring.

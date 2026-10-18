@@ -780,10 +780,18 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         ),
     };
     let focused = state.domains.ui.state.tenfoot_shell.header_focus;
+    let wraps = crate::domains::ui::views::tenfoot::header_wraps(state);
+    let mut first_row = None;
     let mut navigation =
         row![].spacing(8.0 * scale).align_y(iced::Alignment::Center);
     for target in HEADER_TARGETS {
-        if target == HeaderTarget::Search {
+        if wraps && target == HeaderTarget::Channels {
+            first_row = Some(navigation);
+            navigation = row![]
+                .spacing(8.0 * scale)
+                .align_y(iced::Alignment::Center);
+        }
+        if !wraps && target == HeaderTarget::Search {
             navigation = navigation.push(Space::new().width(Length::Fill));
         }
         let selected = active == Some(target);
@@ -827,6 +835,13 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             });
         navigation = navigation.push(control);
     }
+    let navigation: Element<'a, UiMessage> = if let Some(first) = first_row {
+        iced::widget::column![first, navigation]
+            .spacing(8.0 * scale)
+            .into()
+    } else {
+        navigation.into()
+    };
     container(navigation)
         .width(Length::Fill)
         .height(crate::domains::ui::views::tenfoot::header_height(state))
@@ -930,7 +945,7 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
 /// Height of the existing native primary header wrapper.
 pub fn actual_height(state: &State) -> f32 {
     if state.interface_mode.is_tenfoot() {
-        HEIGHT
+        crate::domains::ui::views::tenfoot::header_height(state)
     } else {
         64.0 * state.domains.ui.state.size_provider.scale
     }

@@ -84,11 +84,16 @@ pub fn is_home(state: &State) -> bool {
     route(state) == Some(Route::Home)
 }
 
+pub fn header_wraps(state: &State) -> bool {
+    state.window_size.width < 900.0 * state.domains.ui.state.size_provider.scale
+}
+
 pub fn header_height(state: &State) -> f32 {
     let sizes = &state.domains.ui.state.size_provider;
     sizes
         .scale(72.0)
         .max(sizes.scale_font(24.0) + sizes.scale(32.0))
+        * if header_wraps(state) { 2.0 } else { 1.0 }
 }
 
 pub(crate) fn library_surface_id(

@@ -100,6 +100,75 @@ async fn can_read(pool: &PgPool, owner: Uuid, iid: Uuid) -> Result<bool> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn automatic_artwork_scopes_candidates_before_image_authorization(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::database::repository_ports::content_access::ContentAccessRepository;
+
+    let f = fixture(&pool).await?;
+    // A real catalog has many images outside the entity's source set. Without
+    // a materialized candidate boundary, the planner authorizes all of them.
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) SELECT uuidv7(),'poster','/scale-'||uuidv7()::text,uuidv7(),'series',100,150,0,0 FROM generate_series(1,30000)")
+        .execute(&f.pool).await?;
+    sqlx::query("ANALYZE tmdb_image_variants")
+        .execute(&f.pool)
+        .await?;
+    let corpus = ferrex_core::database::repositories::content_access::PostgresContentAccessRepository::new(f.pool.clone())
+        .resolve_corpus(f.owner).await?;
+    let bounded = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET search_path=ferrex,public")
+                    .execute(&mut *connection)
+                    .await?;
+                sqlx::query("SET statement_timeout='1s'")
+                    .execute(connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*f.pool.connect_options()).clone())
+        .await?;
+    let repo = PostgresArtworkRepository::new(bounded.clone());
+    let presentation = repo
+        .project_from_media(
+            &corpus,
+            ArtworkPresentation::default(),
+            vec![f.series],
+        )
+        .await?;
+    assert_eq!(
+        presentation.poster.as_ref().map(|art| art.iid),
+        Some(f.image)
+    );
+    assert!(
+        presentation.backdrop.is_none() && presentation.thumbnail.is_none()
+    );
+
+    // The optimization must still reject a candidate whose library was removed
+    // from the current account's grant, even when its IID is known.
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1")
+        .bind(f.owner).execute(&f.pool).await?;
+    let restricted = ferrex_core::database::repositories::content_access::PostgresContentAccessRepository::new(f.pool.clone())
+        .resolve_corpus(f.owner).await?;
+    let presentation = repo
+        .project_from_media(
+            &restricted,
+            ArtworkPresentation::default(),
+            vec![f.series],
+        )
+        .await?;
+    assert!(
+        presentation.poster.is_none()
+            && presentation.backdrop.is_none()
+            && presentation.thumbnail.is_none()
+    );
+    bounded.close().await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn staged_attachment_replay_conflict_reset_and_cleanup(
     pool: PgPool,
 ) -> Result<()> {

@@ -65,6 +65,7 @@ async fn read_return_target(
             )
             .await,
         false,
+        "read_return_target",
     )
 }
 
@@ -83,6 +84,7 @@ async fn recover_boundary(
             .recover_connected_queue_boundary(actor(u, c), &corpus, id, request)
             .await,
         false,
+        "recover_boundary",
     )
 }
 
@@ -101,6 +103,7 @@ async fn retire_boundary(
             .retire_connected_queue_boundary(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "retire_boundary",
     )
 }
 
@@ -119,6 +122,7 @@ async fn fail_boundary(
             .fail_connected_queue_boundary(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "fail_boundary",
     )
 }
 
@@ -133,6 +137,7 @@ async fn read_own_queue(
             .read_own_connected_queue(actor(u, c), incarnation)
             .await,
         false,
+        "read_own_queue",
     )
 }
 
@@ -156,6 +161,7 @@ async fn submit_boundary(
             )
             .await,
         true,
+        "submit_boundary",
     )
 }
 async fn boundary_receipt(
@@ -169,6 +175,7 @@ async fn boundary_receipt(
             .connected_queue_boundary_receipt(actor(u, c), id)
             .await,
         false,
+        "boundary_receipt",
     )
 }
 async fn prepare_boundary(
@@ -186,6 +193,7 @@ async fn prepare_boundary(
             .prepare_connected_queue_boundary(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "prepare_boundary",
     )
 }
 async fn observe_boundary(
@@ -203,6 +211,7 @@ async fn observe_boundary(
             .observe_connected_queue_boundary(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "observe_boundary",
     )
 }
 async fn read_queue(
@@ -214,5 +223,6 @@ async fn read_queue(
     response(
         repo(&s).read_connected_queue(actor(u, c), grant_id).await,
         false,
+        "read_queue",
     )
 }

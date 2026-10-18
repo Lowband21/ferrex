@@ -196,6 +196,33 @@ impl PostgresCompanionRepository {
         if snapshot.fence.incarnation != incarnation {
             return Err(CompanionError::Invalid("receiver_identity_mismatch"));
         }
+        // Retry only errors PostgreSQL guarantees aborted the entire transaction.
+        // Keep the caller's fence/sequence/payload immutable and recheck all
+        // authority in a fresh transaction. Never retry an IO/commit ambiguity.
+        for attempt in 0..3 {
+            let result = self
+                .publish_connected_state_once(actor, incarnation, &snapshot)
+                .await;
+            let aborted = matches!(&result,
+                Err(CompanionError::Storage(sqlx::Error::Database(error)))
+                    if matches!(error.code().as_deref(), Some("40001" | "40P01")));
+            if !aborted || attempt == 2 {
+                return result;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(
+                25 * (attempt + 1),
+            ))
+            .await;
+        }
+        unreachable!("bounded retry returns on its final attempt")
+    }
+
+    async fn publish_connected_state_once(
+        &self,
+        actor: CompanionActor,
+        incarnation: Uuid,
+        snapshot: &ReceiverSnapshot,
+    ) -> Result<ReceiverSnapshot> {
         let mut tx = self.connected_command_tx(actor).await?;
         let receiver =
             Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
@@ -223,7 +250,7 @@ impl PostgresCompanionRepository {
         sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()")
             .bind(actor.owner_id).bind(incarnation).bind(snapshot.sequence as i64).bind(serde_json::to_value(&snapshot)?).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
-        Ok(snapshot)
+        Ok(snapshot.clone())
     }
     pub async fn connect_selection(
         &self,

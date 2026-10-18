@@ -87,7 +87,7 @@ pub(super) fn routes() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(64 * 1024))
 }
 #[derive(Debug)]
-struct Error(CompanionError, bool);
+struct Error(CompanionError, bool, &'static str);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let (status, code, uncertain) = match self.0 {
@@ -110,7 +110,7 @@ impl IntoResponse for Error {
                 (StatusCode::TOO_MANY_REQUESTS, "capacity_exceeded", false)
             }
             error => {
-                tracing::error!(error=?error, "connected companion storage failure");
+                tracing::error!(operation = self.2, error=?error, "connected companion storage failure");
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "storage_unavailable",
@@ -142,22 +142,28 @@ async fn recover_command(
             )
             .await,
         false,
+        "recover_command",
     )
 }
 fn response<T: serde::Serialize>(
     result: std::result::Result<T, CompanionError>,
     mutation: bool,
+    operation: &'static str,
 ) -> Result<T> {
     result
         .map(|value| Json(ApiResponse::success(value)))
-        .map_err(|e| Error(e, mutation))
+        .map_err(|e| Error(e, mutation, operation))
 }
 async fn capabilities(
     State(s): State<AppState>,
     Extension(u): Extension<User>,
     Extension(c): Extension<ValidatedAuthSessionContext>,
 ) -> Result<ConnectedServiceCapabilities> {
-    response(repo(&s).connected_capabilities(actor(u, c)).await, false)
+    response(
+        repo(&s).connected_capabilities(actor(u, c)).await,
+        false,
+        "capabilities",
+    )
 }
 async fn publish(
     State(s): State<AppState>,
@@ -174,7 +180,7 @@ async fn publish(
         s.companion_live()
             .durable_snapshot(account, incarnation, snapshot);
     }
-    response(result, true)
+    response(result, true, "publish")
 }
 async fn connect(
     State(s): State<AppState>,
@@ -182,7 +188,11 @@ async fn connect(
     Extension(c): Extension<ValidatedAuthSessionContext>,
     Json(request): Json<ConnectSelection>,
 ) -> Result<ConnectedGrant> {
-    response(repo(&s).connect_selection(actor(u, c), request).await, true)
+    response(
+        repo(&s).connect_selection(actor(u, c), request).await,
+        true,
+        "connect",
+    )
 }
 async fn read_state(
     State(s): State<AppState>,
@@ -193,6 +203,7 @@ async fn read_state(
     response(
         repo(&s).read_connected_state(actor(u, c), grant_id).await,
         false,
+        "read_state",
     )
 }
 
@@ -210,6 +221,7 @@ async fn local_event(
             .local_supersession(actor(u, c), incarnation, request)
             .await,
         true,
+        "local_event",
     )
 }
 
@@ -227,6 +239,7 @@ async fn submit_command(
             .submit_connected_command(actor(u, c), &corpus, request)
             .await,
         true,
+        "submit_command",
     )
 }
 async fn command_receipt(
@@ -238,6 +251,7 @@ async fn command_receipt(
     response(
         repo(&s).connected_command_receipt(actor(u, c), id).await,
         false,
+        "command_receipt",
     )
 }
 #[derive(Debug, Default, serde::Deserialize)]
@@ -258,6 +272,7 @@ async fn command_events(
             .connected_command_events(actor(u, c), incarnation, cursor.after)
             .await,
         false,
+        "command_events",
     )
 }
 async fn command_delivered(
@@ -272,6 +287,7 @@ async fn command_delivered(
             .connected_command_delivered(actor(u, c), id, request)
             .await,
         true,
+        "command_delivered",
     )
 }
 async fn authorize_command(
@@ -289,6 +305,7 @@ async fn authorize_command(
             .authorize_connected_command(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "authorize_command",
     )
 }
 async fn observe_command(
@@ -306,6 +323,7 @@ async fn observe_command(
             .observe_connected_command(actor(u, c), &corpus, id, request)
             .await,
         true,
+        "observe_command",
     )
 }
 async fn fail_command(
@@ -320,6 +338,7 @@ async fn fail_command(
             .fail_connected_command(actor(u, c), id, request)
             .await,
         true,
+        "fail_command",
     )
 }
 async fn cancel_command(
@@ -334,6 +353,7 @@ async fn cancel_command(
             .cancel_connected_command(actor(u, c), id, request)
             .await,
         true,
+        "cancel_command",
     )
 }
 
@@ -348,5 +368,6 @@ async fn enrollment(
             .connected_receiver_enrollment(actor(u, c), incarnation)
             .await,
         false,
+        "enrollment",
     )
 }

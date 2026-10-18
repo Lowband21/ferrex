@@ -16,6 +16,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -297,6 +298,14 @@ internal class Media3ReceiverNativePort(
                         launchOrdinary(route!!)
                     }
                     is PreparedPlayback.FiniteChannel, is PreparedPlayback.PersonalChannel -> {
+                        val media = when (prepared) {
+                            is PreparedPlayback.FiniteChannel -> prepared.ticket.mediaId
+                            is PreparedPlayback.PersonalChannel -> prepared.ticket.mediaId
+                            else -> error("Channel preparation required")
+                        }
+                        if ((!metadataPrepared && withTimeoutOrNull(5_000) { prepareOrdinaryTarget(media) } != true) ||
+                            !beforeEffectCurrent() || host.player !== player ||
+                            host.nativeGeneration != expected.fence.localGeneration || host.context != null) return@withContext null
                         val issued = (channels!!.admitReceiverPrepared(prepared, scope.endpoint, beforeEffectCurrent) as? ChannelResult.Success)?.value ?: return@withContext null
                         channels.launchReceiverPrepared(issued, expected.fence.localGeneration, beforeEffectCurrent)
                     }
