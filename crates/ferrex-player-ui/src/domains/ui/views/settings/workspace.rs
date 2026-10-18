@@ -426,7 +426,12 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 }
             }
         }
-        Route::Content(_) => {
+        Route::Content(id) => {
+            c = c.push(
+                text(w.content_account_label(*id))
+                    .size(fonts.body)
+                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+            );
             c = c.push(flag(
                 state,
                 &d,
@@ -672,9 +677,13 @@ fn policy_label(name: &str) -> String {
 }
 
 pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
-    let a = state.domains.settings.workspace.confirm.as_ref()?;
+    let w = &state.domains.settings.workspace;
+    let a = w.confirm.as_ref()?;
     let fonts = state.domains.ui.state.size_provider.font;
     let title = match a {
+        Action::Save if matches!(w.route, Route::Content(_)) => {
+            "Save library access?"
+        }
         Action::Save => "Save these changes?",
         Action::Delete(_) => "Permanently delete this account?",
         Action::RevokeSession(_) => "Sign out this session?",
@@ -684,36 +693,43 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         Action::RevokeDevice(_, false) => "Remove this device’s access?",
         Action::SaveRoles => "Replace this account’s roles?",
     };
-    let body = column![
-        text(title).size(fonts.body_lg),
-        text("Changes are checked against saved state.").size(fonts.caption),
-        row![
-            button(text("Cancel").size(fonts.caption))
-                .padding([10, 14])
-                .style(
-                    if state.domains.settings.workspace.confirm_selected {
-                        theme::Button::Secondary
-                    } else {
-                        theme::Button::Primary
-                    }
-                    .style()
-                )
-                .on_press(msg(Message::Cancel)),
-            button(text("Confirm").size(fonts.caption))
-                .padding([10, 14])
-                .style(
-                    if state.domains.settings.workspace.confirm_selected {
-                        theme::Button::Primary
-                    } else {
-                        theme::Button::Secondary
-                    }
-                    .style()
-                )
-                .on_press(msg(Message::Execute))
-        ]
-        .spacing(12)
-    ]
-    .spacing(16);
+    let mut body = column![text(title).size(fonts.body_lg)].spacing(16);
+    if let (Action::Save, Route::Content(id)) = (a, &w.route) {
+        body =
+            body.push(text(w.content_account_label(*id)).size(fonts.caption));
+    }
+    body = body
+        .push(
+            text("Changes are checked against saved state.")
+                .size(fonts.caption),
+        )
+        .push(
+            row![
+                button(text("Cancel").size(fonts.caption))
+                    .padding([10, 14])
+                    .style(
+                        if state.domains.settings.workspace.confirm_selected {
+                            theme::Button::Secondary
+                        } else {
+                            theme::Button::Primary
+                        }
+                        .style()
+                    )
+                    .on_press(msg(Message::Cancel)),
+                button(text("Confirm").size(fonts.caption))
+                    .padding([10, 14])
+                    .style(
+                        if state.domains.settings.workspace.confirm_selected {
+                            theme::Button::Primary
+                        } else {
+                            theme::Button::Secondary
+                        }
+                        .style()
+                    )
+                    .on_press(msg(Message::Execute))
+            ]
+            .spacing(12),
+        );
     Some(
         container(
             container(iced::widget::scrollable(body).height(Length::Shrink))

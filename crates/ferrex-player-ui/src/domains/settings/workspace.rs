@@ -127,6 +127,7 @@ pub struct Workspace {
     pub stack: Vec<Route>,
     pub drafts: BTreeMap<Route, Draft>,
     pub loaded: Loaded,
+    pub content_account: Option<ManagedUser>,
     pub identity: Option<Uuid>,
     pub session: Option<AdminSession>,
     pub generation: u64,
@@ -144,6 +145,20 @@ pub struct Workspace {
 impl Workspace {
     pub fn draft(&self) -> Draft {
         self.drafts.get(&self.route).cloned().unwrap_or_default()
+    }
+    pub fn content_account_label(&self, id: Uuid) -> String {
+        match self.content_account.as_ref().filter(|u| u.id == id) {
+            Some(user) if !user.username.trim().is_empty() => {
+                if user.display_name.trim().is_empty()
+                    || user.display_name == user.username
+                {
+                    user.username.clone()
+                } else {
+                    format!("{} ({})", user.display_name, user.username)
+                }
+            }
+            _ => format!("Account {id}"),
+        }
     }
     pub fn clear_secrets(&mut self) {
         self.password.clear();
@@ -402,6 +417,13 @@ fn update_inner(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::Loaded(..) | Message::Finished(..) => {}
         _ if w.busy => {}
         Message::Open(route) => {
+            if let Route::Content(id) = &route {
+                // Retain the target's saved identity before the policy read
+                // replaces the account page's loaded data. Never use its draft
+                // or the signed-in administrator as the target label.
+                w.content_account =
+                    w.loaded.users.iter().find(|u| u.id == *id).cloned();
+            }
             if w.route != route {
                 w.stack.push(w.route.clone());
                 w.route = route;
