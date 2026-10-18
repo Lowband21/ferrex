@@ -23,6 +23,12 @@ static NEXT_REQUEST: std::sync::atomic::AtomicU64 =
 fn next_request() -> u64 {
     NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
+pub const POLICY_GROUPS: [(&str, &str); 4] = [
+    ("admin_password_policy", "Administrator passwords"),
+    ("user_password_policy", "User passwords"),
+    ("pin_policy", "PIN security"),
+    ("device_trust_policy", "Remembered devices"),
+];
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -223,13 +229,22 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     .map(str::to_owned)
     .collect::<Vec<_>>();
     if w.route == Route::Policy {
-        keys = w
-            .draft()
-            .fields
-            .into_iter()
-            .filter(|(_, v)| v != "true" && v != "false")
-            .map(|(k, _)| k)
-            .collect();
+        keys.clear();
+        let draft = w.draft();
+        for (group, _) in POLICY_GROUPS {
+            let prefix = format!("/{group}/");
+            keys.extend(
+                draft
+                    .fields
+                    .iter()
+                    .filter(|(key, value)| {
+                        key.starts_with(prefix.as_str())
+                            && value.as_str() != "true"
+                            && value.as_str() != "false"
+                    })
+                    .map(|(key, _)| key.clone()),
+            );
+        }
     }
     if w.busy || w.confirm.is_some() {
         keys.clear();

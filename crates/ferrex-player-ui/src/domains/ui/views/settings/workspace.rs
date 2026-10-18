@@ -606,13 +606,36 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 text("Server-wide security policy. Changes affect everyone.")
                     .size(fonts.body),
             );
-            for (key, value) in &d.fields {
-                let label =
-                    key.trim_start_matches('/').replace(['_', '/'], " ");
-                if value == "true" || value == "false" {
-                    c = c.push(flag(state, &d, key, label));
-                } else {
-                    c = c.push(field(state, &d, key, &label));
+            for (group, title) in workspace::POLICY_GROUPS {
+                let prefix = format!("/{group}/");
+                let fields: Vec<_> = d
+                    .fields
+                    .iter()
+                    .filter(|(key, _)| key.starts_with(&prefix))
+                    .collect();
+                if fields.is_empty() {
+                    continue;
+                }
+                c = c
+                    .push(Space::new().height(12))
+                    .push(text(title).size(fonts.body_lg));
+                for (key, value) in fields {
+                    let name = key
+                        .strip_prefix(prefix.as_str())
+                        .unwrap_or(key.as_str());
+                    let label = policy_label(name);
+                    if name == "admin_pin_unlock_enabled" {
+                        c = c.push(text("Administrator actions always require a password.").size(fonts.caption));
+                    } else if group == "pin_policy" && name == "require_numeric"
+                    {
+                        c = c.push(
+                            text("PINs use numbers only.").size(fonts.caption),
+                        );
+                    } else if value == "true" || value == "false" {
+                        c = c.push(flag(state, &d, key, label));
+                    } else {
+                        c = c.push(field(state, &d, key, &label));
+                    }
                 }
             }
             if workspace::broad_admin(state) {
@@ -625,6 +648,27 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         }
     }
     container(c).width(Length::Fill).into()
+}
+
+fn policy_label(name: &str) -> String {
+    match name {
+        "enforce" => "Enforce password rules",
+        "min_length" => "Minimum length",
+        "max_length" => "Maximum length",
+        "require_uppercase" => "Require an uppercase letter",
+        "require_lowercase" => "Require a lowercase letter",
+        "require_number" => "Require a number",
+        "require_special" => "Require a special character",
+        "reject_repeated_digits" => "Reject repeated digits",
+        "max_consecutive_identical" => "Maximum identical digits in a row",
+        "reject_sequential_digits" => "Reject sequential digits",
+        "remember_device_default" => "Remember devices by default",
+        "trust_duration_days" => "Trust duration (days)",
+        "pin_max_attempts" => "PIN attempts before lockout",
+        "pin_lockout_minutes" => "PIN lockout (minutes)",
+        other => return other.replace('_', " "),
+    }
+    .into()
 }
 
 pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {

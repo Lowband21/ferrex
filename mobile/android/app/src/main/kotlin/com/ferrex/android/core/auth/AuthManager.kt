@@ -421,7 +421,7 @@ class AuthManager(
     }
 
     suspend fun loginWithPassword(username: String, password: String): LoginResult {
-        if (username.isBlank() || password.isBlank()) return LoginResult.Error("Enter a username and password.")
+        if (username.isBlank() || password.isEmpty()) return LoginResult.Error("Enter a username and password.")
         return authCommand { intent -> passwordLoginCommand(username, password, intent) }
     }
 
@@ -433,7 +433,7 @@ class AuthManager(
 
     private suspend fun passwordLoginCommand(username: String, password: String, intent: CommandIntent,
         rememberExpected: SessionState.Authenticated? = null): LoginResult {
-        if (username.isBlank() || password.isBlank()) return LoginResult.Error("Enter a username and password.")
+        if (username.isBlank() || password.isEmpty()) return LoginResult.Error("Enter a username and password.")
         if (!load()) return LoginResult.Error(STORAGE_MESSAGE)
         val a = synchronized(lock) {
             if (!current(intent)) return LoginResult.Error("Sign-in request is no longer current.")

@@ -474,6 +474,19 @@ class AuthManagerTest {
         assertEquals(false, loginCall.rememberDevice)
     }
 
+    @Test fun ordinaryPasswordLoginPreservesWhitespaceAndValidatesCurrentUser() = runTest {
+        val fixture = Fixture()
+        fixture.storage.serverUrl = "http://ferrex.local"
+        fixture.storage.localDeviceId = "018f5f8d-0000-7000-8000-000000000001"
+        fixture.api.loginResults += ApiResult.Success(AuthTokens("login-access", "login-refresh", userId = testUser.id))
+        fixture.api.currentUserResults += ApiResult.Success(testUser)
+        assertTrue(fixture.manager.loginWithPassword(testUser.username, "   ") is LoginResult.Success)
+        assertEquals("   ", fixture.api.loginCalls.single().password)
+        assertEquals(1, fixture.api.currentUserCalls)
+        assertEquals(testUser.id, fixture.storage.userId)
+        assertEquals(0, fixture.api.refreshCalls)
+    }
+
     private suspend fun rememberFixture(proofMismatch: Boolean = false): Fixture {
         val preferences = TvProofTestPreferences()
         val proofStore = TvAuthorizationProofStore { preferences.instance }

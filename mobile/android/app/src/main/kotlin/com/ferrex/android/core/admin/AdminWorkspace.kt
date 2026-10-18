@@ -202,8 +202,8 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
     }
     fun saveProfile(currentPassword: String, password: String) = execute {
         val d = drafts["profile"] ?: throw AdminFailure(null, "Reload your profile before saving.")
-        val write = runCatching { transport.request(identity, "/users/me", "PUT", payload("display_name" to d.text("display_name"), "current_password" to currentPassword.takeIf { password.isNotBlank() }, "new_password" to password.takeIf { it.isNotBlank() })) }
-        if (password.isNotBlank() && (write.isSuccess || (write.exceptionOrNull() as? AdminFailure)?.uncertain == true)) {
+        val write = runCatching { transport.request(identity, "/users/me", "PUT", payload("display_name" to d.text("display_name"), "current_password" to currentPassword.takeIf { password.isNotEmpty() }, "new_password" to password.takeIf { it.isNotEmpty() })) }
+        if (password.isNotEmpty() && (write.isSuccess || (write.exceptionOrNull() as? AdminFailure)?.uncertain == true)) {
             mustSignIn = true; notice = if (write.isSuccess) "Password changed. Sign in again." else "The password result is uncertain. Sign in to check it."; return@execute
         }
         val me = transport.request(identity, "/users/me").objectValue()

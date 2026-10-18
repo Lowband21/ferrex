@@ -125,6 +125,29 @@ class AdminWorkspaceTest {
         }
     }
 
+    @Test fun whitespacePasswordIsSentOnceAndRejectedInsteadOfReportedAsProfileOnlySave() {
+        MockWebServer().use { server ->
+            val writes = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/v1/users/self/permissions" -> response(permissionData)
+                request.path == "/api/v1/users/me" && request.method == "PUT" -> {
+                    writes.incrementAndGet()
+                    val body = kotlinx.serialization.json.Json.parseToJsonElement(request.body.readUtf8()).objectValue()
+                    // Password bytes are not trimmed or silently discarded by the client.
+                    if (body.text("new_password") == "   " && body.text("current_password") == "current-secret")
+                        MockResponse().setResponseCode(400).setBody("""{"error":"Password does not meet the policy"}""")
+                    else response("""{"display_name":"QA"}""")
+                }
+                request.path == "/api/v1/users/me" -> response("""{"display_name":"QA"}""")
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.open("profile"); idle(model)
+            model.saveProfile("current-secret", "   "); idle(model)
+            assertEquals(1, writes.get()); assertTrue(model.error); assertFalse(model.mustSignIn)
+            assertTrue(model.notice!!.contains("Password does not meet"))
+        }
+    }
+
     @Test fun acceptedScanIsReconciledByIdWhenHistoryOmitsCorrelation() {
         MockWebServer().use { server ->
             val starts = java.util.concurrent.atomic.AtomicInteger(0)

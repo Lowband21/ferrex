@@ -185,7 +185,7 @@ fun PhoneLoginScreen(
     var busy by remember { mutableStateOf(false) }
 
     fun login() {
-        if (busy || username.isBlank() || password.isBlank()) return
+        if (busy || username.isBlank() || password.isEmpty()) return
         scope.launch {
             busy = true
             message = null
@@ -252,7 +252,7 @@ fun PhoneLoginScreen(
                     .fillMaxWidth()
                     .padding(top = FerrexDesignTokens.Space.Xl),
                 role = FerrexActionRole.Primary,
-                enabled = !busy && username.isNotBlank() && password.isNotBlank(),
+                enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
                 onClick = { login() },
             ) {
                 if (busy) CircularProgressIndicator(modifier = Modifier.padding(end = FerrexDesignTokens.Space.Md))

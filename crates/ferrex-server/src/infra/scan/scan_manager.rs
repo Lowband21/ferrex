@@ -1846,7 +1846,6 @@ impl ScanRun {
                     }
                 } else {
                     let previous_phase = state.phase;
-                    state.status = ScanLifecycleStatus::Running;
                     let changed = state.update_item_status(
                         idempotency_key,
                         Some(job_id),
@@ -3146,7 +3145,9 @@ impl ScanRunState {
                 None
             }
             ScanPhase::Quiescing => {
-                self.status = ScanLifecycleStatus::Running;
+                if self.status != ScanLifecycleStatus::Paused {
+                    self.status = ScanLifecycleStatus::Running;
+                }
                 self.quiescence_started_at = Some(now);
                 Some(QueuedFrame {
                     event: ScanEventKind::Quiescing,
@@ -3621,6 +3622,51 @@ mod tests {
             seed_transition: Mutex::new(()),
             finalization: Mutex::new(false),
         })
+    }
+
+    #[tokio::test]
+    async fn queued_work_notifications_preserve_pause_and_resume() {
+        let mut state = test_state();
+        state.phase = ScanPhase::Discovering;
+        state.status = ScanLifecycleStatus::Running;
+        state.seed_completed = true;
+        let run = test_run(state);
+        let correlation = run.correlation_id;
+        let job = JobId::new();
+        let path = SubjectKey::path("/qa/synthetic".to_owned()).ok();
+
+        run.pause().await.unwrap();
+        run.record_job_enqueued(
+            "qa:work",
+            job,
+            JobKind::FolderScan,
+            path.clone(),
+        )
+        .await;
+        let queued = run.snapshot().await.unwrap();
+        assert_eq!(queued.status, ScanLifecycleStatus::Paused);
+        assert_eq!(queued.total_items, 1);
+        assert_eq!(queued.correlation_id, correlation);
+        assert!(run.tracked_job_ids().await.contains(&job));
+
+        run.record_job_failure(
+            "qa:work",
+            job,
+            JobKind::FolderScan,
+            Some("synthetic invalid input".to_owned()),
+            path,
+            false,
+        )
+        .await;
+        let drained = run.snapshot().await.unwrap();
+        assert_eq!(drained.status, ScanLifecycleStatus::Paused);
+        assert_eq!(drained.failed_items, 1);
+        run.resume().await.unwrap();
+        assert_eq!(
+            run.snapshot().await.unwrap().status,
+            ScanLifecycleStatus::Running
+        );
+        assert_eq!(run.snapshot().await.unwrap().correlation_id, correlation);
     }
 
     #[tokio::test]

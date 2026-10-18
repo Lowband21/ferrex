@@ -279,7 +279,7 @@ internal fun PhoneAccountWorkspace(
                     Surface(tonalElevation = 2.dp) {
                         Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                             when {
-                                page == "profile" -> SaveButton("Save profile", !model.busy && model.drafts.containsKey(page) && (newPassword.isBlank() || (newPassword == repeatPassword && currentPassword.isNotBlank()))) {
+                                page == "profile" -> SaveButton("Save profile", !model.busy && model.drafts.containsKey(page) && (newPassword.isEmpty() || (newPassword == repeatPassword && currentPassword.isNotEmpty()))) {
                                     model.saveProfile(currentPassword, newPassword); currentPassword = ""; newPassword = ""; repeatPassword = ""
                                 }
                                 page.startsWith("user:") -> {
