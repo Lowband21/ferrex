@@ -82,6 +82,70 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun nestedSourceSettingsStayWithTheFormWhileCatalogAdmissionAndAuthorityRemainLive() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        assertTrue(rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+        val key = rig.key()
+        val query = ChannelSourceQuery(ChannelSourceCatalogKind.Series, rig.active.route.permittedLibraries.first(), "Castle")
+        val option = ChannelSourceOption("series:$CH_MEDIA", PersonalSource.Series(CollectionMediaId("series", CH_MEDIA)), "Castle", query.libraryId)
+        rig.sources.answer = { binding, requested -> ChannelResult.Success(ChannelSourcePage(binding, requested, listOf(option), 1, null, ChannelSourceCoverage.CachedOnly)) }
+        val pickerState = ChannelAuthoringPickerState(text = query.text, catalog = "series", library = query.libraryId)
+        assertTrue(rig.adapter.editNavigation(key) { it.copy(picker = "personal", pickerState = pickerState) })
+        val pickerViewport = ChannelAuthoringViewport(3, 17)
+        assertTrue(rig.adapter.editNavigation(key) { it.copy(pickerViewport = pickerViewport) })
+        assertTrue(rig.adapter.loadSources(rig.fence(), query)); runCurrent()
+        val selected = ChannelAuthoringSourceSelection(rig.adapter.sourcePicker.value.key!!, option)
+        val settings = ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Independent, IndependentStart.Beginning, CaughtUp.Wait)
+        assertTrue(rig.adapter.editNavigation(key) { it.copy(picker = null, pickedSource = selected, newSettings = settings) })
+        assertTrue(rig.adapter.editNavigation(key) { it.copy(settingsViewport = ChannelAuthoringViewport(2, 40)) })
+        val nested = rig.adapter.snapshot().authoring!!.form.navigation
+        assertEquals(key, rig.key()) // View navigation neither rebases nor edits the draft.
+        assertTrue(rig.adapter.edit(key, ChannelFormEdit.Title("Unfinished series channel")))
+        val updated = rig.adapter.snapshot().authoring!!.form
+        assertEquals(nested, updated.navigation)
+        assertTrue(rig.adapter.hideEditor(updated.key)); runCurrent()
+        assertEquals(nested, rig.adapter.retainedForm()!!.navigation)
+        assertTrue(rig.adapter.resumeAuthoring(rig.fence(), updated.key))
+        assertEquals(nested, rig.adapter.snapshot().authoring!!.form.navigation)
+        // A changed catalog read may invalidate Add, but cannot erase the visible settings.
+        assertTrue(rig.adapter.loadSources(rig.fence(), query, refresh = true)); runCurrent()
+        assertEquals(nested, rig.adapter.snapshot().authoring!!.form.navigation)
+        assertFalse(rig.adapter.addPickedSource(updated.key, selected.key, option.key, settings))
+        assertTrue((rig.adapter.snapshot().authoring!!.form.draft as ChannelAuthoringDraft.Personal).request.draft.sources.isEmpty())
+        assertTrue(rig.adapter.editNavigation(updated.key) { it.copy(pickedSource = null, newSettings = null, picker = "personal") })
+        assertEquals(pickerState, rig.adapter.snapshot().authoring!!.form.navigation.pickerState)
+        assertEquals(pickerViewport, rig.adapter.snapshot().authoring!!.form.navigation.pickerViewport)
+        assertTrue(rig.adapter.hideEditor(rig.key(), discard = true)); runCurrent()
+        assertTrue(rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+        assertEquals(ChannelAuthoringNavigation(), rig.adapter.snapshot().authoring!!.form.navigation)
+        assertFalse(rig.adapter.editNavigation(updated.key) { nested })
+        val replacement = rig.key()
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        assertNull(rig.adapter.snapshot().authoring)
+        assertFalse(rig.adapter.editNavigation(replacement) { nested })
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
+    @Test fun existingSourceCancelBaselineSurvivesFormEditsAndCannotRetargetAMissingSource() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        val draft = personalDraft()
+        assertTrue(rig.new(ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = draft))))
+        val key = rig.key(); val source = draft.sources.first()
+        val original = ChannelSourceSettings(source.collection_processing, source.progress_policy, source.independent_start, source.caught_up)
+        assertTrue(rig.adapter.editNavigation(key) { it.copy(sourceEditor = source.source_id, originalSettings = original) })
+        val changed = original.copy(progress = ProgressPolicy.Ordinary, startingPoint = null)
+        assertTrue(rig.adapter.edit(key, ChannelFormEdit.SourceSettings(source.source_id, changed)))
+        val visible = rig.adapter.snapshot().authoring!!.form
+        assertEquals(source.source_id, visible.navigation.sourceEditor)
+        assertEquals(original, visible.navigation.originalSettings)
+        // The source editor's actual Cancel path restores the retained baseline then closes.
+        assertTrue(rig.adapter.edit(visible.key, ChannelFormEdit.SourceSettings(source.source_id, visible.navigation.originalSettings!!)))
+        assertTrue(rig.adapter.editNavigation(visible.key) { it.copy(sourceEditor = null, originalSettings = null) })
+        assertEquals(draft, (rig.adapter.snapshot().authoring!!.form.draft as ChannelAuthoringDraft.Personal).request.draft)
+        assertFalse(rig.adapter.editNavigation(rig.key()) { it.copy(sourceEditor = CH_OCCURRENCE) })
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
     @Test fun remoteChannelStageKeepsTypedTargetsAndOriginalDisplayedFrameWithoutLocalCommands() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent(); rig.runtime.local = false
         val displayed = rig.adapter.snapshot(); val personal = displayed.board as ChannelBoardReadModel.Personal; val fence = displayed.fence!!

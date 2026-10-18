@@ -17,6 +17,7 @@ internal data class ChannelAuthoringForm(
     val saveOperationId: String? = null,
     val visible: Boolean = true,
     val turnLengthInput: ChannelTurnLengthInput? = (draft as? ChannelAuthoringDraft.Personal)?.request?.draft?.turn_length?.let(::channelTurnLengthInput),
+    val navigation: ChannelAuthoringNavigation = ChannelAuthoringNavigation(),
 )
 internal data class ChannelFormIssue(val field: String, val code: String)
 internal enum class ChannelTurnLengthKind(val wireKind: String) {

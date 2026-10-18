@@ -123,6 +123,27 @@ internal class ChannelFeatureAdapter(
         val changed = applyChannelAuthoringFormEdit(active, edit) ?: return false
         form.value = changed.copy(key = active.key.copy(revision = Math.addExact(active.key.revision, 1)), stagedFormRevision = null); true
     }
+    /** Reflow/recreation may replace the Compose screen, never this form's nested destination.
+     * This changes local view state only; command/preview and draft revision stay untouched.
+     */
+    fun editNavigation(expected: ChannelFormKey, change: (ChannelAuthoringNavigation) -> ChannelAuthoringNavigation): Boolean = synchronized(lock) {
+        val active = form.value ?: return false
+        if (!active.visible || active.key.binding != expected.binding || active.key.generation != expected.generation ||
+            controller.admittedState().binding != expected.binding) return false
+        var next = change(active.navigation)
+        if (next.pickerState != active.navigation.pickerState) next = next.copy(pickerViewport = ChannelAuthoringViewport())
+        if (next.sourceEditor != active.navigation.sourceEditor || next.pickedSource != active.navigation.pickedSource)
+            next = next.copy(settingsViewport = ChannelAuthoringViewport())
+        if (next.picker != null && next.picker !in setOf("personal", "collection", "manual")) return false
+        if (next.sourceEditor != null && (active.draft as? ChannelAuthoringDraft.Personal)?.request?.draft?.sources
+                ?.none { it.source_id == next.sourceEditor } != false) return false
+        val selected = next.pickedSource
+        if (selected != null && selected != active.navigation.pickedSource &&
+            (selected.key != picker.value.key || selected.key.binding != expected.binding ||
+                picker.value.page?.items?.find { it.key == selected.option.key } != selected.option)) return false
+        form.value = active.copy(navigation = next)
+        true
+    }
     fun hideEditor(expected: ChannelFormKey, discard: Boolean = false): Boolean = synchronized(lock) {
         val active = form.value ?: return false
         if (active.key.binding != expected.binding || active.key.generation != expected.generation || controller.admittedState().binding != expected.binding) return false

@@ -7,7 +7,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -17,20 +16,20 @@ import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.*
 import kotlinx.coroutines.delay
 
-internal data class PhonePickedSource(val key: ChannelPickerKey, val option: ChannelSourceOption)
-
 @Composable
 internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAuthoringReadModel, fence: ChannelFeatureFence,
-    libraries: List<LibraryInfo>, mode: String, list: LazyListState, onBack: () -> Unit,
-    onSource: (PhonePickedSource) -> Unit, onLibrary: (String) -> Unit, artwork: PhoneChannelArtwork,
+    libraries: List<LibraryInfo>, mode: String, pickerState: ChannelAuthoringPickerState,
+    onPickerState: ((ChannelAuthoringPickerState) -> ChannelAuthoringPickerState) -> Unit,
+    list: LazyListState, onBack: () -> Unit,
+    onSource: (ChannelAuthoringSourceSelection) -> Unit, onLibrary: (String) -> Unit, artwork: PhoneChannelArtwork,
     modifier: Modifier = Modifier) {
     val regular by feature.sourcePicker.collectAsState(); val manual by feature.manualMediaPicker.collectAsState()
-    var text by rememberSaveable(model.form.key.binding, model.form.key.generation, mode) { mutableStateOf("") }
-    var catalog by rememberSaveable(model.form.key.binding, model.form.key.generation, mode) { mutableStateOf("collections") }
-    var library by rememberSaveable(model.form.key.binding, model.form.key.generation, mode) { mutableStateOf<String?>(null) }
-    var seriesId by rememberSaveable(model.form.key.binding, model.form.key.generation, mode) { mutableStateOf<String?>(null) }
-    var seriesName by rememberSaveable(model.form.key.binding, model.form.key.generation, mode) { mutableStateOf<String?>(null) }
-    var offset by rememberSaveable(model.form.key.binding, model.form.key.generation, mode) { mutableIntStateOf(0) }
+    val text = pickerState.text
+    val catalog = pickerState.catalog
+    val library = pickerState.library
+    val seriesId = pickerState.seriesId
+    val seriesName = pickerState.seriesName
+    val offset = pickerState.offset
     var refresh by remember { mutableIntStateOf(0) }
     val manualDraft = (model.form.draft as? ChannelAuthoringDraft.Finite)?.request
     val candidates = libraries.filter { info -> if (mode == "manual") info.id == manualDraft?.library_id || info.id in manualDraft?.additional_library_ids.orEmpty() else info.kind == LibraryKind.Series }
@@ -57,17 +56,17 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 ChannelHeading(if (mode == "manual") seriesName ?: "Add titles" else "Add source", "Sources and forecast", onBack)
                 if (mode == "personal" && collectionSupported) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(catalog == "collections", { catalog = "collections"; offset = 0; text = "" }, label = { Text("Collections") })
-                    FilterChip(catalog == "series", { catalog = "series"; offset = 0; text = "" }, label = { Text("Series") })
+                    FilterChip(catalog == "collections", { onPickerState { it.copy(catalog = "collections", offset = 0, text = "") } }, label = { Text("Collections") })
+                    FilterChip(catalog == "series", { onPickerState { it.copy(catalog = "series", offset = 0, text = "") } }, label = { Text("Series") })
                 }
                 if (!useCollections) {
                     candidates.forEach { info ->
-                        FilterChip(info.id == library, { library = info.id; seriesId = null; seriesName = null; offset = 0; text = ""; onLibrary(info.id) }, label = { Text(info.name) })
+                        FilterChip(info.id == library, { onPickerState { it.copy(library = info.id, seriesId = null, seriesName = null, offset = 0, text = "") }; onLibrary(info.id) }, label = { Text(info.name) })
                     }
                     if (chosen == null) Text("Choose a library.", color = ChannelPhoneColors.Muted)
-                    if (seriesId != null) TextButton({ seriesId = null; seriesName = null; text = ""; offset = 0 }) { Text("All series") }
+                    if (seriesId != null) TextButton({ onPickerState { it.copy(seriesId = null, seriesName = null, text = "", offset = 0) } }) { Text("All series") }
                 }
-                OutlinedTextField(text, { text = it; offset = 0 }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
+                OutlinedTextField(text, { value -> onPickerState { it.copy(text = value, offset = 0) } }, Modifier.fillMaxWidth(), label = { Text("Search") }, singleLine = true)
                 if (!useCollections) Text("Cached titles", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -79,7 +78,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
             Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable {
                 val key = regular.key ?: return@clickable
                 if (mode == "collection") { if (feature.addPickedSource(model.form.key, key, option.key, ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait))) onBack() }
-                else onSource(PhonePickedSource(key, option))
+                else onSource(ChannelAuthoringSourceSelection(key, option))
             }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 artwork(option.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, option.title, Modifier.width(48.dp).aspectRatio(2f / 3f))
                 Text(option.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -97,7 +96,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                     }
                     TextButton({ manual.key?.let { feature.addPickedManualMedia(model.form.key, it, option.key) } }) { Text("Add") }
                 }
-                if (option.mediaId.kind == "series") TextButton({ seriesId = option.mediaId.id; seriesName = option.title; text = ""; offset = 0 }) { Text("Episodes") }
+                if (option.mediaId.kind == "series") TextButton({ onPickerState { it.copy(seriesId = option.mediaId.id, seriesName = option.title, text = "", offset = 0) } }) { Text("Episodes") }
                 HorizontalDivider(color = ChannelPhoneColors.Raised)
             }
         }
@@ -105,8 +104,8 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
         val next = sourcePage?.nextOffset ?: manualPage?.nextOffset
         if (next != null || offset > 0) item("page") {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (offset > 0) TextButton({ offset = (offset - 100).coerceAtLeast(0) }) { Text("Previous") }
-                if (next != null) TextButton({ offset = next }) { Text("More") }
+                if (offset > 0) TextButton({ onPickerState { it.copy(offset = (it.offset - 100).coerceAtLeast(0)) } }) { Text("Previous") }
+                if (next != null) TextButton({ onPickerState { it.copy(offset = next) } }) { Text("More") }
             }
         }
         item("done") { ChannelButton("Done", modifier = Modifier.fillMaxWidth(), onClick = onBack) }

@@ -10,7 +10,6 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,8 +24,6 @@ import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.*
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import kotlinx.coroutines.delay
-import kotlinx.serialization.encodeToString
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.platform.LocalDensity
 
 /** Shell, authority, image readiness and retained playback dispatch remain Foundation-owned. */
@@ -57,23 +54,44 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                 feature.open(current, event.definition.id)
         }
     }
-    var sourceEditor by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
-    var picker by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
-    var pickedKey by rememberSaveable(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
+    val navigation = form?.navigation ?: ChannelAuthoringNavigation()
+    val sourceEditor = navigation.sourceEditor
+    val picker = navigation.picker
+    val picked = navigation.pickedSource?.takeIf { it.key.binding == binding }
     val sourcePicker by feature.sourcePicker.collectAsState()
-    val picked = pickedKey?.let { wanted -> sourcePicker.key?.takeIf { it.binding == binding }?.let { key ->
-        sourcePicker.page?.items?.find { it.key == wanted }?.let { PhonePickedSource(key, it) }
-    } }
-    val settingsSaver = remember { Saver<ChannelSourceSettings?, String>(
-        save = { channelRequestJson.encodeToString(it) }, restore = { channelRequestJson.decodeFromString<ChannelSourceSettings?>(it) }) }
-    var newSettings by rememberSaveable(binding, form?.key?.generation, stateSaver = settingsSaver) { mutableStateOf<ChannelSourceSettings?>(null) }
-    var originalSettings by rememberSaveable(binding, form?.key?.generation, stateSaver = settingsSaver) { mutableStateOf<ChannelSourceSettings?>(null) }
+    val pickedCurrent = picked != null && sourcePicker.key == picked.key &&
+        sourcePicker.page?.items?.find { it.key == picked.option.key } == picked.option
+    val newSettings = navigation.newSettings
+    val originalSettings = navigation.originalSettings
+    val navigate: ((ChannelAuthoringNavigation) -> ChannelAuthoringNavigation) -> Unit = { change ->
+        form?.let { feature.editNavigation(it.key, change) }
+    }
     var notice by remember(binding, form?.key?.generation) { mutableStateOf<String?>(null) }
     val boardStates = rememberSaveableStateHolder()
     val directoryList = key(binding) { rememberLazyGridState() }
     val authorList = rememberChannelAuthoringListState(feature, model)
-    val settingsList = key(binding, form?.key?.generation, sourceEditor, picked?.option?.key) { rememberLazyListState() }
-    val pickerList = key(binding, form?.key?.generation) { rememberLazyListState() }
+    val settingsList = key(binding, form?.key?.generation, sourceEditor, picked?.option?.key) {
+        rememberLazyListState(navigation.settingsViewport.index, navigation.settingsViewport.offset)
+    }
+    val pickerList = key(binding, form?.key?.generation, navigation.pickerState) {
+        rememberLazyListState(navigation.pickerViewport.index, navigation.pickerViewport.offset)
+    }
+    LaunchedEffect(feature, binding, form?.key?.generation, sourceEditor, picked, settingsList) {
+        if (form == null || (sourceEditor == null && picked == null)) return@LaunchedEffect
+        snapshotFlow { ChannelAuthoringViewport(settingsList.firstVisibleItemIndex, settingsList.firstVisibleItemScrollOffset) }.collect { viewport ->
+            feature.editNavigation(form.key) {
+                if (it.sourceEditor == sourceEditor && it.pickedSource == picked) it.copy(settingsViewport = viewport) else it
+            }
+        }
+    }
+    LaunchedEffect(feature, binding, form?.key?.generation, picker, navigation.pickerState, pickerList) {
+        if (form == null || picker == null) return@LaunchedEffect
+        snapshotFlow { ChannelAuthoringViewport(pickerList.firstVisibleItemIndex, pickerList.firstVisibleItemScrollOffset) }.collect { viewport ->
+            feature.editNavigation(form.key) {
+                if (it.picker == picker && it.pickerState == navigation.pickerState) it.copy(pickerViewport = viewport) else it
+            }
+        }
+    }
     val fence = model.fence
     val state = feature.controller.admittedState()
     val visit = remember(feature, binding) { Any() }
@@ -145,9 +163,9 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     }
     fun back() {
         when {
-            picked != null -> { pickedKey = null; newSettings = null; picker = "personal" }
-            sourceEditor != null -> { sourceEditor = null; originalSettings = null }
-            picker != null -> picker = null
+            picked != null -> navigate { it.copy(pickedSource = null, newSettings = null, picker = "personal") }
+            sourceEditor != null -> navigate { it.copy(sourceEditor = null, originalSettings = null) }
+            picker != null -> navigate { it.copy(picker = null) }
             form != null -> feature.hideEditor(form.key)
             model.board != null -> if (fence == null || onBackFromBoard?.invoke(fence) != true) feature.controller.showDirectory()
         }
@@ -169,6 +187,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             Column {
                 ChannelStateNotice(model, state.sending, { fence?.let(feature::reload) }, ::retryRecovery)
                 notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (picked != null && !pickedCurrent) Text("Source changed. Go back to select it again.", color = MaterialTheme.colorScheme.error)
                 if (model.forecastFailure != null && model.authoring == null) Text("Upcoming turns unavailable.", color = ChannelPhoneColors.Muted)
             }
         }
@@ -184,34 +203,36 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                     PhoneChannelSourceEditor(row?.title ?: pending?.option?.title ?: sourceLabel(source) ?: "Source",
                         if (source is PersonalSource.Collection) "Collection source" else "Series source", personal.choices, settings,
                         row?.startingPointState == ChannelStartingPointState.Retained, editable,
-                        if (row != null) personal.canSave else editable && (settings.progress == ProgressPolicy.Ordinary || settings.startingPoint != null), settingsList,
-                        onChange = { changed -> if (row == null) newSettings = changed else feature.edit(personal.form.key, ChannelFormEdit.SourceSettings(row.source.source_id, changed)) },
+                        if (row != null) personal.canSave else editable && pickedCurrent && (settings.progress == ProgressPolicy.Ordinary || settings.startingPoint != null), settingsList,
+                        onChange = { changed -> if (row == null) navigate { it.copy(newSettings = changed) } else feature.edit(personal.form.key, ChannelFormEdit.SourceSettings(row.source.source_id, changed)) },
                         onBack = ::back, onCancel = {
                             if (row != null) originalSettings?.let { feature.edit(personal.form.key, ChannelFormEdit.SourceSettings(row.source.source_id, it)) }
                             back()
-                        }, onRemove = row?.let { removed -> { feature.edit(personal.form.key, ChannelFormEdit.RemoveSource(removed.source.source_id)); sourceEditor = null } },
+                        }, onRemove = row?.let { removed -> { feature.edit(personal.form.key, ChannelFormEdit.RemoveSource(removed.source.source_id)); navigate { it.copy(sourceEditor = null, originalSettings = null) } } },
                         saveLabel = if (row == null) "Add source" else "Save changes", onSave = {
                             if (row != null) feature.saveCurrent(personal.form.key)
                             else if (pending != null && feature.addPickedSource(personal.form.key, pending.key, pending.option.key, settings)) {
-                                pickedKey = null; newSettings = null; picker = null
+                                navigate { it.copy(pickedSource = null, newSettings = null, picker = null) }
                             } else notice = "Source changed."
                         }, recovery = recovery)
                 }
-                authoring != null && picker != null && fence != null -> PhoneChannelPicker(feature, authoring, fence, libraries, picker!!, pickerList, { picker = null },
+                authoring != null && picker != null && fence != null -> PhoneChannelPicker(feature, authoring, fence, libraries, picker, navigation.pickerState,
+                    onPickerState = { change -> navigate { it.copy(pickerState = change(it.pickerState)) } },
+                    list = pickerList, onBack = { navigate { it.copy(picker = null) } },
                     onSource = { selected ->
                         val choices = personal?.choices
                         val progress = choices?.progress?.firstOrNull { it == ProgressPolicy.Ordinary } ?: choices?.progress?.firstOrNull()
                         val processing = choices?.processing?.firstOrNull(); val caughtUp = choices?.caughtUp?.firstOrNull()
                         if (progress != null && processing != null && caughtUp != null) {
-                            pickedKey = selected.option.key; newSettings = ChannelSourceSettings(processing, progress, null, caughtUp); picker = null
+                            navigate { it.copy(pickedSource = selected, newSettings = ChannelSourceSettings(processing, progress, null, caughtUp), picker = null) }
                         }
                     }, onLibrary = onLibraryRequested, artwork = artwork)
                 authoring != null -> PhoneChannelAuthoring(authoring, editable, authorList, libraries, ::mediaLabel, ::episodeSeriesTitle, ::sourceLabel,
-                    onEdit = { feature.edit(authoring.form.key, it) }, onPick = { picker = when (authoring.form.draft) { is ChannelAuthoringDraft.Personal -> "personal"; is ChannelAuthoringDraft.Collection -> "collection"; else -> "manual" } },
+                    onEdit = { feature.edit(authoring.form.key, it) }, onPick = { navigate { it.copy(picker = when (authoring.form.draft) { is ChannelAuthoringDraft.Personal -> "personal"; is ChannelAuthoringDraft.Collection -> "collection"; else -> "manual" }) } },
                     onSource = { id ->
-                        row?.let { originalSettings = ChannelSourceSettings(it.source.collection_processing, it.source.progress_policy, it.source.independent_start, it.source.caught_up) }
-                        personal?.sources?.find { it.source.source_id == id }?.source?.let { originalSettings = ChannelSourceSettings(it.collection_processing, it.progress_policy, it.independent_start, it.caught_up) }
-                        sourceEditor = id
+                        personal?.sources?.find { it.source.source_id == id }?.source?.let { selected ->
+                            navigate { it.copy(sourceEditor = id, originalSettings = ChannelSourceSettings(selected.collection_processing, selected.progress_policy, selected.independent_start, selected.caught_up)) }
+                        }
                     }, onBack = ::back, onSave = { feature.saveCurrent(authoring.form.key) }, onPreview = { feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery)
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, { fence?.let(feature::editSelected) },

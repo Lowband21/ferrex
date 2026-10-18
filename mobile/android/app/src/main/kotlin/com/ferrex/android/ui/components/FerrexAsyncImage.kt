@@ -2,6 +2,7 @@ package com.ferrex.android.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,10 +27,15 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -264,22 +270,32 @@ private fun MediaArtBadges(badges: List<String>) {
     val visibleBadges = badges.filter { it.isNotBlank() }.distinct().take(3)
     if (visibleBadges.isEmpty()) return
 
-    Column(
-        modifier = Modifier
-            .padding(FerrexDesignTokens.Space.Xs),
-        horizontalAlignment = Alignment.Start,
-    ) {
-        visibleBadges.forEach { badge ->
-            Text(
-                modifier = Modifier
-                    .padding(bottom = 3.dp)
-                    .background(MaterialTheme.colorScheme.secondaryContainer, FerrexDesignTokens.Shapes.Pill)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                text = badge,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                maxLines = 1,
-            )
+    val textMeasurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelSmall
+    val horizontalPadding = 8.dp
+    val insetPixels = with(LocalDensity.current) { (horizontalPadding * 2).roundToPx() }
+    BoxWithConstraints(Modifier.padding(FerrexDesignTokens.Space.Xs)) {
+        val textWidth = (constraints.maxWidth - insetPixels).coerceAtLeast(0)
+        Column(horizontalAlignment = Alignment.Start) {
+            visibleBadges.forEach { badge ->
+                // Keep native text sizing in narrow artwork slots; retain the complete accessible label.
+                val label = if (badge == "Missing artwork") {
+                    listOf(badge, "No art").firstOrNull {
+                        textMeasurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= textWidth
+                    } ?: "No\nart"
+                } else badge
+                Text(
+                    modifier = Modifier
+                        .padding(bottom = 3.dp)
+                        .background(MaterialTheme.colorScheme.secondaryContainer, FerrexDesignTokens.Shapes.Pill)
+                        .padding(horizontal = horizontalPadding, vertical = 4.dp)
+                        .then(if (label != badge) Modifier.clearAndSetSemantics { text = AnnotatedString(badge) } else Modifier),
+                    text = label,
+                    style = style,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = if ('\n' in label) 2 else 1,
+                )
+            }
         }
     }
 }
@@ -290,21 +306,19 @@ private fun ImageStatePlaceholder(
     badges: List<String>,
     modifier: Modifier,
 ) {
-    Box(
+    Column(
         modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Box(modifier = Modifier.align(Alignment.TopStart)) {
+        Box(Modifier.fillMaxWidth()) {
             MediaArtBadges(badges = badges)
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).padding(12.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
