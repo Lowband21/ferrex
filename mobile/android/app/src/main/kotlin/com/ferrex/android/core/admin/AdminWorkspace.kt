@@ -72,19 +72,19 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
         refresh()
     }
     fun forget(key: String = route) { drafts = drafts - key; saved["drafts"] = json.encodeToString(drafts) }
-    fun open(next: String) { if (busy) return; stack = stack + next; route = next; routeGeneration++; saved["routes"] = ArrayList(stack); notice = null; conflict = false; createMatch = null; refresh() }
+    fun open(next: String) { if (busy) return; stack = stack + next; route = next; routeGeneration++; saved["routes"] = ArrayList(stack); notice = null; scanProgress = null; conflict = false; createMatch = null; refresh() }
     fun back(): Boolean {
         if (stack.size <= 1) return false
         if (busy && mutating) return true
         stack = stack.dropLast(1); route = stack.last(); routeGeneration++
-        saved["routes"] = ArrayList(stack); notice = null; conflict = false
+        saved["routes"] = ArrayList(stack); notice = null; scanProgress = null; conflict = false
         if (busy) refreshPending = true else refresh()
         return true
     }
     fun overview() {
         if (busy) return
         stack = listOf("account"); route = "account"; routeGeneration++
-        saved["routes"] = ArrayList(stack); notice = null; conflict = false
+        saved["routes"] = ArrayList(stack); notice = null; scanProgress = null; conflict = false
         refresh()
     }
     val targetId get() = route.substringAfter(':', identity.userId)
@@ -351,12 +351,27 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
         val write = runCatching { transport.request(identity, "/libraries/${scan.library_id}/scans:$command", "POST", payload("scan_id" to scan.scan_id)) }
         loadScans(); write.getOrThrow(); notice = "${command.replaceFirstChar { it.uppercase() }} requested. Refresh to check progress."
     }
-    fun scanDetails(scan: AdminScan) = execute {
-        val doc = transport.request(identity, "/scan/${scan.scan_id}/events").objectValue()
-        val events = (doc["events"] as? JsonArray).orEmpty()
-        val latest = events.lastOrNull()?.jsonObject?.get("payload")?.jsonObject
+    fun scanDetails(scan: AdminScan) = execute(write = false) {
+        val page = route; val generation = routeGeneration
+        requirePermission("libraries:scan")
+        if (page != "scans:${scan.library_id}") throw AdminFailure(null, "Reopen this library's scan history to view progress.")
+        scanProgress = null
+        // Only the latest snapshot is displayed; event histories can be hundreds of MB.
+        val doc = try {
+            pageRequest(page, generation, "/scan/progress?scan_id=${URLEncoder.encode(scan.scan_id, "UTF-8")}").objectValue()
+        } catch (failure: AdminFailure) {
+            checkRoute(page, generation); throw failure
+        }
+        val latestValue = doc["latest"]
+        if (latestValue != null && latestValue != JsonNull && latestValue !is JsonObject) {
+            throw AdminFailure(null, "The server returned unreadable scan progress. Refresh the history and try again.")
+        }
+        val latest = latestValue as? JsonObject
+        if (doc.text("scan_id") != scan.scan_id || (latest != null &&
+            (latest.text("scan_id") != scan.scan_id || latest.text("library_id") != scan.library_id))) {
+            throw AdminFailure(null, "The server returned progress for a different scan. Refresh the history and try again.")
+        }
         scanProgress = if (latest == null) "No progress events yet." else "${latest.text("status").replaceFirstChar { it.uppercase() }} · ${latest.text("completed_items")} of ${latest.text("total_items")} items · ${latest.text("failed_items")} failed · ${latest.text("needs_attention_items")} need attention."
-
     }
     private fun securityDraft(source: JsonObject): AdminDraft = AdminDraft(source.flatMap { (group, value) -> (value as? JsonObject).orEmpty().mapNotNull { (key, v) -> (v as? JsonPrimitive)?.let { "$group.$key" to it.content } } }.toMap())
     fun saveSecurity() = execute {

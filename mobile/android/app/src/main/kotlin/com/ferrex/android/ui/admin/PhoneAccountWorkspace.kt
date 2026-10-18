@@ -254,7 +254,7 @@ internal fun PhoneAccountWorkspace(
                             model.route.startsWith("folders:") -> {
                                 item { Text(model.browser?.display_path.orEmpty(), style = MaterialTheme.typography.titleMedium); Button(onClick = model::chooseFolder, enabled = model.browser != null && !model.busy) { Text("Use this folder") } }
                                 model.browser?.parent_path?.let { parent -> item { TextButton(onClick = { model.open("folders:$parent") }) { Text("Parent folder") } } }
-                                items(model.browser?.entries.orEmpty().filter { it.kind.equals("directory", true) }, key = { it.relative_path }) { entry -> AccountLink(entry.name, "Folder") { model.open("folders:${entry.relative_path}") } }
+                                items(model.browser?.entries.orEmpty().filter { it.kind.equals("directory", true) && it.name != ".." }, key = { it.relative_path }) { entry -> AccountLink(entry.name, "Folder") { model.open("folders:${entry.relative_path}") } }
                             }
                             model.route.startsWith("scans:") -> {
                                 item {
@@ -334,7 +334,7 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .35f))
 }
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-@Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true) {
+@Composable private fun Field(label: String, value: String, onChange: (String) -> Unit, secret: Boolean = false, multiline: Boolean = false, enabled: Boolean = true, numeric: Boolean = false) {
     val bringIntoView = remember { BringIntoViewRequester() }
     var focused by remember { mutableStateOf(false) }
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
@@ -344,7 +344,11 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
     }
     OutlinedTextField(value, onChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView)
         .onFocusChanged { focused = it.isFocused }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = if (secret) androidx.compose.ui.text.input.KeyboardType.Password else androidx.compose.ui.text.input.KeyboardType.Text))
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = when {
+            secret -> androidx.compose.ui.text.input.KeyboardType.Password
+            numeric -> androidx.compose.ui.text.input.KeyboardType.Number
+            else -> androidx.compose.ui.text.input.KeyboardType.Text
+        }))
 }
 @Composable private fun Toggle(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(enabled = enabled) { onChange(!checked) }, verticalAlignment = Alignment.CenterVertically) { Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge); Checkbox(checked, onChange, enabled = enabled) }
@@ -386,9 +390,9 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
         Toggle("Scan automatically", d.flag("auto_scan"), { model.edit("auto_scan", it.toString()) }, !model.busy)
         Toggle("Watch folders for changes", d.flag("watch_for_changes"), { model.edit("watch_for_changes", it.toString()) }, !model.busy)
         Toggle("Analyze media while scanning", d.flag("analyze_on_scan"), { model.edit("analyze_on_scan", it.toString()) }, !model.busy)
-        Field("Scan interval (minutes)", d.text("scan_interval_minutes"), { model.edit("scan_interval_minutes", it) }, enabled = !model.busy)
-        Field("Retry attempts", d.text("max_retry_attempts"), { model.edit("max_retry_attempts", it) }, enabled = !model.busy)
-        Field("Movies per scan batch", d.text("movie_ref_batch_size"), { model.edit("movie_ref_batch_size", it) }, enabled = !model.busy)
+        Field("Scan interval (minutes)", d.text("scan_interval_minutes"), { model.edit("scan_interval_minutes", it) }, enabled = !model.busy, numeric = true)
+        Field("Retry attempts", d.text("max_retry_attempts"), { model.edit("max_retry_attempts", it) }, enabled = !model.busy, numeric = true)
+        Field("Movies per scan batch", d.text("movie_ref_batch_size"), { model.edit("movie_ref_batch_size", it) }, enabled = !model.busy, numeric = true)
     }
 }
 
@@ -406,7 +410,7 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
                         val field = "$group.$key"
                         if (key == "admin_pin_unlock_enabled") Text("Administrator actions always require a password.")
                         else if (primitive.booleanOrNull != null) Toggle(labels[key] ?: permissionLabel(key), model.draft().flag(field), { model.edit(field, it.toString()) }, !model.busy && key != "require_numeric")
-                        else Field(labels[key] ?: permissionLabel(key), model.draft().text(field), { model.edit(field, it) }, enabled = !model.busy)
+                        else Field(labels[key] ?: permissionLabel(key), model.draft().text(field), { model.edit(field, it) }, enabled = !model.busy, numeric = true)
                     }
                 }
             }

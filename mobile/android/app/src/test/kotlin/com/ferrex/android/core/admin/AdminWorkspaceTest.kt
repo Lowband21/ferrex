@@ -33,6 +33,53 @@ class AdminWorkspaceTest {
     }
     private fun idle(model: AdminWorkspace) { val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); while(model.busy && System.nanoTime() < until) Thread.sleep(10); assertFalse("Operation did not settle", model.busy) }
     private val permissionData = """{"user_id":"self","roles":[],"permissions":{"users:read":true,"users:manage_roles":true}}"""
+    @Test fun scanDetailsReadsLatestSnapshotAndRejectsDifferentScanIdentity() {
+        MockWebServer().use { server ->
+            var progress = """{"scan_id":"scan","latest":{"scan_id":"scan","library_id":"library","status":"canceled","completed_items":2553,"total_items":4880,"failed_items":616,"needs_attention_items":616}}"""
+            val detailRequests = java.util.concurrent.atomic.AtomicInteger(0)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response("""{"user_id":"self","permissions":{"libraries:scan":true}}""")
+                "/api/v1/scan/active" -> response("""{"scans":[]}""")
+                "/api/v1/scan/history?limit=100" -> response("""{"history":[]}""")
+                "/api/v1/scan/progress?scan_id=scan" -> { detailRequests.incrementAndGet(); response(progress) }
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.open("scans:library"); idle(model)
+            val scan = AdminScan(scan_id = "scan", library_id = "library")
+            model.scanDetails(scan); idle(model)
+            assertFalse(model.error)
+            assertEquals("Canceled · 2553 of 4880 items · 616 failed · 616 need attention.", model.scanProgress)
+            progress = """{"scan_id":"scan"}"""
+            model.scanDetails(scan); idle(model)
+            assertEquals("No progress events yet.", model.scanProgress)
+            progress = """{"scan_id":"scan","latest":{"scan_id":"other","library_id":"library"}}"""
+            model.scanDetails(scan); idle(model)
+            assertTrue(model.error); assertNull(model.scanProgress)
+            assertTrue(model.notice!!.contains("different scan"))
+            assertEquals(3, detailRequests.get())
+        }
+    }
+    @Test fun backDuringScanDetailsDoesNotPublishProgressOnTheReturnRoute() {
+        MockWebServer().use { server ->
+            val entered = CountDownLatch(1); val release = CountDownLatch(1)
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
+                "/api/v1/users/self/permissions" -> response("""{"user_id":"self","permissions":{"libraries:scan":true}}""")
+                "/api/v1/scan/active" -> response("""{"scans":[]}""")
+                "/api/v1/scan/history?limit=100" -> response("""{"history":[]}""")
+                "/api/v1/scan/progress?scan_id=scan" -> {
+                    entered.countDown(); release.await(5, TimeUnit.SECONDS)
+                    response("""{"scan_id":"scan","latest":{"scan_id":"scan","library_id":"library","status":"running"}}""")
+                }
+                else -> MockResponse().setResponseCode(404)
+            } }; server.start()
+            val model = model(server); model.open("scans:library"); idle(model)
+            model.scanDetails(AdminScan(scan_id = "scan", library_id = "library"))
+            assertTrue(entered.await(5, TimeUnit.SECONDS)); assertTrue(model.back())
+            assertEquals("account", model.route)
+            release.countDown(); idle(model)
+            assertNull(model.scanProgress); assertNull(model.notice); assertFalse(model.error)
+        }
+    }
     @Test fun backDuringReadDoesNotSeedTheReturnRouteOrPublishLateProfile() {
         MockWebServer().use { server ->
             val entered = CountDownLatch(1); val release = CountDownLatch(1)

@@ -14,6 +14,37 @@ import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 class AdminTransportTest {
+    @Test fun oversizedHistoryIsRejectedBeforeAllocatingItsDeclaredBody() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val identity = AdminIdentity(server.url("/").toString().trimEnd('/'), "account", "session")
+            val auth = AuthInterceptor().apply { beginAuthOperation(identity.origin); setAccessToken("test-bearer") }
+            val client = AdminTransport(OkHttpClient.Builder().addInterceptor(auth).build(), auth) { identity }
+            server.enqueue(MockResponse().setBody("{}").setHeader("Content-Length", 150232240))
+            val failure = runCatching { client.request(identity, "/scan/scan/events") }.exceptionOrNull() as AdminFailure
+            assertFalse(failure.uncertain)
+            assertTrue(failure.message!!.contains("too large"))
+            assertEquals(1, server.requestCount)
+        }
+    }
+    @Test fun oversizedChunkedWriteResponseIsUncertainAndNeverReplayed() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val identity = AdminIdentity(server.url("/").toString().trimEnd('/'), "account", "session")
+            val auth = AuthInterceptor().apply { beginAuthOperation(identity.origin); setAccessToken("test-bearer") }
+            val client = AdminTransport(OkHttpClient.Builder().addInterceptor(auth).build(), auth) { identity }
+            server.enqueue(MockResponse().setChunkedBody(" ".repeat(AdminTransport.MAX_RESPONSE_BYTES.toInt() + 1), 8192))
+            val failure = runCatching { client.request(identity, "/libraries/library", "PUT", payload("name" to "Draft")) }.exceptionOrNull() as AdminFailure
+            assertTrue(failure.uncertain)
+            assertTrue(failure.message!!.contains("Refresh to check what was saved"))
+            assertEquals(1, server.requestCount)
+            assertEquals("PUT", server.takeRequest().method)
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"name":"Draft"}}"""))
+            assertEquals("Draft", client.request(identity, "/libraries/library").objectValue().text("name"))
+            assertEquals(2, server.requestCount)
+            assertEquals("GET", server.takeRequest().method)
+        }
+    }
     @Test fun libraryErrorEnvelopeIsNotSuccessAndMutationIsNotReplayed() = runTest {
         MockWebServer().use { server ->
             server.start()

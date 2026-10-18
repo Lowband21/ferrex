@@ -21,6 +21,10 @@ class AdminTransport(
     private val interceptor: AuthInterceptor,
     private val identity: () -> AdminIdentity?,
 ) {
+    companion object {
+        // Admin lists are paged. Bound decoded bytes too, including chunked/gzip bodies.
+        internal const val MAX_RESPONSE_BYTES = 8L * 1024 * 1024
+    }
     private val client = http.newBuilder().followRedirects(false).followSslRedirects(false)
         .authenticator(Authenticator.NONE).retryOnConnectionFailure(false)
         .callTimeout(30, TimeUnit.SECONDS).build()
@@ -38,6 +42,13 @@ class AdminTransport(
         return withContext(Dispatchers.IO) {
             try {
                 client.newCall(request).execute().use { response ->
+                    val body = response.body
+                    if (body != null && (body.contentLength() > MAX_RESPONSE_BYTES || body.source().request(MAX_RESPONSE_BYTES + 1))) {
+                        throw AdminFailure(response.code, if (method == "GET")
+                            "This response is too large to display. Try a smaller selection or refresh the list."
+                        else "The server response is too large to display. The result is uncertain. Refresh to check what was saved before trying again.", method != "GET")
+                    }
+                    // The bounded request above has reached EOF before string/JSON allocation.
                     val bytes = response.body?.string().orEmpty()
                     if (!isCurrent(expected) || !interceptor.isCurrent(binding)) throw AdminFailure(null, "This account has changed. Reopen Account.", method != "GET")
                     val document = if (bytes.isBlank()) JsonNull else runCatching { json.parseToJsonElement(bytes) }.getOrElse {
