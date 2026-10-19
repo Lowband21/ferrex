@@ -32,10 +32,12 @@ import com.ferrex.android.ui.library.PhoneBrowseQueryPresentation
 internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBinding) {
     val state = feature.authoring
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("phone-collection-context")) {
-        (state.definition ?: (state.draft as? CollectionAuthoringDraft.Members)?.plan?.snapshot?.state)?.let { definition ->
+        feature.artwork?.let { entry ->
+            val definition = entry.definition
             com.ferrex.android.ui.artwork.EditArtworkButton(
                 com.ferrex.android.core.artwork.ArtworkEntity("collection", definition.collection_id), definition.title,
-                enabled = !state.busy && state.pending == null)
+                enabled = !state.busy && state.pending == null && !state.storageBlocked && !state.draftNeedsReload,
+                openIfCurrent = entry::open)
         }
         when {
             state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)

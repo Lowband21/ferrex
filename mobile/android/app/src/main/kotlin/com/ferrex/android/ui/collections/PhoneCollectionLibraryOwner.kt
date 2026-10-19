@@ -37,7 +37,37 @@ internal class PhoneCollectionLibraryBinding(
     val onReload: () -> Unit,
     val onCheckSavedResult: () -> Unit,
     val onResolvePending: () -> Unit,
+    val artwork: PhoneCollectionArtworkEntry? = null,
 )
+
+/** Retained authoring data is not an invitation to open artwork outside its originating inspection. */
+internal class PhoneCollectionArtworkEntry(
+    val definition: CollectionAuthoringDefinitionState,
+    private val current: () -> Boolean,
+) {
+    fun open(openArtwork: () -> Unit) { if (current()) openArtwork() }
+}
+
+internal fun phoneCollectionArtworkEntry(
+    binding: CollectionAuthoringBinding?,
+    collectionId: String?,
+    rendered: CollectionAuthoringState,
+    current: () -> CollectionAuthoringState?,
+    authorityCurrent: () -> Boolean,
+    viewCurrent: () -> Boolean,
+): PhoneCollectionArtworkEntry? {
+    val definition = rendered.definition?.takeIf { it.collection_id == collectionId } ?: return null
+    if (binding == null || rendered.binding != binding) return null
+    // Keep the supplied visit predicate, not rememberUpdatedState's later inspection.
+    fun admitted() = current()?.takeIf {
+        viewCurrent() && authorityCurrent() && it.binding == binding &&
+            it.generation == rendered.generation && it.definition == definition
+    }
+    if (admitted() == null) return null
+    return PhoneCollectionArtworkEntry(definition) {
+        admitted()?.let { !it.busy && !it.storageBlocked && it.pending == null && !it.draftNeedsReload } == true
+    }
+}
 
 @Composable
 internal fun rememberPhoneCollectionLibrary(
@@ -181,5 +211,7 @@ internal fun rememberPhoneCollectionLibrary(
                 null -> Unit
             }
         } },
+        artwork = phoneCollectionArtworkEntry(binding, collectionId, state, { controller?.state?.value },
+            { authorityCurrent() && !saving }, viewCurrent),
     )
 }

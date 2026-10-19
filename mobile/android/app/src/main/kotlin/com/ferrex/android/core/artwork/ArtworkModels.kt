@@ -34,8 +34,15 @@ private fun ArtworkVariant?.override(): ArtworkOverride? = this?.takeIf { it.ori
 @Serializable data class ArtworkStage(val id: String, val path: String, val mime: String, val slot: ArtworkSlot, val uploaded: ArtworkUpload? = null)
 @Serializable data class ArtworkDraft(val entity: ArtworkEntity, val title: String, val base: ArtworkPresentation, val command: ArtworkCommand,
     val stages: List<ArtworkStage> = emptyList(), val pending: Boolean = false, val conflict: Boolean = false)
+/** Compare saved intent, not the UUID/revision of a fresh command; stages still need explicit discard. */
+internal fun ArtworkDraft.requiresDiscardConfirmation(): Boolean = conflict || stages.isNotEmpty() ||
+    ArtworkSlot.entries.any { command.variant(it) != base.variant(it).override() }
 data class ArtworkState(val supported: Boolean = false, val presentations: Map<ArtworkEntity, ArtworkPresentation> = emptyMap(),
     val draft: ArtworkDraft? = null, val busy: Boolean = false, val message: String? = null)
+/** A queued close uses this command's latest edits, never a replacement editor's draft. */
+internal fun ArtworkState.currentDraftForClose(rendered: ArtworkDraft): ArtworkDraft? = draft?.takeIf {
+    it.entity == rendered.entity && it.command.command_id == rendered.command.command_id
+}
 data class ArtworkChoice(val title: String, val key: ImageRequestKey)
 
 object ArtworkSourceSerializer : kotlinx.serialization.KSerializer<ArtworkSource> {

@@ -74,11 +74,15 @@ internal class ArtworkCropAlignment(private val crop: ArtworkCrop) : Alignment {
         ((space.width - size.width * crop.width / 10000f) / 2 - size.width * crop.x / 10000f).roundToInt(),
         ((space.height - size.height * crop.height / 10000f) / 2 - size.height * crop.y / 10000f).roundToInt())
 }
-@Composable internal fun EditArtworkButton(entity: ArtworkEntity, title: String, enabled: Boolean = true) {
+@Composable internal fun EditArtworkButton(entity: ArtworkEntity, title: String, enabled: Boolean = true,
+    openIfCurrent: ((() -> Unit) -> Unit)? = null) {
     val owner = LocalArtworkUi.current?.controller ?: return
     val state by owner.state.collectAsState()
     if(state.supported) Column {
-        TextButton({ owner.open(entity, title) }, enabled = enabled && !state.busy) { Text(if(state.busy && state.draft == null) "Opening artwork…" else "Artwork") }
+        TextButton({
+            val open = { owner.open(entity, title) }
+            if (openIfCurrent == null) open() else openIfCurrent(open)
+        }, enabled = enabled && !state.busy) { Text(if(state.busy && state.draft == null) "Opening artwork…" else "Artwork") }
         if(state.draft == null) state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
     }
 }

@@ -32,6 +32,84 @@ class ArtworkControllerTest {
         override suspend fun upload(authority: CollectionAuthority, id: String, bytes: ByteArray, mime: String): ApiResult<ArtworkUpload> = error("unused")
         override suspend fun cancel(authority: CollectionAuthority, id: String): ApiResult<Unit> { canceled.complete(id); return ApiResult.Success(Unit) }
     }
+    @Test fun unchangedAndRevertedArtworkCloseWithoutDispatchOrDiscardedResources() = runTest {
+        val t = Transport(); val j = Journal()
+        val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+        owner.open(entity, "QA"); runCurrent()
+        val original = j.draft!!
+        assertFalse(original.requiresDiscardConfirmation()) // Automatic null and uploaded-as-existing are canonical.
+        val originalBackdrop = original.command.backdrop!!
+        owner.edit(ArtworkSlot.Backdrop, originalBackdrop.copy(crop = ArtworkCrop(300, 400, 4000, 5000)))
+        assertTrue(j.draft!!.requiresDiscardConfirmation())
+        assertEquals(original.command.command_id, j.draft!!.command.command_id)
+        owner.edit(ArtworkSlot.Backdrop, originalBackdrop)
+        assertFalse(j.draft!!.requiresDiscardConfirmation())
+        // Selecting the same automatic picture explicitly still changes the saved intent.
+        owner.edit(ArtworkSlot.Poster, ArtworkOverride(ArtworkSource("existing", iid = t.presentation.poster!!.iid)))
+        assertTrue(j.draft!!.requiresDiscardConfirmation())
+        owner.edit(ArtworkSlot.Poster, null)
+        assertFalse(j.draft!!.requiresDiscardConfirmation())
+        assertTrue(owner.dismiss()); runCurrent()
+        assertNull(j.draft); assertEquals(t.presentation, owner.state.value.presentations[entity])
+        assertTrue(t.requests.isEmpty()); assertFalse(t.canceled.isCompleted)
+    }
+    @Test fun busyImportCannotRetireAnOtherwiseUnchangedDraft() = runTest {
+        val t = Transport(); val j = Journal()
+        val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+        owner.open(entity, "QA"); runCurrent()
+        val original = j.draft!!
+        val copied = CompletableDeferred<Pair<String, String>?>()
+        try {
+            owner.importImage(ArtworkSlot.Poster) { copied.await() }; runCurrent()
+            assertTrue(owner.state.value.busy); assertFalse(original.requiresDiscardConfirmation())
+            assertFalse(owner.dismiss()); assertEquals(original, j.draft)
+            assertTrue(t.requests.isEmpty()); assertFalse(t.canceled.isCompleted)
+        } finally { copied.complete(null) }
+        runCurrent()
+        assertFalse(owner.state.value.busy); assertFalse(j.draft!!.requiresDiscardConfirmation())
+        assertTrue(owner.dismiss()); assertNull(j.draft)
+    }
+    @Test fun closeUsesLatestEditsAndRejectsAReplacementEditorVisit() = runTest {
+        val t = Transport(); val j = Journal()
+        val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+        owner.open(entity, "QA"); runCurrent()
+        val rendered = j.draft!!
+        assertFalse(rendered.requiresDiscardConfirmation())
+        owner.edit(ArtworkSlot.Backdrop, rendered.command.backdrop!!.copy(crop = ArtworkCrop(300, 400, 4000, 5000)))
+        val latest = owner.state.value.currentDraftForClose(rendered)!!
+        assertTrue(latest.requiresDiscardConfirmation())
+        assertEquals(rendered.command.command_id, latest.command.command_id)
+        assertEquals(latest, j.draft); assertTrue(t.requests.isEmpty()); assertFalse(t.canceled.isCompleted)
+        // After explicit discard/reopen, even the same entity is a different editor command.
+        assertTrue(owner.dismiss()); owner.open(entity, "QA"); runCurrent()
+        val replacement = j.draft!!
+        assertNotEquals(rendered.command.command_id, replacement.command.command_id)
+        assertNull(owner.state.value.currentDraftForClose(rendered)); assertEquals(replacement, j.draft)
+        assertSame(replacement, owner.state.value.currentDraftForClose(replacement))
+        assertTrue(t.requests.isEmpty()); assertFalse(t.canceled.isCompleted)
+    }
+    @Test fun recoveredStagesConflictAndUnknownCommandKeepTheirCloseProtections() = runTest {
+        val t = Transport(); val j = Journal()
+        val file = java.io.File.createTempFile("artwork-close-test-", ".png")
+        try {
+            val stage = ArtworkStage("unfinished", file.path, "image/png", ArtworkSlot.Poster)
+            val unchanged = ArtworkDraft(entity, "QA", t.presentation, t.presentation.command())
+            j.draft = unchanged.copy(stages = listOf(stage))
+            val staged = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+            assertTrue(j.draft!!.requiresDiscardConfirmation())
+            assertEquals(listOf(stage), j.draft!!.stages); assertTrue(file.exists()); assertFalse(t.canceled.isCompleted)
+            staged.close()
+            j.draft = unchanged.copy(conflict = true)
+            val conflicted = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+            assertTrue(j.draft!!.requiresDiscardConfirmation()); assertEquals(unchanged.command, j.draft!!.command)
+            conflicted.close()
+            j.draft = unchanged.copy(pending = true)
+            val pending = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+            val original = j.draft!!
+            assertFalse(pending.dismiss()); assertEquals(original, j.draft)
+            assertTrue(j.draft!!.pending); assertTrue(t.requests.isEmpty()); assertFalse(t.canceled.isCompleted)
+        } finally { file.delete() }
+    }
     @Test fun unknownOutcomeSurvivesOwnerRecreationAndReplaysExactCommand() = runTest {
         val t = Transport(); val j = Journal()
         val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()

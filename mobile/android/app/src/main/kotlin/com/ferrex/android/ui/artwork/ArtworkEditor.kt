@@ -60,10 +60,13 @@ import kotlin.math.roundToInt
         queryFocused = false
     }
     fun close() {
+        if (pickingExisting) { closePicker(); return }
+        val latest = owner.state.value
+        val active = latest.currentDraftForClose(draft) ?: return
         when {
-            pickingExisting -> closePicker()
-            state.busy || draft.pending -> owner.message("Wait for the current operation, or retry the unconfirmed save before leaving.")
-            else -> confirmDiscard = true
+            latest.busy || active.pending -> owner.message("Wait for the current operation, or retry the unconfirmed save before leaving.")
+            active.requiresDiscardConfirmation() -> confirmDiscard = true
+            else -> owner.dismiss()
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
