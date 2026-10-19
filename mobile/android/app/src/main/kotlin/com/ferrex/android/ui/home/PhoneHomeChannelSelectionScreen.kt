@@ -6,11 +6,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.ui.theme.ModernBrowseTheme
@@ -47,10 +49,13 @@ internal fun PhoneHomeChannelSelectionScreen(
                     val choice = choices[id]
                     val checked = id in selected
                     val available = choice?.available == true
+                    val canSelect = binding.canEdit && (available || checked)
                     val position = binding.selectedChannelIds.indexOf(id)
-                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = checked, enabled = binding.canEdit && (available || checked),
-                            onCheckedChange = { binding.onSelected(id, it) },
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                        .toggleable(value = checked, enabled = canSelect, role = Role.Checkbox,
+                            onValueChange = { binding.onSelected(id, it) }), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = checked, enabled = canSelect,
+                            onCheckedChange = null,
                             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp))
                         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                             // Even a stale supplied label must not disclose an unavailable channel.
