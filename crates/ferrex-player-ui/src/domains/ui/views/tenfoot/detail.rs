@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
 
@@ -478,6 +478,14 @@ fn panel_needs_native_caption(
             > plan.available_height
 }
 
+fn panel_needs_heading_reading(
+    panel: &TenFootDetailPanel,
+    plan: &DetailLayoutPlan,
+) -> bool {
+    panel_height_for_metrics(plan, panel_metrics_for_panel(panel, plan))
+        > plan.available_height
+}
+
 fn panel_metrics_for_panel(
     panel: &TenFootDetailPanel,
     plan: &DetailLayoutPlan,
@@ -689,10 +697,22 @@ pub enum TenFootDetailFocusId {
     Description(usize),
     ChannelControls(MediaID),
     Metadata(usize),
+    PanelHeading {
+        panel: TenFootDetailPanelId,
+        item: TenFootDetailItemId,
+        part: PanelHeadingPart,
+    },
     PanelItem {
         panel: TenFootDetailPanelId,
         item: TenFootDetailItemId,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PanelHeadingPart {
+    Title,
+    Range,
+    Status,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -809,10 +829,22 @@ impl TenFootDetailState {
                 )
             })
             .or_else(|| {
-                let TenFootDetailFocusId::PanelItem { panel, .. } =
+                let TenFootDetailFocusId::PanelHeading { panel, item, .. } =
                     self.focus_id.as_ref()?
                 else {
                     return None;
+                };
+                let card = TenFootDetailFocusId::PanelItem {
+                    panel: panel.clone(),
+                    item: item.clone(),
+                };
+                data.contains_focus(&card).then_some(card)
+            })
+            .or_else(|| {
+                let panel = match self.focus_id.as_ref()? {
+                    TenFootDetailFocusId::PanelItem { panel, .. }
+                    | TenFootDetailFocusId::PanelHeading { panel, .. } => panel,
+                    _ => return None,
                 };
                 let current = data.panel(panel)?;
                 let index = *self.panel_positions.get(panel).unwrap_or(&0);
@@ -875,6 +907,7 @@ impl TenFootDetailState {
             TenFootDetailFocusId::Action(_)
                 | TenFootDetailFocusId::Title(_)
                 | TenFootDetailFocusId::Description(_)
+                | TenFootDetailFocusId::PanelHeading { .. }
                 | TenFootDetailFocusId::PanelItem { .. }
         ) {
             return Task::none();
@@ -1126,6 +1159,7 @@ struct TenFootDetailData {
     description_page_height: f32,
     description_stride: f32,
     native_panel_heights: HashMap<TenFootDetailPanelId, f32>,
+    heading_reading_panels: HashSet<TenFootDetailPanelId>,
 }
 
 impl TenFootDetailData {
@@ -1225,6 +1259,12 @@ impl TenFootDetailData {
             );
         }
         let plan = tenfoot_detail_layout_plan(state);
+        data.heading_reading_panels = data
+            .panels
+            .iter()
+            .filter(|panel| panel_needs_heading_reading(panel, &plan))
+            .map(|panel| panel.id.clone())
+            .collect();
         data.title_action = state.domains.ui.state.tenfoot_detail.title_opener;
         data.title_page_height = title_page_height(&plan);
         data.title_height = state
@@ -1418,6 +1458,7 @@ impl TenFootDetailData {
             description_page_height: 1.0,
             description_stride: 1.0,
             native_panel_heights: HashMap::new(),
+            heading_reading_panels: HashSet::new(),
         }
     }
 
@@ -1606,6 +1647,7 @@ impl TenFootDetailData {
             description_page_height: 1.0,
             description_stride: 1.0,
             native_panel_heights: HashMap::new(),
+            heading_reading_panels: HashSet::new(),
         }
     }
 
@@ -1740,6 +1782,7 @@ impl TenFootDetailData {
             description_page_height: 1.0,
             description_stride: 1.0,
             native_panel_heights: HashMap::new(),
+            heading_reading_panels: HashSet::new(),
         }
     }
 
@@ -1871,6 +1914,7 @@ impl TenFootDetailData {
             description_page_height: 1.0,
             description_stride: 1.0,
             native_panel_heights: HashMap::new(),
+            heading_reading_panels: HashSet::new(),
         }
     }
 
@@ -1899,6 +1943,7 @@ impl TenFootDetailData {
             description_page_height: 1.0,
             description_stride: 1.0,
             native_panel_heights: HashMap::new(),
+            heading_reading_panels: HashSet::new(),
         }
     }
 
@@ -1929,6 +1974,12 @@ impl TenFootDetailData {
                     panel.items.iter().any(|i| i.id() == *item)
                 })
             }
+            TenFootDetailFocusId::PanelHeading { panel, item, .. } => {
+                self.heading_reading_panels.contains(panel)
+                    && self.panel(panel).is_some_and(|panel| {
+                        panel.items.iter().any(|i| i.id() == *item)
+                    })
+            }
         }
     }
 
@@ -1954,7 +2005,7 @@ impl TenFootDetailData {
             if panel.items.is_empty() {
                 return None;
             }
-            self.focus_for_panel_index(panel, preferred_index)
+            self.entry_focus_for_panel_index(panel, preferred_index)
         })
     }
 
@@ -1992,6 +2043,49 @@ impl TenFootDetailData {
                 panel: panel.id.clone(),
                 item: item.id(),
             })
+    }
+
+    fn entry_focus_for_panel_index(
+        &self,
+        panel: &TenFootDetailPanel,
+        preferred_index: usize,
+    ) -> Option<TenFootDetailFocusId> {
+        let card = self.focus_for_panel_index(panel, preferred_index)?;
+        match card {
+            TenFootDetailFocusId::PanelItem { panel, item }
+                if self.heading_reading_panels.contains(&panel) =>
+            {
+                Some(TenFootDetailFocusId::PanelHeading {
+                    panel,
+                    item,
+                    part: PanelHeadingPart::Title,
+                })
+            }
+            _ => Some(card),
+        }
+    }
+
+    fn focus_before_panel(
+        &self,
+        panel_index: usize,
+        item_index: usize,
+        columns: usize,
+    ) -> Option<TenFootDetailFocusId> {
+        if let Some(previous) = self.previous_populated_panel(panel_index) {
+            self.focus_for_panel_index(
+                previous,
+                previous.items.len().saturating_sub(columns)
+                    + item_index.min(columns - 1),
+            )
+        } else if !self.sections.is_empty() {
+            Some(TenFootDetailFocusId::Metadata(
+                self.metadata_pages().saturating_sub(1),
+            ))
+        } else {
+            self.channel_focus().or_else(|| {
+                self.focus_for_action_index(item_index.min(columns - 1))
+            })
+        }
     }
 
     fn action_index(&self, action: TenFootDetailAction) -> Option<usize> {
@@ -2035,8 +2129,12 @@ impl TenFootDetailData {
         &self,
         focus: &TenFootDetailFocusId,
     ) -> Option<(TenFootDetailPanelId, usize, usize)> {
-        let TenFootDetailFocusId::PanelItem { panel, item } = focus else {
-            return None;
+        let (panel, item) = match focus {
+            TenFootDetailFocusId::PanelItem { panel, item }
+            | TenFootDetailFocusId::PanelHeading { panel, item, .. } => {
+                (panel, item)
+            }
+            _ => return None,
         };
         let panel_ref = self.panel(panel)?;
         let index = panel_ref
@@ -2052,7 +2150,8 @@ impl TenFootDetailData {
     ) -> Option<TenFootDetailActivation> {
         match focus {
             TenFootDetailFocusId::Title(_)
-            | TenFootDetailFocusId::Description(_) => None,
+            | TenFootDetailFocusId::Description(_)
+            | TenFootDetailFocusId::PanelHeading { .. } => None,
             TenFootDetailFocusId::Metadata(_)
             | TenFootDetailFocusId::ChannelControls(_) => None,
             TenFootDetailFocusId::Action(action) => self
@@ -2074,9 +2173,10 @@ impl TenFootDetailData {
         focus: Option<&TenFootDetailFocusId>,
     ) -> Option<&TenFootDetailPanel> {
         match focus {
-            Some(TenFootDetailFocusId::PanelItem { panel, .. }) => {
-                self.panel(panel)
-            }
+            Some(
+                TenFootDetailFocusId::PanelItem { panel, .. }
+                | TenFootDetailFocusId::PanelHeading { panel, .. },
+            ) => self.panel(panel),
             Some(
                 TenFootDetailFocusId::Action(_)
                 | TenFootDetailFocusId::Title(_)
@@ -2206,6 +2306,47 @@ impl TenFootDetailData {
                     .or(Some(TenFootDetailFocusId::Metadata(page))),
                 _ => Some(TenFootDetailFocusId::Metadata(page)),
             },
+            TenFootDetailFocusId::PanelHeading { panel, item, part } => {
+                let panel_index = self.panel_index(&panel)?;
+                let item_index = self
+                    .panel(&panel)?
+                    .items
+                    .iter()
+                    .position(|candidate| candidate.id() == item)?;
+                let next_part = match (direction, part) {
+                    (SpatialDirection::Up, PanelHeadingPart::Status) => {
+                        PanelHeadingPart::Range
+                    }
+                    (SpatialDirection::Up, PanelHeadingPart::Range) => {
+                        PanelHeadingPart::Title
+                    }
+                    (SpatialDirection::Down, PanelHeadingPart::Title) => {
+                        PanelHeadingPart::Range
+                    }
+                    (SpatialDirection::Down, PanelHeadingPart::Range) => {
+                        PanelHeadingPart::Status
+                    }
+                    (SpatialDirection::Down, PanelHeadingPart::Status) => {
+                        return Some(TenFootDetailFocusId::PanelItem {
+                            panel,
+                            item,
+                        });
+                    }
+                    (SpatialDirection::Up, PanelHeadingPart::Title) => {
+                        return self.focus_before_panel(
+                            panel_index,
+                            item_index,
+                            columns,
+                        );
+                    }
+                    _ => part,
+                };
+                Some(TenFootDetailFocusId::PanelHeading {
+                    panel,
+                    item,
+                    part: next_part,
+                })
+            }
             TenFootDetailFocusId::PanelItem { panel, item } => {
                 let panel_index = self.panel_index(&panel)?;
                 let panel_ref = self.panel(&panel)?;
@@ -2246,28 +2387,18 @@ impl TenFootDetailData {
                                 panel_ref,
                                 item_index - columns,
                             )
-                        } else if let Some(previous_panel) =
-                            self.previous_populated_panel(panel_index)
-                        {
-                            let preferred = previous_panel
-                                .items
-                                .len()
-                                .saturating_sub(columns)
-                                + item_index.min(columns - 1);
-                            self.focus_for_panel_index(
-                                previous_panel,
-                                preferred,
-                            )
-                        } else if !self.sections.is_empty() {
-                            Some(TenFootDetailFocusId::Metadata(
-                                self.metadata_pages().saturating_sub(1),
-                            ))
-                        } else if let Some(focus) = self.channel_focus() {
-                            Some(focus)
-                        } else if !self.actions.is_empty() {
-                            self.focus_for_action_index(
-                                item_index.min(columns - 1),
-                            )
+                        } else if self.heading_reading_panels.contains(&panel) {
+                            Some(TenFootDetailFocusId::PanelHeading {
+                                panel,
+                                item,
+                                part: PanelHeadingPart::Status,
+                            })
+                        } else if let Some(previous) = self.focus_before_panel(
+                            panel_index,
+                            item_index,
+                            columns,
+                        ) {
+                            Some(previous)
                         } else {
                             Some(TenFootDetailFocusId::PanelItem {
                                 panel,
@@ -2286,7 +2417,7 @@ impl TenFootDetailData {
                         } else if let Some(next_panel) =
                             self.next_populated_panel(panel_index)
                         {
-                            self.focus_for_panel_index(
+                            self.entry_focus_for_panel_index(
                                 next_panel,
                                 item_index % columns,
                             )
@@ -2309,7 +2440,8 @@ impl TenFootDetailData {
     ) -> Option<(f32, f32)> {
         match focus {
             TenFootDetailFocusId::Title(_)
-            | TenFootDetailFocusId::Description(_) => None,
+            | TenFootDetailFocusId::Description(_)
+            | TenFootDetailFocusId::PanelHeading { .. } => None,
             TenFootDetailFocusId::ChannelControls(_) => Some((
                 plan.page_padding_y + hero_height(plan) + plan.hero_gap,
                 self.channel_height.max(1.0).min(
@@ -2481,6 +2613,7 @@ fn reveal_current_focus(
         TenFootDetailFocusId::Action(_)
             | TenFootDetailFocusId::Title(_)
             | TenFootDetailFocusId::Description(_)
+            | TenFootDetailFocusId::PanelHeading { .. }
             | TenFootDetailFocusId::PanelItem { .. }
     ) {
         let id = state.domains.ui.state.tenfoot_detail.scrollable_id.clone();
@@ -2665,6 +2798,7 @@ pub fn update_tenfoot_detail(
                     TenFootDetailFocusId::Action(_)
                         | TenFootDetailFocusId::Title(_)
                         | TenFootDetailFocusId::Description(_)
+                        | TenFootDetailFocusId::PanelHeading { .. }
                         | TenFootDetailFocusId::PanelItem { .. }
                 )
                 && witness.is_current(state)
@@ -2983,6 +3117,13 @@ pub fn update_tenfoot_detail(
                 }
                 Some(TenFootDetailFocusId::Description(_)) => {
                     Some(data.description_return_focus())
+                }
+                Some(TenFootDetailFocusId::PanelHeading {
+                    panel,
+                    item,
+                    ..
+                }) => {
+                    Some(Some(TenFootDetailFocusId::PanelItem { panel, item }))
                 }
                 _ => None,
             };
@@ -3786,6 +3927,11 @@ fn view_panel<'a>(
         TenFootDetailFocusId::PanelItem {
             panel: focused_panel,
             item,
+        }
+        | TenFootDetailFocusId::PanelHeading {
+            panel: focused_panel,
+            item,
+            ..
         } if *focused_panel == panel.id => panel
             .items
             .iter()
@@ -3809,8 +3955,17 @@ fn view_panel<'a>(
     };
 
     let before_after = before_after_copy(start, end, total);
-    let header_title_style = panel_header_title_style(plan);
-    let header_caption_style = panel_header_caption_style(plan);
+    let constrained = panel_needs_heading_reading(panel, plan);
+    let mut header_title_style = panel_header_title_style(plan);
+    let mut header_caption_style = panel_header_caption_style(plan);
+    if constrained {
+        let header_width =
+            (plan.content_width - 2.0 * panel_band_padding(plan)).max(1.0);
+        header_title_style.measure = header_width;
+        header_title_style.overflow = DetailTextOverflow::Wrap;
+        header_caption_style.measure = (header_width - 20.0).max(1.0);
+        header_caption_style.overflow = DetailTextOverflow::Wrap;
+    }
     let metadata_tokens = tenfoot_surface_tokens(
         plan,
         DetailForegroundSurface::MetadataRibbon,
@@ -3837,10 +3992,39 @@ fn view_panel<'a>(
     .padding([4.0, 10.0])
     .style(tenfoot_surface_style(metadata_tokens));
 
-    let header = row![header_title, range_pill, before_after_pill]
+    let header: Element<'a, UiMessage> = if constrained {
+        column![
+            view_panel_heading_part(
+                header_title.into(),
+                &panel.id,
+                focused,
+                PanelHeadingPart::Title,
+                plan
+            ),
+            view_panel_heading_part(
+                range_pill.into(),
+                &panel.id,
+                focused,
+                PanelHeadingPart::Range,
+                plan
+            ),
+            view_panel_heading_part(
+                before_after_pill.into(),
+                &panel.id,
+                focused,
+                PanelHeadingPart::Status,
+                plan
+            ),
+        ]
         .spacing(plan.typography.metrics.metadata_pill_gap)
-        .align_y(iced::Alignment::Center)
-        .wrap();
+        .into()
+    } else {
+        row![header_title, range_pill, before_after_pill]
+            .spacing(plan.typography.metrics.metadata_pill_gap)
+            .align_y(iced::Alignment::Center)
+            .wrap()
+            .into()
+    };
 
     let body_height = panel_body_height_for_metrics(plan, metrics);
     let body: Element<'a, UiMessage> = if panel.items.is_empty() {
@@ -3959,6 +4143,32 @@ fn view_panel<'a>(
             .into()
         },
     )
+}
+
+fn view_panel_heading_part<'a>(
+    content: Element<'a, UiMessage>,
+    panel: &TenFootDetailPanelId,
+    focused: Option<&TenFootDetailFocusId>,
+    part: PanelHeadingPart,
+    plan: &DetailLayoutPlan,
+) -> Element<'a, UiMessage> {
+    let target = focused.and_then(|focus| match focus {
+        TenFootDetailFocusId::PanelHeading {
+            panel: current,
+            part: current_part,
+            ..
+        } if current == panel && *current_part == part => Some((
+            focus_reveal_id(focus),
+            iced::Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+        )),
+        _ => None,
+    });
+    measure::focus_fraction(content, target, plan.scale)
 }
 
 fn view_panel_card<'a>(
@@ -4987,6 +5197,181 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn d6_constrained_rail_heading_reads_each_native_part_and_returns_to_same_card()
+     {
+        let state = detail_reading_state();
+        let plan = tenfoot_detail_layout_plan(&state);
+        for id in [
+            TenFootDetailPanelId::Credits(
+                MediaID::Movie(MovieID(Uuid::from_u128(7))),
+                CreditKind::Cast,
+            ),
+            TenFootDetailPanelId::Credits(
+                MediaID::Movie(MovieID(Uuid::from_u128(7))),
+                CreditKind::GuestCast,
+            ),
+            TenFootDetailPanelId::SeriesSeasons(SeriesID(Uuid::from_u128(5))),
+            TenFootDetailPanelId::SeasonEpisodes(season_id(1)),
+        ] {
+            let mut data = detail_data(&[80]);
+            data.panels[0].id = id.clone();
+            assert!(panel_needs_heading_reading(&data.panels[0], &plan));
+            data.heading_reading_panels.insert(id.clone());
+            let opener =
+                data.focus_for_panel_index(&data.panels[0], 11).unwrap();
+            let metrics = panel_metrics_for_panel(&data.panels[0], &plan);
+            let columns = visible_panel_columns_for_metrics(
+                state.window_size.width,
+                &plan,
+                metrics,
+            );
+            let rows = panel_rows_for_metrics(metrics);
+            let mut detail = TenFootDetailState::new();
+            detail.follow_focus_window(&data, &opener, columns, rows);
+            let retained_window =
+                detail.panel_window_start(&id, 80, columns, rows);
+            let mut current = data
+                .move_focus(Some(&opener), SpatialDirection::Up, columns, rows)
+                .unwrap();
+            for part in [
+                PanelHeadingPart::Status,
+                PanelHeadingPart::Range,
+                PanelHeadingPart::Title,
+            ] {
+                assert!(
+                    matches!(&current, TenFootDetailFocusId::PanelHeading { part: actual, .. } if *actual == part)
+                );
+                assert!(
+                    data.activation_for_focus(&current).is_none(),
+                    "headings must never activate their retained card"
+                );
+                detail.follow_focus_window(&data, &current, columns, rows);
+                assert_eq!(
+                    detail.panel_window_start(&id, 80, columns, rows),
+                    retained_window
+                );
+                let mut native = iced_test::Simulator::with_size(
+                    iced::Settings::default(),
+                    iced::Size::new(plan.content_width, 8192.0),
+                    view_panel(
+                        &state,
+                        &detail,
+                        &data.panels[0],
+                        Some(&current),
+                        &plan,
+                        None,
+                    ),
+                );
+                let target =
+                    native.find(focus_reveal_id(&current)).unwrap().bounds();
+                let end = (retained_window + columns * rows).min(80);
+                let copy = match part {
+                    PanelHeadingPart::Title => id.title().to_owned(),
+                    PanelHeadingPart::Range => {
+                        format!("{}–{} of 80", retained_window + 1, end)
+                    }
+                    PanelHeadingPart::Status => {
+                        before_after_copy(retained_window, end, 80)
+                    }
+                };
+                let label = native.find(copy.as_str()).unwrap().bounds();
+                assert!(
+                    target.height <= plan.available_height
+                        && target.width <= plan.content_width,
+                    "each native heading/pill needs a complete reveal target: {part:?}, {target:?}"
+                );
+                assert!(
+                    label.x >= target.x
+                        && label.y >= target.y
+                        && label.x + label.width
+                            <= target.x + target.width + 0.1
+                        && label.y + label.height
+                            <= target.y + target.height + 0.1,
+                    "the entire native copy belongs inside its reading frame: {copy:?}, {label:?}, {target:?}"
+                );
+                drop(native);
+                if part != PanelHeadingPart::Title {
+                    current = data
+                        .move_focus(
+                            Some(&current),
+                            SpatialDirection::Up,
+                            columns,
+                            rows,
+                        )
+                        .unwrap();
+                }
+            }
+            for _ in 0..3 {
+                current = data
+                    .move_focus(
+                        Some(&current),
+                        SpatialDirection::Down,
+                        columns,
+                        rows,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(
+                current, opener,
+                "reading restores the original nonzero card occurrence"
+            );
+            detail.focus_id = data.move_focus(
+                Some(&opener),
+                SpatialDirection::Up,
+                columns,
+                rows,
+            );
+            data.heading_reading_panels.clear();
+            assert_eq!(
+                detail.resolved_focus(&data),
+                Some(opener),
+                "a reflow that no longer needs a reading stop retains its card"
+            );
+        }
+    }
+
+    #[test]
+    fn d6_rail_heading_entry_keeps_same_panel_rows_and_reads_next_panel() {
+        let mut data = detail_data(&[4, 4]);
+        data.heading_reading_panels =
+            data.panels.iter().map(|panel| panel.id.clone()).collect();
+        let first = panel_focus(&data, 0, 0);
+        let next_row = panel_focus(&data, 0, 2);
+        assert_eq!(
+            data.move_focus(Some(&first), SpatialDirection::Down, 2, 2),
+            Some(next_row.clone()),
+            "same-panel vertical movement remains attached to the next card row"
+        );
+        let next_panel = data
+            .move_focus(Some(&next_row), SpatialDirection::Down, 2, 2)
+            .unwrap();
+        assert!(
+            matches!(&next_panel, TenFootDetailFocusId::PanelHeading { panel, item, part: PanelHeadingPart::Title }
+            if *panel == data.panels[1].id && *item == data.panels[1].items[0].id()),
+            "cross-panel entry reads the next heading before its retained card"
+        );
+        let mut current = next_panel;
+        for _ in 0..3 {
+            current = data
+                .move_focus(Some(&current), SpatialDirection::Down, 2, 2)
+                .unwrap();
+        }
+        assert_eq!(current, panel_focus(&data, 1, 0));
+        let mut status = data
+            .move_focus(Some(&current), SpatialDirection::Up, 2, 2)
+            .unwrap();
+        for _ in 0..3 {
+            status = data
+                .move_focus(Some(&status), SpatialDirection::Up, 2, 2)
+                .unwrap();
+        }
+        assert_eq!(
+            status, next_row,
+            "reading back above the next header retains the preceding row target"
+        );
+    }
+
+    #[tokio::test]
     async fn d6_constrained_facts_keep_labels_and_values_readable_in_native_rows()
      {
         let mut state = detail_reading_state();
@@ -5697,6 +6082,7 @@ mod tests {
             description_page_height: 1.0,
             description_stride: 1.0,
             native_panel_heights: HashMap::new(),
+            heading_reading_panels: HashSet::new(),
         }
     }
 
@@ -6105,6 +6491,7 @@ mod tests {
             description_page_height: 1.0,
             description_stride: 1.0,
             native_panel_heights: HashMap::new(),
+            heading_reading_panels: HashSet::new(),
         };
         let plan = layout_plan(1_280.0, 720.0, 1.0);
         let first_focus = panel_focus(&data, 0, 0);
