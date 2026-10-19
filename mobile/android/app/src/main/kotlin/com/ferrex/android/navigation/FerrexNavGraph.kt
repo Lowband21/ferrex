@@ -234,7 +234,8 @@ internal fun SessionNavigationEffect(sessionState: SessionState, navController: 
     LaunchedEffect(navController, route) {
         if (navController.currentDestination?.route == route) return@LaunchedEffect
         navController.navigate(route) {
-            popUpTo(FerrexRoutes.LOADING) { inclusive = false }
+            // Session surfaces replace one another; bootstrap Loading is not a Back destination.
+            popUpTo(navController.graph.id) { inclusive = false }
             launchSingleTop = true
         }
     }
