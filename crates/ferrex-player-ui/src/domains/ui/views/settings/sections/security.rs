@@ -75,6 +75,7 @@ pub fn view_security_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
             .spacing(8),
         )
         .padding(16)
+        .width(Length::Fill)
         .style(theme::Container::Card.style()),
     );
 
@@ -107,6 +108,7 @@ pub fn view_security_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
             .spacing(4),
         )
         .padding(16)
+        .width(Length::Fill)
         .style(theme::Container::Card.style()),
     );
 
@@ -145,6 +147,7 @@ pub fn view_security_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
             .spacing(8),
         )
         .padding(16)
+        .width(Length::Fill)
         .style(theme::Container::Card.style()),
     );
 
