@@ -27,8 +27,7 @@ use crate::{
                     DetailTextAlignment, DetailTextOverflow, DetailTextRole,
                     DetailTextStyle, DetailTone,
                     detail_foreground_surface_tokens,
-                    solve_detail_layout_with_sizes,
-                    view_detail_media_rail_card, view_stage_sections,
+                    solve_detail_layout_with_sizes, view_stage_sections,
                 },
                 virtual_carousel::types::CarouselKey,
             },
@@ -63,6 +62,7 @@ const HERO_STILL_ASPECT: f32 = 16.0 / 9.0;
 const HERO_STILL_MAX_CONTENT_FRACTION: f32 = 0.42;
 const POSTER_CARD_ASPECT: f32 = 2.0 / 3.0;
 const TWO_ROW_PANEL_ROWS: usize = 2;
+const HERO_MIN_SIDE_COPY_EMS: f32 = 8.0;
 
 fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
     let sizes = &state.domains.ui.state.size_provider;
@@ -83,11 +83,15 @@ fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
     plan.typography.fact_value.size = sizes.scale_font(24.0);
     plan.typography.cast_name.size = sizes.scale_font(22.0);
     plan.typography.cast_role.size = sizes.scale_font(20.0);
+    plan.typography.rail_title.size = sizes.scale_font(22.0);
+    plan.typography.rail_subtitle.size = sizes.scale_font(20.0);
     for style in [
         &mut plan.typography.fact_label,
         &mut plan.typography.fact_value,
         &mut plan.typography.cast_name,
         &mut plan.typography.cast_role,
+        &mut plan.typography.rail_title,
+        &mut plan.typography.rail_subtitle,
     ] {
         style.line_height = 1.2;
         style.overflow = DetailTextOverflow::Wrap;
@@ -330,12 +334,30 @@ fn budgeted_text<'a>(
     wrapper.into()
 }
 
-fn hero_copy_measure(image: &DetailImage, plan: &DetailLayoutPlan) -> f32 {
+struct HeroCopyLayout {
+    stacked: bool,
+    width: f32,
+}
+
+fn hero_copy_layout(
+    image: &DetailImage,
+    plan: &DetailLayoutPlan,
+) -> HeroCopyLayout {
     let (image_width, _) = hero_image_size(image, plan);
     let inner_width = (plan.content_width - hero_padding(plan) * 2.0).max(1.0);
-    (inner_width - image_width - plan.hero_gap)
-        .max(1.0)
-        .min(plan.typography.metrics.hero_copy_width)
+    let side_width = (inner_width - image_width - plan.hero_gap).max(1.0);
+    // This decision uses resolved geometry/font size, never the measured title
+    // height: reflowing the title must not flip the composition back and forth.
+    let stacked =
+        side_width < plan.typography.hero_title.size * HERO_MIN_SIDE_COPY_EMS;
+    HeroCopyLayout {
+        stacked,
+        width: if stacked {
+            inner_width
+        } else {
+            side_width.min(plan.typography.metrics.hero_copy_width)
+        },
+    }
 }
 
 fn action_button_padding(plan: &DetailLayoutPlan) -> [f32; 2] {
@@ -423,12 +445,7 @@ fn tenfoot_poster_panel_metrics(
         .min(plan.content_width)
         .max(1.0);
     let art_height = (card_width / POSTER_CARD_ASPECT).max(1.0);
-    let text_zone_height = if base.art_height > 0.0 {
-        base.text_zone_height * (art_height / base.art_height)
-    } else {
-        base.text_zone_height
-    }
-    .max(0.0);
+    let text_zone_height = panel_caption_height(plan);
     let card_height = art_height + text_zone_height;
 
     DetailRailMetrics {
@@ -444,6 +461,14 @@ fn tenfoot_poster_panel_metrics(
     }
 }
 
+fn panel_caption_height(plan: &DetailLayoutPlan) -> f32 {
+    // Reserve a title/meta line and the factory's art/caption and caption-row
+    // gaps. Natural wrapping and PanelBandMeasured own any additional height.
+    plan.typography.rail_title.line_height_px()
+        + plan.typography.rail_subtitle.line_height_px()
+        + plan.typography.rail_title.spacing_after * 2.0
+}
+
 fn panel_metrics_for_id(
     panel: &TenFootDetailPanelId,
     plan: &DetailLayoutPlan,
@@ -453,7 +478,16 @@ fn panel_metrics_for_id(
         DetailRailCardVariant::Poster => {
             tenfoot_poster_panel_metrics(plan, base)
         }
-        DetailRailCardVariant::StillWide => base,
+        DetailRailCardVariant::StillWide => {
+            let text_zone_height = panel_caption_height(plan);
+            let card_height = base.art_height + text_zone_height;
+            DetailRailMetrics {
+                text_zone_height,
+                card_height,
+                scroll_height: card_height,
+                ..base
+            }
+        }
         DetailRailCardVariant::Profile => {
             let text_zone_height = plan.typography.cast_name.line_height_px()
                 + plan.typography.cast_role.line_height_px()
@@ -469,7 +503,7 @@ fn panel_metrics_for_id(
     }
 }
 
-fn panel_needs_native_caption(
+fn panel_needs_compact_cards(
     panel: &TenFootDetailPanel,
     plan: &DetailLayoutPlan,
 ) -> bool {
@@ -491,7 +525,7 @@ fn panel_metrics_for_panel(
     plan: &DetailLayoutPlan,
 ) -> DetailRailMetrics {
     let mut metrics = panel_metrics_for_id(&panel.id, plan);
-    if panel_needs_native_caption(panel, plan) {
+    if panel_needs_compact_cards(panel, plan) {
         let width = (plan.content_width
             - 2.0 * panel_band_padding(plan)
             - 2.0 * panel_body_padding(plan))
@@ -3581,7 +3615,8 @@ fn view_hero<'a>(
     plan: &DetailLayoutPlan,
 ) -> Element<'a, UiMessage> {
     let image = view_detail_image(state, &data.image, plan, true);
-    let hero_measure = hero_copy_measure(&data.image, plan);
+    let hero_layout = hero_copy_layout(&data.image, plan);
+    let hero_measure = hero_layout.width;
     let hero_width = Length::Fixed(hero_measure);
 
     let constrained_actions = plan.content_width < 560.0 * plan.scale;
@@ -3820,25 +3855,31 @@ fn view_hero<'a>(
     .spacing(text_gap)
     .width(hero_width);
 
-    container(row![image, text_column].spacing(plan.hero_gap).align_y(
-        if compact {
-            iced::Alignment::Start
-        } else {
-            iced::Alignment::End
-        },
-    ))
-    // Text and the primary actions may exceed the artwork budget at short
-    // heights/large scale. Grow in the existing vertical scroll surface.
-    .height(Length::Shrink)
-    .width(Length::Fill)
-    .padding(hero_padding(plan))
-    .clip(true)
-    .style(tenfoot_surface_style(tenfoot_surface_tokens(
-        plan,
-        DetailForegroundSurface::ProjectionShelf,
-        DetailTone::Neutral,
-    )))
-    .into()
+    let content: Element<'a, UiMessage> = if hero_layout.stacked {
+        column![image, text_column].spacing(plan.hero_gap).into()
+    } else {
+        row![image, text_column]
+            .spacing(plan.hero_gap)
+            .align_y(if compact {
+                iced::Alignment::Start
+            } else {
+                iced::Alignment::End
+            })
+            .into()
+    };
+    container(content)
+        // Text and the primary actions may exceed the artwork budget at short
+        // heights/large scale. Grow in the existing vertical scroll surface.
+        .height(Length::Shrink)
+        .width(Length::Fill)
+        .padding(hero_padding(plan))
+        .clip(true)
+        .style(tenfoot_surface_style(tenfoot_surface_tokens(
+            plan,
+            DetailForegroundSurface::ProjectionShelf,
+            DetailTone::Neutral,
+        )))
+        .into()
 }
 
 fn focusable_action_button<'a>(
@@ -3912,9 +3953,6 @@ fn view_panel<'a>(
     measured_height: Option<f32>,
 ) -> Element<'a, UiMessage> {
     let metrics = panel_metrics_for_panel(panel, plan);
-    let is_credit = matches!(panel.id, TenFootDetailPanelId::Credits(_, _));
-    let native_caption = panel_needs_native_caption(panel, plan);
-    let natural = is_credit || native_caption;
     let columns = visible_panel_columns_for_metrics(
         state.window_size.width,
         plan,
@@ -4072,7 +4110,6 @@ fn view_panel<'a>(
                     metrics,
                     plan,
                     &state.domains.ui.state.size_provider,
-                    native_caption,
                 ));
             }
             grid = grid.push(row);
@@ -4080,11 +4117,7 @@ fn view_panel<'a>(
 
         container(grid)
             .width(Length::Fill)
-            .height(if natural {
-                Length::Shrink
-            } else {
-                Length::Fixed(body_height)
-            })
+            .height(Length::Shrink)
             .padding(panel_body_padding(plan))
             .into()
     };
@@ -4097,11 +4130,7 @@ fn view_panel<'a>(
         .max(measured_height.unwrap_or(0.0));
     let native = container(band)
         .width(Length::Fill)
-        .height(if natural {
-            Length::Shrink
-        } else {
-            Length::Fixed(height)
-        })
+        .height(Length::Shrink)
         .padding(panel_band_padding(plan))
         .clip(true)
         .style(tenfoot_surface_style(tenfoot_surface_tokens(
@@ -4110,9 +4139,6 @@ fn view_panel<'a>(
             DetailTone::Neutral,
         )))
         .into();
-    if !natural {
-        return native;
-    }
     let Some((media, witness)) =
         detail_media(state).zip(LayoutWitness::capture(state))
     else {
@@ -4179,7 +4205,6 @@ fn view_panel_card<'a>(
     metrics: DetailRailMetrics,
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
-    native_caption: bool,
 ) -> Element<'a, UiMessage> {
     let is_profile = matches!(item.artwork, DetailArtwork::Profile { .. });
     let priority = if focused {
@@ -4198,12 +4223,10 @@ fn view_panel_card<'a>(
             priority,
             caption_id.clone(),
         )
-    } else if native_caption {
+    } else {
         crate::domains::ui::views::detail::components::view_detail_media_rail_card_with_native_caption(
             rail, item, metrics, plan, sizes, priority, caption_id.clone(),
         )
-    } else {
-        view_detail_media_rail_card(rail, item, metrics, plan, sizes, priority)
     };
     let native_style = tenfoot_button_style(
         tenfoot_surface_tokens(
@@ -4218,21 +4241,13 @@ fn view_panel_card<'a>(
     let button_element = button(
         container(card)
             .width(Length::Fill)
-            .height(if is_profile || native_caption {
-                Length::Shrink
-            } else {
-                Length::Fill
-            })
+            .height(Length::Shrink)
             .align_x(iced::Alignment::Center)
             .align_y(iced::Alignment::Center),
     )
     .padding(0)
     .width(Length::Fixed(metrics.card_width))
-    .height(if is_profile || native_caption {
-        Length::Shrink
-    } else {
-        Length::Fixed(metrics.card_height)
-    })
+    .height(Length::Shrink)
     .style(move |theme, status| {
         let mut style = native_style(theme, status);
         if is_profile && !focused {
@@ -4253,17 +4268,11 @@ fn view_panel_card<'a>(
     );
 
     let target = focused.then(|| focus_reveal_id(&focus_id));
-    if is_profile || native_caption {
-        measure::reveal_group(
-            button_element.into(),
-            target.map(|id| (id, caption_id)),
-            plan.available_height,
-        )
-    } else {
-        container(button_element)
-            .id(focus_reveal_id(&focus_id))
-            .into()
-    }
+    measure::reveal_group(
+        button_element.into(),
+        target.map(|id| (id, caption_id)),
+        plan.available_height,
+    )
 }
 
 fn view_credit_card(
@@ -5197,6 +5206,212 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn d6_detail_composition_episode_title_keeps_words_and_normal_hero() {
+        let mut state = detail_reading_state();
+        state.domains.ui.state.view =
+            crate::domains::ui::types::ViewState::EpisodeDetail {
+                episode_id: episode_id(2),
+                backdrop_handle: None,
+            };
+        let mut data = detail_data(&[]);
+        data.eyebrow = "Episode Details".into();
+        data.title = "Mentally Divergent".into();
+        data.image = DetailImage::Still {
+            media_uuid: episode_id(2).to_uuid(),
+            iid: None,
+        };
+        let action = TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
+        for (width, height, scale) in
+            [(960.0, 540.0, 3.0), (1920.0, 1080.0, 1.0)]
+        {
+            state.window_size = iced::Size::new(width, height);
+            state.domains.ui.state.size_provider =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            state.domains.ui.state.scaled_layout =
+                ScaledLayout::new(scale, grid::EFFECTIVE_SPACING);
+            let plan = tenfoot_detail_layout_plan(&state);
+            let sizes = &state.domains.ui.state.size_provider;
+            let original = solve_detail_layout_with_sizes(
+                DetailLayoutInput::from_runtime(
+                    width,
+                    height,
+                    super::super::header_height(&state),
+                    DetailInterfaceMode::TenFoot,
+                    sizes,
+                    &state.domains.ui.state.scaled_layout,
+                )
+                .with_hero_art_aspect(DetailArtAspect::Still),
+                sizes,
+            );
+            assert_eq!(
+                plan.typography.hero_title.size,
+                original.typography.hero_title.size,
+                "composition must not shrink the resolved title font"
+            );
+            let mut native = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 8192.0),
+                view_hero(&state, &data, Some(&action), &plan),
+            );
+            let title = native
+                .find(iced::widget::Id::new("tenfoot-detail-title"))
+                .unwrap()
+                .bounds();
+            let line_height = plan.typography.hero_title.line_height_px();
+            let inner = plan.content_width - 2.0 * hero_padding(&plan);
+            if scale == 3.0 {
+                assert!(
+                    (title.width - inner).abs() < 0.1,
+                    "the actual episode title must receive the padded full width: {title:?}, {inner}"
+                );
+                assert!(
+                    title.height <= line_height * 2.0 + 0.1,
+                    "Mentally/Divergent must fit two native word lines rather than five glyph fragments: {title:?}"
+                );
+                assert!(title.height <= title_page_height(&plan) + 0.1);
+            } else {
+                let (image_width, _) = hero_image_size(&data.image, &plan);
+                assert!(
+                    title.x >= hero_padding(&plan) + image_width
+                        && title.width < inner,
+                    "normal1080p keeps artwork and copy side by side: {title:?}"
+                );
+                assert!(title.height <= line_height + 0.1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn d6_detail_composition_normal_nested_captions_use_native_row_height()
+     {
+        let mut state = detail_reading_state();
+        state.window_size = iced::Size::new(1920.0, 1080.0);
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        state.domains.ui.state.scaled_layout =
+            ScaledLayout::new(1.0, grid::EFFECTIVE_SPACING);
+        let plan = tenfoot_detail_layout_plan(&state);
+        for mut panel in [
+            TenFootDetailPanel {
+                id: TenFootDetailPanelId::SeriesSeasons(SeriesID(
+                    Uuid::from_u128(5),
+                )),
+                empty_message: String::new(),
+                items: vec![season_item(1)],
+            },
+            TenFootDetailPanel {
+                id: TenFootDetailPanelId::SeasonEpisodes(season_id(1)),
+                empty_message: String::new(),
+                items: (0..13).map(episode_item).collect(),
+            },
+        ] {
+            let is_season =
+                matches!(panel.id, TenFootDetailPanelId::SeriesSeasons(_));
+            let index = if is_season { 0 } else { 6 };
+            let title = if is_season {
+                "Season 1"
+            } else {
+                "Mentally Divergent"
+            };
+            let meta = if is_season {
+                "Season 1 • 13 episodes"
+            } else {
+                "S01E02 • 43 min • Open details"
+            };
+            panel.items[index].rail_item.title = title.into();
+            panel.items[index].rail_item.meta = Some(meta.into());
+            panel.items[index].rail_item.badge = None;
+            let long_title = "Another episode whose supplied title needs readable wrapped lines";
+            if !is_season {
+                panel.items[0].rail_item.title = long_title.into();
+            }
+            assert!(
+                !panel_needs_compact_cards(&panel, &plan),
+                "normal native captions must not trigger the short-view art geometry"
+            );
+            let metrics = panel_metrics_for_panel(&panel, &plan);
+            let columns = visible_panel_columns_for_metrics(
+                state.window_size.width,
+                &plan,
+                metrics,
+            );
+            let rows = panel_rows_for_metrics(metrics);
+            if is_season {
+                assert!(metrics.art_height > 300.0);
+            } else {
+                let original =
+                    plan.rail.metrics_for(DetailRailCardVariant::StillWide);
+                assert_eq!(
+                    (metrics.art_width, metrics.art_height),
+                    (original.art_width, original.art_height)
+                );
+                assert_eq!(rows, 2);
+                assert!(index >= columns, "exercise a nonfirst caption row");
+            }
+            let focus = TenFootDetailFocusId::PanelItem {
+                panel: panel.id.clone(),
+                item: panel.items[index].id(),
+            };
+            let mut data = detail_data(&[]);
+            data.panels = vec![panel.clone()];
+            let mut detail = TenFootDetailState::new();
+            detail.follow_focus_window(&data, &focus, columns, rows);
+            let content = container(view_panel(
+                &state,
+                &detail,
+                &panel,
+                Some(&focus),
+                &plan,
+                None,
+            ))
+            .id(iced::widget::Id::new("d6-normal-native-panel"));
+            let mut native = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 8192.0),
+                content,
+            );
+            let label = native.find(title).unwrap().bounds();
+            let metadata = native.find(meta).unwrap().bounds();
+            let caption = native
+                .find(iced::widget::Id::from(format!(
+                    "tenfoot-detail-caption:{focus:?}"
+                )))
+                .unwrap()
+                .bounds();
+            let target = native.find(focus_reveal_id(&focus)).unwrap().bounds();
+            let band = native
+                .find(iced::widget::Id::new("d6-normal-native-panel"))
+                .unwrap()
+                .bounds();
+            assert!(
+                label.height >= 22.0 && metadata.height >= 20.0,
+                "actual native text needs couch-sized bounds: {label:?}, {metadata:?}"
+            );
+            assert!(metadata.y >= label.y + label.height);
+            assert!(caption.y >= target.y + metrics.art_height);
+            assert!(
+                metadata.y + metadata.height
+                    <= caption.y + caption.height + 0.1
+            );
+            assert!(
+                caption.y + caption.height <= target.y + target.height + 0.1
+            );
+            assert!(
+                target.y + target.height <= band.y + band.height + 0.1,
+                "the observed band must include the full caption row: {target:?}, {band:?}"
+            );
+            if !is_season {
+                let wrapped = native.find(long_title).unwrap().bounds();
+                assert!(
+                    wrapped.height
+                        > plan.typography.rail_title.line_height_px()
+                );
+                assert!(wrapped.y + wrapped.height <= band.y + band.height);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn d6_constrained_rail_heading_reads_each_native_part_and_returns_to_same_card()
      {
         let state = detail_reading_state();
@@ -5535,7 +5750,7 @@ mod tests {
                 view_hero_description(
                     &data,
                     &plan,
-                    hero_copy_measure(&data.image, &plan),
+                    hero_copy_layout(&data.image, &plan).width,
                 ),
             );
             native
@@ -5626,7 +5841,7 @@ mod tests {
                 .into();
             panel.items[0].rail_item.meta = None;
             panel.items[0].rail_item.badge = None;
-            assert!(panel_needs_native_caption(&panel, &plan));
+            assert!(panel_needs_compact_cards(&panel, &plan));
             let metrics = panel_metrics_for_panel(&panel, &plan);
             assert_eq!(metrics.visible_rows, 1);
             let focus = TenFootDetailFocusId::PanelItem {
@@ -5642,7 +5857,6 @@ mod tests {
                 metrics,
                 &plan,
                 sizes,
-                true,
             );
             let mut native = iced_test::Simulator::with_size(
                 iced::Settings::default(),
@@ -6571,7 +6785,7 @@ mod tests {
 
         for (width, height) in matrix {
             let plan = layout_plan(width, height, 1.0);
-            let copy_width = hero_copy_measure(&DetailImage::None, &plan);
+            let copy_width = hero_copy_layout(&DetailImage::None, &plan).width;
             let action_row_width = 3.0 * plan.action_cluster.button_width
                 + 2.0 * plan.action_cluster.gap;
             let columns = visible_panel_columns_for_width(width, &plan);
