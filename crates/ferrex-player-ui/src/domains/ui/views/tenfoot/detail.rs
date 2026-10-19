@@ -3631,9 +3631,12 @@ fn view_hero<'a>(
     } else {
         plan.action_cluster.gap
     };
+    // Count the window with the same couch-sized width used to render it.
+    // Counting smaller nominal buttons first can split a focused Resume word.
+    let action_width = plan.action_cluster.button_width.max(132.0 * plan.scale);
     let visible_actions = ((hero_measure - edge_width * 2.0
         + plan.action_cluster.gap)
-        / (plan.action_cluster.button_width + plan.action_cluster.gap))
+        / (action_width + plan.action_cluster.gap))
         .floor()
         .max(1.0) as usize;
     let selected_action = focused.and_then(|focus| match focus {
@@ -3654,16 +3657,13 @@ fn view_hero<'a>(
     );
     let end = (start + visible_actions).min(data.actions.len());
     let mut action_plan = plan.clone();
+    action_plan.action_cluster.button_width = action_width;
     if visible_actions == 1 {
         let edges =
             usize::from(start > 0) + usize::from(end < data.actions.len());
         let available =
             (hero_measure - edges as f32 * (edge_width + action_gap)).max(1.0);
-        action_plan.action_cluster.button_width = plan
-            .action_cluster
-            .button_width
-            .max(132.0 * plan.scale)
-            .min(available);
+        action_plan.action_cluster.button_width = action_width.min(available);
     }
     if constrained_actions {
         action_plan.typography.action_label.overflow = DetailTextOverflow::Wrap;
@@ -5649,6 +5649,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn d6_detail_action_width_keeps_resume_word_and_neighbor_focus() {
+        let mut state = detail_reading_state();
+        let mut data = detail_data(&[]);
+        data.title = "12 Monkeys".into();
+        data.actions = action_specs(
+            Some(TenFootDetailActivation::PlaySeriesNextEpisode(SeriesID(
+                Uuid::from_u128(5),
+            ))),
+            "Resume",
+            "",
+            Some(TenFootDetailActivation::PlayMediaFromStart(
+                MediaID::Episode(episode_id(1)),
+            )),
+        );
+        let plan = tenfoot_detail_layout_plan(&state);
+        let mut focus =
+            TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
+        for (label, lines) in
+            [("Resume", 1.0), ("Start Over", 2.0), ("Back", 1.0)]
+        {
+            let mut native = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                iced::Size::new(plan.content_width, 8192.0),
+                view_hero(&state, &data, Some(&focus), &plan),
+            );
+            let bounds = native.find(label).unwrap().bounds();
+            assert!(
+                bounds.height
+                    <= plan.typography.tenfoot_focus_label.line_height_px()
+                        * lines
+                        + 0.1,
+                "the actual focused label must keep whole words: {label}, {bounds:?}"
+            );
+            drop(native);
+            focus = data
+                .move_focus(Some(&focus), SpatialDirection::Right, 1, 1)
+                .unwrap();
+        }
+        assert_eq!(
+            focus,
+            TenFootDetailFocusId::Action(TenFootDetailAction::Back)
+        );
+
+        state.window_size = iced::Size::new(1920.0, 1080.0);
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        state.domains.ui.state.scaled_layout =
+            ScaledLayout::new(1.0, grid::EFFECTIVE_SPACING);
+        let normal = tenfoot_detail_layout_plan(&state);
+        let primary =
+            TenFootDetailFocusId::Action(TenFootDetailAction::Primary);
+        let mut native = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(normal.content_width, 8192.0),
+            view_hero(&state, &data, Some(&primary), &normal),
+        );
+        let resume = native.find("Resume").unwrap().bounds();
+        let start = native.find("Start Over").unwrap().bounds();
+        let back = native.find("Back").unwrap().bounds();
+        assert!(
+            resume.x < start.x && start.x < back.x,
+            "normal1080p retains the established multi-action shelf"
+        );
+    }
+
+    #[tokio::test]
     async fn d6_detail_reading_one_band_title_uses_actual_action_context() {
         let state = detail_reading_state();
         let plan = tenfoot_detail_layout_plan(&state);
@@ -5657,7 +5723,9 @@ mod tests {
             "use the real max-scale header/body geometry"
         );
         let mut data = detail_data(&[]);
-        data.title = "Season 1".into();
+        // The repaired Resume now fits one line. Use the actual two-line
+        // episode title to retain a one-band title plus overflowing action context.
+        data.title = "Mentally Divergent".into();
         data.actions = action_specs(
             Some(TenFootDetailActivation::PlayMedia(MediaID::Movie(MovieID(
                 Uuid::from_u128(7),
