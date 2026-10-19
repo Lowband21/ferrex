@@ -57,6 +57,7 @@ impl Route {
     }
 }
 
+pub const DISPLAY_SETTINGS_SCROLL_ID: &str = "settings-display";
 pub const LIBRARY_MANAGEMENT_SCROLL_ID: &str = "library-management-content";
 
 /// The rendered settings page, including sections outside the account workspace.
@@ -340,12 +341,22 @@ pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
         state.domains.settings.workspace.target_account = None;
         unregister_fields(state);
     }
+    let owned_scroll_id = match state.domains.settings.current_section {
+        SettingsSection::Display => Some(DISPLAY_SETTINGS_SCROLL_ID),
+        SettingsSection::Theme => Some("appearance-theme-scroll"),
+        SettingsSection::Performance => {
+            state.domains.settings.workspace.performance_scroll_y = 0.0;
+            Some("settings-performance")
+        }
+        SettingsSection::Libraries => Some(LIBRARY_MANAGEMENT_SCROLL_ID),
+        _ => None,
+    };
     let scroll = begin_viewport(state, 0.0);
-    if state.domains.settings.current_section == SettingsSection::Libraries {
+    if let Some(id) = owned_scroll_id {
         Task::batch([
             scroll,
             iced::widget::operation::scroll_to(
-                iced::widget::Id::from(LIBRARY_MANAGEMENT_SCROLL_ID),
+                iced::widget::Id::from(id),
                 iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
             ),
         ])

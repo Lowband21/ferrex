@@ -484,12 +484,14 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 q.folder_scan, q.analyze, q.metadata, q.index, q.image_fetch
             ))
             .size(sizes.font.small)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            Space::new().width(Length::Fill),
+            .color(theme::MediaServerTheme::TEXT_SECONDARY)
+            .width(Length::Fill),
             button(text("Refresh Metrics").size(sizes.font.caption))
+                .width(Length::Shrink)
                 .on_press(SettingsUiMessage::FetchScanMetrics.into())
                 .style(theme::Button::Secondary.style())
         ]
+        .spacing(sizes.scale(12.0))
         .align_y(iced::Alignment::Center);
 
         items = items.push(
@@ -503,12 +505,14 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 row![
                     text("Scanner metrics not loaded")
                         .size(sizes.font.small)
-                        .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                    Space::new().width(Length::Fill),
+                        .color(theme::MediaServerTheme::TEXT_SECONDARY)
+                        .width(Length::Fill),
                     button(text("Load Metrics").size(sizes.font.caption))
+                        .width(Length::Shrink)
                         .on_press(SettingsUiMessage::FetchScanMetrics.into())
                         .style(theme::Button::Secondary.style()),
                 ]
+                .spacing(sizes.scale(12.0))
                 .align_y(iced::Alignment::Center),
             )
             .padding([sizes.scale(8.0), sizes.scale(12.0)])

@@ -16,7 +16,9 @@ use ferrex_player_ui::{
         },
         ui::{
             messages::UiMessage,
-            settings_ui::{SettingsUiMessage, update_settings_ui},
+            settings_ui::{
+                RuntimeConfigMessage, SettingsUiMessage, update_settings_ui,
+            },
             shell_ui::{Scope, UiShellMessage, update::update_shell_ui},
         },
     },
@@ -93,16 +95,68 @@ fn saved_account(id: Uuid, username: &str, display_name: &str) -> ManagedUser {
     }
 }
 
-async fn outputs(result: DomainUpdateResult) -> Vec<DomainMessage> {
+struct ScrollPosition {
+    y: f32,
+    writes: usize,
+}
+
+impl iced::advanced::widget::operation::Scrollable for ScrollPosition {
+    fn snap_to(
+        &mut self,
+        _: iced::widget::scrollable::RelativeOffset<Option<f32>>,
+    ) {
+        panic!("navigation should use an absolute scroll target");
+    }
+
+    fn scroll_to(
+        &mut self,
+        offset: iced::widget::scrollable::AbsoluteOffset<Option<f32>>,
+    ) {
+        if let Some(y) = offset.y {
+            self.y = y;
+            self.writes += 1;
+        }
+    }
+
+    fn scroll_by(
+        &mut self,
+        _: iced::widget::scrollable::AbsoluteOffset,
+        _: iced::Rectangle,
+        _: iced::Rectangle,
+    ) {
+        panic!("navigation should use an absolute scroll target");
+    }
+}
+
+async fn drive_task(
+    result: DomainUpdateResult,
+    scrollers: &mut [(iced::widget::Id, ScrollPosition)],
+) -> Vec<DomainMessage> {
     let mut messages = Vec::new();
     if let Some(mut stream) = iced_runtime::task::into_stream(result.task) {
         while let Some(action) = stream.next().await {
-            if let iced_runtime::Action::Output(message) = action {
-                messages.push(message);
+            match action {
+                iced_runtime::Action::Output(message) => messages.push(message),
+                iced_runtime::Action::Widget(mut operation) => {
+                    for (id, position) in scrollers.iter_mut() {
+                        operation.scrollable(
+                            Some(id),
+                            iced::Rectangle::default(),
+                            iced::Rectangle::default(),
+                            iced::Vector::ZERO,
+                            position,
+                        );
+                    }
+                }
+                _ => {}
             }
         }
     }
     messages
+}
+
+async fn outputs(result: DomainUpdateResult) -> Vec<DomainMessage> {
+    drive_task(result, &mut []).await
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -458,6 +512,130 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
         scope(&state).location,
         Location::Section(SettingsSection::Libraries)
     );
+
+    // Exercise the actual emitted widget operations, not only the domain's
+    // viewport value. Owned scrollers can otherwise inherit the actor's old
+    // Iced state while the domain already reports zero. These operation sinks
+    // have no layout/renderer and make no native pixel-offset claim.
+    for (section, id) in [
+        (
+            SettingsSection::Display,
+            workspace::DISPLAY_SETTINGS_SCROLL_ID,
+        ),
+        (SettingsSection::Theme, "appearance-theme-scroll"),
+        (SettingsSection::Performance, "settings-performance"),
+        (
+            SettingsSection::Libraries,
+            workspace::LIBRARY_MANAGEMENT_SCROLL_ID,
+        ),
+    ] {
+        let _ = update_settings_ui(
+            &mut state,
+            SettingsUiMessage::NavigateToSection(SettingsSection::Users),
+        );
+        loaded_with(&mut state, accounts(&renamed));
+        let _ = dispatch(&mut state, Message::Open(Route::User(Some(actor))));
+        loaded_with(&mut state, accounts(&renamed));
+        scrolled(&mut state, 480.0);
+        let caller_scope = scope(&state);
+        let caller_id = caller_scope.location.scroll_id().unwrap();
+        state.domains.settings.workspace.performance_scroll_y = 333.0;
+        let mut scrollers = [
+            (
+                iced::widget::Id::from(id),
+                ScrollPosition {
+                    y: 480.0,
+                    writes: 0,
+                },
+            ),
+            (
+                caller_id,
+                ScrollPosition {
+                    y: 480.0,
+                    writes: 0,
+                },
+            ),
+        ];
+        let entry = update_settings_ui(
+            &mut state,
+            SettingsUiMessage::NavigateToSection(section),
+        );
+        let _ = drive_task(entry, &mut scrollers).await;
+        assert_eq!(scrollers[0].1.y, 0.0, "fresh {section:?} widget target");
+        assert_eq!(scrollers[0].1.writes, 1);
+        assert_eq!(scrollers[1].1.y, 480.0, "caller is not the entry target");
+        assert_eq!(scrollers[1].1.writes, 0);
+        assert_eq!(scope(&state).location, Location::Section(section));
+        assert!(state.domains.settings.workspace.stack.is_empty());
+        assert_eq!(offset(&state), 0.0);
+        assert_eq!(
+            state.domains.settings.workspace.performance_scroll_y,
+            if section == SettingsSection::Performance {
+                0.0
+            } else {
+                333.0
+            },
+        );
+        let _ = dispatch(&mut state, Message::Scrolled(caller_scope, 999.0));
+        assert_eq!(offset(&state), 0.0);
+        assert_eq!(
+            state.domains.settings.workspace.drafts[&Route::User(Some(actor))]
+                .text("display_name"),
+            "Unsaved rename"
+        );
+
+        let entry_scope = scope(&state);
+        scrollers[0].1 = ScrollPosition {
+            y: 137.0,
+            writes: 0,
+        };
+        if section == SettingsSection::Performance {
+            let _ = update_settings_ui(
+                &mut state,
+                SettingsUiMessage::PerformanceScrolled(137.0),
+            );
+            let change = update_settings_ui(
+                &mut state,
+                SettingsUiMessage::RuntimeConfig(
+                    RuntimeConfigMessage::HoverTransition(258),
+                ),
+            );
+            let _ = drive_task(change, &mut scrollers).await;
+            assert_eq!(scrollers[0].1.y, 137.0);
+            assert_eq!(scrollers[0].1.writes, 1);
+            assert_eq!(scope(&state), entry_scope);
+
+            // An explicit fresh entry retires that cache before the next
+            // control change; the in-page retention above remains intact.
+            let entry = update_settings_ui(
+                &mut state,
+                SettingsUiMessage::NavigateToSection(section),
+            );
+            let _ = drive_task(entry, &mut scrollers).await;
+            assert_eq!(scrollers[0].1.y, 0.0);
+            assert_eq!(
+                state.domains.settings.workspace.performance_scroll_y,
+                0.0
+            );
+            let change = update_settings_ui(
+                &mut state,
+                SettingsUiMessage::RuntimeConfig(
+                    RuntimeConfigMessage::HoverTransition(259),
+                ),
+            );
+            let _ = drive_task(change, &mut scrollers).await;
+            assert_eq!(scrollers[0].1.y, 0.0);
+        } else if section == SettingsSection::Libraries {
+            let refresh = update_settings_ui(
+                &mut state,
+                SettingsUiMessage::FetchScanMetrics,
+            );
+            let _ = drive_task(refresh, &mut scrollers).await;
+            assert_eq!(scrollers[0].1.y, 137.0);
+            assert_eq!(scrollers[0].1.writes, 0);
+            assert_eq!(scope(&state), entry_scope);
+        }
+    }
 
     // A response from the preceding signed-in account cannot rebind its target.
     let _ = update_settings_ui(

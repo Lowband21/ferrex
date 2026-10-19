@@ -154,16 +154,15 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     ]));
 
     // Wrap in scrollable container
-    let scrollable_content =
-        scrollable(content)
-            .height(Length::Fill)
-            .style(|theme, status| {
-                let mut style = scrollable::default(theme, status);
-                style.container.background = Some(iced::Background::Color(
-                    MediaServerTheme::SURFACE_DIM,
-                ));
-                style
-            });
+    let scrollable_content = scrollable(content)
+        .id(crate::domains::settings::workspace::DISPLAY_SETTINGS_SCROLL_ID)
+        .height(Length::Fill)
+        .style(|theme, status| {
+            let mut style = scrollable::default(theme, status);
+            style.container.background =
+                Some(iced::Background::Color(MediaServerTheme::SURFACE_DIM));
+            style
+        });
 
     container(scrollable_content)
         .width(Length::Fill)
