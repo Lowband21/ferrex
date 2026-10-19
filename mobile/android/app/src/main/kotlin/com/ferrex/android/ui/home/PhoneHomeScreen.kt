@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import com.ferrex.android.core.browse.CollectionBrowseDisplayScope
@@ -204,6 +205,16 @@ import com.ferrex.android.core.appearance.SelectedBackgroundHost
 import com.ferrex.android.core.appearance.LocalSelectedBackground
 import okhttp3.OkHttpClient
 
+/** Save only chooser presentation, scoped to the current authenticated cache authority. */
+@Composable
+internal fun rememberLibraryChooserRequest(
+    routeScope: String,
+    authorizationKey: String?,
+    authorizationEpoch: Long,
+): MutableState<Boolean> = key(routeScope, authorizationKey, authorizationEpoch) {
+    rememberSaveable { mutableStateOf(false) }
+}
+
 @Composable
 internal fun PhoneHomeScreen(
     state: SessionState.Authenticated,
@@ -367,7 +378,9 @@ internal fun PhoneHomeScreen(
         if (selectedDestination == PhoneShellDestination.Libraries && collectionState.inspection == null && selectedDetailRoute == null && activePlaybackContract == null)
             shell?.recordLayoutVisit(layoutBinding, layoutGeneration, LayoutView.Browse, browseModeVisit, LayoutChoice.valueOf(browseMode.name))
     }
-    var libraryChooserRequested by remember(routePersistenceScope) { mutableStateOf(false) }
+    var libraryChooserRequested by rememberLibraryChooserRequest(
+        routePersistenceScope, scope.authorizationKey, scope.authorizationEpoch,
+    )
     val collectionItemKeys = remember(collectionState.inspection?.snapshot, collectionState.destinations) {
         if (collectionState.inspection == null) collectionState.destinations.map { "directory:${it.identity.id}" }
         else buildList {

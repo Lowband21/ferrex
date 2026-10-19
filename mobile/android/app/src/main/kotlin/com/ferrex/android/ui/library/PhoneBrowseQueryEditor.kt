@@ -151,7 +151,9 @@ internal fun PhoneBrowseQueryEditor(
     }
     BoxWithConstraints(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets.ime))) {
         val shortWindow = maxHeight < 300.dp
-        Column(Modifier.fillMaxSize().testTag("phone-browse-query-editor")) {
+        // Match Account/Home management's bounded form width without reducing safe height.
+        Column(Modifier.align(Alignment.TopCenter).widthIn(max = 800.dp)
+            .fillMaxSize().testTag("phone-browse-query-editor")) {
             Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f)), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clickable(role = Role.Button, onClick = callbacks.onCancel)
                     .semantics { contentDescription = "Cancel sort and filter" }, contentAlignment = Alignment.Center) {
