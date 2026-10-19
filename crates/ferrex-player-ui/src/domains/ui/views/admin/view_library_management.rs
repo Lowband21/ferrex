@@ -90,7 +90,7 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
         {
             "Clearing…"
         } else {
-            "🗑 Clear All Data"
+            "Clear All Data"
         };
         let clear_button = button(text(label).size(sizes.font.caption))
             .style(theme::Button::Destructive.style());

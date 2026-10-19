@@ -706,44 +706,44 @@ impl Button {
                     snap: false,
                 }
             },
-            Button::Destructive => |_, status| {
-                let (background, shadow) = match status {
-                    button::Status::Active => (
-                        MediaServerTheme::ERROR,
-                        Shadow {
-                            color: Color::from_rgba(1.0, 0.2, 0.2, 0.3),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    button::Status::Hovered => (
-                        Color::from_rgb(1.0, 0.3, 0.3),
-                        Shadow {
-                            color: Color::from_rgba(1.0, 0.2, 0.2, 0.3),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 16.0,
-                        },
-                    ),
-                    button::Status::Pressed => (
-                        Color::from_rgb(0.9, 0.1, 0.1),
-                        Shadow {
-                            color: Color::from_rgba(1.0, 0.2, 0.2, 0.3),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    _ => (MediaServerTheme::ERROR, Shadow::default()),
-                };
+            Button::Destructive | Button::Danger => |_, status| {
+                let (background, text_color, border_color, border_width) =
+                    match status {
+                        button::Status::Active => (
+                            MediaServerTheme::CARD_BG,
+                            MediaServerTheme::TEXT_PRIMARY,
+                            MediaServerTheme::DESTRUCTIVE.scale_alpha(0.8),
+                            1.0,
+                        ),
+                        button::Status::Hovered => (
+                            MediaServerTheme::CARD_HOVER,
+                            MediaServerTheme::TEXT_PRIMARY,
+                            MediaServerTheme::DESTRUCTIVE,
+                            2.0,
+                        ),
+                        button::Status::Pressed => (
+                            MediaServerTheme::BACKGROUND,
+                            MediaServerTheme::TEXT_PRIMARY,
+                            MediaServerTheme::DESTRUCTIVE,
+                            2.0,
+                        ),
+                        button::Status::Disabled => (
+                            MediaServerTheme::CARD_BG,
+                            MediaServerTheme::TEXT_DIMMED,
+                            MediaServerTheme::BORDER_COLOR,
+                            1.0,
+                        ),
+                    };
 
                 button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
+                    text_color,
                     background: Some(Background::Color(background)),
                     border: Border {
-                        color: background,
-                        width: 1.0,
+                        color: border_color,
+                        width: border_width,
                         radius: 8.0.into(),
                     },
-                    shadow,
+                    shadow: Shadow::default(),
                     snap: false,
                 }
             },
@@ -956,47 +956,6 @@ impl Button {
                 },
                 shadow: Shadow::default(),
                 snap: false,
-            },
-            Button::Danger => |_, status| {
-                let (background, shadow) = match status {
-                    button::Status::Active => (
-                        MediaServerTheme::DESTRUCTIVE,
-                        Shadow {
-                            color: Color::from_rgba(1.0, 0.2, 0.2, 0.3),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    button::Status::Hovered => (
-                        Color::from_rgb(1.0, 0.3, 0.3),
-                        Shadow {
-                            color: Color::from_rgba(1.0, 0.2, 0.2, 0.3),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 16.0,
-                        },
-                    ),
-                    button::Status::Pressed => (
-                        Color::from_rgb(0.8, 0.1, 0.1),
-                        Shadow {
-                            color: Color::from_rgba(1.0, 0.2, 0.2, 0.3),
-                            offset: iced::Vector::new(0.0, 2.0),
-                            blur_radius: 8.0,
-                        },
-                    ),
-                    _ => (MediaServerTheme::DESTRUCTIVE, Shadow::default()),
-                };
-
-                button::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
-                    background: Some(Background::Color(background)),
-                    border: Border {
-                        color: background,
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    shadow,
-                    snap: false,
-                }
             },
         }
     }
