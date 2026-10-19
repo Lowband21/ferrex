@@ -198,6 +198,7 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
     }
 
     scrollable(container(content).width(Length::Fill))
+        .id(crate::domains::settings::workspace::LIBRARY_MANAGEMENT_SCROLL_ID)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(theme::Scrollable::style())

@@ -1,6 +1,7 @@
-//! Navigation contract only. Use fresh XDG directories below /tmp at process
-//! startup; State::new constructs real local services. No HTTP task is polled.
+//! Navigation and saved-account target contract. Use fresh XDG directories below
+//! /tmp at startup; State::new constructs real local services. No HTTP task is polled.
 use ferrex_core::player_prelude::{AuthToken, UserPermissions};
+use ferrex_player_api::admin::ManagedUser;
 use ferrex_player_ui::{
     common::{
         ViewState,
@@ -71,8 +72,25 @@ fn scrolled(state: &mut State, value: f32) {
 }
 
 fn loaded(state: &mut State) {
+    loaded_with(state, Loaded::default());
+}
+
+fn loaded_with(state: &mut State, data: Loaded) {
     let generation = state.domains.settings.workspace.generation;
-    let _ = dispatch(state, Message::Loaded(generation, Ok(Loaded::default())));
+    let _ = dispatch(state, Message::Loaded(generation, Ok(data)));
+}
+
+fn saved_account(id: Uuid, username: &str, display_name: &str) -> ManagedUser {
+    ManagedUser {
+        id,
+        username: username.into(),
+        display_name: display_name.into(),
+        email: None,
+        avatar_url: None,
+        is_active: true,
+        roles: vec!["user".into()],
+        session_count: 1,
+    }
 }
 
 async fn outputs(result: DomainUpdateResult) -> Vec<DomainMessage> {
@@ -295,4 +313,178 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
     loaded(&mut state);
     assert_eq!(state.domains.settings.workspace.route, Route::Users);
     assert_eq!(offset(&state), 20.0);
+
+    // A child must keep the selected account's saved identity after its read
+    // replaces loaded.users. Neither editable drafts nor the signed-in owner
+    // can supply that identity.
+    let saved = saved_account(actor, "qa_actor", "Saved actor");
+    let admin = saved_account(owner, "qa_admin", "Signed-in administrator");
+    let accounts = |account: &ManagedUser| Loaded {
+        users: vec![account.clone(), admin.clone()],
+        ..Default::default()
+    };
+    let _ = dispatch(&mut state, Message::Refresh);
+    loaded_with(&mut state, accounts(&saved));
+    let _ = dispatch(&mut state, Message::Open(Route::User(Some(actor))));
+    loaded_with(&mut state, accounts(&saved));
+    let _ = dispatch(
+        &mut state,
+        Message::Edit("display_name".into(), "Unsaved rename".into()),
+    );
+    let _ = dispatch(
+        &mut state,
+        Message::Edit("username".into(), "unsaved_username".into()),
+    );
+    for child in [
+        Route::Content(actor),
+        Route::Permissions(actor),
+        Route::Sessions(Some(actor)),
+    ] {
+        scrolled(&mut state, 148.0);
+        let _ = dispatch(&mut state, Message::Open(child));
+        loaded(&mut state);
+        assert!(state.domains.settings.workspace.loaded.users.is_empty());
+        assert_eq!(
+            state.domains.settings.workspace.account_label(actor),
+            "Saved actor (qa_actor)"
+        );
+        let _ = dispatch(&mut state, Message::Refresh);
+        loaded(&mut state);
+        assert_eq!(
+            state.domains.settings.workspace.account_label(actor),
+            "Saved actor (qa_actor)"
+        );
+        let _ = dispatch(&mut state, Message::Back);
+        loaded_with(&mut state, accounts(&saved));
+        assert_eq!(
+            state.domains.settings.workspace.route,
+            Route::User(Some(actor))
+        );
+        assert_eq!(offset(&state), 148.0);
+    }
+
+    // Fresh server identity may change while the unsaved form stays intact.
+    let renamed = saved_account(actor, "qa_actor", "Saved actor renamed");
+    let _ = dispatch(&mut state, Message::Refresh);
+    loaded_with(&mut state, accounts(&renamed));
+    assert_eq!(
+        state.domains.settings.workspace.account_label(actor),
+        "Saved actor renamed (qa_actor)"
+    );
+    assert_eq!(
+        state
+            .domains
+            .settings
+            .workspace
+            .draft()
+            .text("display_name"),
+        "Unsaved rename"
+    );
+
+    let stale_generation = state.domains.settings.workspace.generation;
+    let unknown = Uuid::new_v4();
+    let _ = dispatch(&mut state, Message::Open(Route::Permissions(unknown)));
+    let _ = dispatch(
+        &mut state,
+        Message::Loaded(
+            stale_generation,
+            Ok(Loaded {
+                users: vec![admin.clone()],
+                ..Default::default()
+            }),
+        ),
+    );
+    assert!(state.domains.settings.workspace.busy);
+    loaded(&mut state);
+    assert!(state.domains.settings.workspace.target_account.is_none());
+    assert_eq!(
+        state.domains.settings.workspace.account_label(unknown),
+        format!("Account {unknown}")
+    );
+
+    let _ = dispatch(&mut state, Message::Back);
+    loaded_with(&mut state, accounts(&renamed));
+    let _ = dispatch(&mut state, Message::Refresh);
+    loaded(&mut state);
+    assert_eq!(
+        state.domains.settings.workspace.account_label(actor),
+        format!("Account {actor}")
+    );
+    let _ = dispatch(&mut state, Message::Refresh);
+    loaded_with(&mut state, accounts(&renamed));
+
+    // Leaving the account for Libraries retires both its caller and label.
+    // Late account observations/completions cannot resurrect that context.
+    scrolled(&mut state, 240.0);
+    let actor_scope = scope(&state);
+    let _ = dispatch(&mut state, Message::Refresh);
+    let actor_generation = state.domains.settings.workspace.generation;
+    let _ = update_settings_ui(
+        &mut state,
+        SettingsUiMessage::ShowLibraryManagement,
+    );
+    assert!(state.domains.settings.workspace.stack.is_empty());
+    assert!(state.domains.settings.workspace.target_account.is_none());
+    assert_eq!(
+        scope(&state).location,
+        Location::Section(SettingsSection::Libraries)
+    );
+    assert_eq!(offset(&state), 0.0);
+    let _ = dispatch(&mut state, Message::Scrolled(actor_scope, 999.0));
+    let _ = dispatch(
+        &mut state,
+        Message::Loaded(actor_generation, Ok(accounts(&renamed))),
+    );
+    assert!(state.domains.settings.workspace.target_account.is_none());
+    assert_eq!(offset(&state), 0.0);
+    let library_scope = scope(&state);
+    let _ = update_settings_ui(&mut state, SettingsUiMessage::FetchScanMetrics);
+    assert_eq!(
+        scope(&state),
+        library_scope,
+        "ordinary metrics refresh must not re-enter the root viewport"
+    );
+    assert_eq!(
+        state.domains.settings.workspace.drafts[&Route::User(Some(actor))]
+            .text("display_name"),
+        "Unsaved rename"
+    );
+    let _ = update_settings_ui(
+        &mut state,
+        SettingsUiMessage::NavigateToSection(SettingsSection::Libraries),
+    );
+    assert_ne!(scope(&state), library_scope);
+    assert_eq!(
+        scope(&state).location,
+        Location::Section(SettingsSection::Libraries)
+    );
+
+    // A response from the preceding signed-in account cannot rebind its target.
+    let _ = update_settings_ui(
+        &mut state,
+        SettingsUiMessage::NavigateToSection(SettingsSection::Users),
+    );
+    loaded_with(&mut state, accounts(&renamed));
+    let _ = dispatch(&mut state, Message::Open(Route::User(Some(actor))));
+    loaded_with(&mut state, accounts(&renamed));
+    let _ = dispatch(&mut state, Message::Open(Route::Sessions(Some(actor))));
+    let old_generation = state.domains.settings.workspace.generation;
+    let next_owner = Uuid::new_v4();
+    let next_permissions = UserPermissions {
+        user_id: next_owner,
+        ..Default::default()
+    };
+    state.domains.auth.state.user_permissions = Some(next_permissions.clone());
+    state.domains.settings.user_permissions = Some(next_permissions);
+    let _ = dispatch(
+        &mut state,
+        Message::Loaded(old_generation, Ok(accounts(&renamed))),
+    );
+    assert_eq!(state.domains.settings.workspace.identity, Some(next_owner));
+    assert!(state.domains.settings.workspace.target_account.is_none());
+    assert!(state.domains.settings.workspace.stack.is_empty());
+    assert_eq!(
+        state.domains.settings.workspace.account_label(actor),
+        format!("Account {actor}")
+    );
 }

@@ -45,6 +45,19 @@ pub enum Route {
     Devices,
     Policy,
 }
+impl Route {
+    pub fn account_id(&self) -> Option<Uuid> {
+        match self {
+            Self::User(Some(id))
+            | Self::Content(id)
+            | Self::Permissions(id)
+            | Self::Sessions(Some(id)) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
+pub const LIBRARY_MANAGEMENT_SCROLL_ID: &str = "library-management-content";
 
 /// The rendered settings page, including sections outside the account workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +201,7 @@ pub struct Workspace {
     registered_focus_generation: Option<u64>,
     pub drafts: BTreeMap<Route, Draft>,
     pub loaded: Loaded,
-    pub content_account: Option<ManagedUser>,
+    pub target_account: Option<ManagedUser>,
     pub identity: Option<Uuid>,
     pub session: Option<AdminSession>,
     pub generation: u64,
@@ -207,8 +220,8 @@ impl Workspace {
     pub fn draft(&self) -> Draft {
         self.drafts.get(&self.route).cloned().unwrap_or_default()
     }
-    pub fn content_account_label(&self, id: Uuid) -> String {
-        match self.content_account.as_ref().filter(|u| u.id == id) {
+    pub fn account_label(&self, id: Uuid) -> String {
+        match self.target_account.as_ref().filter(|u| u.id == id) {
             Some(user) if !user.username.trim().is_empty() => {
                 if user.display_name.trim().is_empty()
                     || user.display_name == user.username
@@ -219,6 +232,30 @@ impl Workspace {
                 }
             }
             _ => format!("Account {id}"),
+        }
+    }
+    fn bind_account_target(&mut self, route: &Route) {
+        let previous = self.target_account.take();
+        self.target_account = route.account_id().and_then(|id| {
+            self.loaded
+                .users
+                .iter()
+                .find(|user| user.id == id)
+                .cloned()
+                .or_else(|| previous.filter(|user| user.id == id))
+        });
+    }
+    fn accept_loaded_identity(&mut self, data: &Loaded) {
+        let Some(id) = self.route.account_id() else {
+            self.target_account = None;
+            return;
+        };
+        if let Some(user) = data.users.iter().find(|user| user.id == id) {
+            self.target_account = Some(user.clone());
+        } else if matches!(self.route, Route::User(Some(_)))
+            || self.target_account.as_ref().is_some_and(|user| user.id != id)
+        {
+            self.target_account = None;
         }
     }
     pub fn clear_secrets(&mut self) {
@@ -300,9 +337,21 @@ pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
     bind_workspace_identity(state);
     state.domains.settings.workspace.stack.clear();
     if matches!(location(state), Location::Section(_)) {
+        state.domains.settings.workspace.target_account = None;
         unregister_fields(state);
     }
-    begin_viewport(state, 0.0)
+    let scroll = begin_viewport(state, 0.0);
+    if state.domains.settings.current_section == SettingsSection::Libraries {
+        Task::batch([
+            scroll,
+            iced::widget::operation::scroll_to(
+                iced::widget::Id::from(LIBRARY_MANAGEMENT_SCROLL_ID),
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+            ),
+        ])
+    } else {
+        scroll
+    }
 }
 fn record_viewport(state: &mut State, scope: ViewportScope, offset: f32) -> DomainUpdateResult {
     let current = location(state);
@@ -350,6 +399,7 @@ fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> Domai
         || !matches!(state.domains.ui.state.view, crate::common::ViewState::UserSettings)
         || !matches!(current, Location::Account { .. })
     {
+        state.domains.settings.workspace.target_account = None;
         unregister_fields(state);
         return result;
     }
@@ -479,6 +529,7 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             w.busy = false;
             match result {
                 Ok(data) => {
+                    w.accept_loaded_identity(&data);
                     seed(w, &data);
                     w.loaded = data;
                 }
@@ -496,6 +547,7 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
                         w.drafts.insert(out.route.clone(), draft);
                     }
                     w.route = out.route;
+                    w.accept_loaded_identity(&out.loaded);
                     w.conflict = out.conflict;
                     w.notice = Some(out.notice);
                     if out.verified {
@@ -542,13 +594,9 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             let target_section = target_section.unwrap_or(section);
             let caller = Location::new(section, &w.route);
             let changed = w.route != route || section != target_section;
-            if let Route::Content(id) = &route {
-                // Retain the target's saved identity before the policy read
-                // replaces the account page's loaded data. Never use its draft
-                // or the signed-in administrator as the target label.
-                w.content_account =
-                    w.loaded.users.iter().find(|u| u.id == *id).cloned();
-            }
+            // Capture saved identity before child reads replace the loaded
+            // user list. Drafts and the signed-in administrator are not targets.
+            w.bind_account_target(&route);
             if root_entry {
                 // Clear after identity validation too: this is a fresh root.
                 w.stack.clear();
@@ -579,11 +627,15 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
         }
         Message::Back => {
             let Some(caller) = w.stack.pop() else {
+                w.target_account = None;
                 w.clear_secrets();
                 return DomainUpdateResult::task(Task::done(DomainMessage::Ui(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack.into())));
             };
             if let Location::Account { route, .. } = &caller.location {
+                w.bind_account_target(route);
                 w.route = route.clone();
+            } else {
+                w.target_account = None;
             }
             w.clear_secrets();
             w.confirm = None;

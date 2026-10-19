@@ -72,7 +72,8 @@ pub fn update_settings_ui(
                 crate::domains::settings::workspace::enter(state, crate::domains::settings::workspace::Route::Users)
             } else {
                 state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
-                DomainUpdateResult::task(Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)))
+                let scroll = crate::domains::settings::workspace::begin_root_section(state);
+                DomainUpdateResult::task(Task::batch([Task::done(DomainMessage::Library(LibraryMessage::FetchActiveScans)), scroll]))
             }
         }
         SettingsUiMessage::HideAdminDashboard => {
@@ -93,13 +94,14 @@ pub fn update_settings_ui(
             state.domains.ui.state.view = ViewState::UserSettings;
             state.domains.settings.current_section = crate::domains::settings::SettingsSection::Libraries;
             state.domains.library.state.show_library_management = true;
+            let scroll = crate::domains::settings::workspace::begin_root_section(state);
 
             let fetch_scans_task = Task::done(DomainMessage::Library(
                 LibraryMessage::FetchActiveScans,
             ));
 
             let tasks = {
-                let tasks = vec![fetch_scans_task];
+                let tasks = vec![fetch_scans_task, scroll];
 
                 #[cfg(feature = "demo")]
                 let tasks = {

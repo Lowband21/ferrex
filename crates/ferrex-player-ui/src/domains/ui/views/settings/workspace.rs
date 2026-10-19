@@ -199,6 +199,13 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 0
             }),
     );
+    if let Some(id) = w.route.account_id() {
+        c = c.push(
+            text(w.account_label(id))
+                .size(fonts.body)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
     match &w.route {
         Route::Profile => {
             c = c.push(
@@ -306,10 +313,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             if can_edit {
                 if id.is_none() {
                     c = c.push(field(state, &d, "username", "Username"));
-                } else {
-                    c = c.push(
-                        text(d.text("username").to_owned()).size(fonts.caption),
-                    );
                 }
                 c = c
                     .push(field(state, &d, "display_name", "Display name"))
@@ -338,7 +341,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                         &w.confirm_password,
                         1,
                     ));
-            } else {
+            } else if id.is_none() {
                 c = c.push(
                     text(format!(
                         "{} · {}",
@@ -426,12 +429,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 }
             }
         }
-        Route::Content(id) => {
-            c = c.push(
-                text(w.content_account_label(*id))
-                    .size(fonts.body)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            );
+        Route::Content(_) => {
             c = c.push(flag(
                 state,
                 &d,
@@ -735,9 +733,12 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         Action::SaveRoles => "Replace this account’s current roles with the selected roles. Its permission overrides stay in place.".to_owned(),
     };
     let mut body = column![text(title).size(fonts.body_lg)].spacing(16);
-    if let (Action::Save, Route::Content(id)) = (a, &w.route) {
-        body =
-            body.push(text(w.content_account_label(*id)).size(fonts.caption));
+    let account_id = match a {
+        Action::Delete(id) => Some(*id),
+        _ => w.route.account_id(),
+    };
+    if let Some(id) = account_id {
+        body = body.push(text(w.account_label(id)).size(fonts.caption));
     }
     body = body.push(text(consequence).size(fonts.caption)).push(
         row![
