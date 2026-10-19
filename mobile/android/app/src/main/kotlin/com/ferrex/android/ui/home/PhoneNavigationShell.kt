@@ -118,7 +118,7 @@ internal fun AuthenticatedPhoneShell(
                     ) {
                         ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
                         if (nowPlayingSelected) ShellIconButton("back", "Back to browsing", onClick = onNowPlayingBack)
-                        if (inspectionTitle != null) ShellIconButton("back", "Back to Collections", onClick = onInspectionBack)
+                        if (inspectionTitle != null) ShellIconButton("back", "Back", onClick = onInspectionBack)
                         if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && !nowPlayingSelected) {
                             Row(Modifier.weight(1f).height(48.dp).clickable(enabled = !modalVisible, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose library: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Browse", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)

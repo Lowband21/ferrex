@@ -163,7 +163,9 @@ internal fun rememberPhoneHomeChannelSelection(scopeKey: Any, rendered: HomeStat
         lifecycle.addObserver(observer)
         onDispose { ownerActive[0] = false; lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(management == null) { if (management == null && visit?.applying != true) visit = null }
+    LaunchedEffect(management == null) {
+        if (management == null && visit?.applying != true) { visit = null; message = null }
+    }
     val home = rendered.home
     val draft = rendered.draft
     val supported = management != null && home?.channelsSupported == true
@@ -173,7 +175,9 @@ internal fun rememberPhoneHomeChannelSelection(scopeKey: Any, rendered: HomeStat
     val actions = if (!supported) null else PhoneHomeChannelManagementActions(
         rowKey = "channels".takeIf { draft?.rows?.any { row -> row.row_key == "channels" } == true },
         canEdit = entryEnabled,
-        onChoose = ::open,
+        // A capturing local function reference compares equal across callers.
+        // Give each rendered caller a lambda identity; old callbacks keep their fence.
+        onChoose = remember(ownerActive, rendered, management, entryEnabled) { { open() } },
         onRemove = if (draft?.rows?.any { it.row_key == "channels" } != true) null else ({
             if (management?.canEdit == true && management.isCurrent() && latestAuthority() && complete && canReadDirectory && visit == null && controller != null) {
                 val expected = requireNotNull(draft).id

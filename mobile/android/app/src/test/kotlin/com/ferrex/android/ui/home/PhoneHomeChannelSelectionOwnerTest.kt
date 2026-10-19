@@ -32,6 +32,7 @@ class PhoneHomeChannelSelectionOwnerTest {
             Runtime(this, rig).use { runtime ->
                 runtime.drain()
                 val first = rig.home.state.value.draft!!
+                val heldBeforeEdit = runtime.entry!!
                 runtime.management.onPinned("continue_watching", false)
                 runtime.drain()
                 val edited = rig.home.state.value.draft!!
@@ -40,8 +41,15 @@ class PhoneHomeChannelSelectionOwnerTest {
                 assertTrue(edited.channels is HomeChannelsChange.Keep)
                 assertTrue(runtime.owner.management!!.canEdit)
                 assertNull(runtime.owner.management!!.rowKey) // The actual Add Channels entry.
-                runtime.owner.management!!.onChoose(); runtime.drain()
+                // The previously rendered action must keep its old draft fence,
+                // while the value-keyed UI consumer must receive the new action.
+                heldBeforeEdit(); runtime.drain()
+                assertNull(runtime.owner.selection)
+                assertEquals(edited, rig.home.state.value.draft)
+                assertEntry("DraftChanged", "RESUMED")
+                runtime.entry!!.invoke(); runtime.drain()
                 assertNotNull(runtime.owner.selection)
+                assertEntry("Opened", "RESUMED")
                 assertEquals(emptyList<String>(), runtime.owner.selection!!.selectedChannelIds)
                 selectInReverseOrder(runtime)
                 runtime.owner.selection!!.onBack(); runtime.drain()
@@ -50,7 +58,7 @@ class PhoneHomeChannelSelectionOwnerTest {
                 assertTrue(runtime.owner.management!!.canEdit)
                 // Back discards only chooser edits. Reopening starts from the same
                 // complete actor-owned configuration, not the directory display.
-                runtime.owner.management!!.onChoose(); runtime.drain()
+                runtime.entry!!.invoke(); runtime.drain()
                 assertEquals(emptyList<String>(), runtime.owner.selection!!.selectedChannelIds)
                 selectInReverseOrder(runtime)
                 val heldSelection = runtime.owner.selection!!
@@ -123,11 +131,39 @@ class PhoneHomeChannelSelectionOwnerTest {
                 assertEntry("OwnerRetired", "RESUMED")
                 // A new deliberate action remains usable after every rejected
                 // stale callback; no automatic open, draft replacement or Save.
-                runtime.owner.management!!.onChoose(); runtime.drain()
+                runtime.entry!!.invoke(); runtime.drain()
                 assertNotNull(runtime.owner.selection)
                 assertEntry("Opened", "RESUMED")
                 runtime.owner.selection!!.onBack(); runtime.drain()
                 assertEquals(replacement, rig.home.state.value.draft)
+                rig.assertNoPersistence()
+            }
+        } finally { rig.close() }
+    }
+
+    @Test fun entryRejectionEndsWithTheExistingManagementVisit() = runTest {
+        val rig = Rig(this)
+        try {
+            rig.ready()
+            Runtime(this, rig).use { runtime ->
+                runtime.drain()
+                val held = runtime.entry!!
+                val first = rig.home.state.value.draft!!
+                rig.home.editChoices(first.rows.map { it.copy(pinned = false) }, first.id).await()
+                held(); runtime.drain()
+                assertTrue(runtime.owner.message!!.contains("choices changed"))
+                val edited = rig.home.state.value.draft!!
+                assertEquals(HomeActionResult.Done, rig.home.discardDraft(edited.id).await())
+                rig.managementVisible = false; runtime.drain()
+                assertNull(runtime.owner.management)
+                assertNull(runtime.owner.message)
+                rig.managementVisible = true
+                rig.home.beginChoices().await(); runtime.drain()
+                assertNull(runtime.owner.message)
+                assertTrue(runtime.owner.management!!.canEdit)
+                runtime.entry!!.invoke(); runtime.drain()
+                assertNotNull(runtime.owner.selection)
+                runtime.owner.selection!!.onBack(); runtime.drain()
                 rig.assertNoPersistence()
             }
         } finally { rig.close() }
@@ -154,6 +190,7 @@ class PhoneHomeChannelSelectionOwnerTest {
         var authority by mutableStateOf(true)
         var channelAuthority by mutableStateOf(true)
         var visitKey by mutableStateOf(0)
+        var managementVisible by mutableStateOf(true)
         private val binding = channelBinding()
         private val homeBinding = HomeBinding(binding.route, binding.policyRevision, binding.corpusRevision)
         private val folder = Files.createTempDirectory("home-channel-selection-owner-")
@@ -210,6 +247,7 @@ class PhoneHomeChannelSelectionOwnerTest {
         private var frame = 0L
         lateinit var owner: PhoneHomeChannelSelectionOwner
         lateinit var management: PhoneHomeManagementBinding
+        var entry: (() -> Unit)? = null
         init {
             scope.backgroundScope.launch(clock) { recomposer.runRecomposeAndApplyChanges() }
             composition.setContent {
@@ -220,7 +258,11 @@ class PhoneHomeChannelSelectionOwnerTest {
                         edit = { id, rows -> jobs.launch { rig.home.editChoices(rows, id).await() } },
                         save = { _, _, _ -> error("Save is outside chooser entry") }, cancel = { error("Nested Back must not discard Home") })
                     owner = rememberPhoneHomeChannelSelection(rig.visitKey, rendered, rig::liveHome,
-                        management, rig.home, rig.feature, { rig.authority })
+                        management.takeIf { rig.managementVisible }, rig.home, rig.feature, { rig.authority })
+                    // Exercise the same value-keyed callback retention used by the
+                    // production dialog, rather than invoking the fresh producer directly.
+                    val actions = owner.management
+                    entry = remember(actions) { actions?.onChoose }
                 }
             }
         }
