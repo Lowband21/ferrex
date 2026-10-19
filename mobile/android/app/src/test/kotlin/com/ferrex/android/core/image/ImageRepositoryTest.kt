@@ -261,15 +261,66 @@ class ImageRepositoryTest {
         coilBlob.parentFile?.mkdirs()
         coilBlob.writeText("blob")
 
-        fixture.cache.clearManifestEntries(fixture.scope, listOf(first))
+        val selected = fixture.repository.clearSelectedImages(fixture.scope, listOf(first))
 
+        assertTrue(selected.complete)
+        assertTrue(selected.checkedTargets > 0)
         assertTrue(fixture.cache.readManifestEntry(fixture.scope, first) is ManifestCacheRead.Missing)
         assertTrue(fixture.cache.readManifestEntry(fixture.scope, second) is ManifestCacheRead.Valid)
         assertFalse(coilBlob.exists())
 
-        fixture.cache.clearAll(fixture.scope)
+        val all = fixture.repository.clearAllImages(fixture.scope)
 
+        assertTrue(all.complete)
         assertTrue(fixture.cache.readManifestEntry(fixture.scope, second) is ManifestCacheRead.Missing)
+    }
+
+    @Test
+    fun failedImageDeletesCannotCompleteWhileRequestedBlobsRemain() {
+        val fixture = Fixture()
+        val first = key(62, BrowseImageCategory.Poster)
+        fixture.cache.writeManifestEntry(fixture.scope, ImageManifestRecord(first, ManifestImageStatus.Ready("first")))
+        val blobs = fixture.cache.coilDiskCacheDir(fixture.scope)
+        val blob = blobs.resolve("read-only-parent-entry").apply { writeText("fixture blob") }
+        assertTrue(blobs.setWritable(false))
+        try {
+            assertFalse(blobs.canWrite())
+            val selected = fixture.repository.clearSelectedImages(fixture.scope, listOf(first))
+            assertFalse(selected.complete)
+            assertTrue(selected.failedDeletes > 0)
+            assertTrue(blob.exists())
+            assertTrue(fixture.cache.readManifestEntry(fixture.scope, first) is ManifestCacheRead.Missing)
+            val all = fixture.repository.clearAllImages(fixture.scope)
+            assertFalse(all.complete)
+            assertTrue(all.remainingTargets > 0)
+            assertTrue(blob.exists())
+        } finally {
+            assertTrue(blobs.setWritable(true))
+        }
+        assertTrue(fixture.repository.clearAllImages(fixture.scope).complete)
+        assertFalse(blob.exists())
+    }
+
+    @Test
+    fun checkedImageClearRetainsOtherScopesAndUnrequestedImages() {
+        val cache = ImageDiskCache(temporaryFolder.newFolder("isolated-images"))
+        val image = key(63, BrowseImageCategory.Backdrop)
+        val unrelated = key(64, BrowseImageCategory.Poster)
+        val other = verifiedTestScope("http://other.local", "user-2")
+        cache.writeManifestEntry(other, ImageManifestRecord(unrelated, ManifestImageStatus.Ready("other")))
+        val otherFile = cache.debugManifestFile(other, unrelated)
+        val otherBytes = otherFile.readBytes()
+        val current = verifiedTestScope("http://ferrex.local", "user-1")
+        val variants = listOf(image) + BackdropImageSize.entries.map { image.copy(backdropSize = it) }
+        variants.forEach { cache.writeManifestEntry(current, ImageManifestRecord(it, ManifestImageStatus.Ready("variant"))) }
+        cache.writeManifestEntry(current, ImageManifestRecord(unrelated, ManifestImageStatus.Ready("unrelated")))
+        val repository = ImageRepository(FakeImageManifestTransport(), cache)
+        assertTrue(repository.clearSelectedImages(current, listOf(image)).complete)
+        variants.forEach { assertTrue(cache.readManifestEntry(current, it) is ManifestCacheRead.Missing) }
+        assertTrue(cache.readManifestEntry(current, unrelated) is ManifestCacheRead.Valid)
+        assertTrue(repository.clearAllImages(current).complete)
+        assertTrue(otherFile.exists())
+        assertTrue(otherBytes.contentEquals(otherFile.readBytes()))
     }
 
     @Test

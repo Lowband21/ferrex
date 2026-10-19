@@ -1,6 +1,8 @@
 package com.ferrex.android.core.library
 
 import com.ferrex.android.core.contentaccess.verifiedTestScope
+import com.ferrex.android.core.image.ImageCacheClearer
+import com.ferrex.android.core.image.ImageRequestKey
 
 import com.google.flatbuffers.FlatBufferBuilder
 import ferrex.common.LibraryType
@@ -29,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -415,7 +418,7 @@ class LibraryRepositoryTest {
         cache.writeMovieBatch(scopeA, library.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
         val scopeB = verifiedTestScope("http://ferrex.local", "user-b", listOf(library.id))
         cache.writeMovieBatch(scopeB, library.id, 1, 2L, movieBatchResponse(batchId = 1, version = 2L, movieCount = 1))
-        cache.clearSelectedLibrary(scopeA, library.id)
+        assertTrue(cache.clearSelectedLibrary(scopeA, library.id).complete)
 
         assertTrue(cache.cachedMovieBatchVersions(scopeA, library.id).isEmpty())
         assertEquals(mapOf(1 to 2L), cache.cachedMovieBatchVersions(scopeB, library.id))
@@ -443,20 +446,94 @@ class LibraryRepositoryTest {
         searchMetadata.parentFile?.mkdirs()
         searchMetadata.writeText("search=true")
 
-        cache.clearSelectedLibrary(scopeA, firstLibrary.id)
+        assertTrue(cache.clearSelectedLibrary(scopeA, firstLibrary.id).complete)
 
         assertTrue(cache.cachedMovieBatchVersions(scopeA, firstLibrary.id).isEmpty())
         assertEquals(mapOf(2 to 1L), cache.cachedMovieBatchVersions(scopeA, secondLibrary.id))
         assertTrue(imageMetadata.exists())
         assertTrue(searchMetadata.exists())
 
-        cache.clearAllForScope(scopeA)
+        assertTrue(cache.clearAllForScope(scopeA).rechecked().complete)
 
         assertTrue(cache.cachedMovieBatchVersions(scopeA, secondLibrary.id).isEmpty())
         assertFalse(imageMetadata.exists())
         assertFalse(searchMetadata.exists())
         scopeB = verifiedTestScope("http://other.local", "user-a", grants)
         assertEquals(mapOf(1 to 1L), cache.cachedMovieBatchVersions(scopeB, firstLibrary.id))
+    }
+
+    @Test
+    fun failedLibraryDeletionKeepsItsRealFailureAndDoesNotPublishEmptySuccess() = runTest {
+        val fixture = Fixture()
+        val library = movieLibrary()
+        fixture.cache.writeMovieBatch(fixture.scope, library.id, 1, 1L, movieBatchResponse(1, 1L, 1))
+        val before = fixture.repository.syncMovieLibrary(fixture.scope, library)
+        val batches = fixture.cache.debugScopeDir(fixture.scope).walkTopDown().first { it.isDirectory && it.name == "batches" }
+        assertTrue(batches.setWritable(false))
+        try {
+            assertFalse(batches.canWrite())
+            val result = fixture.repository.clearSelectedCache(fixture.scope, library.id)
+            assertFalse(result.complete)
+            assertTrue(result.failedDeletes > 0)
+            assertTrue(batches.listFiles().orEmpty().any { it.isFile })
+            assertSame(before, fixture.repository.state.value)
+        } finally {
+            assertTrue(batches.setWritable(true))
+        }
+        assertTrue(fixture.repository.clearSelectedCache(fixture.scope, library.id).complete)
+        assertEquals(LibraryFreshness.Empty, fixture.repository.state.value.freshness)
+    }
+
+    @Test
+    fun clearReadbackRejectsPayloadRepopulatedDuringTheExistingImageReset() = runTest {
+        val fixture = Fixture()
+        val library = movieLibrary()
+        fixture.cache.writeMovieBatch(fixture.scope, library.id, 1, 1L, movieBatchResponse(1, 1L, 1))
+        val repository = LibraryRepository(fixture.transport, fixture.cache, imageCacheClearer = object : ImageCacheClearer {
+            override fun clearSelectedImages(scope: ServerCacheScope, keys: Collection<ImageRequestKey>): CacheClearReadback {
+                fixture.cache.writeMovieBatch(scope, library.id, 2, 2L, movieBatchResponse(2, 2L, 1))
+                return CacheClearReadback(scope)
+            }
+            override fun clearAllImages(scope: ServerCacheScope): CacheClearReadback = CacheClearReadback(scope)
+        })
+        val before = repository.syncMovieLibrary(fixture.scope, library)
+        val result = repository.clearSelectedCache(fixture.scope, library.id)
+        assertFalse(result.complete)
+        assertTrue(result.remainingTargets > 0)
+        assertEquals(mapOf(2 to 2L), fixture.cache.cachedMovieBatchVersions(fixture.scope, library.id))
+        assertSame(before, repository.state.value)
+    }
+
+    @Test
+    fun obsoleteClearCannotDeleteThePreviousUsersCachedFiles() {
+        val fixture = Fixture()
+        val library = movieLibrary()
+        fixture.cache.writeMovieBatch(fixture.scope, library.id, 1, 1L, movieBatchResponse(1, 1L, 1))
+        val file = fixture.cache.debugScopeDir(fixture.scope).walkTopDown().first { it.extension == "fb" }
+        val before = file.readBytes()
+        verifiedTestScope("http://ferrex.local", "different-user", listOf(library.id))
+        assertTrue(fixture.repository.clearSelectedCache(fixture.scope, library.id).rejected)
+        assertTrue(fixture.repository.clearAllCache(fixture.scope).rejected)
+        assertTrue(file.exists())
+        assertTrue(before.contentEquals(file.readBytes()))
+    }
+
+    @Test
+    fun inaccessibleCacheTargetCannotBeReportedAbsentByTheClearReadback() {
+        val fixture = Fixture()
+        val library = movieLibrary()
+        fixture.cache.writeMovieBatch(fixture.scope, library.id, 1, 1L, movieBatchResponse(1, 1L, 1))
+        val libraries = fixture.cache.debugScopeDir(fixture.scope).resolve("libraries")
+        assertTrue(libraries.setExecutable(false))
+        try {
+            assertFalse(libraries.canExecute())
+            val result = fixture.repository.clearSelectedCache(fixture.scope, library.id)
+            assertFalse(result.complete)
+            assertTrue(result.remainingTargets > 0)
+        } finally {
+            assertTrue(libraries.setExecutable(true))
+        }
+        assertFalse(fixture.cache.cachedMovieBatchVersions(fixture.scope, library.id).isEmpty())
     }
 
     @Test

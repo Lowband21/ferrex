@@ -144,6 +144,116 @@ class TvHomeFocusLifetimeTest {
         } finally { composition.dispose(); recomposer.close(); runCurrent() }
     }
 
+    @Test fun savedAccountHeaderSurvivesHomeReadinessAndKeepsBodyViewportAnchors() = runTest {
+        val original = TvHomeVisitRetention().apply {
+            focus.record(TvHomeHeaderSurface, "account")
+            scroll = androidx.compose.foundation.ScrollState(91)
+            rails["a"] = LazyListState(7, 19)
+        }
+        val saver = TvHomeVisitRetention.saver("same-authority")
+        val saveScope = object : androidx.compose.runtime.saveable.SaverScope { override fun canBeSaved(value: Any) = true }
+        val saved = with(saver) { saveScope.save(original) }!!
+        val recreated = saver.restore(saved)!!
+        assertEquals(91, recreated.scroll.value)
+        assertEquals(7, recreated.rails.getValue("a").firstVisibleItemIndex)
+        assertEquals(19, recreated.rails.getValue("a").firstVisibleItemScrollOffset)
+        assertNull(TvHomeVisitRetention.saver("another-authority").restore(saved))
+        val loaded = HomeFeatureState(HomeStatus.Ready, "Home", "", listOf(row("a", 12)))
+        val loading = HomeFeatureState(HomeStatus.Loading, "Loading", "", emptyList())
+        val expected = recreated.focus.state.lastTarget("home")!!
+        val requests = mutableListOf<String>()
+        val attached = CompletableDeferred<Unit>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            requestTvHomeHeaderFocus(recreated.focus, expected, { tvHomeHeaderKeys(false) }, { true },
+                { attached.await() }, { requests += it; true })
+        }
+        assertTrue(requests.isEmpty())
+        for (state in listOf(loading, loaded, loaded.copy(rows = emptyList()))) {
+            assertEquals(TvHomeHeaderSurface, tvHomePreferredSurface(state, expected.surface, false, false, headerAvailable = true))
+        }
+        attached.complete(Unit)
+        assertTrue(pending.await())
+        assertEquals(listOf("account"), requests)
+        assertEquals(91, recreated.scroll.value)
+        assertEquals(7, recreated.rails.getValue("a").firstVisibleItemIndex)
+        assertEquals(loaded.rows.first().surfaceKey, tvHomePreferredSurface(loaded, null, false, false, headerAvailable = true))
+        assertEquals(loaded.rows.first().surfaceKey, tvHomePreferredSurface(loaded, TvHomeHeaderSurface, false, false, headerAvailable = false))
+    }
+
+    @Test fun actualUserFocusOrHiddenHomeSupersedesAHeaderRequestWaitingForAttachment() = runTest {
+        val focus = TvFocusRestorer("home")
+        for (next in listOf(TvHomeHeaderSurface to "search", "row:a" to "item-8")) {
+            focus.record(TvHomeHeaderSurface, "account")
+            val expected = focus.state.lastTarget("home")!!
+            val attached = CompletableDeferred<Unit>()
+            val requests = mutableListOf<String>()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                requestTvHomeHeaderFocus(focus, expected, { tvHomeHeaderKeys(true) }, { true },
+                    { attached.await() }, { requests += it; true })
+            }
+            focus.record(next.first, next.second)
+            attached.complete(Unit)
+            assertFalse(pending.await())
+            assertTrue(requests.isEmpty())
+        }
+        focus.record(TvHomeHeaderSurface, "account")
+        assertFalse(requestTvHomeHeaderFocus(focus, focus.state.lastTarget("home")!!, { tvHomeHeaderKeys(true) },
+            { false }, {}, { error("Hidden Home cannot request focus") }))
+    }
+
+    @Test fun incidentalHeaderFocusCannotDiscardEntryButNavigationCancelsItsRequest() = runTest {
+        val visit = TvHomeVisitRetention()
+        val focus = visit.focus.apply { record(TvHomeHeaderSurface, "account") }
+        val expected = focus.state.lastTarget("home")!!
+        val entry = focus.beginEntry().apply { expect(expected) }
+        val attached = CompletableDeferred<Unit>()
+        val requests = mutableListOf<String>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            requestTvHomeHeaderFocus(focus, expected, { tvHomeHeaderKeys(false) }, { true }, { attached.await() }, {
+                requests += it; focus.record(TvHomeHeaderSurface, it); true
+            })
+        }
+        focus.record(TvHomeHeaderSurface, "home") // Automatic entry observation, before the requested node attaches.
+        assertEquals(expected, focus.restorationState.lastTarget("home"))
+        val saver = TvHomeVisitRetention.saver("authority")
+        val saveScope = object : androidx.compose.runtime.saveable.SaverScope { override fun canBeSaved(value: Any) = true }
+        val saved = with(saver) { saveScope.save(visit) }!!
+        assertEquals(expected, saver.restore(saved)!!.focus.state.lastTarget("home"))
+        attached.complete(Unit)
+        assertTrue(pending.await())
+        assertFalse(entry.pending)
+        assertEquals(listOf("account"), requests)
+        focus.endEntry(entry)
+
+        val next = focus.beginEntry().apply { expect(expected) }
+        val later = CompletableDeferred<Unit>()
+        val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
+            requestTvHomeHeaderFocus(focus, expected, { tvHomeHeaderKeys(false) }, { true }, { later.await() }, {
+                error("Navigation superseded this entry")
+            })
+        }
+        focus.cancelPendingFocusForNavigation()
+        later.complete(Unit)
+        assertFalse(cancelled.await())
+        focus.endEntry(next)
+    }
+
+    @Test fun removedHeaderAvailabilityUsesTheExistingSafeHeaderFallback() = runTest {
+        val focus = TvFocusRestorer("home").apply { record(TvHomeHeaderSurface, "channels") }
+        val expected = focus.state.lastTarget("home")!!
+        var available = tvHomeHeaderKeys(true)
+        val attached = CompletableDeferred<Unit>()
+        val requests = mutableListOf<String>()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            requestTvHomeHeaderFocus(focus, expected, { available }, { true }, { attached.await() }, { requests += it; true })
+        }
+        available = tvHomeHeaderKeys(false)
+        attached.complete(Unit)
+        assertTrue(pending.await())
+        assertEquals(listOf("home"), requests)
+        assertFalse(requestTvHomeHeaderFocus(focus, expected, { emptyList() }, { true }, {}, { error("No available header") }))
+    }
+
     private class NoNodes : AbstractApplier<Unit>(Unit) {
         override fun insertTopDown(index: Int, instance: Unit) = Unit
         override fun insertBottomUp(index: Int, instance: Unit) = Unit

@@ -1,6 +1,9 @@
 package com.ferrex.android.core.image
 
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.library.CacheClearReadback
+import com.ferrex.android.core.library.checkedCacheClear
+import com.ferrex.android.core.library.cacheTargetRemains
 
 import android.content.Context
 import com.ferrex.android.core.library.LibrarySyncFailure
@@ -72,25 +75,37 @@ class ImageDiskCache(
         }
     }
 
-    fun clearManifestEntries(scope: ServerCacheScope, keys: Collection<ImageRequestKey>) {
+    fun clearManifestEntries(scope: ServerCacheScope, keys: Collection<ImageRequestKey>): CacheClearReadback {
         val distinctKeys = keys.distinct()
-        if (distinctKeys.isEmpty()) return
-        distinctKeys.forEach { key ->
-            manifestFile(scope, key).delete()
+        val targets = distinctKeys.flatMap { key ->
+            val files = mutableListOf(manifestFile(scope, key))
             if (key.category == BrowseImageCategory.Backdrop) {
-                manifestFile(scope, key.copy(backdropSize = null)).delete()
-                BackdropImageSize.entries.forEach { manifestFile(scope, key.copy(backdropSize = it)).delete() }
+                files += manifestFile(scope, key.copy(backdropSize = null))
+                files += BackdropImageSize.entries.map { manifestFile(scope, key.copy(backdropSize = it)) }
             }
+            files
+        }.distinct()
+        val entries = targets.fold(CacheClearReadback(scope)) { result, file ->
+            result.and(checkedCacheClear(scope, file) { file.delete() })
         }
         // Coil disk keys are internal to the image loader. A selected-library clear
         // conservatively drops server-scoped immutable blob files while retaining
         // unrelated library/search metadata, guaranteeing stale image bytes cannot
         // survive a user-visible cache recovery action.
-        coilDiskCacheDir(scope).deleteRecursively()
+        val blobs = File(imagesDir(scope), "coil-blobs")
+        // Empty-key callers still perform no deletion here. The scoped loader wrapper
+        // has already attempted its blob reset; include that path's actual readback.
+        val blobResult = if (distinctKeys.isEmpty()) {
+            val remains = cacheTargetRemains(blobs)
+            CacheClearReadback(scope, checkedTargets = 1, remainingTargets = if (remains) 1 else 0,
+                hadCachedData = remains, targets = listOf(blobs to false))
+        } else checkedCacheClear(scope, blobs) { coilDiskCacheDir(scope).deleteRecursively() }
+        return entries.and(blobResult)
     }
 
-    fun clearAll(scope: ServerCacheScope) {
-        imagesDir(scope).deleteRecursively()
+    fun clearAll(scope: ServerCacheScope): CacheClearReadback {
+        val target = imagesDir(scope)
+        return checkedCacheClear(scope, target) { target.deleteRecursively() }
     }
 
     fun clearCoilDiskCache(scope: ServerCacheScope) {

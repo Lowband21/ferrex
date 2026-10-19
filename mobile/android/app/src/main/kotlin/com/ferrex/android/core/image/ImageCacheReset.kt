@@ -1,6 +1,7 @@
 package com.ferrex.android.core.image
 
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.library.CacheClearReadback
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,13 +35,13 @@ class ScopedImageCacheClearer(
     private val manifestCacheClearer: ImageCacheClearer,
     private val imageLoaderClearer: ScopedImageLoaderClearer,
 ) : ImageCacheClearer {
-    override fun clearSelectedImages(scope: ServerCacheScope, keys: Collection<ImageRequestKey>) {
+    override fun clearSelectedImages(scope: ServerCacheScope, keys: Collection<ImageRequestKey>): CacheClearReadback {
         imageLoaderClearer.clearImageLoaderState(scope)
-        manifestCacheClearer.clearSelectedImages(scope, keys)
+        return manifestCacheClearer.clearSelectedImages(scope, keys)
     }
 
-    override fun clearAllImages(scope: ServerCacheScope) {
+    override fun clearAllImages(scope: ServerCacheScope): CacheClearReadback {
         imageLoaderClearer.clearImageLoaderState(scope)
-        manifestCacheClearer.clearAllImages(scope)
+        return manifestCacheClearer.clearAllImages(scope)
     }
 }

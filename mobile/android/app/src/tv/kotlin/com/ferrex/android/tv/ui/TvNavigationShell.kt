@@ -44,16 +44,48 @@ internal fun TvNavigationShell(
     channelsEnabled: Boolean = false,
     modernTypography: Boolean = false,
     homeStageNavigation: Boolean = false,
+    homeFocusRestorer: TvFocusRestorer? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     if (!enabled) { content(PaddingValues(0.dp)); return }
     var drawer by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var restoreHeader by remember { mutableStateOf(false) }
+    val availableHeaderKeys = tvHomeHeaderKeys(channelsEnabled)
+    val headerRequesters = remember(headerFocus) {
+        TvHomeHeaderItems.associateWith { if (it == "home") headerFocus else FocusRequester() }
+    }
+    val headerEntry = remember(homeStageNavigation, homeFocusRestorer) {
+        val target = homeFocusRestorer?.state?.lastTarget(homeFocusRestorer.screen)?.takeIf { it.surface == TvHomeHeaderSurface }
+        if (homeStageNavigation && homeFocusRestorer != null && target != null) homeFocusRestorer.beginEntry().apply { expect(target) } else null
+    }
+    DisposableEffect(headerEntry, homeFocusRestorer) {
+        onDispose { if (headerEntry != null) homeFocusRestorer?.endEntry(headerEntry) }
+    }
+    val retainedHeader = homeFocusRestorer?.restorationState?.lastTarget(homeFocusRestorer.screen)?.takeIf { it.surface == TvHomeHeaderSurface }
+    val homeHeaderAllowed by rememberUpdatedState(homeStageNavigation && !modalVisible && !drawer && !more)
+    val latestHeaderKeys by rememberUpdatedState(availableHeaderKeys)
+    fun recordHeader(key: String) { homeFocusRestorer?.record(TvHomeHeaderSurface, key) }
+    fun navigate(key: String, fromHomeHeader: Boolean = false) {
+        if (fromHomeHeader || key == "home") {
+            homeFocusRestorer?.cancelPendingFocusForNavigation()
+            recordHeader(key)
+        }
+        onDestination(key)
+    }
     fun close() { drawer = false; more = false; restoreHeader = true }
     LaunchedEffect(modalVisible) { if (modalVisible) { drawer = false; more = false } }
-    LaunchedEffect(restoreHeader, modalVisible) {
-        if (restoreHeader && !modalVisible) { runCatching { headerFocus.requestFocus() }; restoreHeader = false }
+    // Entry and dialog-close restoration share this path. Observed focus/context
+    // after attachment can supersede the captured header request.
+    LaunchedEffect(homeStageNavigation, retainedHeader, availableHeaderKeys, modalVisible, drawer, more, homeFocusRestorer) {
+        if (modalVisible || drawer || more) return@LaunchedEffect
+        if (homeStageNavigation && retainedHeader != null && homeFocusRestorer != null) {
+            requestTvHomeHeaderFocus(homeFocusRestorer, retainedHeader, { latestHeaderKeys }, { homeHeaderAllowed },
+                attached = { withFrameNanos { } }, request = { key ->
+                    runCatching { headerRequesters.getValue(key).requestFocus(); true }.getOrDefault(false)
+                })
+        } else if (restoreHeader) runCatching { headerFocus.requestFocus() }
+        restoreHeader = false
     }
     ModernBrowseTypography(enabled = modernTypography || destination in setOf("home", "browse", "collections")) {
         Column(Modifier.fillMaxSize().browseViewportDiagnostics("tv-root").windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
@@ -63,15 +95,20 @@ internal fun TvNavigationShell(
                 Text("Ferrex", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ModernBrowseTheme.Text)
                 Spacer(Modifier.width(14.dp))
                 listOf("home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels").forEach { (key,label) ->
-                    TvCompactButton(label, { onNavigationInterrupted(); onDestination(key) },
-                        focusRequester = if(key == "home") headerFocus else null,
+                    TvCompactButton(label, { onNavigationInterrupted(); navigate(key, true) },
+                        focusRequester = headerRequesters.getValue(key), onFocused = { recordHeader(key) },
                         selected = destination == key, enabled = key != "channels" || channelsEnabled,
                         contentDescription = "Open $label", testTag = "tv-home-nav:$key")
                 }
                 Spacer(Modifier.weight(1f))
-                TvCompactButton("Search", { onDestination("search") }, contentDescription = "Search media")
-                TvCompactButton("Account", { onDestination("account") }, contentDescription = "Account and server")
-                HeaderButton("more", "More actions") { onNavigationInterrupted(); more = true }
+                TvCompactButton("Search", { navigate("search", true) }, focusRequester = headerRequesters.getValue("search"),
+                    onFocused = { recordHeader("search") }, contentDescription = "Search media")
+                TvCompactButton("Account", { navigate("account", true) }, focusRequester = headerRequesters.getValue("account"),
+                    onFocused = { recordHeader("account") }, contentDescription = "Account and server")
+                HeaderButton("more", "More actions", headerRequesters.getValue("more"), onFocused = { recordHeader("more") }) {
+                    homeFocusRestorer?.cancelPendingFocusForNavigation()
+                    recordHeader("more"); onNavigationInterrupted(); more = true
+                }
             } else {
             Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 36.dp).testTag("tv-sticky-header"),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -95,12 +132,12 @@ internal fun TvNavigationShell(
                         LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
                         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(vertical = 20.dp)) {
                             Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                HeaderButton("close", "Close navigation", first, ::close)
+                                HeaderButton("close", "Close navigation", first, onSelect = ::close)
                                 Text("FERREX", fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp, color = ModernBrowseTheme.Teal)
                             }
                             Column(Modifier.padding(12.dp)) {
                                 listOf("home" to "Home", "browse" to "Browse", "collections" to "Collections", "channels" to "Channels").forEach { (key, label) ->
-                                    TvDrawerItem(key, label, destination == key, key != "channels" || channelsEnabled) { close(); onDestination(key) }
+                                    TvDrawerItem(key, label, destination == key, key != "channels" || channelsEnabled) { close(); navigate(key) }
                                 }
                             }
                             Spacer(Modifier.weight(1f))
@@ -132,9 +169,11 @@ internal fun TvNavigationShell(
 }
 
 @Composable
-private fun HeaderButton(icon: String, label: String, requester: FocusRequester? = null, onSelect: () -> Unit) {
+private fun HeaderButton(icon: String, label: String, requester: FocusRequester? = null,
+    onFocused: () -> Unit = {}, onSelect: () -> Unit) {
     TvFocusableSurface(onSelect, label, Modifier.size(32.dp), focusRequester = requester, presentation = TvControlPresentation.Compact,
-        containerColor = Color.Transparent, contentColor = ModernBrowseTheme.Text, testTag = "tv-header-$icon") { BrowseIcon(icon, size = 16.dp) }
+        containerColor = Color.Transparent, contentColor = ModernBrowseTheme.Text, onFocused = onFocused,
+        testTag = "tv-header-$icon") { BrowseIcon(icon, size = 16.dp) }
 }
 
 @Composable

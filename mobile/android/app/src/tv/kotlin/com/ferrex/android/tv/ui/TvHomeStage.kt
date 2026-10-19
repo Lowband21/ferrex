@@ -112,13 +112,15 @@ internal fun TvHomeContent(
     railStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState> = rememberTvHomeRailStates(scope),
     onFocusHeader: (() -> Boolean)? = null,
     channelRows: Map<String, com.ferrex.android.tv.ui.channels.TvHomeChannelsRowBinding> = emptyMap(),
+    homeHeaderKeys: List<String> = emptyList(),
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
-    val last = focusRestorer.state.lastTarget(focusRestorer.screen)?.surface
+    val last = focusRestorer.restorationState.lastTarget(focusRestorer.screen)?.surface
     val statusVisible = renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()
     val channelSurfaces = renderedHome.rows.filter { row -> channelRows[row.key]?.let {
         com.ferrex.android.tv.ui.channels.tvHomeChannelFocusKeys(it).isNotEmpty() } == true }.map { it.surfaceKey }.toSet()
-    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible, homeActions?.onOpenRow != null, channelSurfaces)
+    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible, homeActions?.onOpenRow != null,
+        channelSurfaces, headerAvailable = homeHeaderKeys.isNotEmpty())
     val focusAllowed = com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed.current
     androidx.compose.runtime.LaunchedEffect(preferred, focusAllowed) {
         if (focusAllowed && preferred == null) onFocusHeader?.invoke()

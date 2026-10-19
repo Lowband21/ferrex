@@ -20,6 +20,7 @@ import com.ferrex.android.tv.ui.foundation.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import com.ferrex.android.core.image.BackdropImageSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -266,6 +267,27 @@ internal fun TvHomeScreen(
     val selectedSeriesInfo = selectedSeriesLibrary?.library ?: seriesLibraryInfos.firstOrNull { it.id == selectedSeriesLibraryId }
     val selectedMovieFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedMovieInfo?.id }?.freshness ?: LibraryFreshness.Empty
     val selectedSeriesFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedSeriesInfo?.id }?.freshness ?: LibraryFreshness.Empty
+
+    val accountLibrary = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
+    val accountLibraryId = if (selectedTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId
+    val accountContext = TvAccountCacheContext(scope, state.sessionKey, selectedTab.name,
+        accountLibraryId, accountLibrary?.name, childNavigation.visit)
+    val latestAccountContext by rememberUpdatedState(accountContext)
+    val accountRetained: TvAccountCacheFeedbackRetained = androidx.lifecycle.viewmodel.compose.viewModel()
+    val accountCacheFeedback = accountRetained.owner
+    val accountAttachment = remember(scope, state.sessionKey, childNavigation.visit, libraryRepository) { Any() }
+    val accountActivity = LocalContext.current.tvAccountActivity()
+    fun currentAccountCacheContext(): TvAccountCacheContext? = latestAccountContext.takeIf {
+        childScreen == TvHomeChild.Account && childNavigation.visit === it.visit &&
+            com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(it.scope)
+    }
+    DisposableEffect(accountCacheFeedback, accountAttachment) {
+        accountCacheFeedback.attach(accountAttachment, currentAccountCacheContext())
+        onDispose {
+            accountCacheFeedback.detach(accountAttachment, currentAccountCacheContext(), accountActivity?.isChangingConfigurations == true)
+        }
+    }
+    SideEffect { accountCacheFeedback.observed(accountAttachment, currentAccountCacheContext()) }
 
     val browseTab = when (val screen = childScreen) {
         is TvHomeChild.Grid -> screen.tab
@@ -608,19 +630,38 @@ internal fun TvHomeScreen(
     )
     val imageResolutions = visibleImageState.resolutions
 
-    suspend fun syncLibrary(library: LibraryInfo) {
+    suspend fun syncLibrary(library: LibraryInfo): LibraryRepositoryState? =
         when (library.kind) {
             LibraryKind.Movies -> libraryRepository?.syncMovieLibrary(scope, library, repositoryState?.libraries.orEmpty())
             LibraryKind.Series -> libraryRepository?.syncSeriesLibrary(scope, library, repositoryState?.libraries.orEmpty())
-            LibraryKind.Unknown -> Unit
+            LibraryKind.Unknown -> null
         }
+
+    suspend fun syncSelectedLibraryReadback(tab: HomeLibraryTab): LibraryRepositoryState? {
+        val selected = if (tab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
+        return if (selected != null) syncLibrary(selected) else libraryRepository?.refreshLibraries(scope)
     }
 
     fun syncSelectedLibrary(tab: HomeLibraryTab) {
-        coroutineScope.launch {
-            when (tab) {
-                HomeLibraryTab.Movies -> selectedMovieInfo?.let { syncLibrary(it) } ?: libraryRepository?.refreshLibraries(scope)
-                HomeLibraryTab.Series -> selectedSeriesInfo?.let { syncLibrary(it) } ?: libraryRepository?.refreshLibraries(scope)
+        coroutineScope.launch { syncSelectedLibraryReadback(tab) }
+    }
+
+    fun accountCacheAction(action: TvAccountCacheAction) {
+        val context = latestAccountContext
+        accountCacheFeedback.start(accountAttachment, coroutineScope, action, context, ::currentAccountCacheContext) {
+            val repository = libraryRepository
+            if (repository == null) TvAccountCacheOutcome(TvAccountCachePhase.Unavailable, "Downloaded library data is unavailable. Return to Browse and check library status.")
+            else when (action) {
+                TvAccountCacheAction.Refresh -> syncSelectedLibraryReadback(selectedTab)?.let { context.refreshReadback(it) }
+                    ?: TvAccountCacheOutcome(TvAccountCachePhase.Unavailable, "Select a supported library in Browse before refreshing its data.")
+                TvAccountCacheAction.ClearSelected -> context.libraryId?.let { libraryId ->
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.clearSelectedCache(context.scope, libraryId) }
+                    context.clearReadback(action, result)
+                } ?: TvAccountCacheOutcome(TvAccountCachePhase.Unavailable, "Select a library in Browse before clearing its cache.")
+                TvAccountCacheAction.ClearAll -> {
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.clearAllCache(context.scope) }
+                    context.clearReadback(action, result)
+                }
             }
         }
     }
@@ -1045,12 +1086,13 @@ internal fun TvHomeScreen(
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
         onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }, channelsEnabled = channelFeature != null,
         modernTypography = childScreen == TvHomeChild.Search || childScreen == TvHomeChild.Channels,
-        homeStageNavigation = childScreen == null) { rootPadding ->
+        homeStageNavigation = childScreen == null, homeFocusRestorer = homeFocusRestorer) { rootPadding ->
     when (val screen = childScreen) {
         TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.connectionHealth.name,
-            onRetryConnection, { syncSelectedLibrary(selectedTab) },
-            { (if(selectedTab == HomeLibraryTab.Movies) selectedMovieInfo?.id else selectedSeriesInfo?.id)?.let { libraryRepository?.clearSelectedCache(scope,it) } },
-            { libraryRepository?.clearAllCache(scope) }, onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{childScreen=null}, requiresPinSetup = state.requiresPinSetup)
+            onRetryConnection, { accountCacheAction(TvAccountCacheAction.Refresh) },
+            { accountCacheAction(TvAccountCacheAction.ClearSelected) }, { accountCacheAction(TvAccountCacheAction.ClearAll) },
+            onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{childScreen=null}, requiresPinSetup = state.requiresPinSetup,
+            selectedLibraryName = accountLibrary?.name, cacheStatus = accountCacheFeedback.visibleStatus(currentAccountCacheContext()))
         TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
             onInspect=::inspectCollection,onMemberOccurrence={ resolveCollectionMember(it,false) },onBack=::closeCollection,
             cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},
@@ -1198,6 +1240,7 @@ internal fun TvHomeScreen(
             channelRows = homeChannelRows,
             scrollState = homeStageScroll,
             railStates = homeRailStates,
+            homeHeaderKeys = tvHomeHeaderKeys(channelFeature != null),
             onFocusHeader = { runCatching { headerFocus.requestFocus(); true }.getOrDefault(false) },
             onRetryLibraries = { syncSelectedLibrary(selectedTab) },
             onSyncSelected = { syncSelectedLibrary(selectedTab) },
@@ -1273,3 +1316,9 @@ internal fun tvBrowseEditorVisitSaver(authority: String) =
 
 internal fun TvBrowseEditorVisit.matches(binding: com.ferrex.android.core.browse.LibraryIndexBinding?,
     libraryId: String?, tab: HomeLibraryTab): Boolean = this.binding == binding && this.libraryId == libraryId && this.tab == tab
+
+private fun android.content.Context.tvAccountActivity(): android.app.Activity? = when (this) {
+    is android.app.Activity -> this
+    is android.content.ContextWrapper -> baseContext?.takeIf { it !== this }?.tvAccountActivity()
+    else -> null
+}

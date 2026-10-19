@@ -403,11 +403,14 @@ class LibraryRepository(
         }
     }
 
-    fun clearSelectedCache(scope: ServerCacheScope, libraryId: String) {
+    fun clearSelectedCache(scope: ServerCacheScope, libraryId: String): CacheClearReadback {
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return CacheClearReadback(scope, libraryId, rejected = true)
         val imageKeys = selectedImageKeys(libraryId)
-        cache.clearSelectedLibrary(scope, libraryId)
-        imageCacheClearer?.clearSelectedImages(scope, imageKeys)
-        if (_state.value.scope?.directoryName == scope.directoryName && _state.value.selectedLibraryId == libraryId) {
+        val readback = cache.clearSelectedLibrary(scope, libraryId)
+            .and(imageCacheClearer?.clearSelectedImages(scope, imageKeys) ?: CacheClearReadback(scope))
+            .rechecked()
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return readback.copy(rejected = true)
+        if (readback.complete && _state.value.scope == scope && _state.value.selectedLibraryId == libraryId) {
             publish(
                 _state.value.copy(
                     movieAccessor = null,
@@ -416,12 +419,16 @@ class LibraryRepository(
                 ),
             )
         }
+        return readback
     }
 
-    fun clearAllCache(scope: ServerCacheScope) {
-        cache.clearAllForScope(scope)
-        imageCacheClearer?.clearAllImages(scope)
-        if (_state.value.scope?.directoryName == scope.directoryName) {
+    fun clearAllCache(scope: ServerCacheScope): CacheClearReadback {
+        if (!ContentAccessAuthority.isCurrent(scope)) return CacheClearReadback(scope, rejected = true)
+        val readback = cache.clearAllForScope(scope)
+            .and(imageCacheClearer?.clearAllImages(scope) ?: CacheClearReadback(scope))
+            .rechecked()
+        if (!ContentAccessAuthority.isCurrent(scope)) return readback.copy(rejected = true)
+        if (readback.complete && _state.value.scope == scope) {
             publish(
                 LibraryRepositoryState(
                     scope = scope,
@@ -429,6 +436,7 @@ class LibraryRepository(
                 ),
             )
         }
+        return readback
     }
 
     private fun selectedImageKeys(libraryId: String): Set<ImageRequestKey> {

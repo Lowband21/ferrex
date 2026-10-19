@@ -3,6 +3,7 @@ package com.ferrex.android.core.image
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 
 import com.ferrex.android.core.library.LibrarySyncFailure
+import com.ferrex.android.core.library.CacheClearReadback
 import com.ferrex.android.core.library.LibrarySyncResult
 import com.ferrex.android.core.library.RetryClassification
 import com.ferrex.android.core.library.ServerCacheScope
@@ -12,8 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 interface ImageCacheClearer {
-    fun clearSelectedImages(scope: ServerCacheScope, keys: Collection<ImageRequestKey>)
-    fun clearAllImages(scope: ServerCacheScope)
+    fun clearSelectedImages(scope: ServerCacheScope, keys: Collection<ImageRequestKey>): CacheClearReadback
+    fun clearAllImages(scope: ServerCacheScope): CacheClearReadback
 }
 
 interface ImageResolver {
@@ -75,13 +76,10 @@ class ImageRepository(
         }
     }
 
-    override fun clearSelectedImages(scope: ServerCacheScope, keys: Collection<ImageRequestKey>) {
+    override fun clearSelectedImages(scope: ServerCacheScope, keys: Collection<ImageRequestKey>): CacheClearReadback =
         cache.clearManifestEntries(scope, keys)
-    }
 
-    override fun clearAllImages(scope: ServerCacheScope) {
-        cache.clearAll(scope)
-    }
+    override fun clearAllImages(scope: ServerCacheScope): CacheClearReadback = cache.clearAll(scope)
 
     private suspend fun refreshManifest(
         scope: ServerCacheScope,

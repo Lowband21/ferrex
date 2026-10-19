@@ -13,8 +13,76 @@ import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Properties
+
+/** Requested paths were checked after this clear; a later sync may populate them again. */
+data class CacheClearReadback(
+    val scope: ServerCacheScope,
+    val libraryId: String? = null,
+    val checkedTargets: Int = 0,
+    val remainingTargets: Int = 0,
+    val failedDeletes: Int = 0,
+    val hadCachedData: Boolean = false,
+    val rejected: Boolean = false,
+    private val targets: List<Pair<File, Boolean>> = emptyList(),
+) {
+    val complete: Boolean get() = !rejected && remainingTargets == 0 && failedDeletes == 0
+
+    fun and(other: CacheClearReadback): CacheClearReadback = copy(
+        checkedTargets = checkedTargets + other.checkedTargets,
+        remainingTargets = remainingTargets + other.remainingTargets,
+        failedDeletes = failedDeletes + other.failedDeletes,
+        hadCachedData = hadCachedData || other.hadCachedData,
+        rejected = rejected || other.rejected || scope != other.scope ||
+            (libraryId != null && other.libraryId != null && libraryId != other.libraryId),
+        targets = targets + other.targets,
+    )
+
+    internal fun rechecked(): CacheClearReadback = copy(
+        // Keep any earlier failed/partial result and also reject a target that
+        // was repopulated while the other parts of this clear were running.
+        remainingTargets = maxOf(remainingTargets, targets.count { (file, scopeMarkerAllowed) ->
+            cacheTargetRemains(file, scopeMarkerAllowed)
+        }),
+    )
+}
+
+/** An uninspectable path is unconfirmed, rather than evidence that its payload is absent. */
+internal fun cacheTargetRemains(target: File, scopeMarkerAllowed: Boolean = false): Boolean = try {
+    val path = target.toPath()
+    val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    if (scopeMarkerAllowed && attributes.isDirectory) {
+        Files.newDirectoryStream(path).use { children -> children.any {
+            it.fileName.toString() != "scope.properties" ||
+                !Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS)
+        } }
+    } else true
+} catch (_: NoSuchFileException) {
+    false
+} catch (_: IOException) {
+    true
+} catch (_: SecurityException) {
+    true
+}
+
+internal fun checkedCacheClear(
+    scope: ServerCacheScope,
+    target: File,
+    libraryId: String? = null,
+    scopeMarkerAllowed: Boolean = false,
+    remove: () -> Boolean,
+): CacheClearReadback {
+    val existed = cacheTargetRemains(target)
+    val deleted = remove()
+    val remains = cacheTargetRemains(target)
+    return CacheClearReadback(scope, libraryId, checkedTargets = 1,
+        remainingTargets = if (remains) 1 else 0, failedDeletes = if (!deleted && remains) 1 else 0,
+        hadCachedData = existed, targets = listOf(target to scopeMarkerAllowed))
+}
 
 /**
  * Atomic disk layout for server/user-scoped library metadata and payloads.
@@ -160,13 +228,16 @@ class LibraryDiskCache(
 
     fun staleOfflineMetadataExists(scope: ServerCacheScope): Boolean = staleOfflineFile(scope).exists()
 
-    fun clearSelectedLibrary(scope: ServerCacheScope, libraryId: String) {
-        libraryDir(scope, libraryId).deleteRecursively()
+    fun clearSelectedLibrary(scope: ServerCacheScope, libraryId: String): CacheClearReadback {
+        val target = libraryDir(scope, libraryId)
+        return checkedCacheClear(scope, target, libraryId) { target.deleteRecursively() }
     }
 
-    fun clearAllForScope(scope: ServerCacheScope) {
-        scopeDir(scope).deleteRecursively()
+    fun clearAllForScope(scope: ServerCacheScope): CacheClearReadback {
+        val target = scopeDir(scope)
+        val readback = checkedCacheClear(scope, target, scopeMarkerAllowed = true) { target.deleteRecursively() }
         ensureScope(scope)
+        return readback
     }
 
     fun debugScopeDir(scope: ServerCacheScope): File {
