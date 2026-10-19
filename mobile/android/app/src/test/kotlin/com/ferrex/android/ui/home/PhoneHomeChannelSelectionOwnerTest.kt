@@ -2,14 +2,20 @@ package com.ferrex.android.ui.home
 
 import android.app.Application
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.browse.LibraryIndexBinding
 import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.collections.CollectionAuthoringBinding
+import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.home.*
+import com.ferrex.android.ui.collections.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.*
@@ -25,6 +31,89 @@ import java.nio.file.Files
 @Config(manifest = Config.NONE, application = Application::class, sdk = [28])
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneHomeChannelSelectionOwnerTest {
+    @Test fun recreationRetainsTheNestedChooserAndOrderedDraftButBackCancelAndNewEditorVisitsDiscardIt() = runTest {
+        val rig = Rig(this)
+        try {
+            rig.ready()
+            var saved: Map<String, List<Any?>>
+            lateinit var edited: HomeLayoutDraft
+            lateinit var retired: PhoneHomeChannelSelectionBinding
+            val registry = SaveableStateRegistry(null) { true }
+            Runtime(this, rig, registry, approvedEditor = true).use { runtime ->
+                runtime.drain()
+                runtime.authoring!!.openHome(false); runtime.drain()
+                runtime.management.onPinned("continue_watching", false); runtime.drain()
+                edited = requireNotNull(rig.home.state.value.draft)
+                runtime.entry!!.invoke(); runtime.drain()
+                selectInReverseOrder(runtime)
+                retired = requireNotNull(runtime.owner.selection)
+                saved = registry.performSave()
+            }
+            // Activities recreate their lifecycle and callbacks; production retains
+            // the application/service actors. Start below RESUMED with a fresh read scene.
+            val recreatedLifecycle = OwnerLifecycle(Lifecycle.State.CREATED)
+            rig.feature.controller.showDirectory()
+            val restoredRegistry = SaveableStateRegistry(saved) { true }
+            Runtime(this, rig, restoredRegistry, approvedEditor = true, lifecycleOwner = recreatedLifecycle).use { runtime ->
+                runtime.drain()
+                assertNotNull("The retained outer Home editor is still open", runtime.authoring!!.home)
+                assertNotNull(runtime.owner.selection)
+                assertFalse(runtime.owner.selection!!.canEdit)
+                recreatedLifecycle.registry.currentState = Lifecycle.State.RESUMED; runtime.drain()
+                val restored = requireNotNull(runtime.owner.selection) { "Recreation closed the nested channel chooser" }
+                assertEquals(listOf(CH_SOURCE, CH_CHANNEL), restored.selectedChannelIds)
+                assertTrue(restored.canEdit); assertTrue(restored.canUseSelection)
+                assertEquals(edited, rig.home.state.value.draft)
+                // Disposed activity callbacks cannot edit or apply the restored visit.
+                retired.onSelected(CH_SOURCE, false); retired.onUseSelection(); retired.onBack(); runtime.drain()
+                assertEquals(listOf(CH_SOURCE, CH_CHANNEL), runtime.owner.selection!!.selectedChannelIds)
+                assertEquals(edited, rig.home.state.value.draft)
+                runtime.owner.selection!!.onBack(); runtime.drain()
+                assertNull(runtime.owner.selection)
+                assertEquals(edited, rig.home.state.value.draft)
+                saved = restoredRegistry.performSave()
+                rig.assertNoPersistence()
+            }
+            val afterBackRegistry = SaveableStateRegistry(saved) { true }
+            Runtime(this, rig, afterBackRegistry, approvedEditor = true).use { runtime ->
+                runtime.drain()
+                assertNull("Explicit nested Back stays closed after recreation", runtime.owner.selection)
+                assertNotNull(runtime.authoring!!.home)
+                assertEquals(edited, rig.home.state.value.draft)
+                runtime.entry!!.invoke(); runtime.drain()
+                assertEquals(emptyList<String>(), runtime.owner.selection!!.selectedChannelIds)
+                runtime.owner.selection!!.onSelected(CH_CHANNEL, true); runtime.drain()
+                // Compose may batch leaving one editor and opening the next. The actor
+                // retains the same outer draft; this must still be a distinct UI visit.
+                runtime.authoring!!.leaveHome(); runtime.authoring!!.openHome(false); runtime.drain()
+                assertNotNull(runtime.authoring!!.home)
+                assertNull("A different Home editor cannot inherit its predecessor's chooser", runtime.owner.selection)
+                assertEquals(edited, rig.home.state.value.draft)
+                runtime.entry!!.invoke(); runtime.drain()
+                assertEquals(emptyList<String>(), runtime.owner.selection!!.selectedChannelIds)
+                runtime.owner.selection!!.onBack(); runtime.drain()
+                runtime.authoring!!.home!!.onCancel(); runtime.drain()
+                assertNull(runtime.authoring!!.home); assertNull(runtime.owner.selection)
+                assertNull(rig.home.state.value.draft)
+                saved = afterBackRegistry.performSave()
+                rig.assertNoPersistence()
+            }
+            Runtime(this, rig, SaveableStateRegistry(saved) { true }, approvedEditor = true).use { runtime ->
+                runtime.drain()
+                assertNull(runtime.authoring!!.home); assertNull(runtime.owner.selection)
+                runtime.authoring!!.openHome(false); runtime.drain()
+                val fresh = requireNotNull(rig.home.state.value.draft)
+                assertNotEquals(edited.id, fresh.id)
+                assertTrue(fresh.rows.single { it.row_key == "continue_watching" }.pinned)
+                runtime.entry!!.invoke(); runtime.drain()
+                assertEquals(emptyList<String>(), runtime.owner.selection!!.selectedChannelIds)
+                runtime.owner.selection!!.onBack(); runtime.drain()
+                runtime.authoring!!.home!!.onCancel(); runtime.drain()
+                rig.assertNoPersistence()
+            }
+        } finally { rig.close() }
+    }
+
     @Test fun editedHomeDraftSurvivesNestedBackAndReceivesOrderedSelectionWithoutSaving() = runTest {
         val rig = Rig(this)
         try {
@@ -180,10 +269,10 @@ class PhoneHomeChannelSelectionOwnerTest {
         assertEquals("stage=entry outcome=$outcome lifecycle=$lifecycle rendered_enabled=true",
             entries.last { it.startsWith("stage=entry ") })
     }
-    private class OwnerLifecycle : LifecycleOwner {
+    private class OwnerLifecycle(initial: Lifecycle.State = Lifecycle.State.RESUMED) : LifecycleOwner {
         val registry = LifecycleRegistry.createUnsafe(this)
         override val lifecycle: Lifecycle get() = registry
-        init { registry.currentState = Lifecycle.State.RESUMED }
+        init { registry.currentState = initial }
     }
     private class Rig(scope: TestScope) {
         val lifecycle = OwnerLifecycle()
@@ -191,8 +280,11 @@ class PhoneHomeChannelSelectionOwnerTest {
         var channelAuthority by mutableStateOf(true)
         var visitKey by mutableStateOf(0)
         var managementVisible by mutableStateOf(true)
-        private val binding = channelBinding()
+        val binding = channelBinding()
         private val homeBinding = HomeBinding(binding.route, binding.policyRevision, binding.corpusRevision)
+        val collectionBinding = CollectionAuthoringBinding(CollectionAuthority(binding.origin,
+            binding.route.identity.accountId, binding.route.sessionKey, binding.route.grantKey, binding.route.epoch),
+            LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision))
         private val folder = Files.createTempDirectory("home-channel-selection-owner-")
         private val store = HomePendingStore(folder.resolve("home"))
         private var homeMutations = 0
@@ -240,25 +332,41 @@ class PhoneHomeChannelSelectionOwnerTest {
         }
         suspend fun close() { home.close(); home.awaitClosed(); folder.toFile().deleteRecursively() }
     }
-    private class Runtime(private val scope: TestScope, private val rig: Rig) : AutoCloseable {
+    private class Runtime(private val scope: TestScope, private val rig: Rig,
+        registry: SaveableStateRegistry = SaveableStateRegistry(null) { true }, approvedEditor: Boolean = false,
+        lifecycleOwner: OwnerLifecycle = rig.lifecycle) : AutoCloseable {
         private val clock = BroadcastFrameClock()
         private val recomposer = Recomposer(scope.backgroundScope.coroutineContext)
         private val composition = Composition(NoNodes(), recomposer)
         private var frame = 0L
         lateinit var owner: PhoneHomeChannelSelectionOwner
         lateinit var management: PhoneHomeManagementBinding
+        var authoring: PhoneApprovedAuthoringBinding? = null
         var entry: (() -> Unit)? = null
         init {
             scope.backgroundScope.launch(clock) { recomposer.runRecomposeAndApplyChanges() }
             composition.setContent {
-                CompositionLocalProvider(LocalLifecycleOwner provides rig.lifecycle) {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner, LocalSaveableStateRegistry provides registry) {
                     val rendered = rig.home.state.collectAsState().value.let { rig.liveHome() }
                     val jobs = rememberCoroutineScope()
-                    management = phoneHomeManagementBinding(rendered, rig::liveHome, { true },
+                    val currentManagement = if (approvedEditor) {
+                        val collection = rememberPhoneCollectionLibrary(controller = null, binding = rig.collectionBinding,
+                            collectionId = null, transport = null, resolver = null, libraries = emptyList(),
+                            movieLibraries = emptyList(), seriesLibraries = emptyList(), cacheScope = null,
+                            backdropSize = null, online = false, visible = false, viewCurrent = { false }, onConfirmed = {})
+                        val ports = PhoneHomeActorPorts(rig.home::beginChoices,
+                            { id, rows -> rig.home.editChoices(rows, id) },
+                            { _, _, _, _, _ -> error("Save is outside this local chooser journey") }, rig.home::discardDraft,
+                            { _, _, _ -> error("No copy") }, { error("No recovery") }, { _, _, _ -> error("No detach") })
+                        authoring = rememberPhoneApprovedAuthoring(null, rig.collectionBinding, collection, rendered, ports,
+                            rig::liveHome, { rig.authority }, null, { false }, { false }, { _, _ -> error("No collection Save") })
+                        authoring!!.home
+                    } else phoneHomeManagementBinding(rendered, rig::liveHome, { true },
                         edit = { id, rows -> jobs.launch { rig.home.editChoices(rows, id).await() } },
                         save = { _, _, _ -> error("Save is outside chooser entry") }, cancel = { error("Nested Back must not discard Home") })
+                    currentManagement?.let { management = it }
                     owner = rememberPhoneHomeChannelSelection(rig.visitKey, rendered, rig::liveHome,
-                        management.takeIf { rig.managementVisible }, rig.home, rig.feature, { rig.authority })
+                        currentManagement.takeIf { rig.managementVisible }, rig.home, rig.feature, { rig.authority })
                     // Exercise the same value-keyed callback retention used by the
                     // production dialog, rather than invoking the fresh producer directly.
                     val actions = owner.management

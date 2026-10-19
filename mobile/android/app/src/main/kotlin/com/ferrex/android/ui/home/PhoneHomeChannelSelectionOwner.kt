@@ -1,8 +1,11 @@
 package com.ferrex.android.ui.home
 
+import android.os.Bundle
 import android.util.Log
 import com.ferrex.android.BuildConfig
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -13,9 +16,14 @@ import java.util.UUID
 
 internal data class PhoneHomeChannelSelectionOwner(val management: PhoneHomeChannelManagementActions?,
     val selection: PhoneHomeChannelSelectionBinding?, val message: String? = null)
-private data class HomeChannelSelectionVisit(val id: String, val home: HomeResponse, val draft: HomeLayoutDraft,
+private data class HomeChannelSelectionVisit(val id: String, val managementVisitId: String?, val home: HomeResponse, val draft: HomeLayoutDraft,
     val managementCurrent: () -> Boolean, val directory: ChannelFeatureFence, val selected: List<String>,
     val revision: Long = 0, val applying: Boolean = false, val message: String? = null)
+
+/** Admission keys only; never retain credentials, directory labels or an actor-owned Home draft. */
+private fun ChannelBinding.homeChooserAuthority() = arrayListOf(route.identity.serverUrl, route.identity.serverId,
+    route.identity.accountId, route.identity.loginGeneration, route.sessionKey, route.grantKey, route.epoch.toString(),
+    policyRevision.toString(), corpusRevision.toString(), deviceId).apply { addAll(route.permittedLibraries.sorted()) }
 
 private enum class HomeChannelEntryOutcome(val message: String? = null) {
     Eligible, Opened,
@@ -55,26 +63,70 @@ private fun recordHomeChannelEntry(stage: String, outcome: HomeChannelEntryOutco
 @Composable
 internal fun rememberPhoneHomeChannelSelection(scopeKey: Any, rendered: HomeState, currentHome: () -> HomeState?,
     management: PhoneHomeManagementBinding?, controller: HomeController?, feature: ChannelFeatureAdapter?,
+    authorityCurrent: () -> Boolean): PhoneHomeChannelSelectionOwner =
+    key("home-channel-selection-owner", scopeKey, management?.visitId) {
+        rememberHomeChannelSelectionVisit(scopeKey, rendered, currentHome, management, controller, feature, authorityCurrent)
+    }
+
+/** Keep the saved draft, callbacks and retirement effects in one editor-visit lifetime. */
+@Composable
+private fun rememberHomeChannelSelectionVisit(scopeKey: Any, rendered: HomeState, currentHome: () -> HomeState?,
+    management: PhoneHomeManagementBinding?, controller: HomeController?, feature: ChannelFeatureAdapter?,
     authorityCurrent: () -> Boolean): PhoneHomeChannelSelectionOwner {
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var lifecycleState by remember(lifecycle) { mutableStateOf(lifecycle.currentState) }
-    val ownerActive = remember(scopeKey, controller, feature, lifecycle) { booleanArrayOf(true) }
-    var visit by remember(scopeKey, controller, feature) { mutableStateOf<HomeChannelSelectionVisit?>(null) }
-    var message by remember(scopeKey, controller, feature) { mutableStateOf<String?>(null) }
+    val managementVisitId = management?.visitId
+    val ownerActive = remember(scopeKey, controller, feature, lifecycle, managementVisitId) { booleanArrayOf(true) }
+    var message by remember(scopeKey, controller, feature, managementVisitId) { mutableStateOf<String?>(null) }
     val empty = remember { mutableStateOf(ChannelFeatureState()) }
     val channelState by feature?.controller?.state?.collectAsState() ?: empty
     val latestAuthority by rememberUpdatedState(authorityCurrent)
     val latestHome by rememberUpdatedState(currentHome)
+    val latestManagement by rememberUpdatedState(management)
     fun baseCurrent(origin: HomeChannelSelectionVisit): Boolean {
         val live = latestHome() ?: return false
         val home = live.home ?: return false
-        return ownerActive[0] && latestAuthority() && origin.managementCurrent() && live.status == HomeStatus.Ready &&
+        return ownerActive[0] && latestAuthority() && latestManagement?.visitId == origin.managementVisitId &&
+            origin.managementCurrent() && live.status == HomeStatus.Ready &&
             live.recovery == null && !live.storageBlocked && live.draft?.id == origin.draft.id &&
             home.server_id == origin.home.server_id && home.authority == origin.home.authority &&
             home.layout_revision == origin.home.layout_revision && home.catalog_revision == origin.home.catalog_revision &&
             home.channelsManagement != null && home.channelsManagement == origin.draft.savedChannels
     }
+    // The outer Home editor and actor already survive configuration changes. Save
+    // only this nested destination and its unapplied ordered IDs onto that exact
+    // editor/draft. Restore live callbacks and directory fences from current owners.
+    val visitSaver = Saver<HomeChannelSelectionVisit?, Bundle>(save = { original ->
+        original?.takeIf { !it.applying && !it.managementVisitId.isNullOrBlank() && baseCurrent(it) }?.let {
+            Bundle().apply {
+                putString("visit", it.id); putString("management", it.managementVisitId); putString("draft", it.draft.id)
+                putLong("layout", it.home.layout_revision); putString("catalog", it.home.catalog_revision)
+                putStringArrayList("authority", it.directory.binding.homeChooserAuthority())
+                putStringArrayList("selected", ArrayList(it.selected)); putLong("revision", it.revision)
+            }
+        }
+    }, restore = { saved -> runCatching {
+        val live = latestHome() ?: return@runCatching null
+        val home = live.home ?: return@runCatching null
+        val draft = live.draft ?: return@runCatching null
+        val parent = management?.takeIf { !it.visitId.isNullOrBlank() && it.visitId == saved.getString("management") &&
+            it.canEdit && it.isCurrent() } ?: return@runCatching null
+        val directory = feature?.snapshot()?.fence ?: return@runCatching null
+        if (!latestAuthority() || live.status != HomeStatus.Ready || live.recovery != null || live.storageBlocked ||
+            draft.id != saved.getString("draft") || home.layout_revision != saved.getLong("layout") ||
+            home.catalog_revision != saved.getString("catalog") || !home.channelsSupported ||
+            home.channelsManagement == null || home.channelsManagement != draft.savedChannels ||
+            directory.binding.homeChooserAuthority() != saved.getStringArrayList("authority") ||
+            directory.binding.route.identity.serverId != home.server_id ||
+            HomeAuthority(directory.binding.policyRevision, directory.binding.corpusRevision) != home.authority) return@runCatching null
+        val id = saved.getString("visit")?.takeIf(String::isNotBlank) ?: return@runCatching null
+        val selected = saved.getStringArrayList("selected")?.toList() ?: return@runCatching null
+        homeChannelIds(selected)
+        HomeChannelSelectionVisit(id, parent.visitId, home, draft, parent.isCurrent, directory, selected,
+            saved.getLong("revision").also { require(it >= 0) })
+    }.getOrNull() })
+    var visit by rememberSaveable(controller, feature, stateSaver = visitSaver) { mutableStateOf<HomeChannelSelectionVisit?>(null) }
     // Render and a held click use the same admission. Reads are live, but the
     // expected Home/draft remain this rendered caller; never adopt a replacement.
     fun entry(): HomeChannelEntryAdmission {
@@ -114,7 +166,7 @@ internal fun rememberPhoneHomeChannelSelection(scopeKey: Any, rendered: HomeStat
     }
     val renderedEntry = entry()
     val entryEnabled = renderedEntry is HomeChannelEntryAdmission.Accepted
-    val lastEvidence = remember(scopeKey, controller, feature, lifecycle) { arrayOf<String?>(null) }
+    val lastEvidence = remember(scopeKey, controller, feature, lifecycle, managementVisitId) { arrayOf<String?>(null) }
     SideEffect {
         val evidence = "${renderedEntry.outcome.name}:${lifecycle.currentState.name}:$entryEnabled"
         if (lastEvidence[0] != evidence) {
@@ -144,12 +196,12 @@ internal fun rememberPhoneHomeChannelSelection(scopeKey: Any, rendered: HomeStat
                 rejectEntry(HomeChannelEntryOutcome.DirectoryChanged); return
             }
         }
-        visit = HomeChannelSelectionVisit(UUID.randomUUID().toString(), admitted.home, admitted.draft,
+        visit = HomeChannelSelectionVisit(UUID.randomUUID().toString(), managementVisitId, admitted.home, admitted.draft,
             admitted.managementCurrent, directory, admitted.selected)
         message = null
         recordHomeChannelEntry("entry", HomeChannelEntryOutcome.Opened, lifecycle.currentState, entryEnabled)
     }
-    DisposableEffect(scopeKey, controller, feature, lifecycle) {
+    DisposableEffect(scopeKey, controller, feature, lifecycle, managementVisitId) {
         val observer = LifecycleEventObserver { _, event ->
             lifecycleState = lifecycle.currentState
             val original = visit

@@ -152,7 +152,7 @@ internal fun rememberPhoneApprovedAuthoring(
                 }
             }
         } },
-        cancel = { id -> scope.launch { if (homeVisit?.id == homeToken && current()) { homePorts.discard(id).await(); closeHome() } } }).let { it.copy(canEdit = it.canEdit && !homeNeedsReload && !homeSourceSaving,
+        cancel = { id -> scope.launch { if (homeVisit?.id == homeToken && current()) { homePorts.discard(id).await(); closeHome() } } }).let { it.copy(visitId = homeToken, canEdit = it.canEdit && !homeNeedsReload && !homeSourceSaving,
             message = homeActionMessage ?: if (homeNeedsReload) "Home changed; reload choices" else it.message, onCancel = ::backHome) } else null
     val capturedName = nameVisit
     fun nameSourceCurrent() = (capturedName?.origin as? CollectionAuthoringDraft.Browse)?.let {

@@ -17,6 +17,7 @@ internal data class PhoneHomeManagementBinding(
     val onSave: () -> Unit,
     val onCancel: () -> Unit,
     val isCurrent: () -> Boolean = { false },
+    val visitId: String? = null,
 )
 
 /** Caller supplies admitted state and actor-time expected-ID ports; projecting performs no operation. */
