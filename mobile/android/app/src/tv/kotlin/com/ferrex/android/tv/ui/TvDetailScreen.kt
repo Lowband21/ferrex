@@ -35,6 +35,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,6 +62,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
@@ -213,7 +217,7 @@ fun TvMediaDetailScreen(
     androidx.compose.runtime.CompositionLocalProvider(LocalTvFocusAllowed provides (LocalTvFocusAllowed.current && restoreFocus)) {
     ModernBrowseTypography {
     Box(Modifier.fillMaxSize().background(ModernBrowseTheme.Canvas)) {
-        if (page != null && stagePresentation != null) {
+        if (page != null && page.emptyState == null && stagePresentation != null) {
             FerrexDetailMediaObject(page.hero.background, stagePresentation.heroMedia.first(), imageResolutions,
                 imageLoader, scope.canonicalServerUrl, Modifier.fillMaxWidth().alpha(.20f), showPlaceholderText = false)
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, ModernBrowseTheme.Canvas))))
@@ -231,7 +235,7 @@ fun TvMediaDetailScreen(
         Spacer(Modifier.height(5.dp))
         key(focusPageKey) {
             TvDetailActionShelf(
-                buttons = listOf(backButton) + listOfNotNull(onSave?.let { save -> TvDetailButton(
+                buttons = listOf(backButton) + listOfNotNull(onSave?.takeIf { page != null && page.emptyState == null }?.let { save -> TvDetailButton(
                     key = "collection-save", label = "Save", role = DetailActionRole.Primary, enabled = connectionStatus.networkActionsEnabled,
                     testTag = "tv-detail-save", contentDescription = "Save ${page?.title.orEmpty()} to collection", onSelect = save) }),
                 surfaceKey = TvDetailFocusPolicy.SURFACE_BACK,
@@ -252,7 +256,7 @@ fun TvMediaDetailScreen(
         TvDetailConnectionAndNotice(
             focusPageKey = focusPageKey,
             connectionStatus = connectionStatus,
-            playbackNotice = playbackNotice,
+            playbackNotice = playbackNotice.takeIf { page == null || page.actions.isEmpty() },
         )
         Spacer(Modifier.height(FerrexDesignTokens.Space.Md))
         if (page == null) {
@@ -266,6 +270,7 @@ fun TvMediaDetailScreen(
                 focusRestorer = focusRestorer,
                 preferredSurface = preferredSurface,
                 presentation = stagePresentation!!,
+                playbackNotice = playbackNotice,
                 railStates = railStates,
                 onAction = { action ->
                     action.dispatchDetailAction(
@@ -325,15 +330,17 @@ private fun TvDetailConnectionAndNotice(
             contentDescription = "Playback and watch updates paused. ${connectionStatus.networkActionMessage}",
         )
     }
-    playbackNotice?.let {
-        Text(
-            text = it,
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.primary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-    }
+    playbackNotice?.let { TvPlaybackNotice(it) }
+}
+
+@Composable
+private fun TvPlaybackNotice(message: String) {
+    Text(
+        text = message,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 @Composable
@@ -409,6 +416,7 @@ private fun TvDetailStatusSurface(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun TvDetailPageContent(
     page: DetailPageModel,
@@ -418,6 +426,7 @@ private fun TvDetailPageContent(
     focusRestorer: TvFocusRestorer,
     preferredSurface: String,
     presentation: DetailStagePresentation,
+    playbackNotice: String?,
     railStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState>,
     onAction: (DetailPageAction) -> Unit,
     onRailItemActivated: (DetailRail, DetailRailItem) -> Unit,
@@ -431,19 +440,36 @@ private fun TvDetailPageContent(
             .semantics { contentDescription = presentation.contentDescription },
         verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Lg),
     ) {
-        TvDetailHero(page, presentation, imageResolutions, imageLoader, scope)
+        // An unavailable title is a recovery destination, not a blank media hero.
+        // Its status slab already supplies the title and explanation.
+        if (page.emptyState == null) {
+            TvDetailHero(page, presentation, imageResolutions, imageLoader, scope)
+        }
         if (page.actions.isNotEmpty()) {
-            TvDetailPageActionShelf(
-                actions = page.actions,
-                presentations = presentation.actionShelf.actions,
-                surfaceKey = TvDetailFocusPolicy.SURFACE_ACTIONS,
-                focusRestorer = focusRestorer,
-                autoFocus = preferredSurface == TvDetailFocusPolicy.SURFACE_ACTIONS,
-                onAction = onAction,
-                title = null,
-                testTag = presentation.actionShelf.testTag,
-                contentDescription = presentation.actionShelf.contentDescription,
-            )
+            val feedback = remember { BringIntoViewRequester() }
+            LaunchedEffect(playbackNotice) {
+                if (playbackNotice != null) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    feedback.bringIntoView()
+                }
+            }
+            // Keep the result beside its action and reveal both without moving
+            // D-pad focus away from the user's playback control.
+            Column(Modifier.fillMaxWidth().bringIntoViewRequester(feedback),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                playbackNotice?.let { TvPlaybackNotice(it) }
+                TvDetailPageActionShelf(
+                    actions = page.actions,
+                    presentations = presentation.actionShelf.actions,
+                    surfaceKey = TvDetailFocusPolicy.SURFACE_ACTIONS,
+                    focusRestorer = focusRestorer,
+                    autoFocus = preferredSurface == TvDetailFocusPolicy.SURFACE_ACTIONS,
+                    onAction = onAction,
+                    title = null,
+                    testTag = presentation.actionShelf.testTag,
+                    contentDescription = presentation.actionShelf.contentDescription,
+                )
+            }
         }
         tvDetailVisibleSlabs(page, presentation).forEach { slab ->
             val sourceActions = if (slab.actions.isEmpty()) emptyList() else page.recovery.actions

@@ -34,6 +34,28 @@ class TvDetailFocusLifetimeTest {
             imagePrefetch = DetailImagePrefetchPlan(emptySet(), 12, 24))
     }
 
+    @Test fun removedDuplicateRecoveryShelfCannotOwnReturnFocus() {
+        val route = MediaRouteArgs(BrowseMediaType.Movie, "missing", "library", BrowseSourceSurface.LibraryGrid)
+        val missing = DetailPageMapper.toPage(
+            DetailLoadResult.Missing(route, "Unavailable movie", "The detail is not cached.", "library"),
+            libraryFreshness = com.ferrex.android.core.library.LibraryFreshness.Empty,
+        )
+        val presentation = DetailPrimitivePresenter.stage(missing, DetailSurfaceInteractionMode.TvDpad)
+        val shelves = presentation.slabs.filter { it.actions.isNotEmpty() }
+        assertTrue(shelves.size > 1) // Missing-detail, cache and artwork notices can share recovery actions.
+        val retained = TvFocusRestorer("detail:missing-visit")
+        val duplicate = TvDetailFocusPolicy.recoverySurface(shelves.last().testTag)
+        retained.record(duplicate, shelves.last().actions.first().key)
+        assertEquals(TvDetailFocusPolicy.SURFACE_BACK,
+            tvDetailPreferredSurface(missing, presentation, retained.restorationState.lastTarget(retained.screen)?.surface, false))
+
+        val available = TvDetailFocusPolicy.recoverySurface(shelves.first().testTag)
+        retained.record(available, shelves.first().actions.first().key)
+        assertEquals(available,
+            tvDetailPreferredSurface(missing, presentation, retained.restorationState.lastTarget(retained.screen)?.surface, false))
+        assertEquals(shelves.first().actions, tvDetailVisibleSlabs(missing, presentation).flatMap { it.actions })
+    }
+
     /** Production selection and shared effect through actual disposal/remount; no synthetic Back request. */
     @Test fun offscreenEpisodeReturnsAtItsOffsetAndVanishedTargetsFallBackToBack() = runTest {
         var page by mutableStateOf(page())

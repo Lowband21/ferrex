@@ -103,8 +103,10 @@ internal fun rememberPhoneCollectionLibrary(
     val liveConfirmed by rememberUpdatedState(onConfirmed)
     val scope = rememberCoroutineScope()
     var saving by remember(binding, collectionId) { mutableStateOf(false) }
-    var editorVisit by key(binding, collectionId) { rememberSaveable { mutableStateOf<String?>(null) } }
-    var membersEditing by key(binding, collectionId, definition?.definition_revision) { rememberSaveable { mutableStateOf(false) } }
+    // Sibling movable groups can have equal scope data while an inspection is unresolved/closed.
+    // Keep their saveable roles distinct so registration order cannot swap Boolean/String values.
+    var editorVisit by key("collection-library-editor-visit", binding, collectionId) { rememberSaveable { mutableStateOf<String?>(null) } }
+    var membersEditing by key("collection-library-members-editing", binding, collectionId, definition?.definition_revision) { rememberSaveable { mutableStateOf(false) } }
     val receipt = state.lastReceipt?.takeIf { it.collection_id == collectionId }
     // GET only. Wait for the existing actor instead of losing a changed inspection while it is busy.
     LaunchedEffect(controller, binding, collectionId, receipt?.operation_id, authoringAvailable) {
@@ -118,7 +120,7 @@ internal fun rememberPhoneCollectionLibrary(
         if(!sameDefinition || !sameReceipt || retained.draftNeedsReload) controller.open(collectionId)?.join()
         if (receipt != null && controller.state.value.binding == binding) liveConfirmed(collectionId)
     }
-    val query = key(binding, view?.viewportKey, view?.definitionRevision) {
+    val query = key("collection-library-query", binding, view?.viewportKey, view?.definitionRevision) {
         var encodedSelection by rememberSaveable { mutableStateOf<String?>(null) }
         val selection = encodedSelection?.let(::decodeCollectionSelection) ?: view?.query?.let { LibraryBrowseSelection(applied = it, draft = it) } ?: LibraryBrowseSelection()
         rememberPhoneBrowseQuery(transport, resolver, binding?.index.takeIf { view != null }, library, selection,

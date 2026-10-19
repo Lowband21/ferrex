@@ -35,4 +35,13 @@ internal fun tvDetailVisibleSlabs(page: DetailPageModel?, presentation: DetailSt
     !healthyCache && (slab.actions.isNotEmpty() || page?.emptyState != null ||
         slab.tone == com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone.Warning ||
         slab.tone == com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone.StaleOffline)
+}.let { visible ->
+    // Every slab shares page.recovery.actions. Present that shelf once and use
+    // this same result for focus restoration so removed duplicates cannot trap focus.
+    var recoveryShown = false
+    visible.map { slab ->
+        if (slab.actions.isEmpty()) slab
+        else if (recoveryShown) slab.copy(actions = emptyList())
+        else slab.also { recoveryShown = true }
+    }
 }
