@@ -187,7 +187,12 @@ private fun Modifier.mediaArtGrounding(
 /** The caller supplies an explicitly missing poster slot; this component never resolves an image. */
 @Composable
 fun FerrexCompactMissingPoster(modifier: Modifier = Modifier, contentDescription: String? = null) {
-    CompactMissingPoster("Missing\nposter", 4.dp, modifier, contentDescription)
+    Box(modifier.clip(RoundedCornerShape(2.dp)).background(Color(0xFF102129)).semantics {
+        stateDescription = "Missing artwork"
+        this.contentDescription = contentDescription ?: "Missing poster"
+    }, contentAlignment = Alignment.Center) {
+        BrowseIcon("image", size = 20.dp, tint = Color(0xFFB3C0C2))
+    }
 }
 
 /** Approved TV-only copy for an explicitly missing 44x66dp poster; the caller owns the slot. */

@@ -1,6 +1,7 @@
 package com.ferrex.android.ui.collections
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -11,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.ferrex.android.ui.home.*
 import com.ferrex.android.ui.search.PhoneSearchPanel
 import com.ferrex.android.ui.search.PhoneSearchPresentation
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 
 /** Approved Home B and naming A use existing full-screen/modal primitives and Root owners. */
@@ -49,12 +51,14 @@ internal fun PhoneApprovedAuthoringDialogs(
     }
     if (feature.adding) PhoneBrowseEditorDialog(onDismissRequest = feature.cancelAdd) {
         ModernBrowseTypography {
-            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    TextButton(onClick = feature.cancelAdd) { Text("Back") }
-                    Text("Add titles", modifier = Modifier.padding(vertical = 14.dp))
+            Surface(Modifier.fillMaxSize(), color = ModernBrowseTheme.Canvas, contentColor = ModernBrowseTheme.Text) {
+                Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        TextButton(onClick = feature.cancelAdd) { Text("Back") }
+                        Text("Add titles", modifier = Modifier.padding(vertical = 14.dp))
+                    }
+                    PhoneSearchPanel(search, Modifier.weight(1f), rowActionLabel = "Add", showDiscovery = false)
                 }
-                PhoneSearchPanel(search, Modifier.weight(1f), rowActionLabel = "Add", showDiscovery = false)
             }
         }
     }
@@ -62,7 +66,8 @@ internal fun PhoneApprovedAuthoringDialogs(
         ModernBrowseTypography {
             PhoneCollectionNameSheet(name.heading, name.title, name.error, name.canEdit, name.canConfirm, name.message,
                 name.confirmLabel, name.change, name.confirm, name.cancel,
-                recoveryContent = { PhoneHomeRecoveryContext(feature.homeRecovery); recoveryContent?.invoke() }, canCancel = name.canCancel)
+                recoveryContent = { PhoneHomeRecoveryContext(feature.homeRecovery); recoveryContent?.invoke() }, canCancel = name.canCancel,
+                visitId = name.visitId)
         }
     }
 }

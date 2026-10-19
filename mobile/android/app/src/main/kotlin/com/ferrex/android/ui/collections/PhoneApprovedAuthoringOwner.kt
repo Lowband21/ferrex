@@ -24,7 +24,7 @@ internal data class PhoneHomeActorPorts(
 )
 internal data class PhoneNameSheetState(val heading: String, val title: String, val error: String?, val canEdit: Boolean,
     val canConfirm: Boolean, val message: String?, val confirmLabel: String, val change: (String) -> Unit,
-    val confirm: () -> Unit, val cancel: () -> Unit, val canCancel: Boolean = true)
+    val confirm: () -> Unit, val cancel: () -> Unit, val canCancel: Boolean = true, val visitId: String? = null)
 internal class PhoneApprovedAuthoringBinding(
     val homeRecovery: PhoneHomeRecoveryBinding?,
     val home: PhoneHomeManagementBinding?, val choosingHome: Boolean, val name: PhoneNameSheetState?,
@@ -237,11 +237,11 @@ internal fun rememberPhoneApprovedAuthoring(
             { if (controller?.state?.value?.busy != true && active() && nameVisit?.id == capturedName.id) {
                 if (authoring.pending == null && !authoring.storageBlocked && !authoring.draftNeedsReload) named.onCancel()
                 nameVisit = null
-            } }, canCancel = !authoring.busy)
+            } }, canCancel = !authoring.busy, visitId = capturedName.id)
         copied != null -> PhoneNameSheetState("Copy as collection", copied.title, copied.error, copied.canEdit && !copySaving, copied.canConfirm && !copySaving,
-            if (copySaving) "Saving…" else creatingMessage ?: homeState.message, "Save collection", copied.onChange, copied.onConfirm, copied.onCancel, canCancel = !copySaving)
+            if (copySaving) "Saving…" else creatingMessage ?: homeState.message, "Save collection", copied.onChange, copied.onConfirm, copied.onCancel, canCancel = !copySaving, visitId = capturedCopy?.id)
         creatingVisit != null -> PhoneNameSheetState("Save collection", "", null, false, false,
-            creatingMessage ?: "Preparing collection…", "Save collection", {}, {}, { creatingVisit = null })
+            creatingMessage ?: "Preparing collection…", "Save collection", {}, {}, { creatingVisit = null }, visitId = creatingVisit)
         else -> null
     }
     val capturedAdd = addVisit

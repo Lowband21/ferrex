@@ -10,7 +10,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
@@ -143,8 +142,7 @@ internal fun PhoneCollectionMemberEditLibrary(
     val draft = feature.authoring.draft as? CollectionAuthoringDraft.Members ?: return
     val plan = draft.plan
     val original = plan.snapshot.items.associateBy { it.item_key }
-    var selectedKey by rememberSaveable(plan.snapshot.state.collection_id, plan.snapshot.state.definition_revision, feature.authoring.generation) { mutableStateOf(plan.orderKeys.firstOrNull()) }
-    val selected = selectedKey?.takeIf { it in plan.orderKeys } ?: plan.orderKeys.firstOrNull()
+    val selected = feature.memberSelection?.itemKey?.takeIf { it in plan.orderKeys } ?: plan.orderKeys.firstOrNull()
     BoxWithConstraints(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         val policy = FerrexLayoutPolicy(maxWidth, maxHeight, LocalDensity.current.fontScale)
         val columns = policy.columns(wide = layout == CollectionViewMode.Wide)
@@ -195,14 +193,14 @@ internal fun PhoneCollectionMemberEditLibrary(
                                 card?.imageKey?.let(imageResolutions::get), card?.backdropKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,
                                 onDetails = if (activatable) ({ if (actionsCurrent()) onDetails(item) }) else null,
                                 onPlay = if (activatable) ({ if (actionsCurrent()) onPlay(item) }) else null,
-                                availability = if (!available) item.availability else if (!activatable) "Details not loaded" else null, modifier = Modifier.clickable(enabled = actionsCurrent(), role = Role.Button, onClickLabel = "Select title for editing") { selectedKey = key }.semantics { this.selected = key == selected },
+                                availability = if (!available) item.availability else if (!activatable) "Details not loaded" else null, modifier = Modifier.clickable(enabled = actionsCurrent(), role = Role.Button, onClickLabel = "Select title for editing") { if (actionsCurrent()) feature.memberSelection?.select?.invoke(key) }.semantics { this.selected = key == selected },
                                 testTag = "collection-edit-$key", imageScope = scope,
                                 backdropKnown = card != null && available, alignActionRows = columns > 1)
                         } else {
                             FerrexMobileMediaCard(title, card?.subtitle, item.availability.takeUnless { available }, poster,
                                 card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,
                                 layout = MobileMediaCardLayout.Grid, alignTitleRows = columns > 1,
-                                state = MobileMediaCardState(), onClick = { if (actionsCurrent()) selectedKey = key },
+                                state = MobileMediaCardState(), onClick = { if (actionsCurrent()) feature.memberSelection?.select?.invoke(key) },
                                 modifier = Modifier.semantics { this.selected = key == selected },
                                 testTag = "collection-edit-$key")
                         }

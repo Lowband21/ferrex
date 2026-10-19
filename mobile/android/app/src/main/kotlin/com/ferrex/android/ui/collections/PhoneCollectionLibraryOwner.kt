@@ -38,6 +38,7 @@ internal class PhoneCollectionLibraryBinding(
     val onCheckSavedResult: () -> Unit,
     val onResolvePending: () -> Unit,
     val artwork: PhoneCollectionArtworkEntry? = null,
+    val memberSelection: PhoneCollectionMemberSelection? = null,
 )
 
 /** Retained authoring data is not an invitation to open artwork outside its originating inspection. */
@@ -170,6 +171,9 @@ internal fun rememberPhoneCollectionLibrary(
     val canSaveQuery = queryChanged && definition != null && querySaveMessage == null &&
         !query.state.draftDiffers && editorVisit == null && editableCurrent() && query.controls?.admitted(order) == true
     val memberDraft = (state.draft as? CollectionAuthoringDraft.Members)?.takeIf { it.plan.snapshot.state == definition }
+    val memberSelection = if (allowMemberEditing && membersEditing && memberDraft != null)
+        rememberPhoneCollectionMemberSelection(binding, state, { controller?.state?.value },
+            { membersEditing && editableCurrent() }) else null
     val memberDirty = memberDraft?.plan?.let { it.title != it.snapshot.state.title || it.removedKeys.isNotEmpty() ||
         it.additions.isNotEmpty() || it.orderKeys != it.snapshot.items.map { item -> item.item_key } } == true
     return PhoneCollectionLibraryBinding(state, view,
@@ -215,5 +219,6 @@ internal fun rememberPhoneCollectionLibrary(
         } },
         artwork = phoneCollectionArtworkEntry(binding, collectionId, state, { controller?.state?.value },
             { authorityCurrent() && !saving }, viewCurrent),
+        memberSelection = memberSelection,
     )
 }

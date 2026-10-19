@@ -26,7 +26,10 @@ internal fun PhoneCollectionNameSheet(
     onCancel: () -> Unit,
     recoveryContent: (@Composable () -> Unit)? = null,
     canCancel: Boolean = true,
+    visitId: String? = null,
 ) {
+    // Keep caret/selection outside the bottom sheet's adaptive dialog content.
+    val input = rememberPhoneCollectionNameInput(visitId, title, canEdit, onChange)
     ModalBottomSheet(onDismissRequest = { if (canCancel) onCancel() },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canCancel }),
         containerColor = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {
@@ -34,7 +37,7 @@ internal fun PhoneCollectionNameSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(heading, style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(title, onChange, enabled = canEdit, label = { Text("Collection name") }, singleLine = true,
+                OutlinedTextField(input.value, input.change, enabled = canEdit, label = { Text("Collection name") }, singleLine = true,
                     isError = error != null, modifier = Modifier.fillMaxWidth(), supportingText = { error?.let { Text(it) } })
                 message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 recoveryContent?.invoke()
