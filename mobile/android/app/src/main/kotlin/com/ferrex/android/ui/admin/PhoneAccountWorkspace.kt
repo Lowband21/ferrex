@@ -87,15 +87,17 @@ internal fun PhoneAccountWorkspace(
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AccountRouteState(identity, model.route) {
                     val scroll = rememberLazyListState()
-                    // The model remains the draft owner. Retain only the native
-                    // editor value/selection and logical focus with this route,
-                    // as Browse does, even if a lazy form is recomposed.
-                    var activeField by rememberSaveable(identity.origin, identity.userId, identity.sessionKey) { mutableStateOf<String?>(null) }
+                    // Drafts remain model-owned; native values and selection
+                    // stay with the route. Resume focus through recreation only
+                    // while that route remains current.
+                    val route = model.route
+                    val routeIsCurrent = remember(model, route) { { model.route == route } }
+                    val editorFocus = rememberAccountEditorFocusState(routeIsCurrent)
                     val configuration = LocalConfiguration.current
                     val reflow = Triple(configuration.screenWidthDp, configuration.screenHeightDp, LocalDensity.current.fontScale)
-                    var restoreField by remember(reflow) { mutableStateOf(activeField) }
+                    val focusGeneration = remember(reflow) { editorFocus.beginRestoration() }
                     val inputValues = rememberSaveable(identity.origin, identity.userId, identity.sessionKey, saver = AccountInputValuesSaver) { mutableStateMapOf<String, TextFieldValue>() }
-                    val inputFocus = AccountInputFocus(restoreField, inputValues, reflow) { field -> activeField = field; restoreField = null }
+                    val inputFocus = AccountInputFocus(editorFocus, focusGeneration, inputValues, reflow)
                     // Lazy item state is omitted from recreation when its row
                     // leaves composition. Keep these nonsecret drafts with the
                     // authenticated target route, even while its catalogue loads.
@@ -378,21 +380,23 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
         val requester = remember { FocusRequester() }
         var focused by remember { mutableStateOf(false) }
         val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
-        LaunchedEffect(inputFocus.restore, enabled) {
-            if (enabled && inputFocus.restore == id) {
+        LaunchedEffect(inputFocus.editor.restoreField, inputFocus.generation, enabled) {
+            if (enabled && inputFocus.editor.shouldRestore(inputFocus.generation, id)) {
                 withFrameNanos { }
-                requester.requestFocus()
+                if (inputFocus.editor.shouldRestore(inputFocus.generation, id)) requester.requestFocus()
             }
         }
         LaunchedEffect(focused, imeBottom) {
             withFrameNanos { }
-            if (focused) bringIntoView.bringIntoView()
+            if (focused && inputFocus.editor.ownsFocus(inputFocus.generation, id)) bringIntoView.bringIntoView()
         }
         OutlinedTextField(input, { next ->
             if (secret) secretInput = next else inputFocus.values[id] = next
             if (next.text != value) onChange(next.text)
         }, label = { Text(label) }, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(bringIntoView).focusRequester(requester)
-            .onFocusChanged { focused = it.isFocused; if (it.isFocused) inputFocus.onFocused(id) }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+            .onFocusChanged {
+                if (inputFocus.editor.focusChanged(inputFocus.generation, id, it.isFocused)) focused = it.isFocused
+            }.testTag("account.field.$label"), enabled = enabled, singleLine = !multiline, minLines = if (multiline) 3 else 1, visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = when {
                 secret -> androidx.compose.ui.text.input.KeyboardType.Password
                 numeric -> androidx.compose.ui.text.input.KeyboardType.Number
@@ -400,7 +404,7 @@ private fun permissionLabel(name: String) = name.replace(':', ' ').replace('_', 
             }))
     }
 }
-private class AccountInputFocus(val restore: String?, val values: SnapshotStateMap<String, TextFieldValue>, val reflow: Triple<Int, Int, Float>, val onFocused: (String) -> Unit)
+private class AccountInputFocus(val editor: AccountEditorFocusState, val generation: Long, val values: SnapshotStateMap<String, TextFieldValue>, val reflow: Triple<Int, Int, Float>)
 private val LocalAccountInputFocus = staticCompositionLocalOf<AccountInputFocus> { error("Account field outside its route") }
 // Secret fields deliberately use remember only and never enter this saver.
 private val AccountInputValuesSaver = mapSaver<SnapshotStateMap<String, TextFieldValue>>(
