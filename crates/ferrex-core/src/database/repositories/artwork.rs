@@ -181,11 +181,50 @@ impl PostgresArtworkRepository {
                 }
             }
             if slot.is_none() {
-                // Keep the authorization predicate outside the materialized
-                // media projection. Otherwise PostgreSQL can authorize every
-                // image in the catalog before joining these few member IDs.
-                let iid:Option<Uuid>=sqlx::query_scalar("WITH candidates AS MATERIALIZED (SELECT unnest($1::uuid[]) AS id UNION SELECT series_id FROM episode_references WHERE id=ANY($1) UNION SELECT series_id FROM season_references WHERE id=ANY($1)), candidate_images AS MATERIALIZED (SELECT v.id,v.media_id,v.is_primary FROM tmdb_image_variants v JOIN candidates c ON c.id=v.media_id WHERE v.image_variant=($2::text)::image_variant) SELECT id FROM candidate_images WHERE content_account_can_read_catalog_image($3,id) ORDER BY (media_id=ANY($1)) DESC,media_id,is_primary DESC NULLS LAST,id LIMIT 1")
-                    .bind(&ids).bind(variant).bind(corpus.account_id()).fetch_optional(&self.pool).await?;
+                // A shared TMDB path can be associated with another reference.
+                // Canonical metadata owns each member's primary slot IID; the
+                // image authorization predicate still decides whether to use it.
+                // Materialize these bounded candidates before authorizing images.
+                let iid: Option<Uuid> = sqlx::query_scalar(
+                    r#"
+                    WITH candidates AS MATERIALIZED (
+                        SELECT unnest($1::uuid[]) AS id
+                        UNION SELECT series_id FROM episode_references WHERE id=ANY($1)
+                        UNION SELECT series_id FROM season_references WHERE id=ANY($1)
+                    ), candidate_images AS MATERIALIZED (
+                        SELECT m.movie_id AS media_id,
+                            CASE $2::text
+                                WHEN 'poster' THEN m.primary_poster_image_id
+                                WHEN 'backdrop' THEN m.primary_backdrop_image_id
+                            END AS iid
+                        FROM movie_metadata m JOIN candidates c ON c.id=m.movie_id
+                        UNION ALL
+                        SELECT m.series_id,
+                            CASE $2::text
+                                WHEN 'poster' THEN m.primary_poster_image_id
+                                WHEN 'backdrop' THEN m.primary_backdrop_image_id
+                            END
+                        FROM series_metadata m JOIN candidates c ON c.id=m.series_id
+                        UNION ALL
+                        SELECT m.season_id, m.primary_poster_image_id
+                        FROM season_metadata m JOIN candidates c ON c.id=m.season_id
+                        WHERE $2::text='poster'
+                        UNION ALL
+                        SELECT m.episode_id, m.primary_thumbnail_image_id
+                        FROM episode_metadata m JOIN candidates c ON c.id=m.episode_id
+                        WHERE $2::text='thumbnail'
+                    )
+                    SELECT iid FROM candidate_images
+                    WHERE iid IS NOT NULL AND content_account_can_read_catalog_image($3,iid)
+                    ORDER BY (media_id=ANY($1)) DESC,media_id,iid
+                    LIMIT 1
+                    "#,
+                )
+                .bind(&ids)
+                .bind(variant)
+                .bind(corpus.account_id())
+                .fetch_optional(&self.pool)
+                .await?;
                 *slot = iid.map(|iid| ArtworkVariant {
                     iid,
                     origin: ArtworkOrigin::Automatic,

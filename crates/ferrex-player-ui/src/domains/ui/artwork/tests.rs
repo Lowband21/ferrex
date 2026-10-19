@@ -238,3 +238,104 @@ fn retirement_sync_failure_republishes_and_retries_the_original_command() {
     assert!(art.recovery.is_none());
     assert!(art.editor.as_ref().unwrap().command.is_none());
 }
+
+#[tokio::test]
+async fn existing_artwork_uses_admitted_card_without_archive_and_refuses_stale_authority()
+ {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage,
+        views::library_surface::card_summaries as cards,
+    };
+    use ferrex_core::{
+        api::types::{
+            catalog_indices::AllLibraryIndexStamp,
+            home_rows::{HomeRowKey, HomeRowMember},
+            media_cards::MediaCardSummary,
+        },
+        player_prelude::MediaOps,
+    };
+    use ferrex_player_api::testing::stubs::api::{
+        HomeRowFixture, HomeRowsFixture, TestApiService,
+    };
+    use futures::StreamExt;
+
+    async fn card_output(task: Task<DomainMessage>) -> cards::Message {
+        let mut stream =
+            iced_runtime::task::into_stream(task).expect("card request");
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(DomainMessage::Ui(
+                UiMessage::Library(LibraryUiMessage::CardSummaries(message)),
+            )) = action
+            {
+                return message;
+            }
+        }
+        panic!("card request completed without response");
+    }
+
+    let (mut state, collection, media) =
+        super::super::collections::hydration::tests::fixture(1).await;
+    let member = media[0].media_id();
+    let grant = state.content_access.clone().unwrap();
+    let poster = Uuid::new_v4();
+    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    api.set_home_rows_fixture(HomeRowsFixture {
+        stamp: AllLibraryIndexStamp {
+            account_id: grant.account_id,
+            server_id: grant.server_id,
+            policy_revision: grant.policy_revision,
+            corpus_revision: grant.corpus_revision,
+            catalog_sequence: 7,
+            watch_sequence: 8,
+        },
+        rows: vec![HomeRowFixture {
+            key: HomeRowKey::RecentlyAddedMovies,
+            query: None,
+            members: vec![HomeRowMember {
+                media_id: member,
+                library_id: grant.permitted_library_ids[0],
+                summary: Some(MediaCardSummary {
+                    title: "Saved title 0".into(),
+                    year: Some(2026),
+                    synopsis: None,
+                    poster_iid: Some(poster),
+                    backdrop_iid: None,
+                    theme_color: None,
+                    available_seasons: None,
+                    number_of_seasons: None,
+                }),
+                watch: None,
+                playback: None,
+            }],
+        }],
+    });
+    state.api_service = api;
+    let message = card_output(cards::reconcile(&mut state)).await;
+    drop(cards::update(&mut state, message));
+    let message = card_output(cards::ensure(&mut state, vec![member])).await;
+    drop(cards::update(&mut state, message));
+
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&member)
+            .is_err()
+    );
+    assert_eq!(
+        cards::lookup(&state, member, Some(grant.permitted_library_ids[0]))
+            .and_then(|card| card.summary)
+            .and_then(|summary| summary.poster_iid),
+        Some(poster),
+        "the same admitted summary already renders the collection poster"
+    );
+    assert_eq!(
+        candidates(&state, Entity::Collection(collection.0)),
+        vec![("Saved title 0".into(), poster)]
+    );
+
+    state.content_access.as_mut().unwrap().policy_revision += 1;
+    assert!(candidates(&state, Entity::Collection(collection.0)).is_empty());
+}

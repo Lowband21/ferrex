@@ -46,6 +46,8 @@ async fn fixture(pool: &PgPool) -> Result<Fixture> {
     sqlx::query("INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes) VALUES($1,$2,'tvshows',ARRAY['/synthetic/artwork'],false,false)").bind(library).bind(format!("Art {library}")).execute(&pool).await?;
     sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,700058,'Artwork series')").bind(series).bind(library).execute(&pool).await?;
     sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,'series',100,150,0,0)").bind(image).bind(format!("/{image}.jpg")).bind(series).execute(&pool).await?;
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) VALUES($1,700058,'Artwork series',$2)")
+        .bind(series).bind(image).execute(&pool).await?;
     sqlx::query("INSERT INTO channels(id,owner_id,document) VALUES($1,$2,$3)").bind(channel).bind(owner).bind(json!({"definition":{"sources":[{"source":{"kind":"series","media_id":{"Series":series}}}]},"session":{"cursor":7,"position_ms":42}})).execute(&pool).await?;
     sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,visibility) VALUES($1,$2,'Artwork collection','user',$3,'private')").bind(collection).bind(format!("collection:{collection}")).bind(owner).execute(&pool).await?;
     Ok(Fixture {
@@ -100,12 +102,33 @@ async fn can_read(pool: &PgPool, owner: Uuid, iid: Uuid) -> Result<bool> {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn automatic_artwork_scopes_candidates_before_image_authorization(
+async fn automatic_artwork_uses_canonical_iids_with_shared_variant_and_access_loss(
     pool: PgPool,
 ) -> Result<()> {
     use ferrex_core::database::repository_ports::content_access::ContentAccessRepository;
 
     let f = fixture(&pool).await?;
+    let movie = Uuid::now_v7();
+    let library = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes) VALUES($1,'Artwork movies','movies',ARRAY['/synthetic/artwork-movies'],false,false)")
+        .bind(library).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'movie',$4,'fixture.mkv',1)")
+        .bind(file).bind(library).bind(movie).bind(format!("/synthetic/artwork-movies/{movie}.mkv")).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,700059,'Shared artwork movie',1)")
+        .bind(movie).bind(library).bind(file).execute(&f.pool).await?;
+    // The canonical movie IID remains valid even when the shared image row is
+    // associated with a different logical reference by path deduplication.
+    sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,primary_poster_image_id) VALUES($1,$2,1,700059,'Shared artwork movie',$3)")
+        .bind(movie).bind(library).bind(f.image).execute(&f.pool).await?;
+    let variant_reference: Uuid = sqlx::query_scalar(
+        "SELECT media_id FROM tmdb_image_variants WHERE id=$1",
+    )
+    .bind(f.image)
+    .fetch_one(&f.pool)
+    .await?;
+    assert_ne!(variant_reference, movie);
+    assert!(can_read(&f.pool, f.owner, f.image).await?);
     // A real catalog has many images outside the entity's source set. Without
     // a materialized candidate boundary, the planner authorizes all of them.
     sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) SELECT uuidv7(),'poster','/scale-'||uuidv7()::text,uuidv7(),'series',100,150,0,0 FROM generate_series(1,30000)")
@@ -135,7 +158,7 @@ async fn automatic_artwork_scopes_candidates_before_image_authorization(
         .project_from_media(
             &corpus,
             ArtworkPresentation::default(),
-            vec![f.series],
+            vec![movie],
         )
         .await?;
     assert_eq!(
@@ -156,7 +179,7 @@ async fn automatic_artwork_scopes_candidates_before_image_authorization(
         .project_from_media(
             &restricted,
             ArtworkPresentation::default(),
-            vec![f.series],
+            vec![movie],
         )
         .await?;
     assert!(

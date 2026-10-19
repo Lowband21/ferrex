@@ -878,17 +878,31 @@ fn close_task(art: &mut ArtworkState) -> Task<DomainMessage> {
     })
 }
 fn candidates(state: &State, entity: Entity) -> Vec<(String, Uuid)> {
+    use super::views::library_surface::card_summaries;
     use ferrex_model::{MediaID, SeriesID};
-    use rkyv::option::ArchivedOption;
+    use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
+    let expected_library = match entity {
+        Entity::Collection(id) => {
+            super::collections::member_media::expected_library(
+                state,
+                ferrex_core::api::types::collections::CollectionId(id),
+            )
+        }
+        Entity::Channel(_) => None,
+    };
     let mut media = vec![];
     if let Entity::Collection(id) = entity {
         if let Some(tab) = super::collections::collections_tab(state) {
-            if let Some(items) = tab
-                .item_states
+            if let Some(published) = tab
+                .workspaces
                 .get(&ferrex_core::api::types::collections::CollectionId(id))
+                .and_then(|workspace| workspace.published())
             {
                 media.extend(
-                    items.items.iter().map(|m| (m.title.clone(), m.media_id)),
+                    published
+                        .members
+                        .iter()
+                        .map(|m| (m.title.clone(), m.media_id)),
                 );
             }
         }
@@ -919,7 +933,6 @@ fn candidates(state: &State, entity: Entity) -> Vec<(String, Uuid)> {
             );
         }
     }
-    let accessor = &state.domains.ui.state.repo_accessor;
     let mut result = vec![];
     let mut seen = HashSet::new();
     if let Some(p) = state.domains.ui.state.artwork.presentations.get(&entity) {
@@ -931,32 +944,43 @@ fn candidates(state: &State, entity: Entity) -> Vec<(String, Uuid)> {
     }
     for (title, media) in media {
         let media = if matches!(media, MediaID::Episode(_)) {
-            accessor
-                .get_episode_yoke(&media)
-                .ok()
-                .map(|y| MediaID::Series(SeriesID(y.get().series_id.0)))
+            ContentTaskAuthority::capture(state)
+                .filter(|authority| authority.is_current(state))
+                .and_then(|authority| authority.snapshot)
+                .and_then(|grant| {
+                    state
+                        .domains
+                        .ui
+                        .state
+                        .repo_accessor
+                        .qualified_media(
+                            &grant,
+                            None,
+                            &[QualifiedMediaQuery {
+                                media_id: media,
+                                expected_library,
+                            }],
+                        )
+                        .ok()?
+                        .records
+                        .pop()
+                        .flatten()
+                })
+                .and_then(|record| match record.media {
+                    QualifiedMedia::Episode(episode) => Some(MediaID::Series(
+                        SeriesID(episode.get().series_id.0),
+                    )),
+                    _ => None,
+                })
                 .unwrap_or(media)
         } else {
             media
         };
-        let iid = match media {
-            MediaID::Movie(_) => {
-                accessor.get_movie_yoke(&media).ok().and_then(|y| {
-                    match y.get().details.primary_poster_iid {
-                        ArchivedOption::Some(id) => Some(id),
-                        _ => None,
-                    }
-                })
-            }
-            MediaID::Series(_) => accessor
-                .get_series_yoke(&media)
-                .ok()
-                .and_then(|y| match y.get().details.primary_poster_iid {
-                    ArchivedOption::Some(id) => Some(id),
-                    _ => None,
-                }),
-            _ => None,
-        };
+        // The visible collection card can be ready without a full archive.
+        // Reuse its admitted summary and qualified archive fallback.
+        let iid = card_summaries::lookup(state, media, expected_library)
+            .and_then(|card| card.summary)
+            .and_then(|summary| summary.poster_iid);
         if let Some(iid) = iid {
             if seen.insert(iid) {
                 result.push((title, iid));
