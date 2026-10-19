@@ -222,7 +222,10 @@ pub fn update_auth(
                 (!messages.is_empty()).then(|| messages.join(" ")),
             );
             DomainUpdateResult::with_events(
-                task.map(DomainMessage::Auth),
+                Task::batch(vec![
+                    task.map(DomainMessage::Auth),
+                    focus_task_for_current_auth_flow(state),
+                ]),
                 vec![
                     CrossDomainEvent::ClearMediaStore,
                     CrossDomainEvent::ClearLibraries,

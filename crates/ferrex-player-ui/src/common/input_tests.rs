@@ -24,6 +24,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 enum Draft {
     Search,
+    Login,
     Password,
     Pin,
     LibraryPaths,
@@ -38,6 +39,8 @@ impl Draft {
     fn id(self) -> Id {
         if matches!(self, Self::Search) {
             Id::from(crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID)
+        } else if matches!(self, Self::Login) {
+            crate::common::focus::ids::auth_pre_auth_username()
         } else if matches!(self, Self::Password) {
             crate::common::focus::ids::auth_password_entry()
         } else {
@@ -47,6 +50,12 @@ impl Draft {
     fn value(self, state: &State) -> &str {
         match self {
             Self::Search => &state.domains.search.state.query,
+            Self::Login => match &state.domains.auth.state.auth_flow {
+                ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin {
+                    username, ..
+                } => username,
+                _ => panic!("expected password sign-in"),
+            },
             Self::Password => {
                 state.domains.settings.security.password_new.as_str()
             }
@@ -67,6 +76,11 @@ impl Draft {
         match self {
             Self::Search => DomainMessage::Ui(
                 UiShellMessage::UpdateSearchQuery(value).into(),
+            ),
+            Self::Login => DomainMessage::Auth(
+                ferrex_player_auth::messages::AuthMessage::PreAuthUpdateUsername(
+                    value,
+                ),
             ),
             Self::Password => DomainMessage::Ui(
                 SettingsUiMessage::UpdatePasswordNew(value).into(),
@@ -95,9 +109,29 @@ fn view(
     } else {
         Draft::Search.id()
     };
-    let other = TextInput::new("", &app.domains.search.state.query)
-        .id(other_id)
-        .on_input(|value| Draft::Search.message(value));
+    let other = if let Draft::Login = draft {
+        let ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin {
+            password,
+            ..
+        } = &app.domains.auth.state.auth_flow
+        else {
+            panic!("expected password sign-in");
+        };
+        TextInput::new("", password.as_str())
+            .secure(true)
+            .id(crate::common::focus::ids::auth_pre_auth_password())
+            .on_input(|value| {
+                DomainMessage::Auth(
+                    ferrex_player_auth::messages::AuthMessage::UpdateCredential(
+                        value,
+                    ),
+                )
+            })
+    } else {
+        TextInput::new("", &app.domains.search.state.query)
+            .id(other_id)
+            .on_input(|value| Draft::Search.message(value))
+    };
     container(column![
         editable_input::editable(input, value, draft.id()),
         other
@@ -115,6 +149,18 @@ impl Field {
             None,
         ));
         app.domains.search.state.presentation = SearchPresentation::Overlay;
+        if matches!(draft, Draft::Login) {
+            app.domains.search.state.presentation = SearchPresentation::Hidden;
+            app.domains.auth.state.auth_flow =
+                ferrex_player_auth::types::AuthenticationFlow::PreAuthLogin {
+                    username: value.into(),
+                    password: ferrex_player_auth::security::secure_credential::SecureCredential::new(String::new()),
+                    show_password: false,
+                    remember_device: false,
+                    error: None,
+                    loading: false,
+                };
+        }
         app.domains.search.state.query = value.into();
         app.domains.settings.security.password_new = value.into();
         app.domains.settings.security.pin_new = value.into();
@@ -279,6 +325,103 @@ fn press(key: keyboard::Key, text: Option<&str>) -> Event {
         text: text.map(Into::into),
         repeat: false,
     })
+}
+
+#[tokio::test]
+async fn retired_session_tab_routes_input_to_password_and_back() {
+    use crate::common::focus::{FocusMessage, ids};
+    use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
+    use ferrex_core::player_prelude::{AuthToken, User};
+    use ferrex_player_auth::{
+        manager::AuthManager,
+        messages::AuthMessage,
+        storage::AuthStorage,
+        types::{AuthenticationFlow, AuthenticationMode},
+    };
+
+    let temporary = tempfile::tempdir().unwrap();
+    let mut field = Field::new(Draft::Login, "");
+    let user_id = uuid::Uuid::now_v7();
+    let client = field.app.companion_api.clone();
+    let manager = AuthManager::with_context(
+        client.clone(),
+        Arc::new(AuthStorage::with_cache_path(
+            temporary.path().join("auth.enc"),
+        )),
+        temporary.path().join("device.json"),
+    );
+    client
+        .set_token(Some(AuthToken {
+            access_token: "synthetic-ended-login".into(),
+            refresh_token: "synthetic-refresh".into(),
+            expires_in: 900,
+            session_id: Some(uuid::Uuid::now_v7()),
+            device_session_id: None,
+            user_id: Some(user_id),
+            scope: SessionScope::Full,
+        }))
+        .await;
+    field.app.is_authenticated = true;
+    field.app.domains.auth.state.is_authenticated = true;
+    field.app.domains.auth.state.auth_flow =
+        AuthenticationFlow::Authenticated {
+            user: User {
+                id: user_id,
+                username: "synthetic-user".into(),
+                display_name: "Synthetic user".into(),
+                avatar_url: None,
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+                last_login: None,
+                is_active: true,
+                email: None,
+                preferences: Default::default(),
+            },
+            mode: AuthenticationMode::Online,
+        };
+    field.app.focus.register_settings_fields(
+        "profile-before-retirement".into(),
+        vec![Id::from("profile-name"), Id::from("profile-password")],
+    );
+    field.tree = Tree::empty();
+    let session = client.admin_session().unwrap();
+    let retirement = manager.retire_revoked_session(&session).await.unwrap();
+    field
+        .message(DomainMessage::Auth(AuthMessage::SessionRetired {
+            session,
+            notice: None,
+            result: Ok(Some(retirement)),
+        }))
+        .await;
+
+    // A pointer click can focus username without repairing the traversal group.
+    field.operate(Box::new(input_focus::ensure(
+        ids::auth_pre_auth_username(),
+        input_focus::Placement::Preserve,
+    )));
+    field.text("u").await;
+    field
+        .message(DomainMessage::Focus(FocusMessage::Traverse {
+            backwards: false,
+        }))
+        .await;
+    field.text("p").await;
+    field
+        .message(DomainMessage::Focus(FocusMessage::Traverse {
+            backwards: true,
+        }))
+        .await;
+    field.text("x").await;
+
+    let AuthenticationFlow::PreAuthLogin {
+        username, password, ..
+    } = &field.app.domains.auth.state.auth_flow
+    else {
+        panic!("retirement must return to password sign-in");
+    };
+    assert_eq!(username, "ux");
+    assert_eq!(password.as_str(), "p");
+    assert!(client.get_token().await.is_none());
 }
 
 #[tokio::test]
