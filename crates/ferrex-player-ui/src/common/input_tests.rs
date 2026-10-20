@@ -738,6 +738,105 @@ async fn input_single_field_tab_and_reactivation_preserve_selection() {
 }
 
 #[tokio::test]
+async fn collection_detail_tab_traverses_native_targets_in_both_directions() {
+    use crate::common::focus::FocusMessage;
+    use crate::domains::ui::types::ViewState;
+
+    fn focused_inputs(tree: &Tree) -> Vec<bool> {
+        if tree.tag
+            == iced::advanced::widget::tree::Tag::of::<text_input::State<()>>()
+        {
+            vec![
+                tree.state
+                    .downcast_ref::<text_input::State<()>>()
+                    .is_focused(),
+            ]
+        } else {
+            tree.children.iter().flat_map(focused_inputs).collect()
+        }
+    }
+
+    let mut field = Field::new(Draft::Password, "abcd");
+    field.app.domains.search.state.presentation = SearchPresentation::Hidden;
+    field.app.domains.ui.state.view = ViewState::CollectionDetail {
+        collection_id: ferrex_core::api::types::collections::CollectionId(
+            uuid::Uuid::new_v4(),
+        ),
+    };
+    field.app.focus.clear();
+    assert!(!field.app.focus.allow_traversal());
+    input_focus::synchronize(&mut field.app);
+    field.operate(Box::new(input_focus::ensure(
+        field.draft.id(),
+        input_focus::Placement::Preserve,
+    )));
+
+    // Drain the production reducer's operations against retained native input
+    // states. Merely receiving a nonempty Task would miss a wrong scope/order.
+    for (backwards, expected) in
+        [(false, vec![false, true]), (true, vec![true, false])]
+    {
+        field
+            .message(DomainMessage::Focus(FocusMessage::Traverse { backwards }))
+            .await;
+        assert_eq!(focused_inputs(&field.tree), expected);
+    }
+
+    // A queued main-window traversal cannot act after its input scene changes.
+    let task = crate::update::update(
+        &mut field.app,
+        DomainMessage::Focus(FocusMessage::Traverse { backwards: false }),
+    );
+    field.app.domains.ui.state.view = ViewState::AdminDashboard;
+    input_focus::synchronize(&mut field.app);
+    field.drain(task).await;
+    assert_eq!(focused_inputs(&field.tree), vec![true, false]);
+
+    // The new admission is limited to ordinary collection detail. Other routes,
+    // couch remote policy and open Search keep their existing input ownership.
+    field
+        .message(DomainMessage::Focus(FocusMessage::Traverse {
+            backwards: false,
+        }))
+        .await;
+    assert_eq!(focused_inputs(&field.tree), vec![true, false]);
+    field.app.domains.ui.state.view = ViewState::CollectionDetail {
+        collection_id: ferrex_core::api::types::collections::CollectionId(
+            uuid::Uuid::new_v4(),
+        ),
+    };
+    field.app.interface_mode = crate::state::InterfaceMode::TenFoot;
+    field
+        .message(DomainMessage::Focus(FocusMessage::Traverse {
+            backwards: false,
+        }))
+        .await;
+    assert_eq!(focused_inputs(&field.tree), vec![true, false]);
+    field.app.interface_mode = crate::state::InterfaceMode::Desktop;
+    field.app.domains.search.state.presentation = SearchPresentation::Overlay;
+    field
+        .message(DomainMessage::Focus(FocusMessage::Traverse {
+            backwards: false,
+        }))
+        .await;
+    assert_eq!(focused_inputs(&field.tree), vec![true, false]);
+
+    // An explicitly active form group retains Tab authority over the background
+    // collection route; reverse traversal cannot escape its only input.
+    field.app.domains.search.state.presentation = SearchPresentation::Hidden;
+    field.app.focus.register_settings_fields(
+        "collection-form-boundary".into(),
+        vec![Draft::Search.id()],
+    );
+    for backwards in [false, true] {
+        field
+            .message(DomainMessage::Focus(FocusMessage::Traverse { backwards }))
+            .await;
+        assert_eq!(focused_inputs(&field.tree), vec![false, true]);
+    }
+}
+
+#[tokio::test]
 async fn input_ownership_includes_fields_outside_the_previous_allowlist() {
     let mut field = Field::new(Draft::Pin, "abcd");
     let mut element = view(&field.app, field.draft, field.window);

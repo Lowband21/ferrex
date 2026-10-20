@@ -313,6 +313,16 @@ pub fn update(
                             state,
                         ) {
                             crate::domains::ui::views::browse_controls::traverse_task(state, backwards)
+                        } else if !state.interface_mode.is_tenfoot()
+                            && !state.domains.search.state.presentation.is_open()
+                            && matches!(
+                                state.domains.ui.state.view,
+                                crate::domains::ui::types::ViewState::CollectionDetail { .. }
+                            )
+                        {
+                            // Collections expose the same native focus targets;
+                            // keep ordinary Tab in the current window/scene.
+                            crate::domains::ui::views::browse_controls::traverse_task(state, backwards)
                         } else {
                             Task::none()
                         }
