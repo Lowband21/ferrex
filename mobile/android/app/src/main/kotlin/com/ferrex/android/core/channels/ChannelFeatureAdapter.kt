@@ -358,6 +358,48 @@ internal class ChannelFeatureAdapter(
         } ?: return ApiResult.HttpError(409, "Current channel playback is unavailable")
         return runtime.nextTurn(context)
     }
+    fun directoryReadVisit() = ChannelDirectoryReadVisit { expected ->
+        // Resolve the live scene: a paused composition can still hold an older frame.
+        snapshot().fence?.takeIf { it.binding == expected }?.let(::refreshDirectory)
+    }
+    /** Freshness is a read through the existing owner; it must not replace an editor or board. */
+    fun refreshDirectory(fence: ChannelFeatureFence): Boolean = synchronized(lock) {
+        if (!accepts(fence) || fence.scene.surface != ChannelSurface.Directory || form.value?.visible == true) return false
+        controller.reload()
+        true
+    }
     fun reload(fence: ChannelFeatureFence): Boolean = synchronized(lock) { if (!accepts(fence)) false else { controller.reload(); true } }
     fun retryRecovery(fence: ChannelFeatureFence): Boolean = synchronized(lock) { accepts(fence) && controller.retryPending() }
 }
+
+/** Main-scope lifetime of one composed caller; each foreground visit admits one fresh read. */
+internal class ChannelDirectoryReadVisit(private val refresh: (ChannelBinding) -> Unit) {
+    private var active = true
+    private var foreground = false
+    private var binding: ChannelBinding? = null
+    private var requested: ChannelBinding? = null
+
+    fun bind(next: ChannelBinding?) {
+        if (!active) return
+        if (binding != next) { binding = next; requested = null }
+        refreshIfNeeded()
+    }
+
+    fun setForeground(next: Boolean) {
+        if (!active || foreground == next) return
+        foreground = next
+        if (next) requested = null
+        refreshIfNeeded()
+    }
+
+    fun close() { active = false; binding = null; requested = null }
+
+    private fun refreshIfNeeded() {
+        val current = binding ?: return
+        if (!active || !foreground || requested == current) return
+        // Consume before dispatch: synchronous publications and read failure cannot loop.
+        requested = current
+        refresh(current)
+    }
+}
+

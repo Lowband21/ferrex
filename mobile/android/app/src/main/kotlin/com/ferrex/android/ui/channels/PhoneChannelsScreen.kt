@@ -25,6 +25,9 @@ import com.ferrex.android.core.library.*
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import kotlinx.coroutines.delay
 import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /** Shell, authority, image readiness and retained playback dispatch remain Foundation-owned. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -41,6 +44,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     var model by remember(feature) { mutableStateOf(feature.snapshot()) }
     LaunchedEffect(feature) { feature.changes.collect { model = feature.snapshot() } }
     val binding = model.fence?.binding
+    ChannelDirectoryRefresh(feature, binding)
     val visibleArtwork = remember(binding) { mutableStateMapOf<ImageRequestKey, Int>() }
     val visibleImageKeys = visibleArtwork.keys.toSet()
     LaunchedEffect(binding, visibleImageKeys) { binding?.let { onImageDemand(it, visibleImageKeys) } }
@@ -285,6 +289,28 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
             }
         }
     }
+}
+
+/** Entry and foreground own freshness; scene/data publications are not new visits. */
+@Composable
+private fun ChannelDirectoryRefresh(feature: ChannelFeatureAdapter, binding: ChannelBinding?) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val visit = remember(feature, lifecycle) { feature.directoryReadVisit() }
+    DisposableEffect(visit, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> visit.setForeground(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> visit.setForeground(false)
+                Lifecycle.Event.ON_DESTROY -> visit.close()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        visit.setForeground(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        onDispose { visit.close(); lifecycle.removeObserver(observer) }
+    }
+    // Late authority admission can arrive after ON_RESUME. Equal binding publications are coalesced.
+    SideEffect { visit.bind(binding) }
 }
 
 /** Hiding a draft does not replace its scroll identity; discard/new form/authority does. */

@@ -89,6 +89,180 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun directoryReadVisitFindsExternalAdditionsOncePerEntryAndForegroundWithLateBinding() = runTest {
+        var title = "Before entry"
+        var reads = 0
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
+                reads++
+                return ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition().copy(title = title))))
+            }
+        } }
+        val visit = rig.adapter.directoryReadVisit()
+        visit.setForeground(true); visit.bind(null); runCurrent()
+        assertEquals(0, reads)
+        rig.bind(); runCurrent()
+        val directory = rig.fence()
+        val initialReads = reads
+        title = "Added before admission"
+        visit.bind(rig.active); runCurrent()
+        assertEquals(initialReads + 1, reads)
+        assertEquals(listOf(title), rig.adapter.snapshot().directory!!.items.map { it.title })
+        repeat(3) { visit.bind(rig.active); visit.setForeground(true) }
+        runCurrent(); assertEquals(initialReads + 1, reads)
+
+        visit.close()
+        title = "Added before re-entry"
+        visit.bind(rig.active); visit.setForeground(false); visit.setForeground(true)
+        runCurrent(); assertEquals(initialReads + 1, reads) // Retired lifecycle callbacks are inert.
+        val reentry = rig.adapter.directoryReadVisit()
+        reentry.bind(rig.active); reentry.setForeground(true); runCurrent()
+        assertEquals(initialReads + 2, reads)
+        assertEquals(listOf(title), rig.adapter.snapshot().directory!!.items.map { it.title })
+        reentry.setForeground(false)
+        title = "Added while background"
+        reentry.bind(rig.active); runCurrent(); assertEquals(initialReads + 2, reads)
+        reentry.setForeground(true); reentry.setForeground(true); reentry.bind(rig.active); runCurrent()
+        assertEquals(initialReads + 3, reads)
+        assertEquals(listOf(title), rig.adapter.snapshot().directory!!.items.map { it.title })
+        assertEquals(directory, rig.fence())
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
+    @Test fun directoryReadVisitKeepsFailedForegroundReadTruthfulWithoutPublicationRetryLoop() = runTest {
+        var reads = 0
+        var answer: ChannelResult<List<ChannelDocument>> = ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition())))
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
+                reads++; return answer
+            }
+        } }
+        rig.bind(); runCurrent()
+        val visit = rig.adapter.directoryReadVisit()
+        visit.bind(rig.active); visit.setForeground(true); runCurrent()
+        val before = rig.adapter.snapshot().directory!!.items
+        val initialReads = reads
+        val failure = ChannelFailure("channel_transport_unavailable", 503, ChannelDelivery.ReadOnly)
+        answer = ChannelResult.Failure(failure)
+        visit.setForeground(false); visit.setForeground(true); runCurrent()
+        assertEquals(initialReads + 1, reads)
+        assertEquals(failure, rig.controller.admittedState().failure)
+        assertEquals(before, rig.adapter.snapshot().directory!!.items)
+        answer = ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition().copy(title = "Fresh after next visit"))))
+        repeat(3) { visit.bind(rig.active); visit.setForeground(true) }
+        runCurrent()
+        assertEquals(initialReads + 1, reads)
+        assertEquals(failure, rig.controller.admittedState().failure)
+        visit.setForeground(false); visit.setForeground(true); runCurrent()
+        assertEquals(initialReads + 2, reads)
+        assertNull(rig.controller.admittedState().failure)
+        assertEquals(listOf("Fresh after next visit"), rig.adapter.snapshot().directory!!.items.map { it.title })
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
+    @Test fun directoryRefreshFindsExternalAdditionsAndRetainsTheHiddenPickerCaller() = runTest {
+        var definitions = emptyList<ChannelDocument>()
+        var reads = 0
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
+                reads++; return ChannelResult.Success(definitions)
+            }
+        } }
+        rig.bind(); runCurrent()
+        assertTrue(rig.adapter.snapshot().directory!!.items.isEmpty())
+        val originalDirectory = rig.fence()
+        assertTrue(rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+        assertTrue(rig.adapter.edit(rig.key(), ChannelFormEdit.Title("Retained draft")))
+        val query = ChannelSourceQuery(ChannelSourceCatalogKind.Series, rig.active.route.permittedLibraries.first(), "Castle")
+        val option = ChannelSourceOption("series:$CH_MEDIA", PersonalSource.Series(CollectionMediaId("series", CH_MEDIA)), "Castle", query.libraryId)
+        rig.sources.answer = { binding, requested -> ChannelResult.Success(ChannelSourcePage(binding, requested, listOf(option), 1, null, ChannelSourceCoverage.CachedOnly)) }
+        assertTrue(rig.adapter.editNavigation(rig.key()) { it.copy(picker = "personal",
+            pickerState = ChannelAuthoringPickerState(text = query.text, catalog = "series", library = query.libraryId),
+            pickerViewport = ChannelAuthoringViewport(2, 17)) })
+        assertTrue(rig.adapter.loadSources(rig.fence(), query)); runCurrent()
+        val beforeVisibleRefresh = reads
+        assertFalse(rig.adapter.refreshDirectory(rig.fence())) // A local editor can still have a Directory controller scene.
+        runCurrent(); assertEquals(beforeVisibleRefresh, reads)
+        assertTrue(rig.adapter.hideEditor(rig.key())); runCurrent()
+        val retained = rig.adapter.retainedForm()
+        val picker = rig.adapter.sourcePicker.value
+        val directory = rig.fence()
+        definitions = listOf(ChannelDocument.Personal(personalDefinition().copy(title = "Added elsewhere")))
+        rig.bind(); runCurrent() // Equal authority is still a no-op; visibility owns freshness.
+        assertTrue(rig.adapter.snapshot().directory!!.items.isEmpty())
+        assertFalse(rig.adapter.refreshDirectory(originalDirectory))
+        assertTrue(rig.adapter.refreshDirectory(directory)); runCurrent()
+        assertEquals(listOf("Added elsewhere"), rig.adapter.snapshot().directory!!.items.map { it.title })
+        assertEquals(directory, rig.fence())
+        assertEquals(retained, rig.adapter.retainedForm())
+        assertEquals(picker, rig.adapter.sourcePicker.value)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
+    @Test fun laterDirectoryRefreshRejectsAnUncancellableOlderListResponse() = runTest {
+        var answer: suspend () -> ChannelResult<List<ChannelDocument>> = { ChannelResult.Success(emptyList()) }
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = answer()
+        } }
+        rig.bind(); runCurrent()
+        val directory = rig.fence()
+        val old = CompletableDeferred<ChannelResult<List<ChannelDocument>>>()
+        answer = { withContext(NonCancellable) { old.await() } }
+        try {
+            val visit = rig.adapter.directoryReadVisit()
+            visit.bind(rig.active); visit.setForeground(true); runCurrent()
+            answer = { ChannelResult.Success(listOf(ChannelDocument.Personal(personalDefinition().copy(title = "Newest directory")))) }
+            visit.setForeground(false); visit.setForeground(true); runCurrent()
+            assertEquals(listOf("Newest directory"), rig.adapter.snapshot().directory!!.items.map { it.title })
+        } finally { old.complete(ChannelResult.Success(emptyList())) }
+        runCurrent()
+        assertEquals(listOf("Newest directory"), rig.adapter.snapshot().directory!!.items.map { it.title })
+        assertEquals(directory, rig.fence())
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
+    @Test fun obsoleteDirectorySceneAndAuthorityCannotRefreshOrReplaceTheBoardCaller() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        val directory = rig.fence()
+        val visit = rig.adapter.directoryReadVisit()
+        visit.bind(directory.binding)
+        assertTrue(rig.adapter.open(directory, CH_CHANNEL)); runCurrent()
+        val board = rig.adapter.snapshot().board
+        assertNotNull(board)
+        val boardReads = rig.transport.reads
+        visit.setForeground(true); runCurrent()
+        assertEquals(boardReads, rig.transport.reads)
+        assertFalse(rig.adapter.refreshDirectory(directory))
+        assertFalse(rig.adapter.refreshDirectory(rig.fence()))
+        runCurrent(); assertEquals(board, rig.adapter.snapshot().board)
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        val replacement = rig.fence()
+        val replacementReads = rig.transport.reads
+        visit.setForeground(false); visit.setForeground(true); runCurrent()
+        assertEquals(replacementReads, rig.transport.reads)
+        assertFalse(rig.adapter.refreshDirectory(replacement.copy(binding = directory.binding)))
+        assertEquals(replacement, rig.fence())
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
+    @Test fun directoryRefreshPreservesRestoredUnknownCommandWithoutReplayOrJournalRescan() = runTest {
+        val rig = FeatureRig(backgroundScope)
+        val pending = ChannelPendingRecord(ChannelJournalScope.from(rig.active), 1, 2,
+            ChannelMutation.personal(CH_CHANNEL, PersonalCommandRequest(CH_OPERATION, 3, 2, 1, CH_DEVICE,
+                PersonalCommand.Resume(CH_CHANNEL)), ChannelNegotiation(true, true)), true)
+        rig.store.records[pending.scope] = pending
+        rig.bind(); runCurrent()
+        rig.store.broken = true // A directory read must not reopen the already restored journal.
+        val directory = rig.fence()
+        val visit = rig.adapter.directoryReadVisit()
+        visit.bind(rig.active); visit.setForeground(true); runCurrent()
+        assertEquals(pending, rig.controller.admittedState().pending)
+        assertEquals(ChannelFeatureStatus.RecoveryRequired, rig.controller.admittedState().status)
+        assertEquals(mapOf(pending.scope to pending), rig.store.records)
+        assertEquals(directory, rig.fence())
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.events.isEmpty()); assertNull(rig.runtime.owned)
+    }
+
     @Test fun collectionSourceArtworkKeepsEntityPresentationWithoutChangingTheRetainedFormOrCrossingAuthority() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         val source = personalDraft().sources.single().copy(source = PersonalSource.Collection(CH_SOURCE))
