@@ -8,7 +8,13 @@ use super::{
     selected_session, text_probe, upcoming_editable,
 };
 use crate::{
-    domains::ui::{theme, widgets::image_for::image_for},
+    domains::ui::{
+        theme,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle,
+        },
+        widgets::image_for::image_for,
+    },
     infra::design_tokens::surfaces::SurfaceTokens,
 };
 use ferrex_model::{ImageSize, SeriesID};
@@ -498,7 +504,7 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
         }
         let idle =
             !s.busy && s.commands.pending.is_none() && s.save_attempt.is_none();
-        let mut controls = row![].spacing(8);
+        let mut controls = row![].spacing(sizes.scale(8.0));
         if !d.archived && !d.preview.entries.is_empty() {
             let (title, message) = if s.mode.mode.active_channel_id.is_some()
                 && s.mode.mode.active_channel_id != s.selected
@@ -511,8 +517,13 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
             } else {
                 ("Start channel", ChannelsMessage::Start)
             };
-            controls =
-                controls.push(action(state, p, title, message, idle, true));
+            controls = controls.push(
+                action(state, p, title, message, idle, true).style(
+                    ControlStyle::new(sizes)
+                        .contextual()
+                        .button(ControlRole::Primary, ControlState::default()),
+                ),
+            );
             if s.mode.mode.active_channel_id == s.selected {
                 controls = controls
                     .push(action(
@@ -549,8 +560,35 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
                 ));
             }
         }
+        controls = controls
+            .push(action(
+                state,
+                p,
+                "Edit program",
+                ChannelsMessage::Edit,
+                editable,
+                false,
+            ))
+            .push(action(
+                state,
+                p,
+                if d.archived { "Unarchive" } else { "Archive" },
+                ChannelsMessage::Archive,
+                editable,
+                false,
+            ));
+        if session.is_some() && !d.archived {
+            controls = controls.push(action(
+                state,
+                p,
+                "Edit upcoming",
+                ChannelsMessage::BeginTailEdit,
+                idle && upcoming_editable(s),
+                false,
+            ));
+        }
         let position = session.map(|v| v.position_ms).unwrap_or(0);
-        let mut foot = column![
+        let foot = column![
             label(
                 state,
                 format!(
@@ -562,37 +600,8 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
                 16.0
             ),
             controls.wrap(),
-            row![
-                action(
-                    state,
-                    p,
-                    "Edit program",
-                    ChannelsMessage::Edit,
-                    editable,
-                    false
-                ),
-                action(
-                    state,
-                    p,
-                    if d.archived { "Unarchive" } else { "Archive" },
-                    ChannelsMessage::Archive,
-                    editable,
-                    false
-                )
-            ]
-            .spacing(8)
         ]
-        .spacing(6);
-        if session.is_some() && !d.archived {
-            foot = foot.push(action(
-                state,
-                p,
-                "Edit upcoming",
-                ChannelsMessage::BeginTailEdit,
-                idle && upcoming_editable(s),
-                false,
-            ));
-        }
+        .spacing(sizes.scale(6.0));
         footer = foot.into();
     }
     let details = column![

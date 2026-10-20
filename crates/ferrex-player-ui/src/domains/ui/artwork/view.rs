@@ -74,7 +74,9 @@ fn control<'a>(
     let button = button(text(label).size(font))
         .on_press_maybe(enabled.then(|| event.clone()))
         .padding([8.0 * scale, 12.0 * scale])
-        .style(if primary {
+        .style(if !enabled {
+            theme::Button::Disabled.style()
+        } else if primary {
             theme::Button::Primary.style()
         } else {
             theme::Button::Secondary.style()

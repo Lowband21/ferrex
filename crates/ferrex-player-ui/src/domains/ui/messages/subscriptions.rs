@@ -69,6 +69,11 @@ pub fn subscription_with_keyboard(
                 state,
             ));
     let mut subscriptions = vec![];
+    if keyboard_enabled {
+        subscriptions.push(
+            crate::domains::ui::settings_ui::keyboard::subscription(state),
+        );
+    }
     subscriptions.push(
         crate::domains::ui::channels::personal_root::subscription(state),
     );

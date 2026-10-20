@@ -4,9 +4,12 @@ use crate::{
         settings::{SettingsSection, sections::theme::background},
         ui::{
             messages::UiMessage,
-            shell_ui::{UiShellMessage, update_shell_ui},
+            settings_ui::{SettingsUiMessage, keyboard as settings_keyboard},
+            shell_ui::UiShellMessage,
             types::ViewState,
+            update::update_ui,
             views::settings::view_unified_settings,
+            windows::WindowKind,
         },
     },
     state::State,
@@ -24,6 +27,7 @@ use iced::{
 };
 use iced_runtime::{UserInterface, user_interface::Cache};
 use iced_test::Selector;
+use std::collections::VecDeque;
 
 struct Frame {
     state: Box<State>,
@@ -32,13 +36,22 @@ struct Frame {
     size: Size,
 }
 fn view(state: &State) -> iced::Element<'_, DomainMessage> {
-    iced::widget::column![
+    let page = iced::widget::column![
         crate::domains::ui::views::header::view_header(state)
             .map(DomainMessage::Ui),
         view_unified_settings(state).map(DomainMessage::Ui),
     ]
     .height(iced::Length::Fill)
-    .into()
+    .into();
+    if let Some(modal) =
+        crate::domains::ui::views::admin::view_library_maintenance_confirmation(
+            state,
+        )
+    {
+        iced::widget::stack![page, modal.map(DomainMessage::Ui)].into()
+    } else {
+        page
+    }
 }
 #[derive(Default)]
 struct Scrolls(Vec<(Option<Id>, Vector)>);
@@ -70,6 +83,9 @@ impl Frame {
             );
         }
         let mut state = Box::new(State::new("http://127.0.0.1:9".into()));
+        state
+            .windows
+            .set(WindowKind::Main, iced::window::Id::unique());
         state.window_size = size;
         state.domains.ui.state.scaling_context.set_user_scale(scale);
         let design = state.domains.ui.state.size_provider.design.clone();
@@ -213,6 +229,97 @@ impl Frame {
         assert_eq!(statuses.len(), 1);
         (event, statuses[0])
     }
+
+    fn window(&self) -> iced::window::Id {
+        self.state.windows.get(WindowKind::Main).unwrap()
+    }
+
+    fn route_escape(
+        &self,
+        event: Event,
+        status: Status,
+        window: iced::window::Id,
+    ) -> Option<DomainMessage> {
+        settings_keyboard::owner(&self.state).and_then(|owner| {
+            settings_keyboard::ignored_escape_window(event, status, window)
+                .and_then(|window| {
+                    settings_keyboard::escape_for_owner(owner, window)
+                })
+        })
+    }
+
+    async fn dispatch(&mut self, messages: Vec<DomainMessage>) -> usize {
+        let mut messages = VecDeque::from(messages);
+        let mut backs = 0;
+        while let Some(message) = messages.pop_front() {
+            let DomainMessage::Ui(message) = message else {
+                assert!(
+                    matches!(message, DomainMessage::Focus(_)),
+                    "unexpected effect: {message:?}"
+                );
+                continue;
+            };
+            let back = matches!(
+                &message,
+                UiMessage::Shell(UiShellMessage::NavigateBack)
+            );
+            assert!(
+                back || matches!(
+                    &message,
+                    UiMessage::Settings(
+                        SettingsUiMessage::Escape(_)
+                            | SettingsUiMessage::HideLibraryMaintenanceConfirm
+                            | SettingsUiMessage::Workspace(
+                                crate::domains::settings::workspace::Message::Cancel
+                            )
+                    )
+                ),
+                "Escape must cancel or return, never execute a settings action: {message:?}"
+            );
+            let result = update_ui(&mut self.state, message);
+            if back {
+                // The real Back reducer ran; restoration tasks are outside this keyboard check.
+                backs += 1;
+                continue;
+            }
+            if let Some(mut output) =
+                iced_runtime::task::into_stream(result.task)
+            {
+                while let Some(action) = output.next().await {
+                    if let iced_runtime::Action::Output(message) = action {
+                        messages.push_back(message);
+                    }
+                }
+            }
+        }
+        backs
+    }
+
+    async fn routed_escape(&mut self, repeat: bool) -> (Status, usize) {
+        let mut event =
+            iced_test::simulator::press_key(Key::Named(Named::Escape), None);
+        if let Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            repeat: value,
+            ..
+        }) = &mut event
+        {
+            *value = repeat;
+        }
+        let (statuses, mut messages) = self
+            .event(std::slice::from_ref(&event), mouse::Cursor::Unavailable);
+        let status = statuses[0];
+        if let Some(message) = self.route_escape(event, status, self.window()) {
+            messages.push(message);
+        }
+        (status, self.dispatch(messages).await)
+    }
+
+    fn release_escape(&mut self) {
+        self.event(
+            &[iced_test::simulator::release_key(Key::Named(Named::Escape))],
+            mouse::Cursor::Unavailable,
+        );
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -224,10 +331,10 @@ async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back
         frame.state.domains.settings.theme.accent_color.harmony_mode;
     frame.open("settings-dropdown:Color Harmony");
     let scrolls = frame.scrolls();
-    let window = iced::window::Id::unique();
+    let window = frame.window();
     let (event, status) = frame.escape(false);
     assert_eq!(status, Status::Captured);
-    assert!(background::escape_key_event(event, status, window).is_none());
+    assert!(frame.route_escape(event, status, window).is_none());
     assert_eq!(
         frame.scrolls(),
         scrolls,
@@ -244,7 +351,7 @@ async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back
     assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
     let (event, status) = frame.escape(true);
     assert!(
-        background::escape_key_event(event, status, window).is_none(),
+        frame.route_escape(event, status, window).is_none(),
         "holding the dismissal key cannot navigate behind the menu"
     );
     frame.event(
@@ -257,32 +364,10 @@ async fn native_settings_dropdown_escape_dismisses_menu_before_exact_parent_back
         Status::Ignored,
         "closed native dropdown yields normal page Back"
     );
-    let message = background::escape_key_event(event, status, window)
-        .expect("original page shortcut remains active");
-    let DomainMessage::Ui(UiMessage::Settings(
-        crate::domains::ui::settings_ui::SettingsUiMessage::Background(message),
-    )) = message
-    else {
-        panic!("existing appearance shortcut")
-    };
-    let mut output = iced_runtime::task::into_stream(
-        background::update(&mut frame.state, message).task,
-    )
-    .unwrap();
-    let mut backs = 0;
-    while let Some(action) = output.next().await {
-        let iced_runtime::Action::Output(DomainMessage::Ui(UiMessage::Shell(
-            UiShellMessage::NavigateBack,
-        ))) = action
-        else {
-            panic!("one original Back effect")
-        };
-        backs += 1;
-        drop(update_shell_ui(
-            &mut frame.state,
-            UiShellMessage::NavigateBack,
-        ));
-    }
+    let message = frame
+        .route_escape(event, status, window)
+        .expect("shared Settings page shortcut remains active");
+    let backs = frame.dispatch(vec![message]).await;
     assert_eq!(backs, 1);
     assert!(matches!(
         frame.state.domains.ui.state.view,
@@ -306,9 +391,9 @@ async fn native_settings_dropdown_escape_shared_quality_and_compact_selector() {
             frame.state.domains.settings.display.library_poster_quality;
         frame.open(target);
         let scrolls = frame.scrolls();
-        assert_eq!(frame.escape(false).1, Status::Captured);
+        assert_eq!(frame.routed_escape(false).await, (Status::Captured, 0));
         assert_eq!(frame.scrolls(), scrolls);
-        assert_eq!(frame.escape(false).1, Status::Ignored);
+        assert_eq!(frame.routed_escape(true).await.1, 0);
         assert_eq!(
             frame.state.domains.settings.display.library_poster_quality,
             original
@@ -318,5 +403,200 @@ async fn native_settings_dropdown_escape_shared_quality_and_compact_selector() {
             SettingsSection::Display
         );
         assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+        frame.release_escape();
+        assert_eq!(frame.routed_escape(false).await, (Status::Ignored, 1));
+        assert!(matches!(
+            frame.state.domains.ui.state.view,
+            ViewState::Library
+        ));
+        assert!(frame.state.domains.ui.state.navigation_history.is_empty());
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_settings_dropdown_escape_confirmation_keeps_draft_before_page_back()
+ {
+    use crate::domains::settings::workspace::{Action, Draft, Route};
+    let mut frame =
+        Frame::new(SettingsSection::Display, Size::new(1440.0, 900.0), 1.0)
+            .await;
+    let mut draft = Draft::default();
+    draft
+        .fields
+        .insert("display_name".into(), "Keep this edit".into());
+    frame
+        .state
+        .domains
+        .settings
+        .workspace
+        .drafts
+        .insert(Route::Profile, draft);
+    let (event, status) = frame.escape(false);
+    let queued = frame.route_escape(event, status, frame.window()).unwrap();
+    frame.state.domains.settings.workspace.confirm = Some(Action::Save);
+    assert_eq!(frame.dispatch(vec![queued]).await, 0);
+    assert!(
+        frame.state.domains.settings.workspace.confirm.is_some(),
+        "queued page Escape cannot dismiss a newly opened child"
+    );
+    frame.release_escape();
+
+    assert_eq!(frame.routed_escape(false).await, (Status::Captured, 0));
+    assert!(frame.state.domains.settings.workspace.confirm.is_none());
+    assert_eq!(
+        frame.state.domains.settings.workspace.drafts[&Route::Profile]
+            .text("display_name"),
+        "Keep this edit"
+    );
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+
+    frame.release_escape();
+    assert_eq!(frame.routed_escape(false).await, (Status::Ignored, 1));
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::Library
+    ));
+    assert_eq!(
+        frame.state.domains.settings.workspace.drafts[&Route::Profile]
+            .text("display_name"),
+        "Keep this edit"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_settings_dropdown_escape_maintenance_cancels_before_page_back()
+{
+    let mut frame =
+        Frame::new(SettingsSection::Display, Size::new(1440.0, 900.0), 1.0)
+            .await;
+    frame
+        .state
+        .domains
+        .ui
+        .state
+        .library_maintenance_confirmation =
+        Some(crate::domains::ui::LibraryMaintenanceAction::ClearAllData);
+    assert_eq!(frame.routed_escape(false).await.1, 0);
+    assert!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .library_maintenance_confirmation
+            .is_none()
+    );
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+    assert_eq!(frame.routed_escape(true).await.1, 0);
+    frame.release_escape();
+    assert_eq!(frame.routed_escape(false).await, (Status::Ignored, 1));
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::Library
+    ));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_settings_dropdown_escape_theme_editor_retains_preview_until_page_back()
+ {
+    let mut frame =
+        Frame::new(SettingsSection::Theme, Size::new(1440.0, 900.0), 1.0).await;
+    let (source, pair) = crate::infra::background::tests::fixture();
+    frame.state.background.loaded = true;
+    frame.state.background.selected_source = Some(source);
+    frame.state.background.selected = pair;
+    drop(background::update(
+        &mut frame.state,
+        background::Message::Regenerate,
+    ));
+    drop(background::update(
+        &mut frame.state,
+        background::Message::OpenColor,
+    ));
+    drop(background::update(
+        &mut frame.state,
+        background::Message::SetHue(14564),
+    ));
+    assert!(frame.state.background.editor);
+    let preview_epoch =
+        frame.state.background.candidate.as_ref().unwrap().epoch;
+    let hue = frame.state.background.hue;
+
+    assert_eq!(frame.routed_escape(false).await.1, 0);
+    assert!(!frame.state.background.editor);
+    assert_eq!(
+        frame.state.background.candidate.as_ref().unwrap().epoch,
+        preview_epoch
+    );
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert_eq!(frame.routed_escape(true).await.1, 0);
+    assert!(frame.state.background.candidate.is_some());
+    frame.release_escape();
+    assert_eq!(frame.routed_escape(false).await.1, 1);
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::Library
+    ));
+    assert!(frame.state.background.candidate.is_none());
+    assert_eq!(frame.state.background.hue, hue);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn native_settings_dropdown_escape_rejects_other_and_replaced_windows() {
+    let mut frame =
+        Frame::new(SettingsSection::Display, Size::new(1440.0, 900.0), 1.0)
+            .await;
+    let owner = frame.window();
+    assert!(
+        settings_keyboard::ignored_escape_window(
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::new(30.0, 40.0)
+            }),
+            Status::Ignored,
+            owner,
+        )
+        .is_none(),
+        "pointer events never enter the Settings subscription stream"
+    );
+    let other = iced::window::Id::unique();
+    frame.state.windows.set(WindowKind::Search, other);
+    let (event, status) = frame.escape(false);
+    assert_eq!(status, Status::Ignored);
+    assert!(frame.route_escape(event.clone(), status, other).is_none());
+    assert_eq!(
+        frame
+            .dispatch(vec![DomainMessage::Ui(
+                SettingsUiMessage::Escape(other).into()
+            )])
+            .await,
+        0
+    );
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
+
+    let queued = frame.route_escape(event, status, owner).unwrap();
+    frame
+        .state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    assert_eq!(frame.dispatch(vec![queued]).await, 0);
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert_eq!(frame.state.domains.ui.state.navigation_history.len(), 1);
 }

@@ -1,3 +1,4 @@
+pub(crate) mod keyboard;
 pub mod update;
 
 use ferrex_core::player_prelude::UserScale;
@@ -89,6 +90,7 @@ impl From<RuntimeConfigMessage> for UiMessage {
 
 #[derive(Clone)]
 pub enum SettingsUiMessage {
+    Escape(iced::window::Id),
     PerformanceScrolled(f32),
     Workspace(crate::domains::settings::workspace::Message),
     // Unified settings navigation (new sidebar)
@@ -240,6 +242,7 @@ impl LibraryMaintenanceAction {
 impl SettingsUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Escape(_) => "UI::SettingsEscape",
             Self::PerformanceScrolled(_) => "UI::PerformanceScrolled",
             Self::Workspace(_) => "UI::AccountWorkspace",
             // Unified settings navigation
@@ -380,6 +383,9 @@ impl SettingsUiMessage {
 impl std::fmt::Debug for SettingsUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            SettingsUiMessage::Escape(window) => {
+                write!(f, "UI::SettingsEscape({window:?})")
+            }
             SettingsUiMessage::PerformanceScrolled(_) => {
                 write!(f, "UI::PerformanceScrolled")
             }
