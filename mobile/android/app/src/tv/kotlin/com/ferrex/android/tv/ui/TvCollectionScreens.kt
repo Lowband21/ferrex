@@ -28,6 +28,7 @@ import com.ferrex.android.core.image.*
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.tv.ui.foundation.*
+import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 internal data class TvCollectionAction(val id: String, val label: String, val enabled: Boolean = true, val select: () -> Unit)
 
@@ -165,7 +166,11 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
                     Key.DirectionUp -> if (directoryRestorer.state.lastTarget(directoryRestorer.screen)?.item == keys.firstOrNull()) onFocusHeader?.invoke() ?: false else false
                     else -> false
                 }
-            }, state = directoryList, contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            }, state = directoryList, contentPadding = PaddingValues(
+                horizontal = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset,
+                // The viewport translates outward by one inset; reserve the outline's inset as well.
+                vertical = TvCompactGeometry.focusViewportInset * 2,
+            ), verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(entries,key={it.id}) { a -> TvCompactButton(a.label,a.select,modifier=Modifier.fillMaxWidth(),
                     focusRequester=if(a.id==target) directoryEntry else req[a.id],onFocused={
                         directoryRestorer.record("directory",a.id)
@@ -175,8 +180,11 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
                         }
                     },testTag="tv-collection-${a.id}") {
                         val destination = state.destinations.firstOrNull { a.id == "destination:${it.identity.id}" }
-                        if (destination != null) EntityArtwork(ArtworkEntity("collection", destination.identity.id), destination.title,
-                            Modifier.width(48.dp).height(32.dp), fallback = destination.artwork?.presentationOrLegacy())
+                        if (destination != null) {
+                            EntityArtwork(ArtworkEntity("collection", destination.identity.id), destination.title,
+                                Modifier.width(48.dp).height(32.dp), fallback = destination.artwork?.presentationOrLegacy())
+                            Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
+                        }
                         TvCompactText(a.label, TvCompactTextRole.Control, Modifier.weight(1f), maxLines = 2)
                     } }
             }

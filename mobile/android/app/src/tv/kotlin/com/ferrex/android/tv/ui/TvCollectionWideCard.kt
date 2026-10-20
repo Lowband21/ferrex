@@ -10,6 +10,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -23,6 +24,8 @@ import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.tv.ui.foundation.TvActionRole
+import com.ferrex.android.ui.components.FerrexCompactArtPlaceholder
+import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 /** Approved 044 Wide card; immutable server/cache content and explicit existing actions only. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -57,7 +60,13 @@ internal fun TvCollectionWideCard(
                 Column(Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp)) {
                     Row(Modifier.heightIn(min = 64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.width(44.dp).offset(y = (-16).dp)) {
-                            if (card.artworkNotLoaded) PosterPlaceholder("Artwork not loaded", RoundedCornerShape(2.dp))
+                            if (card.artworkNotLoaded) FerrexCompactArtPlaceholder(
+                                label = "Artwork not loaded",
+                                contentDescription = "$semanticTitle. Artwork not loaded",
+                                modifier = Modifier.fillMaxWidth()
+                                    .aspectRatio(FerrexDesignTokens.Poster.AspectRatio)
+                                    .clip(RoundedCornerShape(2.dp)),
+                            )
                             else Poster(card.imageKey, card.title, card.publicFallbackPath, images, imageLoader, scope,
                                 shape = RoundedCornerShape(2.dp), compactMissingPoster = detailsEnabled)
                         }

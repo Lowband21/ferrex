@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.ui.artwork.EntityArtwork
+import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 /** Approved003 finite/personal TV viewing over the single retained shared feature. */
 @Composable
@@ -109,10 +110,12 @@ private fun Directory(p: TvChannelPresentation, focus: TvFocusRestorer, list: La
                 onFocused = { focus.record("channel-directory", definition.id) },
                 testTag = "tv-channel:${definition.id}") {
                 EntityArtwork(ArtworkEntity("channel", definition.id), definition.title, Modifier.width(88.dp).height(50.dp))
+                Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TvCompactText(definition.title, TvCompactTextRole.Section, maxLines = 2)
                     TvCompactText(if (definition.kind == ChannelProgramKind.Finite) "Collection channel" else "Personal channel", TvCompactTextRole.Metadata)
                 }
+                Spacer(Modifier.width(FerrexDesignTokens.Space.Md))
                 TvCompactText("Open", TvCompactTextRole.Control)
             }
         }

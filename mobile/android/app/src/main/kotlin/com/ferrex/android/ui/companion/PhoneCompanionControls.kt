@@ -132,7 +132,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                 if (presentation.oneOffs.isNotEmpty() || presentation.continuation != null || presentation.queueBoundaryPending ||
                     CompanionCapability.PlayNext in presentation.supportedControls)
                     CompanionLeafRow("Up next", presentation.continuation?.phoneLabel() ?: "${presentation.oneOffs.size} queued", onOpenQueue)
-                if (CompanionCapability.Transfer in presentation.supportedControls) CompanionLeafRow("Transfer playback", null, onOpenTransfer)
+                // Retained transfer facts remain readable when a new transfer is unavailable.
+                CompanionLeafRow(if (CompanionCapability.Transfer in presentation.supportedControls)
+                    "Transfer playback" else "Transfer history", null, onOpenTransfer)
                 CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus)
                 presentation.problem?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
                 Spacer(Modifier.height(8.dp))

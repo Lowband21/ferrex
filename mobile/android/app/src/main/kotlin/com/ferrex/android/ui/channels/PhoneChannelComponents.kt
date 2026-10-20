@@ -9,7 +9,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.channels.*
@@ -47,6 +51,37 @@ internal fun ChannelButton(label: String, enabled: Boolean = true, primary: Bool
     if (primary) Button(onClick, modifier.heightIn(min = 48.dp), enabled, shape = RoundedCornerShape(4.dp)) { Text(label, fontWeight = FontWeight.SemiBold) }
     else FilledTonalButton(onClick, modifier.heightIn(min = 48.dp), enabled, shape = RoundedCornerShape(4.dp),
         colors = ButtonDefaults.filledTonalButtonColors(containerColor = ChannelPhoneColors.Raised, contentColor = ChannelPhoneColors.Text)) { Text(label) }
+}
+/** Reserve each button's full label and padding before sharing the remaining width. */
+@Composable
+internal fun ChannelAuthoringActions(saveLabel: String, canSave: Boolean, onCancel: () -> Unit, onSave: () -> Unit) {
+    Layout(modifier = Modifier.fillMaxWidth(), content = {
+        ChannelButton("Cancel", onClick = onCancel)
+        ChannelButton(saveLabel, canSave, true, onClick = onSave)
+    }) { buttons, constraints ->
+        val gap = 12.dp.roundToPx()
+        val naturalWidths = buttons.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+        val naturalRowWidth = naturalWidths.sum() + gap
+        val width = constraints.constrainWidth(naturalRowWidth)
+        val horizontal = naturalRowWidth <= width
+        val remaining = (width - naturalRowWidth).coerceAtLeast(0)
+        val placeables = buttons.mapIndexed { index, button ->
+            val buttonWidth = if (horizontal) {
+                naturalWidths[index] + remaining / 2 + if (index == 1) remaining % 2 else 0
+            } else width
+            button.measure(constraints.copy(minWidth = buttonWidth, maxWidth = buttonWidth, minHeight = 0))
+        }
+        val contentHeight = if (horizontal) placeables.maxOf { it.height } else placeables.sumOf { it.height } + gap
+        layout(width, constraints.constrainHeight(contentHeight)) {
+            if (horizontal) {
+                placeables[0].placeRelative(0, (contentHeight - placeables[0].height) / 2)
+                placeables[1].placeRelative(placeables[0].width + gap, (contentHeight - placeables[1].height) / 2)
+            } else {
+                placeables[0].placeRelative(0, 0)
+                placeables[1].placeRelative(0, placeables[0].height + gap)
+            }
+        }
+    }
 }
 @Composable
 internal fun <T> ChannelChoices(label: String, choices: List<T>, selected: T?, enabled: Boolean, title: (T) -> String, onSelect: (T) -> Unit) {

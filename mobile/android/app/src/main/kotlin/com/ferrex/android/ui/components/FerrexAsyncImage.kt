@@ -298,17 +298,29 @@ private fun MediaArtBadges(badges: List<String>) {
 /** One measured label for missing art, including short Search slots at native large text sizes. */
 @Composable
 internal fun FerrexMissingArtPlaceholder(label: String, modifier: Modifier = Modifier, contentDescription: String? = null) {
+    FerrexCompactArtPlaceholder(label, modifier, contentDescription, compactLabel = "No\nart", stateLabel = "Missing artwork")
+}
+
+/** Fit status text to the actual art slot without changing font scale or the underlying image state. */
+@Composable
+internal fun FerrexCompactArtPlaceholder(
+    label: String,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null,
+    compactLabel: String? = null,
+    stateLabel: String? = null,
+) {
     val measurer = rememberTextMeasurer()
     val style = MaterialTheme.typography.bodySmall
     BoxWithConstraints(
         modifier.background(MaterialTheme.colorScheme.surfaceVariant).padding(6.dp).semantics(mergeDescendants = true) {
-            stateDescription = "Missing artwork"
+            stateLabel?.let { stateDescription = it }
             contentDescription?.let { this.contentDescription = it }
         },
         contentAlignment = Alignment.Center,
     ) {
         val textConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-        val visibleLabel = listOf(label, "No\nart").firstOrNull {
+        val visibleLabel = listOfNotNull(label, compactLabel).firstOrNull {
             !measurer.measure(it, style, constraints = textConstraints).hasVisualOverflow
         } ?: "—"
         Text(

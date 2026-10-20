@@ -165,10 +165,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                 }.take(1).forEach {
                     Text(when (it.code) { "channel_source_required" -> "Add a source."; "channel_library_unavailable" -> "Choose a library."; "channel_media_required" -> "Add a title."; else -> "Choose supported settings." }, color = MaterialTheme.colorScheme.error)
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ChannelButton("Cancel", modifier = Modifier.weight(1f), onClick = onBack)
-                    ChannelButton(if (form.editingChannelId == null) "Save channel" else "Save changes", model.canSave, true, Modifier.weight(2f), onSave)
-                }
+                ChannelAuthoringActions(if (form.editingChannelId == null) "Save channel" else "Save changes", model.canSave, onBack, onSave)
             }
         }
     }
@@ -272,10 +269,7 @@ internal fun PhoneChannelSourceEditor(title: String, kind: String, choices: Chan
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 recovery()
                 Text("Changes affect upcoming turns.", color = ChannelPhoneColors.Muted)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ChannelButton("Cancel", modifier = Modifier.weight(1f), onClick = onCancel)
-                    ChannelButton(saveLabel, canSave, true, Modifier.weight(2f), onSave)
-                }
+                ChannelAuthoringActions(saveLabel, canSave, onCancel, onSave)
                 if (onRemove != null) TextButton(onRemove, enabled = editable) { Text("Remove source", color = MaterialTheme.colorScheme.error) }
             }
         }
