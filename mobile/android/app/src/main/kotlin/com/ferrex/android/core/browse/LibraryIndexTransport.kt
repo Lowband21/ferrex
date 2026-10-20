@@ -131,5 +131,9 @@ internal fun classifyIndexError(status: Int, text: String, retryAfter: String?):
             error["message"]?.jsonPrimitive?.content == "catalog_index_preparing" &&
             error["retry_after_seconds"]?.jsonPrimitive?.long == 1L && retryAfter == "1"
     }.getOrDefault(false)
-    return if (preparing) LibraryIndexResult.Preparing(1) else LibraryIndexResult.Failure("Library index request returned HTTP $status")
+    return when {
+        preparing -> LibraryIndexResult.Preparing(1)
+        status == 503 -> LibraryIndexResult.Failure("Couldn’t load library information. Try again or go back.")
+        else -> LibraryIndexResult.Failure("Library index request returned HTTP $status")
+    }
 }
