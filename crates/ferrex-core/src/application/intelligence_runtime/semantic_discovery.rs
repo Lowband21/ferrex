@@ -69,6 +69,16 @@ pub(super) fn initialize_diagnostics() {
 }
 
 impl PreparedDiscoveryRun {
+    /// The server-computed refinement retentions fill mandatory reviewed slots.
+    /// Candidate-selection expressions apply to the remaining slots, including
+    /// when Continue carries these accepted decisions into the same plan.
+    /// Current authorization and hard eligibility are revalidated separately.
+    fn is_refinement_retention(&self, media_id: MediaID) -> bool {
+        self.refinement.as_ref().is_some_and(|context| {
+            context.retained_media_ids.contains(&media_id)
+        })
+    }
+
     fn reviewed_parent_id(&self) -> Option<Uuid> {
         self.refinement
             .as_ref()

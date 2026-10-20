@@ -318,8 +318,9 @@ impl SemanticDiscoveryRepository {
         )
         .await
     }
-    /// Publish only the exact rich evidence and complete deterministic branch
-    /// explicitly reviewed by the user, within the atomic Save transaction.
+    /// Publish exact reviewed rich evidence within the atomic Save transaction.
+    /// Persisted refinement retentions remain mandatory; editable choices still
+    /// require a complete deterministic branch.
     pub async fn revalidate_reviewed_for_save_in_transaction(
         &self,
         connection: &mut PgConnection,
@@ -458,6 +459,39 @@ impl SemanticDiscoveryRepository {
                         })
                         .is_some()
                 }));
+        // Only persisted server refinement authority can retain a choice
+        // outside the candidate expression. Ordinary request pins and typed
+        // plan edits keep their existing query validation.
+        let retained_refinement_ids = if policy == ReviewedEvidencePolicy::Save
+        {
+            let stored = sqlx::query!("SELECT refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", proposal.id, corpus.account_id())
+                .fetch_one(&mut *connection).await?;
+            require_context_pipelines(
+                stored.refinement.as_ref(),
+                stored.comparison.as_ref(),
+            )?;
+            match stored
+                .refinement
+                .map(serde_json::from_value::<DiscoveryStoredRefinementContext>)
+                .transpose()?
+            {
+                Some(DiscoveryStoredRefinementContext::Legacy(context)) => {
+                    context.retained_media_ids
+                }
+                Some(DiscoveryStoredRefinementContext::PlanEdit(_)) => {
+                    Vec::new()
+                }
+                None => stored
+                    .comparison
+                    .map(serde_json::from_value::<DiscoveryComparisonContext>)
+                    .transpose()?
+                    .and_then(|context| context.retained_order)
+                    .map(|context| context.retained_media_ids)
+                    .unwrap_or_default(),
+            }
+        } else {
+            Vec::new()
+        };
         if needs_rich_revalidation {
             // The caller already fences canonical media tables. Rich snapshots
             // need the same transaction-long fence before publishing membership.
@@ -495,7 +529,8 @@ impl SemanticDiscoveryRepository {
                             .iter()
                             .find(|(media_id, _)| media_id == id)
                             .map(|(_, metadata)| metadata),
-                        policy == ReviewedEvidencePolicy::Save,
+                        policy == ReviewedEvidencePolicy::Save
+                            && !retained_refinement_ids.contains(id),
                     )?;
                 }
             }

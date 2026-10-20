@@ -43,6 +43,9 @@ mod diagnostic_export;
 #[path = "semantic_discovery/evidence_routing.rs"]
 mod evidence_routing;
 
+#[path = "semantic_discovery/retained_refinement.rs"]
+mod retained_refinement;
+
 #[path = "semantic_discovery/query_expression.rs"]
 mod query_expression;
 

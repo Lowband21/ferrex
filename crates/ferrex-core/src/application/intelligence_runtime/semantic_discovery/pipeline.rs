@@ -3682,11 +3682,18 @@ impl IntelligenceRunManager {
                 uncertain: true,
                 rank: 0,
             };
-            if candidate_logic(&plan, &candidate, false)
-                .is_some_and(|result| result.truth == TruthValue::False)
+            if !run
+                .is_refinement_retention(candidate.evidence.metadata.media_id)
+                && candidate_logic(&plan, &candidate, false)
+                    .is_some_and(|result| result.truth == TruthValue::False)
             {
-                return Err(MediaError::Conflict(
-                    "A Keep violates the current query expression".into(),
+                return Err(MediaError::DiscoveryFailed(
+                    DiscoveryFailure::new(
+                        DiscoveryFailureKind::Validation,
+                        DiscoveryFailureStage::Execution,
+                        false,
+                        Default::default(),
+                    ),
                 ));
             }
             let prior = retained_choices.iter().find(|choice| {
@@ -4350,8 +4357,18 @@ impl IntelligenceRunManager {
         )
         .await?;
         for candidate in &pins {
-            if !catalog_branch_eligible(&plan, candidate) {
-                return Err(MediaError::Conflict("A retained identity no longer satisfies its executable catalog constraints; prior results remain intact".into()));
+            if !run
+                .is_refinement_retention(candidate.evidence.metadata.media_id)
+                && !catalog_branch_eligible(&plan, candidate)
+            {
+                return Err(MediaError::DiscoveryFailed(
+                    DiscoveryFailure::new(
+                        DiscoveryFailureKind::Validation,
+                        DiscoveryFailureStage::Execution,
+                        false,
+                        Default::default(),
+                    ),
+                ));
             }
         }
         let mut choices = Vec::new();
