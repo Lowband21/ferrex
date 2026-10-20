@@ -466,34 +466,37 @@ where
         text(label)
             .size(fonts.caption)
             .color(MediaServerTheme::TEXT_SECONDARY),
-        pick_list(options, Some(selected), on_change)
-            .width(Length::Fixed(140.0))
-            .style(|_theme, status| {
-                let (background, border_color) = match status {
-                    pick_list::Status::Active => (
-                        Color::from_rgba(0.1, 0.1, 0.1, 0.8),
-                        MediaServerTheme::BORDER_COLOR,
-                    ),
-                    pick_list::Status::Hovered => {
-                        (Color::from_rgba(0.15, 0.15, 0.15, 0.9), accent())
-                    }
-                    pick_list::Status::Opened { .. } => {
-                        (Color::from_rgba(0.15, 0.15, 0.15, 0.95), accent())
-                    }
-                };
+        super::pick_list_scope::dismiss_on_escape(
+            format!("settings-dropdown:{label}"),
+            pick_list(options, Some(selected), on_change)
+                .width(Length::Fixed(140.0))
+                .style(|_theme, status| {
+                    let (background, border_color) = match status {
+                        pick_list::Status::Active => (
+                            Color::from_rgba(0.1, 0.1, 0.1, 0.8),
+                            MediaServerTheme::BORDER_COLOR,
+                        ),
+                        pick_list::Status::Hovered => {
+                            (Color::from_rgba(0.15, 0.15, 0.15, 0.9), accent())
+                        }
+                        pick_list::Status::Opened { .. } => {
+                            (Color::from_rgba(0.15, 0.15, 0.15, 0.95), accent())
+                        }
+                    };
 
-                pick_list::Style {
-                    text_color: MediaServerTheme::TEXT_PRIMARY,
-                    placeholder_color: MediaServerTheme::TEXT_DIMMED,
-                    handle_color: MediaServerTheme::TEXT_SECONDARY,
-                    background: iced::Background::Color(background),
-                    border: Border {
-                        color: border_color,
-                        width: 1.0,
-                        radius: 6.0.into(),
-                    },
-                }
-            }),
+                    pick_list::Style {
+                        text_color: MediaServerTheme::TEXT_PRIMARY,
+                        placeholder_color: MediaServerTheme::TEXT_DIMMED,
+                        handle_color: MediaServerTheme::TEXT_SECONDARY,
+                        background: iced::Background::Color(background),
+                        border: Border {
+                            color: border_color,
+                            width: 1.0,
+                            radius: 6.0.into(),
+                        },
+                    }
+                }),
+        ),
     ]
     .spacing(6)
     .width(Length::Fill)

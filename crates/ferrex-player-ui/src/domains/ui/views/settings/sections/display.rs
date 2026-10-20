@@ -29,14 +29,13 @@ pub fn view_display_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let preview_scale = state.domains.ui.state.scale_slider_preview;
     let scale_text = &state.domains.ui.state.scale_text_input;
 
-    let mut content = column![].spacing(24).padding(20).max_width(700);
+    let mut content = column![]
+        .spacing(super::super::section_spacing(state))
+        .padding(super::super::section_padding(state))
+        .max_width(700);
 
     // Header
-    content = content.push(
-        text("Display")
-            .size(fonts.title_lg)
-            .color(MediaServerTheme::TEXT_PRIMARY),
-    );
+    content = content.push(super::super::section_title(state, "Display"));
 
     // Interface Scale section
     content = content.push(setting_section(

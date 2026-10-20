@@ -67,15 +67,23 @@ pub fn build_settings_layout<'a>(
     let content = if active != SettingsSection::Libraries
         && location.scroll_id().is_some()
     {
-        workspace::track_viewport(
-            state,
-            location,
-            scrollable(content).height(Length::Fill),
-        )
-        .into()
+        let scroller = scrollable(content).height(Length::Fill);
+        let scroller = if active == SettingsSection::Playback {
+            scroller.style(|theme, status| {
+                let mut style = scrollable::default(theme, status);
+                style.container.background = Some(iced::Background::Color(
+                    theme::MediaServerTheme::SURFACE_DIM,
+                ));
+                style
+            })
+        } else {
+            scroller
+        };
+        workspace::track_viewport(state, location, scroller).into()
     } else {
         content
     };
+    let short = super::compact_height(state);
     let area = container(
         column![
             if let Some(error) = &state.domains.settings.preferences.error {
@@ -89,20 +97,27 @@ pub fn build_settings_layout<'a>(
     )
     .width(Length::Fill)
     .height(Length::Fill)
-    .padding(sizes.scale(12.));
+    .padding(if short {
+        sizes.spacing.xs
+    } else {
+        sizes.scale(12.)
+    });
     let compact = viewport.design_width < 820. || viewport.design_height < 500.;
     // Keep the content at the same tree position while navigation reflows so
     // Iced retains the form focus and scroll offset across live resizes.
     let selector: Element<'a, UiMessage> = if compact {
         container(
-            pick_list(sections(state), Some(active), |s| {
-                SettingsUiMessage::NavigateToSection(s).into()
-            })
-            .text_size(sizes.font.caption)
-            .padding(10)
-            .width(Length::Fill),
+            crate::domains::ui::widgets::pick_list_scope::dismiss_on_escape(
+                "settings-section-selector",
+                pick_list(sections(state), Some(active), |s| {
+                    SettingsUiMessage::NavigateToSection(s).into()
+                })
+                .text_size(sizes.font.caption)
+                .padding(10)
+                .width(Length::Fill),
+            ),
         )
-        .padding([8, 12])
+        .padding([if short { 0.0 } else { 8.0 }, 12.0])
         .into()
     } else {
         container(iced::widget::Space::new()).height(0).into()

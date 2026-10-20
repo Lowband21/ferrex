@@ -51,9 +51,17 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             )
         });
     if let Some(inset) = inset {
+        let height =
+            if matches!(state.domains.ui.state.view, ViewState::UserSettings)
+                && super::settings::compact_height(state)
+            {
+                HEIGHT
+            } else {
+                64.0 * sizes.scale
+            };
         container(content)
             .padding([0.0, inset * sizes.scale])
-            .height(64.0 * sizes.scale)
+            .height(height)
             .align_y(iced::alignment::Vertical::Center)
             .width(Length::Fill)
             .into()
@@ -68,14 +76,19 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
     }
 
     let sizes = &state.domains.ui.state.size_provider;
-    let height = if sizes.design.as_ref().is_some_and(|d| {
-        d.platform == ferrex_design::Platform::Desktop
-            && d.number("preview.controls.quietMarkers") == Some(1.0)
-    }) {
-        64.0 * sizes.scale
-    } else {
-        HEIGHT
-    };
+    let height =
+        if matches!(state.domains.ui.state.view, ViewState::UserSettings)
+            && super::settings::compact_height(state)
+        {
+            HEIGHT
+        } else if sizes.design.as_ref().is_some_and(|d| {
+            d.platform == ferrex_design::Platform::Desktop
+                && d.number("preview.controls.quietMarkers") == Some(1.0)
+        }) {
+            64.0 * sizes.scale
+        } else {
+            HEIGHT
+        };
     let fonts = &state.domains.ui.state.size_provider.font;
 
     match &state.domains.ui.state.view {
@@ -518,6 +531,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .into()
         }
         ViewState::UserSettings => {
+            let title: Element<'a, UiMessage> =
+                if super::settings::compact_height(state) {
+                    Space::new().into()
+                } else {
+                    text("User Settings")
+                        .size(fonts.subtitle)
+                        .color(theme::MediaServerTheme::TEXT_PRIMARY)
+                        .into()
+                };
             // Simple header for user settings view
             let left_section = row![
                 button(
@@ -577,15 +599,11 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
             Stack::new()
                 .push(
-                    container(
-                        text("User Settings")
-                            .size(fonts.subtitle)
-                            .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                    )
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center),
+                    container(title)
+                        .width(Length::Fill)
+                        .height(height)
+                        .align_x(iced::alignment::Horizontal::Center)
+                        .align_y(iced::alignment::Vertical::Center),
                 )
                 .push(
                     row![

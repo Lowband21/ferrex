@@ -19,7 +19,10 @@ pub fn view_playback_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let config = &state.runtime_config;
     let fonts = state.domains.ui.state.size_provider.font;
 
-    let mut content = column![].spacing(24).padding(20).max_width(600);
+    let mut content = column![super::super::section_title(state, "Playback")]
+        .spacing(super::super::section_spacing(state))
+        .padding(super::super::section_padding(state))
+        .max_width(600);
 
     // ========== SEEKING ==========
     content = content.push(setting_section(

@@ -38,14 +38,12 @@ pub fn view_theme_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     // Base size for color picker - larger for better visibility
     let picker_base_size = 500.0;
 
-    let mut content = column![].spacing(24).padding(20);
+    let mut content = column![]
+        .spacing(super::super::section_spacing(state))
+        .padding(super::super::section_padding(state));
 
     // Header
-    content = content.push(
-        text("Theme")
-            .size(fonts.title_lg)
-            .color(MediaServerTheme::TEXT_PRIMARY),
-    );
+    content = content.push(super::super::section_title(state, "Theme"));
 
     // Accent Color section
     content = content.push(setting_section(

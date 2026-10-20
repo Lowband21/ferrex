@@ -25,6 +25,50 @@ pub mod sections;
 pub mod sidebar;
 pub mod workspace;
 
+/// Match the settings shell's existing height breakpoint in design units;
+/// compositor DPI has already been applied to these logical window bounds.
+pub(super) fn compact_height(state: &State) -> bool {
+    !state.interface_mode.is_tenfoot()
+        && state
+            .domains
+            .ui
+            .state
+            .size_provider
+            .viewport(state.window_size.width, state.window_size.height)
+            .design_height
+            < 500.0
+}
+
+pub(super) fn section_title(
+    state: &State,
+    label: &'static str,
+) -> Element<'static, UiMessage> {
+    if compact_height(state) {
+        iced::widget::Space::new().height(0).into()
+    } else {
+        iced::widget::text(label)
+            .size(state.domains.ui.state.size_provider.font.title_lg)
+            .color(crate::domains::ui::theme::MediaServerTheme::TEXT_PRIMARY)
+            .into()
+    }
+}
+
+pub(super) fn section_spacing(state: &State) -> f32 {
+    if compact_height(state) {
+        state.domains.ui.state.size_provider.spacing.sm
+    } else {
+        24.0
+    }
+}
+
+pub(super) fn section_padding(state: &State) -> f32 {
+    if compact_height(state) {
+        state.domains.ui.state.size_provider.spacing.sm
+    } else {
+        20.0
+    }
+}
+
 #[cfg(feature = "legacy-settings")]
 pub mod legacy;
 

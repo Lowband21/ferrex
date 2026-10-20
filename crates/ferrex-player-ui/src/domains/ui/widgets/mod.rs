@@ -4,6 +4,7 @@ pub mod keyboard_action;
 pub mod library_menu;
 pub mod min_thumb_scrollable;
 pub mod modal_scope;
+pub mod pick_list_scope;
 pub mod setting_controls;
 pub mod sort_dropdown;
 pub mod sort_order_toggle;

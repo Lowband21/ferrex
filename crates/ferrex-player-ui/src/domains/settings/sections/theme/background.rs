@@ -536,27 +536,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         );
     }
     if on_appearance(state) {
-        subscriptions.push(iced::event::listen_with(
-            |event, status, _window| {
-                if status == iced::event::Status::Ignored
-                    && matches!(
-                        event,
-                        iced::Event::Keyboard(
-                            iced::keyboard::Event::KeyPressed {
-                                key: iced::keyboard::Key::Named(
-                                    iced::keyboard::key::Named::Escape
-                                ),
-                                ..
-                            }
-                        )
-                    )
-                {
-                    Some(DomainMessage::Ui(Message::Escape.ui()))
-                } else {
-                    None
-                }
-            },
-        ));
+        subscriptions.push(iced::event::listen_with(escape_key_event));
     } else if state.background.editor
         || (state.background.candidate.is_some()
             && state.background.commit.is_none())
@@ -571,6 +551,29 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         ));
     }
     Subscription::batch(subscriptions)
+}
+
+pub(crate) fn escape_key_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<DomainMessage> {
+    if status == iced::event::Status::Ignored
+        && matches!(
+            event,
+            iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                key: iced::keyboard::Key::Named(
+                    iced::keyboard::key::Named::Escape
+                ),
+                repeat: false,
+                ..
+            })
+        )
+    {
+        Some(DomainMessage::Ui(Message::Escape.ui()))
+    } else {
+        None
+    }
 }
 #[cfg(test)]
 mod tests;
