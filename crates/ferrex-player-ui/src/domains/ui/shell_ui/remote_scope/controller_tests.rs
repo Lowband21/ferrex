@@ -23,6 +23,7 @@ struct Frame {
     size: Size,
     cached_settings_focus: Option<crate::common::focus::SemanticFocusState>,
     endpoint: Option<String>,
+    drop_native_lookup: bool,
 }
 fn view(state: &State) -> Element<'_, DomainMessage> {
     let content = if !state.is_authenticated || access::server_editing(state) {
@@ -74,6 +75,7 @@ impl Frame {
             size: Size::new(1280.0, 540.0),
             cached_settings_focus: None,
             endpoint: None,
+            drop_native_lookup: false,
         }
     }
     fn operate(&mut self, mut op: Box<dyn Operation>) {
@@ -150,6 +152,16 @@ impl Frame {
                     message = *inner;
                 }
                 DomainMessage::Ui(message) => {
+                    let native_submit = matches!(
+                        &message,
+                        crate::domains::ui::messages::UiMessage::Shell(
+                            UiShellMessage::TenFoot(Message::SearchKeyboard(
+                                super::super::search_keyboard::Message::Submit(
+                                    _
+                                )
+                            ))
+                        )
+                    );
                     let task = crate::domains::ui::update::update_ui(
                         &mut self.state,
                         message,
@@ -158,7 +170,13 @@ impl Frame {
                     input_focus::synchronize(&mut self.state);
                     super::super::search_keyboard::synchronize(&mut self.state);
                     tenfoot::synchronize_controller(&mut self.state);
-                    return task;
+                    return if self.drop_native_lookup && native_submit {
+                        // Drain the real session wrapper and Submit admission;
+                        // only its resulting lookup future is outside this case.
+                        iced::Task::none()
+                    } else {
+                        task
+                    };
                 }
                 DomainMessage::Search(message) => {
                     return crate::domains::search::update::update(
@@ -252,6 +270,26 @@ impl Frame {
         assert!(
             (clipped.height - target.bounds.height).abs() < 0.1,
             "fully reveal current measured control: {:?}, {clipped:?}",
+            target.bounds
+        );
+    }
+    fn assert_focused_input_visible(&mut self) {
+        let measured = self.measurement();
+        let target = measured
+            .nodes
+            .iter()
+            .find(|node| node.focused && measured.inputs.contains(&node.id))
+            .expect("actual focused native text input");
+        let clipped = clipped_bounds(
+            target.bounds,
+            &target.regions,
+            Rectangle::with_size(self.size),
+        )
+        .expect("native editor visible");
+        assert!(
+            (clipped.height - target.bounds.height).abs() <= 0.51
+                && (clipped.width - target.bounds.width).abs() <= 0.51,
+            "actual field/caret must fit its measured viewport: {:?}, {clipped:?}",
             target.bounds
         );
     }
@@ -799,6 +837,179 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
 }
 
 #[tokio::test]
+async fn d6_couch_return_uses_native_query_submit_and_deliberate_virtual_key_ownership()
+ {
+    use crate::domains::ui::{
+        messages::UiMessage, search_sessions,
+        shell_ui::search_keyboard as keyboard, types::ViewState,
+    };
+    fn wrapped_submit(command: &DomainMessage, session: uuid::Uuid) -> bool {
+        fn submit(command: &DomainMessage) -> bool {
+            match command {
+                DomainMessage::ContentScoped { message, .. } => submit(message),
+                DomainMessage::Ui(UiMessage::Shell(
+                    UiShellMessage::TenFoot(Message::SearchKeyboard(
+                        keyboard::Message::Submit(_),
+                    )),
+                )) => true,
+                _ => false,
+            }
+        }
+        match command {
+            DomainMessage::ContentScoped { message, .. } => {
+                wrapped_submit(message, session)
+            }
+            DomainMessage::Ui(UiMessage::SearchSession(
+                search_sessions::Message::Forward { id, message },
+            )) => *id == session && submit(message),
+            _ => false,
+        }
+    }
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    state.domains.ui.state.view = ViewState::UserSettings;
+    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    state.domains.search.state.query.clear();
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.drop_native_lookup = true;
+    frame.size = Size::new(1440.0, 900.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.settings.preferences.user_scale =
+        ferrex_core::player_prelude::UserScale::Custom(1.0);
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+    frame.controller(SpatialAction::Activate).await;
+    frame.hardware_text("Back to the Future").await;
+    frame.assert_focused_input_visible();
+    let session = frame.state.domains.ui.state.search_sessions.active;
+    let foreign_session = uuid::Uuid::new_v4();
+    let foreign = keyboard::bind_native_message(
+        &frame.state,
+        search_sessions::bind(
+            foreign_session,
+            DomainMessage::Search(SearchMessage::ExecuteSearch),
+        ),
+    );
+    assert!(
+        wrapped_submit(&foreign, foreign_session),
+        "mapping must retain the exact session wrapper around guarded Submit"
+    );
+    let generation = frame.state.domains.search.state.generation;
+    let task = frame.output(foreign);
+    frame.drain(task).await;
+    assert_eq!(frame.state.domains.ui.state.search_sessions.active, session);
+    assert_eq!(frame.state.domains.search.state.generation, generation);
+    assert!(
+        frame.state.domains.search.state.tenfoot_keyboard.is_open(),
+        "a foreign session wrapper cannot submit this current query"
+    );
+    let retired_editor = keyboard::message(keyboard::Message::NativeEditor(
+        keyboard::token(&frame.state).unwrap(),
+    ));
+    let generation = frame.state.domains.search.state.generation;
+    let (captured, messages) = frame.raw_enter();
+    assert!(captured);
+    assert!(
+        messages
+            .iter()
+            .any(|message| wrapped_submit(message, session)),
+        "the actual native Search view must deliver session-wrapped guarded Submit"
+    );
+    let retired_submit = messages.clone();
+    for message in messages {
+        let task = frame.output(message);
+        frame.drain(task).await;
+    }
+    assert_eq!(frame.state.domains.search.state.query, "Back to the Future");
+    assert!(!frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    assert_eq!(
+        frame.state.domains.search.state.generation,
+        generation.wrapping_add(1)
+    );
+    assert!(frame.state.domains.search.state.is_searching);
+
+    frame.controller(SpatialAction::Activate).await;
+    frame.operate(Box::new(operation::text_input::move_cursor_to::<()>(
+        keyboard::Field::Query.id(),
+        4,
+    )));
+    frame.hardware_text("-").await;
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    assert!(keyboard::keys_focused(&frame.state));
+    let before = frame.state.domains.search.state.query.clone();
+    let generation = frame.state.domains.search.state.generation;
+    for message in retired_submit {
+        let task = frame.output(message);
+        frame.drain(task).await;
+    }
+    drop(frame.output(retired_editor));
+    assert_eq!(frame.state.domains.search.state.query, before);
+    assert_eq!(frame.state.domains.search.state.generation, generation);
+    assert!(frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    assert!(
+        keyboard::keys_focused(&frame.state),
+        "retired editor callback cannot take current key ownership"
+    );
+    for event in iced_test::simulator::tap_key(Key::Named(Named::Enter), None) {
+        frame.raw_input(event, mouse::Cursor::Unavailable).await;
+    }
+    assert_eq!(
+        frame.state.domains.search.state.query,
+        "Back-b to the Future"
+    );
+    assert!(frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    frame.hardware_text("!").await;
+    assert_eq!(
+        frame.state.domains.search.state.query, "Back-b! to the Future",
+        "native editing retains its caret after a deliberate virtual key"
+    );
+    assert!(!keyboard::keys_focused(&frame.state));
+    let mut repeat = iced_test::simulator::press_key(Named::Enter, None);
+    if let Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        repeat, ..
+    }) = &mut repeat
+    {
+        *repeat = true;
+    }
+    let (_, messages) = frame.raw_event(&repeat, mouse::Cursor::Unavailable);
+    assert!(
+        messages.is_empty(),
+        "Return repeat must not submit or activate a key"
+    );
+    for event in iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
+    {
+        frame.raw_input(event, mouse::Cursor::Unavailable).await;
+    }
+    assert!(!frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    assert!(frame.state.domains.search.state.presentation.is_open());
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert!(matches!(
+        frame.state.domains.ui.state.navigation_history.as_slice(),
+        [ViewState::Library]
+    ));
+
+    // A native caret also submits normally after the OSK has closed.
+    let generation = frame.state.domains.search.state.generation;
+    let (_, messages) = frame.raw_enter();
+    for message in messages {
+        let task = frame.output(message);
+        frame.drain(task).await;
+    }
+    assert_eq!(
+        frame.state.domains.search.state.generation,
+        generation.wrapping_add(1)
+    );
+    assert!(!frame.state.domains.search.state.tenfoot_keyboard.is_open());
+}
+
+#[tokio::test]
 async fn d6_couch_search_hardware_text_keeps_native_editor_and_remote_key_ownership()
  {
     use crate::domains::ui::{
@@ -1211,7 +1422,7 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
         }
         let endpoint = state.server_url.clone();
         let mut frame = Frame::new(Box::new(state)).await;
-        frame.size = Size::new(480.0, 270.0);
+        frame.size = Size::new(1440.0, 900.0);
         frame.state.window_size = frame.size;
         frame.state.domains.settings.preferences.user_scale =
             ferrex_core::player_prelude::UserScale::Custom(1.0);
@@ -1237,6 +1448,7 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
             .focused()
             .unwrap()
             .clone();
+        frame.layout_tick().await;
         frame.controller(SpatialAction::Activate).await;
         assert_eq!(
             frame.state.domains.ui.state.tenfoot_shell.access.keyboard,
@@ -1244,7 +1456,104 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
         );
         let editor = input_focus::reveal_id(&field_focus);
         frame.assert_control_visible(&editor);
-        frame.controller(SpatialAction::Activate).await;
+        // Reproduce the real short Sign in crop after an earlier, taller form
+        // measurement. Visibility must be repaired by the actual new layout,
+        // not only by the opening task (our operate helper relayouts eagerly).
+        frame.size = Size::new(480.0, 270.0);
+        frame.state.window_size = frame.size;
+        frame.operate(Box::new(operation::scrollable::scroll_to::<()>(
+            frame
+                .state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .scrollable_id
+                .clone(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 }.into(),
+        )));
+        if field == access::Field::Username {
+            let measured = frame.measurement();
+            let target = measured
+                .nodes
+                .iter()
+                .find(|node| node.focused && measured.inputs.contains(&node.id))
+                .unwrap();
+            let clipped = clipped_bounds(
+                target.bounds,
+                &target.regions,
+                Rectangle::with_size(frame.size),
+            )
+            .unwrap();
+            assert!(
+                clipped.height < target.bounds.height,
+                "fixture must expose the same cropped actual Sign in field"
+            );
+        }
+        frame.layout_tick().await;
+        frame.assert_focused_input_visible();
+        let before =
+            format!("{:?}", frame.state.domains.ui.state.tenfoot_shell.access);
+        let (_, messages) = frame.raw_enter();
+        for message in messages {
+            let task = frame.output(message);
+            frame.drain(task).await;
+        }
+        assert_eq!(
+            format!("{:?}", frame.state.domains.ui.state.tenfoot_shell.access),
+            before,
+            "native Access Return must not append the selected OSK key or submit auth"
+        );
+        frame.hardware_text("u").await;
+        frame.layout_tick().await;
+        frame.assert_focused_input_visible();
+        frame
+            .controller(SpatialAction::Move(SpatialDirection::Right))
+            .await;
+        for event in
+            iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+        {
+            frame.raw_input(event, mouse::Cursor::Unavailable).await;
+        }
+        frame.assert_focused_input_visible();
+        if field == access::Field::Username {
+            assert!(matches!(&frame.state.domains.auth.state.auth_flow,
+                AuthenticationFlow::PreAuthLogin { username, .. } if username == "u2"));
+            let old_visit = access::keyboard_visit(&frame.state).unwrap();
+            let task = access::update(
+                &mut frame.state,
+                access::Message::FocusField(access::Field::Credential),
+            )
+            .task;
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            frame.assert_focused_input_visible();
+            assert_eq!(
+                frame.state.domains.ui.state.tenfoot_shell.access.keyboard,
+                Some(access::Field::Credential)
+            );
+            let generation = frame.state.focus.input_generation();
+            drop(
+                access::update(
+                    &mut frame.state,
+                    access::Message::EditorLayoutReady {
+                        field,
+                        visit: old_visit,
+                        generation,
+                    },
+                )
+                .task,
+            );
+            let task = access::update(
+                &mut frame.state,
+                access::Message::FocusField(field),
+            )
+            .task;
+            frame.drain(task).await;
+            frame.layout_tick().await;
+            frame.assert_focused_input_visible();
+        }
         for _ in 0..4 {
             frame
                 .controller(SpatialAction::Move(SpatialDirection::Down))
@@ -1269,7 +1578,25 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
         assert_eq!(key.entity, "Done");
         frame.assert_control_visible(&input_focus::reveal_id(&key));
         frame.assert_control_visible(&editor);
-        frame.controller(SpatialAction::Back).await;
+        for (size, scale) in [
+            (Size::new(1440.0, 900.0), 1.5),
+            (Size::new(480.0, 270.0), 1.0),
+        ] {
+            frame.size = size;
+            frame.state.window_size = size;
+            frame.state.domains.settings.preferences.user_scale =
+                ferrex_core::player_prelude::UserScale::Custom(scale);
+            frame.state.domains.ui.state.size_provider =
+                SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+            frame.layout_tick().await;
+            frame.assert_focused_input_visible();
+            frame.assert_control_visible(&input_focus::reveal_id(&key));
+        }
+        for event in
+            iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
+        {
+            frame.raw_input(event, mouse::Cursor::Unavailable).await;
+        }
         assert!(
             frame
                 .state
@@ -1303,7 +1630,7 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
             assert!(access::server_editing(&frame.state));
         } else {
             assert!(
-                matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::PreAuthLogin { username, .. } if username == "1")
+                matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::PreAuthLogin { username, .. } if username == "u2")
             );
         }
     }

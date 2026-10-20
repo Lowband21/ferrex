@@ -1,5 +1,6 @@
 //! Ephemeral Discovery presentation. This module owns no journal or requests.
 pub mod activity;
+pub mod interpretation;
 pub mod progress;
 pub mod why;
 
@@ -61,11 +62,13 @@ impl RunBinding {
 #[derive(Debug, Default)]
 pub struct PresentationState {
     pub activity: activity::ActivityState,
+    pub interpretation: interpretation::InterpretationState,
     pub why: why::WhyState,
 }
 impl PresentationState {
     pub(super) fn clear(&mut self) {
         self.activity = Default::default();
+        self.interpretation = Default::default();
         // Preserve the timer generation fence even when the same run is restored.
         self.why.clear();
     }
@@ -73,6 +76,11 @@ impl PresentationState {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    Interpretation {
+        binding: why::DisplayBinding,
+        detail: interpretation::Detail,
+        open: bool,
+    },
     StopDisplayClock {
         binding: RunBinding,
     },
@@ -103,6 +111,22 @@ pub(super) fn update(
     message: Message,
 ) -> Task<DomainMessage> {
     match message {
+        Message::Interpretation {
+            binding,
+            detail,
+            open,
+        } => {
+            if interpretation::binding(state).as_ref() == Some(&binding) {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .presentation
+                    .interpretation
+                    .set(binding, detail, open);
+            }
+        }
         Message::StopDisplayClock { binding } => {
             let activity =
                 &mut state.domains.ui.state.exploration.presentation.activity;

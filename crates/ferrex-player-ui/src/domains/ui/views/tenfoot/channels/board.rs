@@ -75,7 +75,9 @@ fn board_contents<'a>(
     viewport_width: f32,
 ) -> Element<'a, DomainMessage> {
     let Some(board) = state.boards.get(&id) else {
-        return container(
+        return board_page(
+            c,
+            id,
             column![
                 c.label("Channel", 40.0),
                 c.muted(
@@ -102,12 +104,9 @@ fn board_contents<'a>(
                 ),
                 controls::errors(state, c),
             ]
-            .spacing(c.scale(24.0)),
-        )
-        .padding(c.scale(32.0))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+            .spacing(c.scale(24.0))
+            .into(),
+        );
     };
     let identity = row![
         crate::domains::ui::artwork::entity_image(
@@ -317,14 +316,30 @@ fn board_contents<'a>(
     content = content.push(playback_status(state, c));
     content = content.push(forecast(state, c, board, viewport_width));
     content = content.push(controls::errors(state, c));
+    board_page(c, id, content.into())
+}
+
+fn board_page<'a>(
+    c: PresentationContext<'a>,
+    id: Uuid,
+    content: Element<'a, DomainMessage>,
+) -> Element<'a, DomainMessage> {
     container(
-        scrollable(content)
-            .id(iced::widget::Id::from(format!("personal-board:{id}")))
-            .on_scroll(|v| {
-                controls::message(Message::BoardScrolled(v.absolute_offset().y))
-            }),
+        scrollable(
+            container(content)
+                .padding([c.scale(32.0), 0.0])
+                .width(Length::Fill),
+        )
+        .id(iced::widget::Id::from(format!("personal-board:{id}")))
+        .on_scroll(|v| {
+            controls::message(Message::BoardScrolled(v.absolute_offset().y))
+        })
+        .width(Length::Fill)
+        .height(Length::Fill),
     )
-    .padding(c.scale(32.0))
+    // Keep the same initial gutter and absolute content offsets. Vertical
+    // breathing room scrolls away so a scaled action and its ring can fit.
+    .padding([0.0, c.scale(32.0)])
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| c.palette.panel(c.palette.background))

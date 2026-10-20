@@ -101,6 +101,7 @@ pub struct StateData {
     pub focus: SemanticFocusState,
     pub keyboard: Option<Field>,
     keyboard_visit: uuid::Uuid,
+    native_editor: bool,
     pub uppercase: bool,
     pub symbols: bool,
     scene: String,
@@ -115,6 +116,7 @@ impl Default for StateData {
             focus: Default::default(),
             keyboard: None,
             keyboard_visit: uuid::Uuid::nil(),
+            native_editor: true,
             uppercase: false,
             symbols: false,
             scene: String::new(),
@@ -184,6 +186,11 @@ pub enum Message {
         visit: uuid::Uuid,
         measurement: input_focus::RevealMeasurement,
     },
+    EditorLayoutReady {
+        field: Field,
+        visit: uuid::Uuid,
+        generation: u64,
+    },
     OpenKeyboard(Field),
     CloseKeyboard,
     Key(String),
@@ -218,6 +225,7 @@ impl std::fmt::Debug for Message {
             Self::Input(_) => "Access::Input",
             Self::Revealed { .. } => "Access::Revealed",
             Self::EditorRevealed { .. } => "Access::EditorRevealed",
+            Self::EditorLayoutReady { .. } => "Access::EditorLayoutReady",
             Self::OpenKeyboard(_) => "Access::OpenKeyboard",
             Self::CloseKeyboard => "Access::CloseKeyboard",
             Self::Key(_) => "Access::Key",
@@ -643,6 +651,8 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
         }
         Message::ServerTyped { visit, value } => {
             if server_visit(state) == Some(visit) {
+                state.domains.ui.state.tenfoot_shell.access.native_editor =
+                    true;
                 edit_field(state, Field::Server, value)
             } else {
                 DomainUpdateResult::task(Task::none())
@@ -656,29 +666,46 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             DomainUpdateResult::task(Task::none())
         }
         Message::FocusField(field) => {
-            state
-                .domains
-                .ui
-                .state
-                .tenfoot_shell
-                .access
-                .focus
-                .focus(field.key());
+            let keyboard = state.domains.ui.state.tenfoot_shell.access.keyboard;
+            if keyboard.is_some() && keyboard != Some(field) {
+                return update(state, Message::OpenKeyboard(field));
+            }
+            state.domains.ui.state.tenfoot_shell.access.native_editor = true;
+            if keyboard.is_none() {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .focus
+                    .focus(field.key());
+            }
             DomainUpdateResult::task(Task::none())
         }
         Message::Typed { field, value } => {
             if field_value(state, field).is_none() {
                 return DomainUpdateResult::task(Task::none());
             }
-            state
-                .domains
-                .ui
-                .state
-                .tenfoot_shell
-                .access
-                .focus
-                .focus(field.key());
-            edit_field(state, field, value)
+            state.domains.ui.state.tenfoot_shell.access.native_editor = true;
+            let keyboard = state.domains.ui.state.tenfoot_shell.access.keyboard;
+            if keyboard.is_none() {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .focus
+                    .focus(field.key());
+            }
+            let edit = edit_field(state, field, value).task;
+            let focus = if keyboard.is_some() && keyboard != Some(field) {
+                update(state, Message::OpenKeyboard(field)).task
+            } else {
+                Task::none()
+            };
+            DomainUpdateResult::task(Task::batch([edit, focus]))
         }
         Message::Revealed {
             key,
@@ -702,6 +729,23 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             retained.viewport_height = measurement.viewport_height;
             let id = retained.scrollable_id.clone();
             DomainUpdateResult::task(measurement.apply(state, id))
+        }
+        Message::EditorLayoutReady {
+            field,
+            visit,
+            generation,
+        } => {
+            let retained = &state.domains.ui.state.tenfoot_shell.access;
+            if retained.keyboard != Some(field)
+                || retained.keyboard_visit != visit
+                || generation != state.focus.input_generation()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            DomainUpdateResult::task(Task::batch([
+                reveal_editor(state, field),
+                reveal_focus(state),
+            ]))
         }
         Message::EditorRevealed {
             field,
@@ -738,6 +782,7 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 retained.keyboard_visit = uuid::Uuid::new_v4();
             }
             retained.keyboard = Some(field);
+            retained.native_editor = true;
             register_keyboard(state, push);
             input_focus::synchronize(state);
             DomainUpdateResult::task(Task::batch([
@@ -751,6 +796,7 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
         Message::CloseKeyboard => {
             let field = state.domains.ui.state.tenfoot_shell.access.keyboard;
             state.domains.ui.state.tenfoot_shell.access.keyboard = None;
+            state.domains.ui.state.tenfoot_shell.access.native_editor = true;
             state.domains.ui.state.tenfoot_shell.access.keyboard_visit =
                 uuid::Uuid::new_v4();
             state
@@ -814,6 +860,7 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
             else {
                 return DomainUpdateResult::task(Task::none());
             };
+            state.domains.ui.state.tenfoot_shell.access.native_editor = false;
             state.domains.ui.state.tenfoot_shell.access.focus.focus(
                 SemanticFocusKey::new(
                     format!("keyboard-row:{row}"),
@@ -878,6 +925,18 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
         }
         Message::Input(action) => match action {
             SpatialAction::Move(direction) => {
+                if state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .access
+                    .keyboard
+                    .is_some()
+                {
+                    state.domains.ui.state.tenfoot_shell.access.native_editor =
+                        false;
+                }
                 state
                     .domains
                     .ui
@@ -1190,6 +1249,28 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     .on_scroll(|viewport| message(Message::Scrolled(viewport)))
     .width(Length::Fill)
     .height(Length::Fill);
+    // OpenKeyboard's task can measure the preceding, taller form layout.
+    // Observe this actual post-layout viewport before measuring the editor.
+    let form = super::components::measure::observe_height(
+        form.into(),
+        format!(
+            "access-editor:{:?}:{}:{}:{:?}:{scale}",
+            retained.keyboard,
+            retained.keyboard_visit,
+            state.focus.input_generation(),
+            bounds
+        ),
+        0.0,
+        move |_| {
+            retained.keyboard.map(|field| {
+                message(Message::EditorLayoutReady {
+                    field,
+                    visit: retained.keyboard_visit,
+                    generation: state.focus.input_generation(),
+                })
+            })
+        },
+    );
     let keyboard = retained.keyboard.map(|_| {
         scrollable(container(keyboard).padding(8.0 * scale))
             .id(KEYBOARD_SCROLL_ID)
@@ -1197,12 +1278,8 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             .height(Length::Fill)
             .into()
     });
-    let content = super::components::editor::with_keyboard(
-        form.into(),
-        keyboard,
-        bounds,
-        scale,
-    );
+    let content =
+        super::components::editor::with_keyboard(form, keyboard, bounds, scale);
     let content = container(content)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -1238,6 +1315,12 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                     if retained.keyboard.is_some() =>
                 {
                     SpatialAction::Move(SpatialDirection::Right)
+                }
+                Key::Named(Named::Enter)
+                    if retained.keyboard.is_some()
+                        && retained.native_editor =>
+                {
+                    return None;
                 }
                 Key::Named(Named::Enter) if !repeat => SpatialAction::Activate,
                 Key::Named(Named::Escape) if !repeat => SpatialAction::Back,

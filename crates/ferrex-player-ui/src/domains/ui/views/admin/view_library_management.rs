@@ -79,19 +79,13 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
             == Some(
                 crate::domains::settings::scan_intents::Consent::KeepUnresolved,
             ) {
-            format!(
-                "Original request {} remains unresolved. This sends a different request and may perform additional work. The original will be kept for later checking.",
-                target
-                    .correlation
-                    .map(|id| id.to_string())
-                    .unwrap_or_default()
-            )
+            "The original request remains unresolved. This sends a different request and may perform additional work. The original will be kept for later checking.".to_owned()
         } else {
             observation.scan.as_ref().map_or_else(
                 || "No active manual scan was reported. This creates a separate request.".to_owned(),
-                |scan| format!("{}scan {} is {}. Original request {} will be retained.",
+                |scan| format!("{}scan is {}. The original request will be retained.",
                     if observation.saved_terminal { "Last observed " } else { "The " },
-                    scan.scan_id, scan.status.as_str(), target.correlation.map(|id| id.to_string()).unwrap_or_default()),
+                    scan.status.as_str()),
             )
         };
         let mut confirm =
@@ -105,7 +99,7 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
                 .into(),
             );
         }
-        content = content.push(container(column![
+        let mut preview_body = column![
             text("Start a separate scan?").size(sizes.font.subtitle),
             text(state.domains.ui.state.repo_accessor.get_archived_library_yoke(&target.library.0)
                 .ok().flatten().map(|l| l.get().name.as_str().to_owned())
@@ -120,8 +114,30 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
                     )).into()),
                 confirm,
             ].spacing(sizes.scale(12.0)).wrap(),
-        ].spacing(sizes.scale(12.0))).padding(sizes.scale(16.0))
-            .style(theme::Container::Card.style()));
+        ].spacing(sizes.scale(12.0));
+        if let Some(intent) = &observation.intent {
+            preview_body = preview_body.push(scan_request_disclosure(
+                state,
+                target,
+                intent.correlation,
+                observation
+                    .scan
+                    .as_ref()
+                    .map(|scan| scan.scan_id)
+                    .or(intent.accepted),
+                observation
+                    .scan
+                    .as_ref()
+                    .and_then(|scan| scan.correlation_id)
+                    .or(intent.canonical),
+                "Request details",
+            ));
+        }
+        content = content.push(
+            container(preview_body)
+                .padding(sizes.scale(16.0))
+                .style(theme::Container::Card.style()),
+        );
     }
 
     if let Some((target, preview)) = scan_controls::preparing(state) {
@@ -561,44 +577,61 @@ fn scan_request_details<'a>(
     let Some(observation) =
         state.domains.settings.workspace.scans.entries.get(&id)
     else {
-        return text("No saved scan request")
-            .size(sizes.font.caption)
-            .into();
+        return text(if scan_controls::pending(state, id).is_some() {
+            "Waiting for scan request confirmation…"
+        } else {
+            "No saved scan request"
+        })
+        .size(sizes.font.caption)
+        .into();
     };
-    let request = observation
-        .intent
-        .as_ref()
-        .map(|i| i.correlation.to_string())
-        .unwrap_or_else(|| "none".into());
     let status = observation
         .scan
         .as_ref()
         .map(|scan| {
             format!(
-                "{}{} · scan {}",
+                "{}{}",
                 if observation.saved_terminal {
                     "Last observed "
                 } else {
                     ""
                 },
-                scan.status.as_str(),
-                scan.scan_id
+                scan.status.as_str()
             )
         })
         .unwrap_or_else(|| {
-            if observation.intent.as_ref().is_some_and(|i| i.dispatched) {
+            if scan_controls::pending(state, id).is_some() {
+                "Waiting for scan request confirmation…".into()
+            } else if observation.intent.as_ref().is_some_and(|i| i.dispatched)
+            {
                 "outcome unresolved".into()
             } else {
                 "not sent".into()
             }
         });
-    body = body.push(
-        text(format!("Request {request} · {status}")).size(sizes.font.caption),
-    );
+    body = body.push(text(status).size(sizes.font.caption));
     if observation.checked && observation.active_manual.is_none() {
         body = body.push(text("Current active scans could not be verified. A separate scan is unavailable until that check succeeds.").size(sizes.font.caption));
     }
     if let Some(intent) = &observation.intent {
+        if let Some(target) = scan_controls::target(state, id) {
+            body = body.push(scan_request_disclosure(
+                state,
+                &target,
+                intent.correlation,
+                observation
+                    .scan
+                    .as_ref()
+                    .map(|scan| scan.scan_id)
+                    .or(intent.accepted),
+                observation
+                    .scan
+                    .as_ref()
+                    .and_then(|scan| scan.correlation_id)
+                    .or(intent.canonical),
+                "Request details",
+            ));
+        }
         for previous in &intent.previous {
             let status = observation
                 .previous
@@ -611,8 +644,7 @@ fn scan_request_details<'a>(
                 .unwrap_or("unresolved");
             body = body.push(
                 text(format!(
-                    "Previous request {} · {}{}",
-                    previous.correlation,
+                    "Previous request · {}{}",
                     if previous.terminal.is_some()
                         && !observation
                             .previous
@@ -634,7 +666,7 @@ fn scan_request_details<'a>(
                     check = check.on_press(
                         SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
                             ScanMessage::CheckPrevious(
-                                target,
+                                target.clone(),
                                 previous.correlation,
                             ),
                         ))
@@ -642,7 +674,78 @@ fn scan_request_details<'a>(
                     );
                 }
                 body = body.push(check);
+                let checked = observation.previous.get(&previous.correlation);
+                body = body.push(scan_request_disclosure(
+                    state,
+                    &target,
+                    previous.correlation,
+                    checked
+                        .map(|scan| scan.scan_id)
+                        .or_else(|| {
+                            previous.terminal.as_ref().map(|fact| fact.scan_id)
+                        })
+                        .or(previous.scan_id),
+                    checked
+                        .and_then(|scan| scan.correlation_id)
+                        .or_else(|| {
+                            previous
+                                .terminal
+                                .as_ref()
+                                .and_then(|fact| fact.canonical)
+                        })
+                        .or(previous.canonical),
+                    "Original request details",
+                ));
             }
+        }
+    }
+    body.into()
+}
+
+fn scan_request_disclosure<'a>(
+    state: &'a State,
+    target: &scan_controls::Target,
+    command: Uuid,
+    scan: Option<Uuid>,
+    canonical: Option<Uuid>,
+    label: &'static str,
+) -> Element<'a, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let expanded = state
+        .domains
+        .settings
+        .workspace
+        .scans
+        .expanded_details
+        .contains(&command);
+    let label = if expanded {
+        format!("Hide {}", label.to_lowercase())
+    } else {
+        label.to_owned()
+    };
+    let mut body = column![
+        button(text(label).size(sizes.font.caption))
+            .style(theme::Button::Secondary.style())
+            .on_press(
+                SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                    ScanMessage::ToggleDetails(target.clone(), command),
+                ))
+                .into()
+            ),
+    ]
+    .spacing(sizes.scale(5.0));
+    if expanded {
+        body = body
+            .push(text(format!("Request {command}")).size(sizes.font.caption));
+        if let Some(scan) = scan {
+            body = body
+                .push(text(format!("Scan {scan}")).size(sizes.font.caption));
+        }
+        if let Some(canonical) = canonical {
+            body = body.push(
+                text(format!("Run correlation {canonical}"))
+                    .size(sizes.font.caption),
+            );
         }
     }
     body.into()

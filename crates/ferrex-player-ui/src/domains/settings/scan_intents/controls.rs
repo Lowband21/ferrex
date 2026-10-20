@@ -18,7 +18,7 @@ use crate::{
 use ferrex_core::player_prelude::{LibraryId, ScanRunMode};
 use ferrex_player_api::admin::AdminSession;
 use iced::Task;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub enum Message {
     PrepareScan(Target),
     ConfirmPrepareScan(Target, Uuid),
     CancelPrepareScan(Target, Uuid),
+    ToggleDetails(Target, Uuid),
     Finished(Request, Result<Observation, String>),
 }
 #[derive(Clone, Debug)]
@@ -65,6 +66,8 @@ pub struct Controls {
     pub entries: BTreeMap<LibraryId, Observation>,
     pub error: Option<String>,
     pub confirmation: Option<Preview>,
+    /// Visit-local presentation state, never persisted with scan receipts.
+    pub expanded_details: BTreeSet<Uuid>,
     pending: Option<Request>,
 }
 fn epoch(state: &State) -> Option<u64> {
@@ -269,6 +272,36 @@ impl Controls {
 }
 pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     let (target, kind, previous) = match message {
+        Message::ToggleDetails(target, command) => {
+            let workspace = &state.domains.settings.workspace;
+            let current = workspace.session.as_ref().is_some_and(|session| {
+                bound(state, &target, session)
+                    && workspace
+                        .scans
+                        .entries
+                        .get(&target.library)
+                        .and_then(|observation| observation.intent.as_ref())
+                        .is_some_and(|intent| {
+                            target.correlation == Some(intent.correlation)
+                                && (command == intent.correlation
+                                    || intent.previous.iter().any(|previous| {
+                                        previous.correlation == command
+                                    }))
+                        })
+            });
+            if current {
+                let details = &mut state
+                    .domains
+                    .settings
+                    .workspace
+                    .scans
+                    .expanded_details;
+                if !details.remove(&command) {
+                    details.insert(command);
+                }
+            }
+            return DomainUpdateResult::task(Task::none());
+        }
         Message::CancelPrepareScan(target, preview) => {
             state
                 .domains

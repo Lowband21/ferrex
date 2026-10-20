@@ -378,24 +378,86 @@ pub fn interpretation(
 ) -> Option<Element<'_, DomainMessage>> {
     interpretation_content(state, scale, true)
 }
+
+fn interpretation_disclosure<'a>(
+    binding: &super::presentation::why::DisplayBinding,
+    detail: super::presentation::interpretation::Detail,
+    open: bool,
+    scale: f32,
+) -> Element<'a, DomainMessage> {
+    use super::presentation::{self, interpretation::Detail};
+    let (label, id) = match (detail, open) {
+        (Detail::Criteria, false) => {
+            ("Selection criteria", "exploration:interpretation-criteria")
+        }
+        (Detail::Criteria, true) => {
+            ("Hide criteria", "exploration:interpretation-criteria")
+        }
+        (Detail::Evaluation, false) => (
+            "Evaluation details",
+            "exploration:interpretation-evaluation",
+        ),
+        (Detail::Evaluation, true) => (
+            "Hide evaluation details",
+            "exploration:interpretation-evaluation",
+        ),
+    };
+    action_named(
+        label,
+        Message::Presentation(presentation::Message::Interpretation {
+            binding: binding.clone(),
+            detail,
+            open: !open,
+        }),
+        true,
+        false,
+        scale,
+        id.into(),
+    )
+}
+
 fn interpretation_content(
     state: &State,
     scale: f32,
     editable: bool,
 ) -> Option<Element<'_, DomainMessage>> {
+    use super::presentation::interpretation::{self as disclosure, Detail};
     let e = &state.domains.ui.state.exploration;
     let proposal = e.displayed()?.record.proposal.as_ref()?;
     let plan = proposal
         .query_plan
         .as_ref()
         .filter(|p| matches!(p.version, 1 | 2 | 3 | 4))?;
-    let mut heading = row![
-        text("Working interpretation")
-            .size(if editable { 15.0 } else { 20.0 } * scale)
-            .color(if editable { FOCUS } else { WHITE })
-    ]
-    .spacing(12.0 * scale)
-    .align_y(Alignment::Center);
+    let binding = editable.then(|| disclosure::binding(state)).flatten();
+    let details = &e.presentation.interpretation;
+    // A historical/unbound result retains its complete read-only information.
+    let criteria_open = binding
+        .as_ref()
+        .is_none_or(|binding| details.is_open(binding, Detail::Criteria));
+    let evaluation_open = binding
+        .as_ref()
+        .is_none_or(|binding| details.is_open(binding, Detail::Evaluation));
+    let mut heading = row![].spacing(12.0 * scale).align_y(Alignment::Center);
+    if let Some(binding) = &binding {
+        if !proposal.coverage.complete
+            || proposal.evaluation.as_ref().is_some_and(|e| !e.complete)
+        {
+            heading = heading
+                .push(text("Partial results").size(14.0 * scale).color(COPPER));
+        }
+        heading = heading.push(interpretation_disclosure(
+            binding,
+            Detail::Criteria,
+            criteria_open,
+            scale,
+        ));
+    } else {
+        heading = heading.push(
+            text("Working interpretation")
+                .size(if editable { 15.0 } else { 20.0 } * scale)
+                .color(if editable { FOCUS } else { WHITE }),
+        );
+    }
     if editable {
         heading = heading.push(action(
             "Edit",
@@ -405,6 +467,19 @@ fn interpretation_content(
             scale,
         ));
     }
+    if let Some(binding) = &binding {
+        heading = heading.push(interpretation_disclosure(
+            binding,
+            Detail::Evaluation,
+            evaluation_open,
+            scale,
+        ));
+    }
+    let heading: Element<'_, DomainMessage> = if binding.is_some() {
+        heading.wrap().into()
+    } else {
+        heading.into()
+    };
     let mut content = column![heading].spacing(6.0 * scale);
     let constraints = ferrex_player_search::types::describe_discovery_filters(
         &plan.hard_filters,
@@ -416,7 +491,7 @@ fn interpretation_content(
                 .color(FOCUS),
         );
     }
-    if let Some(logic) = &plan.logic {
+    if criteria_open && let Some(logic) = &plan.logic {
         content = content.push(
             text(format!(
                 "Match logic: {}",
@@ -426,21 +501,36 @@ fn interpretation_content(
             .color(FOCUS),
         );
     }
-    for criterion in &plan.semantic_criteria {
-        content = content
-            .push(text(&criterion.question).size(14.0 * scale).color(MUTED));
-    }
-    for assumption in &plan.assumptions {
-        content = content.push(
-            text(&assumption.interpretation)
-                .size(14.0 * scale)
-                .color(MUTED),
-        );
+    if criteria_open {
+        for criterion in &plan.semantic_criteria {
+            content = content.push(
+                text(&criterion.question).size(14.0 * scale).color(MUTED),
+            );
+        }
+        for assumption in &plan.assumptions {
+            content = content.push(
+                text(&assumption.interpretation)
+                    .size(14.0 * scale)
+                    .color(MUTED),
+            );
+        }
     }
     for conflict in &plan.conflicts {
         content = content.push(text(conflict).size(14.0 * scale).color(COPPER));
     }
-    if let Some(evaluation) = &proposal.evaluation {
+    if binding.is_some() && evaluation_open {
+        content = content.push(
+            text(format!(
+                "{} scanned · {} eligible · {} considered",
+                proposal.coverage.scanned_works,
+                proposal.coverage.eligible_works,
+                proposal.coverage.candidate_works,
+            ))
+            .size(13.0 * scale)
+            .color(MUTED),
+        );
+    }
+    if evaluation_open && let Some(evaluation) = &proposal.evaluation {
         content = content.push(
             text(format!(
                 "{} evaluated · {} classified · {} inspected for picks",

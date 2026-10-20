@@ -141,7 +141,7 @@ impl WhyState {
     }
 }
 
-fn displayed_binding(state: &State) -> Option<DisplayBinding> {
+pub(super) fn displayed_binding(state: &State) -> Option<DisplayBinding> {
     let e = &state.domains.ui.state.exploration;
     let operation = e.displayed()?;
     let proposal = operation.record.proposal.as_ref()?;

@@ -12,7 +12,12 @@ use crate::{
                 TenFootKeyboardKey, TenFootKeyboardState,
             },
         },
-        ui::{exploration, search_sessions::Route, types::ViewState},
+        ui::{
+            exploration,
+            messages::UiMessage,
+            search_sessions::{self, Route},
+            types::ViewState,
+        },
     },
     state::State,
 };
@@ -70,6 +75,7 @@ pub struct StateData {
     binding: Option<Token>,
     visit: Uuid,
     open: bool,
+    keys_focused: bool,
 }
 impl Default for StateData {
     fn default() -> Self {
@@ -77,6 +83,7 @@ impl Default for StateData {
             binding: None,
             visit: Uuid::new_v4(),
             open: false,
+            keys_focused: false,
         }
     }
 }
@@ -214,9 +221,21 @@ pub fn visit(state: &State) -> Option<Uuid> {
     token(state).map(|token| token.visit)
 }
 
+pub fn keys_focused(state: &State) -> bool {
+    state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .search_keyboard
+        .keys_focused
+}
+
 #[derive(Clone)]
 pub enum Message {
     Open(Token),
+    NativeEditor(Token),
+    Submit(Token),
     Move(Token, TenFootKeyboardDirection),
     Activate(Token),
     Key(Token, TenFootKeyboardKey),
@@ -317,6 +336,11 @@ pub fn bind_native_message(
     command: DomainMessage,
 ) -> DomainMessage {
     match command {
+        DomainMessage::Search(SearchMessage::ExecuteSearch) => {
+            capture(state, Field::Query)
+                .map(|token| message(Message::Submit(token)))
+                .unwrap_or(DomainMessage::NoOp)
+        }
         DomainMessage::ContentScoped {
             authority,
             message: inner,
@@ -324,6 +348,14 @@ pub fn bind_native_message(
             authority,
             message: Box::new(bind_native_message(state, *inner)),
         },
+        DomainMessage::Ui(UiMessage::SearchSession(
+            search_sessions::Message::Forward { id, message: inner },
+        )) => DomainMessage::Ui(UiMessage::SearchSession(
+            search_sessions::Message::Forward {
+                id,
+                message: Box::new(bind_native_message(state, *inner)),
+            },
+        )),
         DomainMessage::Search(SearchMessage::TenFootKeyboardPress(key)) => {
             key_message(state, key)
         }
@@ -365,6 +397,7 @@ pub fn invalidate(state: &mut State) {
     keyboard.binding = None;
     keyboard.visit = Uuid::new_v4();
     keyboard.open = false;
+    keyboard.keys_focused = false;
 }
 pub fn synchronize(state: &mut State) {
     let invalid = state
@@ -417,11 +450,64 @@ pub fn update(state: &mut State, command: Message) -> DomainUpdateResult {
             target.visit = binding.visit;
             target.binding = (field != Field::Query).then_some(binding);
             target.open = true;
+            target.keys_focused = false;
             state.domains.search.state.tenfoot_keyboard.open();
             DomainUpdateResult::task(input_focus::search(state, field.id()))
         }
+        Message::NativeEditor(binding) => {
+            if binding.active(state) {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .search_keyboard
+                    .keys_focused = false;
+            }
+            none()
+        }
+        Message::Submit(binding) => {
+            let open = state.domains.search.state.tenfoot_keyboard.is_open();
+            if binding.field != Field::Query
+                || !binding.current(state)
+                || if open {
+                    !binding.active(state)
+                } else {
+                    binding.visit
+                        != state
+                            .domains
+                            .ui
+                            .state
+                            .tenfoot_shell
+                            .search_keyboard
+                            .visit
+                }
+            {
+                return none();
+            }
+            let close = if open {
+                close(state).task
+            } else {
+                Task::none()
+            };
+            // Admit the existing ordinary lookup synchronously while this
+            // exact query/session/generation still owns the submit.
+            let search = crate::domains::search::update::update(
+                state,
+                SearchMessage::ExecuteSearch,
+            )
+            .task;
+            DomainUpdateResult::task(Task::batch([close, search]))
+        }
         Message::Move(binding, direction) => {
             if binding.active(state) {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .tenfoot_shell
+                    .search_keyboard
+                    .keys_focused = true;
                 state
                     .domains
                     .search
@@ -450,6 +536,13 @@ pub fn update(state: &mut State, command: Message) -> DomainUpdateResult {
             if !binding.active(state) {
                 return none();
             }
+            state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .search_keyboard
+                .keys_focused = true;
             state.domains.search.state.tenfoot_keyboard.focus_key(key);
             match TenFootKeyboardState::action_for_key(key) {
                 TenFootKeyboardAction::Edit(edit) => {

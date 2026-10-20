@@ -43,6 +43,239 @@ fn present(
 }
 
 #[tokio::test]
+async fn couch_interpretation_disclosures_preserve_criteria_and_journal_and_refuse_retired_bindings()
+ {
+    use presentation::interpretation::{self as disclosure, Detail};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("couch-interpretation.json");
+    let (mut state, api) = fixture(&path).await;
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    start(&mut state, &api).await;
+    act(&mut state, Message::Keep(ids()[0])).await;
+    let reason = "Fixture evaluation allowance reached; exact diagnostics remain inspectable.";
+    let conflict =
+        "Fixture conflict remains visible until the criteria are edited.";
+    let proposal = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .current
+        .as_mut()
+        .unwrap()
+        .record
+        .proposal
+        .as_mut()
+        .unwrap();
+    let evaluation = proposal.evaluation.as_mut().unwrap();
+    evaluation.complete = false;
+    evaluation.partial_reason = Some(reason.into());
+    let plan = proposal.query_plan.as_mut().unwrap();
+    plan.conflicts.push(conflict.into());
+    let question = plan.semantic_criteria[0].question.clone();
+    let constraints = ferrex_player_search::types::describe_discovery_filters(
+        &plan.hard_filters,
+    )
+    .join(" · ");
+    show_results(&mut state, true);
+    let binding = disclosure::binding(&state).unwrap();
+    let original_current = state.domains.ui.state.exploration.current.clone();
+    let original_journal = serde_json::to_value(
+        state.domains.ui.state.exploration.journal.as_ref().unwrap(),
+    )
+    .unwrap();
+    let journal_bytes = std::fs::read(&path).unwrap();
+    let original_results =
+        serde_json::to_value(&state.domains.search.state.discovery).unwrap();
+    let query = state.domains.search.state.query.clone();
+    let requests = api.discovery_requests().len();
+
+    let mut component = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1440.0, 900.0),
+        view::interpretation(&state, 1.5).unwrap(),
+    );
+    component.find("Partial results").unwrap();
+    component.find(constraints.as_str()).unwrap();
+    component.find(conflict).unwrap();
+    assert!(component.find(question.as_str()).is_err());
+    assert!(component.find(reason).is_err());
+    component.click("Selection criteria").unwrap();
+    for message in component.into_messages() {
+        assert!(
+            outputs(crate::update::update(&mut state, message))
+                .await
+                .is_empty()
+        );
+    }
+
+    let mut component = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1440.0, 900.0),
+        view::interpretation(&state, 1.5).unwrap(),
+    );
+    component.find(question.as_str()).unwrap();
+    component.find(conflict).unwrap();
+    assert!(component.find(reason).is_err());
+    component.click("Evaluation details").unwrap();
+    for message in component.into_messages() {
+        assert!(
+            outputs(crate::update::update(&mut state, message))
+                .await
+                .is_empty()
+        );
+    }
+
+    let mut component = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1440.0, 900.0),
+        view::interpretation(&state, 1.5).unwrap(),
+    );
+    component.find(reason).unwrap();
+    component.find(question.as_str()).unwrap();
+    component.click("Hide criteria").unwrap();
+    for message in component.into_messages() {
+        assert!(
+            outputs(crate::update::update(&mut state, message))
+                .await
+                .is_empty()
+        );
+    }
+    let details = &state
+        .domains
+        .ui
+        .state
+        .exploration
+        .presentation
+        .interpretation;
+    assert!(!details.is_open(&binding, Detail::Criteria));
+    assert!(details.is_open(&binding, Detail::Evaluation));
+
+    let mut obsolete = Vec::new();
+    let mut old = binding.clone();
+    old.run.session.session_id = Uuid::new_v4();
+    obsolete.push(old);
+    let mut old = binding.clone();
+    old.run.session.authority.policy_revision += 1;
+    obsolete.push(old);
+    let mut old = binding.clone();
+    old.run.request_id = Uuid::new_v4();
+    obsolete.push(old);
+    let mut old = binding.clone();
+    old.proposal_revision = "retired-proposal".into();
+    obsolete.push(old);
+    let mut old = binding.clone();
+    old.evidence_revision = Some("retired-evidence".into());
+    obsolete.push(old);
+    for old in obsolete {
+        assert!(
+            outputs(present(
+                &mut state,
+                presentation::Message::Interpretation {
+                    binding: old,
+                    detail: Detail::Criteria,
+                    open: true,
+                }
+            ))
+            .await
+            .is_empty()
+        );
+        assert!(
+            !state
+                .domains
+                .ui
+                .state
+                .exploration
+                .presentation
+                .interpretation
+                .is_open(&binding, Detail::Criteria)
+        );
+    }
+
+    state
+        .domains
+        .ui
+        .state
+        .exploration
+        .current
+        .as_mut()
+        .unwrap()
+        .proposal_revision = Some("replacement-proposal".into());
+    let replacement = disclosure::binding(&state).unwrap();
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .exploration
+            .presentation
+            .interpretation
+            .is_open(&replacement, Detail::Evaluation)
+    );
+    drop(present(
+        &mut state,
+        presentation::Message::Interpretation {
+            binding: binding.clone(),
+            detail: Detail::Criteria,
+            open: true,
+        },
+    ));
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .exploration
+            .presentation
+            .interpretation
+            .is_open(&replacement, Detail::Criteria)
+    );
+    state.domains.ui.state.exploration.current = original_current.clone();
+    state.interface_mode = crate::state::InterfaceMode::Desktop;
+    drop(present(
+        &mut state,
+        presentation::Message::Interpretation {
+            binding: binding.clone(),
+            detail: Detail::Criteria,
+            open: true,
+        },
+    ));
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .exploration
+            .presentation
+            .interpretation
+            .is_open(&binding, Detail::Criteria)
+    );
+
+    assert_eq!(
+        serde_json::to_value(&state.domains.ui.state.exploration.current)
+            .unwrap(),
+        serde_json::to_value(original_current).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(
+            state.domains.ui.state.exploration.journal.as_ref().unwrap()
+        )
+        .unwrap(),
+        original_journal
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), journal_bytes);
+    assert_eq!(
+        serde_json::to_value(&state.domains.search.state.discovery).unwrap(),
+        original_results
+    );
+    assert_eq!(state.domains.search.state.query, query);
+    assert_eq!(api.discovery_requests().len(), requests);
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+}
+
+#[tokio::test]
 async fn discovery_presentation_activity_rejects_wrong_run_cursor_session_and_authority_without_completing()
  {
     let dir = tempfile::tempdir().unwrap();

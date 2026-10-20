@@ -92,6 +92,8 @@ fn scope_widget<'a>(
             .flatten(),
         keyboard_model: search
             .then(|| state.domains.search.state.tenfoot_keyboard.clone()),
+        keyboard_keys_focused: search
+            && super::search_keyboard::keys_focused(state),
         keyboard_openers: if search {
             super::search_keyboard::Field::ALL
                 .into_iter()
@@ -330,6 +332,7 @@ struct RemoteScope<'a> {
     keyboard_token: Option<super::search_keyboard::Token>,
     keyboard_model:
         Option<crate::domains::search::keyboard::TenFootKeyboardState>,
+    keyboard_keys_focused: bool,
     keyboard_openers:
         std::collections::HashMap<Id, super::search_keyboard::Token>,
     active_owner: Option<Id>,
@@ -1361,6 +1364,35 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         {
             tree.state.downcast_mut::<Local>().composing = !text.is_empty();
         }
+        // Native editing explicitly takes Return back from virtual key
+        // navigation. Keep the canonical editor's existing caret/IME focus.
+        let native_edit = matches!(
+            event,
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character(_)
+                    | Key::Named(
+                        Named::Space
+                            | Named::Backspace
+                            | Named::Delete
+                            | Named::Home
+                            | Named::End
+                    ),
+                ..
+            })
+        ) || matches!(event,
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(Named::ArrowLeft | Named::ArrowRight), modifiers, ..
+            }) if modifiers.control() || modifiers.logo() || modifiers.shift()
+        ) || matches!(event, Event::InputMethod(input_method::Event::Preedit(text, _) | input_method::Event::Commit(text)) if !text.is_empty());
+        if self.keyboard
+            && native_edit
+            && let Some(token) = &self.keyboard_token
+        {
+            self.keyboard_keys_focused = false;
+            shell.publish(super::search_keyboard::message(
+                super::search_keyboard::Message::NativeEditor(token.clone()),
+            ));
+        }
         if self.header && matches!(event, Event::Keyboard(_)) {
             return;
         }
@@ -1382,7 +1414,7 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                 Key::Named(Named::ArrowRight) => Some(SpatialDirection::Right),
                 _ => None,
             };
-            if !self.keyboard
+            if (!self.keyboard || !self.keyboard_keys_focused)
                 && matches!(
                     direction,
                     Some(SpatialDirection::Left | SpatialDirection::Right)
@@ -1434,7 +1466,14 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                             }
                         }),
                     ))
-                } else if matches!(key, Key::Named(Named::Enter)) {
+                } else if matches!(key, Key::Named(Named::Enter))
+                    && (self.keyboard_keys_focused || {
+                        let measured = self.measure(tree, layout, renderer);
+                        !measured.nodes.iter().any(|node| {
+                            node.focused && measured.inputs.contains(&node.id)
+                        })
+                    })
+                {
                     Some(if *repeat {
                         DomainMessage::NoOp
                     } else {
@@ -1459,6 +1498,7 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                     ) = &message
                     {
                         self.move_keyboard(tree, layout, renderer, *direction);
+                        self.keyboard_keys_focused = true;
                     }
                     self.publish_point(tree, layout, renderer, shell);
                     let bound = self
@@ -1491,30 +1531,6 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                         })
                         .unwrap_or(DomainMessage::NoOp);
                     shell.publish(bound);
-                    shell.capture_event();
-                    return;
-                }
-            }
-            if self.search
-                && !self.keyboard
-                && !*repeat
-                && matches!(key, Key::Named(Named::Enter))
-            {
-                let measure = self.measure(tree, layout, renderer);
-                if let Some(binding) = measure
-                    .nodes
-                    .iter()
-                    .find(|node| {
-                        node.focused && measure.inputs.contains(&node.id)
-                    })
-                    .and_then(|node| {
-                        self.keyboard_openers.get(&node.id).cloned()
-                    })
-                {
-                    self.publish_point(tree, layout, renderer, shell);
-                    shell.publish(super::search_keyboard::message(
-                        super::search_keyboard::Message::Open(binding),
-                    ));
                     shell.capture_event();
                     return;
                 }
