@@ -80,4 +80,7 @@ internal data class PhoneSearchPresentation(
     val listState: LazyListState,
     val artwork: PhoneSearchArtwork,
     val proposalSave: PhoneDiscoveryCollectionSaveState = PhoneDiscoveryCollectionSaveState(),
+    val queryIdentity: Any? = artwork.scope.directoryName,
+    val queryCurrent: () -> Boolean = { true },
+    val opensDetail: Boolean = true,
 )

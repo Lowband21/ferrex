@@ -12,12 +12,19 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ferrex.android.core.artwork.*
 import com.ferrex.android.core.image.*
 import com.ferrex.android.ui.components.FerrexAsyncImage
+import com.ferrex.android.ui.components.FerrexMissingArtPlaceholder
+import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -64,7 +71,22 @@ import kotlin.math.roundToInt
                 contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
         } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = key?.category ?: slot.category,
             placeholderRole = if (compactStatus) com.ferrex.android.ui.components.MediaArtPlaceholderRole.CompactStatus else com.ferrex.android.ui.components.MediaArtPlaceholderRole.Default)
-        else Text(if (variant != null && key == null) "Artwork unavailable" else "No artwork", style = MaterialTheme.typography.labelSmall, color = com.ferrex.android.ui.theme.ModernBrowseTheme.Muted)
+        else if (variant != null && key == null) {
+            val unavailableLabel = "Artwork unavailable"
+            Text(
+                text = unavailableLabel,
+                modifier = if (compactStatus) Modifier.fillMaxWidth().padding(FerrexDesignTokens.Space.Xs).semantics {
+                    stateDescription = unavailableLabel
+                    contentDescription = "$title. $unavailableLabel"
+                } else Modifier,
+                style = if (compactStatus) MaterialTheme.typography.bodySmall else MaterialTheme.typography.labelSmall,
+                color = com.ferrex.android.ui.theme.ModernBrowseTheme.Muted,
+                maxLines = if (compactStatus) 1 else Int.MAX_VALUE,
+                overflow = if (compactStatus) TextOverflow.Ellipsis else TextOverflow.Clip,
+                textAlign = if (compactStatus) TextAlign.Center else null,
+            )
+        } else FerrexMissingArtPlaceholder(
+            label = "No artwork", modifier = Modifier.fillMaxSize(), contentDescription = "$title. No artwork")
     }
 }
 internal class ArtworkCropScale(private val crop: ArtworkCrop) : ContentScale {

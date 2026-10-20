@@ -13,11 +13,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
@@ -67,8 +70,30 @@ internal fun PhoneSearchPanel(
             }
         }.distinctUntilChanged().collect { onVisibleRows(it) }
     }
-    if (state.mode == PhoneSearchMode.Discovery && state.review?.consideredOpen == true) {
-        PhoneDiscoveryConsideredPanel(presentation, modifier, density)
+    val considered = state.mode == PhoneSearchMode.Discovery && state.review?.consideredOpen == true
+    val queryEnabled = !considered && state.phase != PhoneSearchPhase.Unavailable && state.review?.pending != true &&
+        state.review?.busy != true && !presentation.proposalSave.busy
+    val queryInput = rememberPhoneSearchQueryInput(presentation.queryIdentity, state.query) {
+        presentation.queryCurrent() && queryEnabled
+    }
+    val focusManager = LocalFocusManager.current
+    val liveState by rememberUpdatedState(state)
+    val actions = presentation.actions.copy(onClear = {
+        if (queryInput.clear()) {
+            focusManager.clearFocus()
+            presentation.actions.onClear()
+        }
+    }, onOpenRow = { key ->
+        if (presentation.opensDetail && queryInput.admitted() &&
+            state.identityKey == liveState.identityKey && state.generation == liveState.generation) {
+            queryInput.retire()
+            focusManager.clearFocus()
+        }
+        presentation.actions.onOpenRow(key)
+    })
+    val rendered = presentation.copy(actions = actions)
+    if (considered) {
+        PhoneDiscoveryConsideredPanel(rendered, modifier, density)
         return
     }
     androidx.activity.compose.BackHandler(enabled = state.mode == PhoneSearchMode.Discovery &&
@@ -76,23 +101,6 @@ internal fun PhoneSearchPanel(
         !presentation.proposalSave.busy) {
         if (state.review?.record?.draft != null) presentation.actions.onCancelRefinement() else presentation.actions.onCancelSave()
     }
-    val focusManager = LocalFocusManager.current
-    var queryFocused by remember { mutableStateOf(false) }
-    // Own text, selection and IME composition synchronously; request StateFlow delivery may
-    // follow the next key event. Only external edits while unfocused replace this draft.
-    var queryInput by rememberSaveable(presentation.artwork.scope.directoryName, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(state.query, TextRange(state.query.length)))
-    }
-    LaunchedEffect(state.query, queryFocused) {
-        if (!queryFocused && queryInput.text != state.query) {
-            queryInput = TextFieldValue(state.query, TextRange(state.query.length))
-        }
-    }
-    val actions = presentation.actions.copy(onClear = {
-        queryInput = TextFieldValue("")
-        focusManager.clearFocus()
-        presentation.actions.onClear()
-    })
     ModernBrowseTypography {
         MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(secondary = MaterialTheme.colorScheme.primary)) {
             LazyColumn(
@@ -107,23 +115,7 @@ internal fun PhoneSearchPanel(
                         Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchHeader),
                         verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
                     ) {
-                        OutlinedTextField(
-                            value = queryInput,
-                            onValueChange = { value ->
-                                queryInput = value
-                                actions.onQueryChange(value.text)
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchField)
-                                .onFocusChanged { queryFocused = it.isFocused }
-                                .semantics { contentDescription = "Search media query field" },
-                            label = { Text("Search") },
-                            placeholder = { Text("Titles, episodes, people…") },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                            singleLine = true,
-                            enabled = state.phase != PhoneSearchPhase.Unavailable && state.review?.pending != true &&
-                                state.review?.busy != true && !presentation.proposalSave.busy,
-                        )
+                        SearchQueryField(queryInput, queryEnabled, actions.onQueryChange)
                     }
                 }
                 item(key = "search:tabs", contentType = "tabs") {
@@ -165,10 +157,10 @@ internal fun PhoneSearchPanel(
                     }
                 }
                 if (state.mode == PhoneSearchMode.Discovery || state.review?.record != null || state.review?.message != null) item(key = "search:discovery-review", contentType = "review") {
-                    PhoneDiscoveryReview(presentation)
+                    PhoneDiscoveryReview(rendered)
                 }
                 if (state.mode == PhoneSearchMode.Discovery && state.review?.record?.saveTitle != null) {
-                    discoverySaveMembers(presentation)
+                    discoverySaveMembers(rendered)
                 } else {
                 item(key = "search:status", contentType = "status") {
                     when (state.phase) {
@@ -203,7 +195,7 @@ internal fun PhoneSearchPanel(
                 }
                 items(state.rows, key = { it.key }, contentType = { if (it.row is SearchResultRow.Resolved) "result" else "cache-miss" }) { entry ->
                     when (val row = entry.row) {
-                        is SearchResultRow.Resolved -> ResolvedSearchRow(entry, presentation, density, rowActionLabel)
+                        is SearchResultRow.Resolved -> ResolvedSearchRow(entry, rendered, density, rowActionLabel)
                         is SearchResultRow.CacheMiss -> Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
                             CacheMissRow(row, state.canRetry, actions.onRetry, actions.onClear, onOpenDiagnostics,
                                 density, selectedLibraryId, onClearSelectedCache, onClearAllCache, onChangeServer, onResetConnection)
@@ -211,7 +203,7 @@ internal fun PhoneSearchPanel(
                     }
                 }
                 if (state.mode == PhoneSearchMode.Discovery && state.review != null) item(key = "search:discovery-excluded", contentType = "review") {
-                    PhoneDiscoveryExclusions(presentation)
+                    PhoneDiscoveryExclusions(rendered)
                 }
                 state.appendError?.let { failure -> item(key = "search:append-error", contentType = "status") {
                     SearchStatusCard("More results unavailable", failure.message, density, FerrexStatusTone.Error)
@@ -235,6 +227,51 @@ internal fun PhoneSearchPanel(
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun SearchQueryField(input: PhoneSearchQueryInput, enabled: Boolean, onQuery: (String) -> Unit) {
+    val requester = remember { FocusRequester() }
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val widget = remember(input) { input.beginWidget() }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val liveWindowFocused by rememberUpdatedState(windowFocused)
+    val imeVisible = WindowInsets.isImeVisible
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    DisposableEffect(input, widget) { onDispose { input.endWidget(widget, liveWindowFocused) } }
+    LaunchedEffect(input, widget, windowFocused, enabled) {
+        if (!enabled || !windowFocused || !input.shouldRestore(widget)) return@LaunchedEffect
+        withFrameNanos { }
+        if (!input.shouldRestore(widget)) return@LaunchedEffect
+        requester.requestFocus()
+        withFrameNanos { }
+        if (input.hasFocus(widget) && input.shouldRestore(widget)) {
+            if (input.imeWanted) keyboard?.show() else keyboard?.hide()
+            input.finishRestore(widget)
+        }
+    }
+    LaunchedEffect(input, widget, windowFocused, imeVisible, input.widgetFocused, input.restorePending) {
+        input.keyboardChanged(widget, imeVisible, windowFocused)
+        if (windowFocused && input.hasFocus(widget) && !input.restorePending) bringIntoView.bringIntoView()
+    }
+    OutlinedTextField(
+        value = input.value,
+        onValueChange = { value -> if (input.change(widget, value)) onQuery(value.text) },
+        modifier = Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchField)
+            .bringIntoViewRequester(bringIntoView).focusRequester(requester)
+            .onFocusChanged { input.focusChanged(widget, it.isFocused, liveWindowFocused) }
+            .semantics { contentDescription = "Search media query field" },
+        label = { Text("Search") }, placeholder = { Text("Titles, episodes, people…") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = {
+            if (liveWindowFocused && input.hasFocus(widget) && input.retire()) {
+                focusManager.clearFocus(); keyboard?.hide()
+            }
+        }),
+        singleLine = true, enabled = enabled,
+    )
 }
 
 @Composable

@@ -1,6 +1,7 @@
 package com.ferrex.android.ui.home
 
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.*
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.remainingValidityMillis
@@ -14,6 +15,7 @@ import coil.ImageLoader
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
 
 /** Always composed by the root, including while Search detaches for Details. */
 @Composable
@@ -88,26 +90,35 @@ internal fun rememberPhoneSearchPresentation(
         val saved = shell?.viewport(viewportKey)
         retainedList?.invoke(viewportKey) ?: LazyListState(saved?.index ?: 0, saved?.offset ?: 0)
     }
-    val saved = remember(shell, list, display.generation) { shell?.viewport(viewportKey) }
-    var restored by remember(list, display.generation) { mutableStateOf(saved == null) }
-    LaunchedEffect(list, display.identityKey, display.generation, display.phase, demand, visible) {
+    // Reattach to the latest caller anchor, rather than this result generation's first snapshot.
+    val saved = remember(shell, list, display.generation, visible) { shell?.viewport(viewportKey) }
+    var restored by remember(list, display.generation, visible) { mutableStateOf(saved == null) }
+    LaunchedEffect(list, display.generation, visible) {
+        if (visible && !restored) list.interactionSource.interactions.collectLatest {
+            if (it is DragInteraction.Start) restored = true
+        }
+    }
+    LaunchedEffect(list, display.identityKey, display.generation, display.phase, demand, visible, restored) {
         if (!visible || !admitted || display.phase != PhoneSearchPhase.Ready || restored) return@LaunchedEffect
-        snapshotFlow { list.layoutInfo }.first { info -> info.totalItemsCount > 0 &&
-            (display.rows.isEmpty() || info.visibleItemsInfo.any { it.key.toString() in demand.indexByKey }) }
-        val info = list.layoutInfo
-        val firstRow = info.visibleItemsInfo.firstOrNull { it.key.toString() in demand.indexByKey }
-        val leading = firstRow?.let { it.index - demand.indexByKey.getValue(it.key.toString()) }
-        val stable = saved?.itemId?.let(demand.indexByKey::get)?.let { ordinal -> leading?.plus(ordinal) }
-        list.scrollToItem((stable ?: saved?.index ?: 0).coerceIn(0, info.totalItemsCount - 1), saved?.offset ?: 0)
+        val caller = saved ?: return@LaunchedEffect
+        val target = snapshotFlow {
+            val info = list.layoutInfo
+            if (list.isScrollInProgress) null else phoneSearchRestoreTarget(caller, info.totalItemsCount,
+                info.visibleItemsInfo.map { it.key.toString() to it.index }, demand.indexByKey)
+        }.filterNotNull().first()
+        if (!liveView()) return@LaunchedEffect
+        list.scrollToItem(target.index, target.offset)
         restored = true
+    }
+    fun currentViewport(): PhoneViewport? {
+        val info = list.layoutInfo
+        return phoneSearchCaptureViewport(viewportKey, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
+            info.visibleItemsInfo.map { it.key.toString() to it.index }, demand.indexByKey.keys)
     }
     LaunchedEffect(shell, list, display.identityKey, display.generation, display.phase, restored, visible, demand) {
         if (!visible || !admitted || display.phase != PhoneSearchPhase.Ready || !restored) return@LaunchedEffect
         snapshotFlow {
-            val info = list.layoutInfo
-            val first = info.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex }
-            if (first == null || (first.key.toString() !in demand.indexByKey && !first.key.toString().startsWith("search:"))) null else
-                PhoneViewport(viewportKey, first.key.toString(), list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+            currentViewport()
         }.collectLatest { anchor -> if (anchor != null && liveBinding == captured && liveView()) shell?.recordViewport(anchor) }
     }
     val liveSelectionVisit by rememberUpdatedState(selectionVisitKey)
@@ -126,7 +137,12 @@ internal fun rememberPhoneSearchPresentation(
         onCancelDiscovery = { if (action()) owner?.cancelDiscovery() },
         onRerunDiscovery = { if (online && reviewAction()) owner?.rerunDiscovery() },
         onOpenRow = { key -> if (selectionVisitKey == liveSelectionVisit && action()) owner?.row(key)?.takeIf { ContentAccessAuthority.permits(scope, it.libraryId) }?.let {
-            if (onSelectSource != null) onSelectSource(it) else liveOpen(it.target)
+            if (onSelectSource != null) onSelectSource(it) else {
+                // Commit the click's actual viewport before navigation can cancel its observer.
+                currentViewport()?.let { anchor -> shell?.recordViewport(anchor) }
+                restored = true
+                liveOpen(it.target)
+            }
         } },
         onVisibleRows = { keys -> if (action()) visibleRows = keys.take(PhoneSearchArtworkDemand.MAX_KEYS).filter { it in demand.indexByKey }.distinct() },
         onSelectDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.toggleSelection(it) } },
@@ -171,5 +187,26 @@ internal fun rememberPhoneSearchPresentation(
     val artwork = PhoneSearchArtwork(display.identityKey, scope, imageLoader.takeIf { admitted }) { key ->
         if (ContentAccessAuthority.isCurrent(scope) && images.controllerState.scope == scope) images.controllerState.resolutionFor(key) else null
     }
-    return PhoneSearchPresentation(display, callbacks, list, artwork, proposalSave)
+    return PhoneSearchPresentation(display, callbacks, list, artwork, proposalSave,
+        queryIdentity = captured to selectionVisitKey, queryCurrent = ::bound, opensDetail = onSelectSource == null)
+}
+
+/** Resolve an existing shell viewport against the rendered Search item keys. */
+internal fun phoneSearchRestoreTarget(saved: PhoneViewport, itemCount: Int,
+    visible: List<Pair<String, Int>>, rowIndices: Map<String, Int>): PhoneViewport? {
+    if (itemCount <= 0) return null
+    val resultAnchor = saved.itemId?.let(rowIndices::containsKey) == true
+    if (resultAnchor && visible.none { it.first in rowIndices }) return null
+    val sameItem = visible.firstOrNull { it.first == saved.itemId }?.second
+    val firstRow = visible.firstOrNull { it.first in rowIndices }
+    val leading = firstRow?.let { it.second - rowIndices.getValue(it.first) }
+    val stable = saved.itemId?.let(rowIndices::get)?.let { ordinal -> leading?.plus(ordinal) }
+    return saved.copy(index = (sameItem ?: stable ?: saved.index).coerceIn(0, itemCount - 1))
+}
+
+internal fun phoneSearchCaptureViewport(key: String, index: Int, offset: Int,
+    visible: List<Pair<String, Int>>, rowKeys: Set<String>): PhoneViewport? {
+    val item = visible.firstOrNull { it.second == index }?.first ?: return null
+    if (item !in rowKeys && !item.startsWith("search:")) return null
+    return PhoneViewport(key, item, index, offset)
 }
