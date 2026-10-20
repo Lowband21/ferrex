@@ -3,8 +3,6 @@ package com.ferrex.android.ui.channels
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.LazyListState
@@ -24,7 +22,6 @@ import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.*
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import kotlinx.coroutines.delay
-import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -40,9 +37,9 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
     displayedRemotePlay: (ChannelFeatureFence, ChannelBoardReadModel) -> ChannelDisplayedRemotePlay? = { _, _ -> null },
     onRetryRecovery: ((ChannelFeatureFence, ChannelPendingRecord, ChannelSourceAction?, () -> Boolean) -> Boolean)? = null,
     onBackFromBoard: ((ChannelFeatureFence) -> Boolean)? = null) {
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    var model by remember(feature) { mutableStateOf(feature.snapshot()) }
-    LaunchedEffect(feature) { feature.changes.collect { model = feature.snapshot() } }
+    var observedModel by remember(feature) { mutableStateOf(feature.snapshot()) }
+    val model = observedModel
+    LaunchedEffect(feature) { feature.changes.collect { observedModel = feature.snapshot() } }
     val binding = model.fence?.binding
     ChannelDirectoryRefresh(feature, binding)
     val visibleArtwork = remember(binding) { mutableStateMapOf<ImageRequestKey, Int>() }
@@ -149,7 +146,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
         if (active.canPreview) { delay(300); feature.previewCurrent(active.form.key) }
     }
     val expiry = when (val authoring = model.authoring) { is ChannelAuthoringReadModel.Personal -> authoring.preview?.expires_at; is ChannelAuthoringReadModel.Finite -> authoring.preview?.expires_at; null -> null }
-    LaunchedEffect(expiry) { if (expiry != null) { delay((expiry - System.currentTimeMillis()).coerceAtLeast(1)); model = feature.snapshot() } }
+    LaunchedEffect(expiry) { if (expiry != null) { delay((expiry - System.currentTimeMillis()).coerceAtLeast(1)); observedModel = feature.snapshot() } }
     LaunchedEffect(form?.key?.generation, picker, sourceEditor, picked, binding) {
         if (form != null && form.draft !is ChannelAuthoringDraft.Finite && picker == null && sourceEditor == null && picked == null && fence != null && state.capabilities?.collectionSupported == true)
             feature.loadSources(fence, ChannelSourceQuery(ChannelSourceCatalogKind.Collections, limit = 250))
@@ -243,47 +240,23 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, { fence?.let(feature::editSelected) },
                         { fence?.let(onPlay) }, { fence?.let(onNextTurn) }, { feature.controller.refreshForecast() }, artwork, recovery,
-                        currentFence = fence, displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) })
+                        currentFence = fence, displayedRemotePlay = fence?.let { displayedRemotePlay(it, model.board!!) },
+                        onVisibleProgramme = { keys -> fence?.let { feature.showProgrammeViewport(it, keys) } })
                 }
                 else -> {
                     val directory = model.directory
-                    LazyVerticalGrid(columns = GridCells.Adaptive((340 * fontScale).dp), modifier = Modifier.fillMaxSize(), state = directoryList,
-                        contentPadding = PaddingValues(20.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        item("heading", span = { GridItemSpan(maxLineSpan) }) { recovery() }
-                        item("create", span = { GridItemSpan(maxLineSpan) }) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (directory?.canCreatePersonal == true) ChannelButton("New channel", primary = true) {
-                                    val c = feature.controller.admittedState().capabilities?.personal_channels
-                                    val order = c?.source_orders?.firstOrNull { it == SourceOrder.ShuffledRounds } ?: c?.source_orders?.firstOrNull()
-                                    if (fence != null && order != null && "one_item" in c?.turn_lengths.orEmpty()) feature.beginNew(fence, emptyPersonalDraft(order, TurnLength.OneItem))
-                                }
-                                if (directory?.canCreateFinite == true) {
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        ChannelButton("New lineup") { fence?.let { feature.beginNew(it, emptyFiniteManualDraft("", FiniteChannelPolicy())) } }
-                                        if (state.capabilities?.collectionSupported == true) ChannelButton("From collection") { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy())) } }
-                                    }
-                                }
-                                feature.retainedForm()?.let { retained ->
-                                    Row {
-                                        TextButton({ fence?.let { feature.resumeAuthoring(it, retained.key) } }, enabled = editable) { Text("Continue editing") }
-                                        TextButton({ feature.hideEditor(retained.key, discard = true) }) { Text("Discard draft") }
-                                    }
-                                }
-                            }
-                        }
-                        if (directory?.loading == true) item("loading", span = { GridItemSpan(maxLineSpan) }) { CircularProgressIndicator(Modifier.size(24.dp)) }
-                        items(directory?.items.orEmpty(), key = { it.id }) { item ->
-                            Surface(onClick = { fence?.let { feature.open(it, item.id) } }, color = ChannelPhoneColors.Surface, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    com.ferrex.android.ui.artwork.EntityArtwork(com.ferrex.android.core.artwork.ArtworkEntity("channel", item.id), item.title, Modifier.size(112.dp, 76.dp))
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(item.title, style = MaterialTheme.typography.titleMedium)
-                                        Text(if (item.kind == ChannelProgramKind.Personal) "Personal channel · ${item.sourceCount} ${if (item.sourceCount == 1) "source" else "sources"}" else "Saved lineup · ${item.savedItemCount} ${if (item.savedItemCount == 1) "item" else "items"}", color = ChannelPhoneColors.Muted)
-                                    }
-                                }
-                            }
-                        }
-                        if (directory != null && !directory.loading && directory.items.isEmpty()) item("empty", span = { GridItemSpan(maxLineSpan) }) { Text("No channels yet. Start with a collection or series.", color = ChannelPhoneColors.Muted) }
+                    key(binding) {
+                        val retained = feature.retainedForm()
+                        PhoneChannelDirectory(directory, directoryList, state.capabilities?.collectionSupported == true, retained, editable,
+                            onNewPersonal = {
+                                val c = feature.controller.admittedState().capabilities?.personal_channels
+                                val order = c?.source_orders?.firstOrNull { it == SourceOrder.ShuffledRounds } ?: c?.source_orders?.firstOrNull()
+                                if (fence != null && order != null && "one_item" in c?.turn_lengths.orEmpty()) feature.beginNew(fence, emptyPersonalDraft(order, TurnLength.OneItem))
+                            }, onNewFinite = { fence?.let { feature.beginNew(it, emptyFiniteManualDraft("", FiniteChannelPolicy())) } },
+                            onNewCollection = { fence?.let { feature.beginNew(it, emptyFiniteCollectionDraft("", FiniteChannelPolicy())) } },
+                            onContinue = { if (retained != null) fence?.let { feature.resumeAuthoring(it, retained.key) } },
+                            onDiscard = { retained?.let { feature.hideEditor(it.key, discard = true) } },
+                            onOpen = { id -> fence?.let { feature.open(it, id) } }, recovery = recovery)
                     }
                 }
             }

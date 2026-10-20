@@ -51,8 +51,8 @@ internal sealed interface ChannelMutationValue {
     data class LegacyArchive(val value: FiniteChannelDefinition) : ChannelMutationValue
 }
 internal interface ChannelTransport {
-    /** End idle connection reuse at a newly admitted directory visit; active calls keep their lifetime. */
-    fun beginDirectoryReadVisit() {}
+    /** Complete idle socket retirement before a fresh directory read; active calls keep their lifetime. */
+    suspend fun beginDirectoryReadVisit() {}
     suspend fun capabilities(binding: ChannelBinding): ChannelResult<ChannelCapabilities>
     suspend fun standardDesktopCapabilities(binding: ChannelBinding): ChannelResult<StandardDesktopChannelsCapabilityV1?> =
         ChannelResult.Success(null)
@@ -139,7 +139,7 @@ internal fun channelItemPresentation(binding: ChannelBinding, key: String, media
     val episode = canonical as? CanonicalMediaKey.Episode
     val season = episode?.season_number ?: identity?.seasonNumber
     val number = episode?.episode_number ?: identity?.episodeNumber
-    return ChannelItemPresentation(key, media, title, identity?.seriesTitle,
+    return ChannelItemPresentation(key, media, title, identity?.seriesTitle?.trim()?.takeIf { it.isNotEmpty() },
         if (season != null && number != null) "S${season.toString().padStart(2, '0')} E${number.toString().padStart(2, '0')}" else null,
         identity?.posterId, duration, position, policy)
 }

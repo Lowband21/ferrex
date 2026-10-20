@@ -9,6 +9,11 @@ import okhttp3.mockwebserver.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
+import okhttp3.ConnectionPool
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -41,6 +46,46 @@ internal fun homeSummaryFixture(ids: List<String> = listOf(CH_CHANNEL, CH_SOURCE
         preview_stale = true)).filter { it.channel_id in ids }, ids.filter { it != CH_CHANNEL })
 
 class ChannelTransportTest {
+    @Test fun directoryVisitClosesAnIdleSocketOnIoBeforeTheNextRequestUsesANewConnection() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val pool = ConnectionPool()
+        val caller = Thread.currentThread()
+        val retired = CountDownLatch(1)
+        val retirementThread = AtomicReference<Thread>()
+        val observeRetirement = AtomicBoolean(false)
+        val executor = Executors.newSingleThreadExecutor { work -> Thread(work, "channel-cleanup-io") }
+        val io = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                executor.execute {
+                    val before = pool.idleConnectionCount()
+                    block.run()
+                    if (observeRetirement.get() && before == 1 && pool.idleConnectionCount() == 0) {
+                        retirementThread.set(Thread.currentThread()); retired.countDown()
+                    }
+                }
+            }
+        }
+        try {
+            val transport = OkHttpChannelTransport({ ChannelCredentials("fixture") { true } }, io, pool)
+            val binding = channelBinding(server.url("/").toString())
+            repeat(2) { server.enqueue(channelResponse(ChannelModeResponse(ChannelMode(1, null, null, 1), emptyList()))) }
+            assertTrue(transport.mode(binding, ChannelNegotiation(false, false)) is ChannelResult.Success)
+            assertEquals(1, pool.idleConnectionCount())
+            assertEquals(0, server.takeRequest(2, TimeUnit.SECONDS)!!.sequenceNumber)
+            observeRetirement.set(true)
+            // This call originates on the directory caller, as the Android Compose effect does.
+            transport.beginDirectoryReadVisit()
+            assertTrue("Idle socket retirement must execute on the injected I/O dispatcher", retired.await(2, TimeUnit.SECONDS))
+            assertNotSame(caller, retirementThread.get())
+            assertEquals(0, pool.idleConnectionCount())
+            assertTrue(transport.mode(binding, ChannelNegotiation(false, false)) is ChannelResult.Success)
+            val fresh = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals(0, fresh.sequenceNumber)
+            assertEquals("GET", fresh.method)
+            assertEquals(2, server.requestCount)
+        } finally { pool.evictAll(); executor.shutdownNow(); server.shutdown() }
+    }
+
     @Test fun authorityLostBeforeHeadersIsDistinctFromPeerDisconnectAndNeitherReadRetries() = runBlocking {
         val server = MockWebServer(); server.start()
         try {

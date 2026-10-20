@@ -28,13 +28,15 @@ import kotlin.coroutines.resume
 internal class OkHttpChannelTransport(
     private val capture: (ChannelBinding) -> ChannelCredentials?,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val connectionPool: ConnectionPool = ConnectionPool(),
 ) : ChannelTransport {
     private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
-        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
-    override fun beginDirectoryReadVisit() {
-        // A socket retained across background/route absence may no longer work. Retire it before
-        // the one admitted read; evictAll leaves active reads and commands connected.
-        client.connectionPool.evictAll()
+        .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS)
+        .connectionPool(connectionPool).build()
+    override suspend fun beginDirectoryReadVisit() = withContext(io) {
+        // Closing an idle TLS socket can write close_notify. Keep it off the UI thread,
+        // and finish before the admitted read; active calls/commands remain connected.
+        connectionPool.evictAll()
     }
     override suspend fun capabilities(binding: ChannelBinding) = execute<ChannelCapabilities>(binding, "/api/v1/channels/capabilities")
     override suspend fun standardDesktopCapabilities(binding: ChannelBinding): ChannelResult<StandardDesktopChannelsCapabilityV1?> {

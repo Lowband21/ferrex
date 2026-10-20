@@ -43,6 +43,49 @@ import kotlinx.coroutines.flow.emptyFlow
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class PhoneChannelRenderTest {
+    @Test fun directoryBoardAndLateReadPublicationsSurviveRepeatedCompositionEntryAtLargeText() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val binding = channelBinding(); val transport = FakeChannelTransport(); val effects = RecordingChannelEffects(); val store = MemoryChannelStore()
+        val owner = ChannelController(transport, store, scope, { it == binding }, effects)
+        val sources = object : ChannelSourceReader {
+            override suspend fun read(binding: ChannelBinding, query: ChannelSourceQuery, refresh: Boolean): ChannelResult<ChannelSourcePage> = error("no catalog read")
+        }
+        val runtime = object : ChannelRuntimeFeaturePort {
+            override val changes = emptyFlow<Unit>()
+            override fun readState() = ChannelRuntimeReadState(true)
+            override suspend fun nextTurn(expected: ChannelPlaybackContext) = error("no playback")
+            override suspend fun switchChannel(expected: ChannelPlaybackContext, target: ChannelSwitchTarget) = error("no playback")
+            override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = false
+        }
+        val feature = ChannelFeatureAdapter(owner, sources, runtime, { _, _, _ -> null }, scope)
+        owner.bind(binding)
+        val present = mutableStateOf(true)
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        activity.get().setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(2.625f, 2f)) {
+                FerrexTheme {
+                    if (present.value) PhoneChannelsScreen(feature, null, emptyMap(), null, {}, {}, { _, _ -> }, {})
+                }
+            }
+        }
+        activity.visible()
+        fun frame() {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+            val view = activity.get().window.decorView
+            view.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, 1080, 900)
+        }
+        try {
+            repeat(6) {
+                frame(); assertEquals(CH_CHANNEL, feature.snapshot().directory!!.items.single().id)
+                owner.open(CH_CHANNEL); frame(); assertNotNull(feature.snapshot().board)
+                // Coalesce an old board publication and directory navigation before the next frame.
+                owner.refreshForecast(); owner.showDirectory(); frame(); assertNull(feature.snapshot().board)
+                present.value = false; frame(); present.value = true; frame()
+            }
+            assertTrue(transport.mutations.isEmpty()); assertTrue(store.records.isEmpty()); assertTrue(effects.playback.isEmpty())
+        } finally { activity.pause().stop().destroy(); scope.cancel() }
+    }
     @Test fun hiddenDraftKeepsAuthoringScrollUntilDiscardOrAuthorityReplacement() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         var binding = channelBinding()

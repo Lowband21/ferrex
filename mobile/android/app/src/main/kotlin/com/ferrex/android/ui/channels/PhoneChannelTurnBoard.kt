@@ -7,7 +7,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
@@ -22,8 +22,18 @@ internal typealias PhoneChannelArtwork = @Composable (ImageRequestKey?, String?,
 internal fun PhoneChannelTurnBoard(model: ChannelBoardReadModel, list: LazyListState, onBack: () -> Unit,
     onManage: () -> Unit, onPlay: () -> Unit, onNext: () -> Unit, onForecast: () -> Unit,
     artwork: PhoneChannelArtwork, recovery: @Composable () -> Unit, modifier: Modifier = Modifier,
-    currentFence: ChannelFeatureFence? = null, displayedRemotePlay: ChannelDisplayedRemotePlay? = null) {
+    currentFence: ChannelFeatureFence? = null, displayedRemotePlay: ChannelDisplayedRemotePlay? = null,
+    onVisibleProgramme: (Set<String>) -> Unit = {}) {
     val board = model.board
+    val publishVisible by rememberUpdatedState(onVisibleProgramme)
+    LaunchedEffect(list, currentFence) {
+        snapshotFlow { list.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet() }
+            .collect { publishVisible(it) }
+    }
+    DisposableEffect(currentFence) {
+        val release = onVisibleProgramme
+        onDispose { release(emptySet()) }
+    }
     val selectedRemote = model.localPlay.reason == "channel_selected_destination_requires_companion"
     val remote = displayedRemotePlay?.takeIf { it.matches(currentFence, model) }
     Box(modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -120,8 +130,11 @@ internal fun ChannelTurnItem(item: ChannelItemPresentation, artwork: PhoneChanne
             Modifier.width(if (current || prominent) 88.dp else 72.dp).aspectRatio(2f / 3f))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(item.seriesTitle ?: item.title, style = MaterialTheme.typography.titleMedium)
-            if (item.episodeLabel != null) Text(listOfNotNull(item.episodeLabel, item.title).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-            else if (item.seriesTitle != null) Text(item.title, style = MaterialTheme.typography.bodyMedium)
+            if (item.seriesTitle != null) Text(listOfNotNull(item.episodeLabel, item.title).joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
+            else {
+                item.episodeLabel?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                if (item.mediaId.kind == "episode") Text("Series unavailable", color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
+            }
             if (current) Text(channelTime(item.positionMs) + (item.durationMs?.let { " / ${channelTime(it)}" } ?: ""), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
             Text(item.progressPolicy.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
         }

@@ -517,8 +517,13 @@ internal class ChannelController(
         // The compatibility flag may request a failed restore retry; an admitted scope is not rescanned.
         if (readJournal || !s.recoveryRestored) restoreJournal(binding)
         readJob?.cancel(); readSerial++; val fence = Fence(binding, s.scene, readSerial)
-        if (directoryVisit && s.scene.surface == ChannelSurface.Directory) transport.beginDirectoryReadVisit()
         readJob = scope.launch {
+            if (!synchronized(lock) { accepts(fence) }) return@launch
+            if (directoryVisit && fence.scene.surface == ChannelSurface.Directory) {
+                transport.beginDirectoryReadVisit()
+                // Socket cleanup may finish after this visit was cancelled or superseded.
+                if (!synchronized(lock) { accepts(fence) }) return@launch
+            }
             val capabilities = synchronized(lock) { if (accepts(fence)) mutableState.value.capabilities else null }
                 ?: when (val result = transport.capabilities(binding)) {
                     is ChannelResult.Failure -> { readFailure(fence, result.error); return@launch }

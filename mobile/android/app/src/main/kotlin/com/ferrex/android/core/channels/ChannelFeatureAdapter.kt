@@ -39,6 +39,18 @@ internal class ChannelFeatureAdapter(
 ) {
     private val lock = Any()
     private val form = MutableStateFlow<ChannelAuthoringForm?>(null)
+    private val visibleProgramme = MutableStateFlow<ChannelProgrammeViewport?>(null)
+    val programmeViewport: StateFlow<ChannelProgrammeViewport?> = visibleProgramme.asStateFlow()
+    fun showProgrammeViewport(fence: ChannelFeatureFence, visibleKeys: Set<String>) = synchronized(lock) {
+        val state = controller.admittedState()
+        if (visibleKeys.isEmpty()) {
+            if (visibleProgramme.value?.fence == fence) visibleProgramme.value = null
+        } else if (state.binding == fence.binding && state.scene == fence.scene &&
+            state.scene.surface == ChannelSurface.TurnBoard && form.value?.visible != true) {
+            visibleProgramme.value = ChannelProgrammeViewport(fence, visibleKeys.toSet())
+        }
+    }
+
     private val picker = MutableStateFlow(ChannelSourcePickerState())
     val sourcePicker: StateFlow<ChannelSourcePickerState> = picker.asStateFlow()
     private val manualPicker = MutableStateFlow(ChannelManualPickerState())

@@ -93,6 +93,43 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun directoryReadsAwaitCleanupAndRetiredCleanupCannotStartReadsAfterAuthorityReplacement() = runTest {
+        val events = mutableListOf<String>()
+        var gate: CompletableDeferred<Unit>? = null
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun beginDirectoryReadVisit() {
+                events += "retire-start"
+                gate?.let { held -> withContext(NonCancellable) { held.await() } }
+                events += "retire-finished"
+            }
+            override suspend fun capabilities(binding: ChannelBinding): ChannelResult<ChannelCapabilities> {
+                events += "capabilities"; return delegate.capabilities(binding)
+            }
+            override suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse> {
+                events += "mode"; return delegate.mode(binding, negotiation)
+            }
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>> {
+                events += "list"; return delegate.list(binding, negotiation)
+            }
+        } }
+        rig.bind(); runCurrent(); events.clear()
+        gate = CompletableDeferred()
+        assertTrue(rig.adapter.refreshDirectory(rig.fence())); runCurrent()
+        assertEquals(listOf("retire-start"), events)
+        gate!!.complete(Unit); runCurrent()
+        assertEquals(listOf("retire-start", "retire-finished", "mode", "list"), events)
+        events.clear(); gate = CompletableDeferred()
+        assertTrue(rig.adapter.refreshDirectory(rig.fence())); runCurrent()
+        assertEquals(listOf("retire-start"), events)
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        val replacement = rig.fence()
+        assertEquals(listOf("retire-start", "capabilities", "mode", "list"), events)
+        gate!!.complete(Unit); runCurrent()
+        assertEquals(listOf("retire-start", "capabilities", "mode", "list", "retire-finished"), events)
+        assertEquals(replacement, rig.fence()); assertEquals(rig.active, replacement.binding)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
     @Test fun foregroundDirectoryVisitRenewsIdleConnectionWithoutCancellingOrReplayingACommand() = runBlocking {
         val server = MockWebServer()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)

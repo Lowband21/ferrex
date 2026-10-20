@@ -323,17 +323,17 @@ internal class AndroidConnectedPlaybackRoot(
         val chosen = state.destination?.key ?: state.selection?.target?.key
         return !host.remoteControlSelected && (chosen?.let { it == localReceiverMutable.value } ?: true)
     }
-    /** Read only admitted Current/Next. No hidden future lineup, authoring or identity-cover demand. */
+    /** Read admitted Current/Next plus visible board rows, never authoring or identity-cover demand. */
     private fun programmeDemand(): ProgrammeMetadataDemand? {
         val binding = channelBinding() ?: return null
         val state = channels.admittedState()
         val home = channels.admittedHomeSummaries().takeIf { it.key?.binding == binding }
         val noIdentity = ChannelMediaIdentityResolver { _, _, _ -> null }
         val board = state.takeIf { it.binding == binding }?.board(noIdentity)
-        val boardItems = (board?.current?.items.orEmpty() + board?.future?.firstOrNull()?.items.orEmpty()).take(2)
+        val boardMedia = state.takeIf { it.binding == binding }?.let { channelBoardProgrammeMedia(it, channelFeature.programmeViewport.value) }.orEmpty()
         val cards = home?.let { channelHomePresentation(it, noIdentity).cards }.orEmpty().take(12)
         val homeItems = cards.flatMap { listOfNotNull(it.current, it.nextPreview) }
-        val ids = (boardItems.map { it.mediaId } + homeItems.map { it.mediaId }).distinct().take(24)
+        val ids = (boardMedia + homeItems.map { it.mediaId }).distinct().take(24)
         val visit = listOf(state.scene, state.status, (auth.sessionState.value as? SessionState.Authenticated)?.connectionHealth,
             board?.current?.key, board?.future?.firstOrNull()?.key,
             home?.key, cards.map { listOf(it.channelId, it.sessionId, it.previewRevision,
@@ -558,7 +558,7 @@ internal class AndroidConnectedPlaybackRoot(
                 override fun retryRefusedLaunch(expected: ChannelPlaybackContext) = retryRefusedChannelLaunch(expected)
             }, ChannelMediaIdentityResolver(::channelIdentity), scope)
         scope.launch {
-            merge(channels.state.map { Unit }, channels.homeChanges, host.updates.map { Unit }, changes)
+            merge(channels.state.map { Unit }, channels.homeChanges, channelFeature.programmeViewport.map { Unit }, host.updates.map { Unit }, changes)
                 .map { programmeDemand() }.distinctUntilChanged().collectLatest(programmeMetadata::load)
         }
         scope.launch {
