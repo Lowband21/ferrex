@@ -52,6 +52,8 @@ pub enum Message {
     ConfirmPrepareScan(Target, Uuid),
     CancelPrepareScan(Target, Uuid),
     ToggleDetails(Target, Uuid),
+    CopyDetails(Target, Uuid),
+    TraversePreview(Target, Uuid, bool),
     Finished(Request, Result<Observation, String>),
 }
 #[derive(Clone, Debug)]
@@ -136,6 +138,77 @@ pub fn target(state: &State, library: LibraryId) -> Option<Target> {
             .map(|i| i.correlation),
     })
 }
+
+/// Only the identifiers displayed for this authorized visit and retained
+/// request. The caller cannot supply clipboard text or substitute another run.
+pub struct RequestDetails {
+    pub request: Uuid,
+    pub scan: Option<Uuid>,
+    pub correlation: Option<Uuid>,
+}
+impl RequestDetails {
+    fn clipboard_text(&self) -> String {
+        let mut text = format!("Request {}", self.request);
+        if let Some(scan) = self.scan {
+            text.push_str(&format!("\nScan {scan}"));
+        }
+        if let Some(correlation) = self.correlation {
+            text.push_str(&format!("\nRun correlation {correlation}"));
+        }
+        text
+    }
+}
+pub fn request_details(
+    state: &State,
+    target: &Target,
+    command: Uuid,
+) -> Option<RequestDetails> {
+    let workspace = &state.domains.settings.workspace;
+    let session = workspace.session.as_ref()?;
+    if !bound(state, target, session) {
+        return None;
+    }
+    let observation = workspace.scans.entries.get(&target.library)?;
+    let intent = observation.intent.as_ref()?;
+    if target.correlation != Some(intent.correlation) {
+        return None;
+    }
+    let (scan, correlation) = if command == intent.correlation {
+        (
+            observation
+                .scan
+                .as_ref()
+                .map(|s| s.scan_id)
+                .or(intent.accepted),
+            observation
+                .scan
+                .as_ref()
+                .and_then(|s| s.correlation_id)
+                .or(intent.canonical),
+        )
+    } else {
+        let previous =
+            intent.previous.iter().find(|p| p.correlation == command)?;
+        let checked = observation.previous.get(&command);
+        (
+            checked
+                .map(|s| s.scan_id)
+                .or_else(|| previous.terminal.as_ref().map(|f| f.scan_id))
+                .or(previous.scan_id),
+            checked
+                .and_then(|s| s.correlation_id)
+                .or_else(|| {
+                    previous.terminal.as_ref().and_then(|f| f.canonical)
+                })
+                .or(previous.canonical),
+        )
+    };
+    Some(RequestDetails {
+        request: command,
+        scan,
+        correlation,
+    })
+}
 pub fn blocking(state: &State) -> bool {
     let controls = &state.domains.settings.workspace.scans;
     controls.pending.is_some() || controls.confirmation.is_some()
@@ -150,6 +223,28 @@ pub fn preparing(state: &State) -> Option<(&Target, Uuid)> {
         .as_ref()
         .filter(|r| r.kind == Kind::Prepare)
         .map(|r| (&r.target, r.id))
+}
+pub fn preview(state: &State) -> Option<(&Target, Uuid)> {
+    let controls = &state.domains.settings.workspace.scans;
+    let value = controls
+        .confirmation
+        .as_ref()
+        .map(|p| (&p.target, p.id))
+        .or_else(|| preparing(state))?;
+    let session = state.domains.settings.workspace.session.as_ref()?;
+    bound(state, value.0, session).then_some(value)
+}
+pub fn opener_id(target: &Target) -> iced::widget::Id {
+    iced::widget::Id::from(format!(
+        "scan-new:{}:{}",
+        target.library, target.visit
+    ))
+}
+pub fn preview_id(id: Uuid) -> iced::widget::Id {
+    iced::widget::Id::from(format!("scan-preview:{id}"))
+}
+pub fn cancel_id(id: Uuid) -> iced::widget::Id {
+    iced::widget::Id::from(format!("scan-preview-cancel:{id}"))
 }
 pub fn pending(state: &State, library: LibraryId) -> Option<Kind> {
     state
@@ -273,23 +368,7 @@ impl Controls {
 pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     let (target, kind, previous) = match message {
         Message::ToggleDetails(target, command) => {
-            let workspace = &state.domains.settings.workspace;
-            let current = workspace.session.as_ref().is_some_and(|session| {
-                bound(state, &target, session)
-                    && workspace
-                        .scans
-                        .entries
-                        .get(&target.library)
-                        .and_then(|observation| observation.intent.as_ref())
-                        .is_some_and(|intent| {
-                            target.correlation == Some(intent.correlation)
-                                && (command == intent.correlation
-                                    || intent.previous.iter().any(|previous| {
-                                        previous.correlation == command
-                                    }))
-                        })
-            });
-            if current {
+            if request_details(state, &target, command).is_some() {
                 let details = &mut state
                     .domains
                     .settings
@@ -302,14 +381,49 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             }
             return DomainUpdateResult::task(Task::none());
         }
+        Message::CopyDetails(target, command) => {
+            return DomainUpdateResult::task(
+                request_details(state, &target, command)
+                    .map(|details| {
+                        iced::clipboard::write(details.clipboard_text())
+                    })
+                    .unwrap_or_else(Task::none),
+            );
+        }
+        Message::TraversePreview(target, id, backwards) => {
+            if preview(state)
+                .is_some_and(|(t, current)| *t == target && current == id)
+            {
+                use iced::advanced::widget::operation;
+                let action: Box<dyn operation::Operation> = if backwards {
+                    Box::new(operation::focusable::focus_previous())
+                } else {
+                    Box::new(operation::focusable::focus_next())
+                };
+                return DomainUpdateResult::task(
+                    iced::advanced::widget::operate(operation::scope(
+                        preview_id(id),
+                        action,
+                    ))
+                    .map(|()| DomainMessage::NoOp),
+                );
+            }
+            return DomainUpdateResult::task(Task::none());
+        }
         Message::CancelPrepareScan(target, preview) => {
+            let current = self::preview(state)
+                .is_some_and(|(t, id)| *t == target && id == preview);
             state
                 .domains
                 .settings
                 .workspace
                 .scans
                 .cancel(&target, preview);
-            return DomainUpdateResult::task(Task::none());
+            return DomainUpdateResult::task(if current {
+                crate::common::input_focus::main(opener_id(&target))
+            } else {
+                Task::none()
+            });
         }
         Message::Finished(request, result) => {
             let current = bound(state, &request.target, &request.session)
@@ -362,6 +476,8 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         Task::done(DomainMessage::Library(
                             LibraryMessage::FetchActiveScans,
                         ))
+                    } else if controls.confirmation.is_some() {
+                        crate::common::input_focus::main(cancel_id(request.id))
                     } else {
                         Task::none()
                     };
@@ -447,53 +563,59 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     controls.confirmation = None;
     controls.pending = Some(request.clone());
     let callback = request.clone();
-    DomainUpdateResult::task(Task::perform(
-        async move {
-            match request.kind {
-                Kind::Check | Kind::Prepare => {
-                    if let Some(previous) = request.previous {
-                        super::check_previous(
+    let focus = (kind == Kind::Prepare)
+        .then(|| crate::common::input_focus::main(cancel_id(request.id)))
+        .unwrap_or_else(Task::none);
+    DomainUpdateResult::task(Task::batch([
+        focus,
+        Task::perform(
+            async move {
+                match request.kind {
+                    Kind::Check | Kind::Prepare => {
+                        if let Some(previous) = request.previous {
+                            super::check_previous(
+                                &request.session,
+                                &key,
+                                request.target.library,
+                                previous,
+                            )
+                            .await
+                        } else {
+                            super::check(
+                                &request.session,
+                                &key,
+                                request.target.library,
+                            )
+                            .await
+                        }
+                    }
+                    Kind::Start => {
+                        super::start_observed(
                             &request.session,
                             &key,
                             request.target.library,
-                            previous,
+                            request.target.correlation,
                         )
                         .await
-                    } else {
-                        super::check(
+                    }
+                    Kind::New => {
+                        super::new_scan(
                             &request.session,
                             &key,
                             request.target.library,
+                            request.target.correlation,
+                            request.consent.ok_or(
+                                "Separate-scan confirmation is required",
+                            )?,
                         )
                         .await
                     }
                 }
-                Kind::Start => {
-                    super::start_observed(
-                        &request.session,
-                        &key,
-                        request.target.library,
-                        request.target.correlation,
-                    )
-                    .await
-                }
-                Kind::New => {
-                    super::new_scan(
-                        &request.session,
-                        &key,
-                        request.target.library,
-                        request.target.correlation,
-                        request
-                            .consent
-                            .ok_or("Separate-scan confirmation is required")?,
-                    )
-                    .await
-                }
-            }
-        },
-        move |result| domain(Message::Finished(callback.clone(), result)),
-    ))
+            },
+            move |result| domain(Message::Finished(callback.clone(), result)),
+        ),
+    ]))
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

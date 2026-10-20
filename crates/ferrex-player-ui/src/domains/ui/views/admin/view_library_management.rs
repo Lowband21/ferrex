@@ -4,6 +4,10 @@ use crate::domains::settings::scan_intents::controls::{
     self as scan_controls, Kind as ScanKind, Message as ScanMessage,
 };
 use crate::domains::settings::workspace::Message as WorkspaceMessage;
+use crate::domains::ui::{
+    views::components::primitives::{PinnedPanel, form_surface},
+    widgets::keyboard_action::keyboard_action_with_id,
+};
 use crate::{
     common::ui_utils::icon_text,
     domains::{
@@ -30,6 +34,97 @@ use iced::{
 use lucide_icons::Icon;
 use rkyv::{deserialize, rancor::Error};
 use uuid::Uuid;
+
+/// The existing settings modal keeps the Libraries caller mounted at its exact
+/// native offset while a read-only preflight or separate-scan preview is open.
+pub fn scan_confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
+    let (target, id) = scan_controls::preview(state)?;
+    let sizes = &state.domains.ui.state.size_provider;
+    let cancel: UiMessage =
+        SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+            ScanMessage::CancelPrepareScan(target.clone(), id),
+        ))
+        .into();
+    let mut actions = row![keyboard_action_with_id(
+        button(text("Cancel").size(sizes.font.caption))
+            .on_press(cancel.clone()),
+        cancel,
+        sizes.scale,
+        scan_controls::cancel_id(id),
+    )]
+    .spacing(sizes.spacing.sm);
+    let mut body = column![].spacing(sizes.spacing.sm).width(Length::Fill);
+    if let Some(preview) = &state.domains.settings.workspace.scans.confirmation
+    {
+        let observation = &preview.observation;
+        let context = if observation.consent()
+            == Some(
+                crate::domains::settings::scan_intents::Consent::KeepUnresolved,
+            ) {
+            "The original request remains unresolved. This sends a different request and may perform additional work. The original will be kept for later checking.".to_owned()
+        } else {
+            observation.scan.as_ref().map_or_else(
+                || "No active manual scan was reported. This creates a separate request.".to_owned(),
+                |scan| format!("{}scan is {}. The original request will be retained.", if observation.saved_terminal { "Last observed " } else { "The " }, scan.status.as_str()),
+            )
+        };
+        body = body.push(text("Start a separate scan?").size(sizes.font.subtitle).width(Length::Fill))
+            .push(text(state.domains.ui.state.repo_accessor.get_archived_library_yoke(&target.library.0).ok().flatten().map(|l| l.get().name.as_str().to_owned()).unwrap_or_else(|| target.library.to_string())).size(sizes.font.body).width(Length::Fill))
+            .push(text(context).size(sizes.font.caption).width(Length::Fill))
+            .push(text("This sends one new request. Checking the original request never starts another scan.").size(sizes.font.caption).width(Length::Fill));
+        if let Some(intent) = &observation.intent {
+            body = body.push(scan_request_disclosure(
+                state,
+                target,
+                intent.correlation,
+                "Request details",
+            ));
+        }
+        let confirm: UiMessage =
+            SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                ScanMessage::ConfirmPrepareScan(target.clone(), id),
+            ))
+            .into();
+        let button =
+            button(text("Start separate scan").size(sizes.font.caption))
+                .style(theme::Button::Primary.style());
+        actions = if scan_controls::enabled(state, target, ScanKind::New) {
+            actions.push(keyboard_action_with_id(
+                button.on_press(confirm.clone()),
+                confirm,
+                sizes.scale,
+                format!("scan-preview-confirm:{id}"),
+            ))
+        } else {
+            actions.push(button)
+        };
+    } else {
+        body = body.push(
+            text("Checking the previous scan before preparing a new request…")
+                .size(sizes.font.caption)
+                .width(Length::Fill),
+        );
+    }
+    Some(
+        container(
+            form_surface(
+                PinnedPanel::new(
+                    scrollable(body).height(Length::Shrink),
+                    actions.wrap(),
+                )
+                .spacing(sizes.spacing.sm),
+                sizes,
+            )
+            .padding(sizes.spacing.sm),
+        )
+        .id(scan_controls::preview_id(id))
+        .padding(sizes.spacing.sm)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(theme::Container::ModalOverlay.style())
+        .into(),
+    )
+}
 
 #[cfg_attr(
     any(
@@ -72,92 +167,6 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
                 .color(theme::MediaServerTheme::ERROR_COLOR),
         );
     }
-    if let Some(preview) = &controls.confirmation {
-        let target = &preview.target;
-        let observation = &preview.observation;
-        let context = if observation.consent()
-            == Some(
-                crate::domains::settings::scan_intents::Consent::KeepUnresolved,
-            ) {
-            "The original request remains unresolved. This sends a different request and may perform additional work. The original will be kept for later checking.".to_owned()
-        } else {
-            observation.scan.as_ref().map_or_else(
-                || "No active manual scan was reported. This creates a separate request.".to_owned(),
-                |scan| format!("{}scan is {}. The original request will be retained.",
-                    if observation.saved_terminal { "Last observed " } else { "The " },
-                    scan.status.as_str()),
-            )
-        };
-        let mut confirm =
-            button(text("Start separate scan").size(sizes.font.caption))
-                .style(theme::Button::Primary.style());
-        if scan_controls::enabled(state, target, ScanKind::New) {
-            confirm = confirm.on_press(
-                SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
-                    ScanMessage::ConfirmPrepareScan(target.clone(), preview.id),
-                ))
-                .into(),
-            );
-        }
-        let mut preview_body = column![
-            text("Start a separate scan?").size(sizes.font.subtitle),
-            text(state.domains.ui.state.repo_accessor.get_archived_library_yoke(&target.library.0)
-                .ok().flatten().map(|l| l.get().name.as_str().to_owned())
-                .unwrap_or_else(|| target.library.to_string())).size(sizes.font.body),
-            text(context).size(sizes.font.caption),
-            text("This sends one new request. Checking the original request never starts another scan.")
-                .size(sizes.font.caption),
-            row![
-                button(text("Cancel").size(sizes.font.caption)).on_press(
-                    SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
-                        ScanMessage::CancelPrepareScan(target.clone(), preview.id),
-                    )).into()),
-                confirm,
-            ].spacing(sizes.scale(12.0)).wrap(),
-        ].spacing(sizes.scale(12.0));
-        if let Some(intent) = &observation.intent {
-            preview_body = preview_body.push(scan_request_disclosure(
-                state,
-                target,
-                intent.correlation,
-                observation
-                    .scan
-                    .as_ref()
-                    .map(|scan| scan.scan_id)
-                    .or(intent.accepted),
-                observation
-                    .scan
-                    .as_ref()
-                    .and_then(|scan| scan.correlation_id)
-                    .or(intent.canonical),
-                "Request details",
-            ));
-        }
-        content = content.push(
-            container(preview_body)
-                .padding(sizes.scale(16.0))
-                .style(theme::Container::Card.style()),
-        );
-    }
-
-    if let Some((target, preview)) = scan_controls::preparing(state) {
-        content = content.push(
-            column![
-                text(
-                    "Checking the previous scan before preparing a new request…"
-                )
-                .size(sizes.font.caption),
-                button(text("Cancel").size(sizes.font.caption)).on_press(
-                    SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
-                        ScanMessage::CancelPrepareScan(target.clone(), preview),
-                    ))
-                    .into()
-                ),
-            ]
-            .spacing(sizes.scale(8.0)),
-        );
-    }
-
     // Build header with conditional buttons
     let mut header_row =
         row![Space::new().width(Length::Fill)].align_y(iced::Alignment::Center);
@@ -361,7 +370,8 @@ fn create_library_card<'a>(
                 let pending = scan_controls::pending(state, id);
                 let pending_label = pending.map(|kind| match kind {
                     ScanKind::Start | ScanKind::New => "Starting…",
-                    ScanKind::Check | ScanKind::Prepare => "Checking…",
+                    ScanKind::Check => "Checking…",
+                    ScanKind::Prepare => "Check scan status",
                 });
                 let (label, message, kind) = if dispatched {
                     (
@@ -406,7 +416,7 @@ fn create_library_card<'a>(
                     action_buttons = action_buttons.push(check);
                 }
                 if dispatched {
-                    let mut separate =
+                    let separate =
                         button(text("New scan…").size(sizes.font.caption));
                     if observation.is_some_and(|o| o.can_start_new())
                         && scan_controls::enabled(
@@ -415,16 +425,22 @@ fn create_library_card<'a>(
                             ScanKind::Prepare,
                         )
                     {
-                        separate = separate.on_press(
-                            SettingsUiMessage::Workspace(
-                                WorkspaceMessage::Scan(
-                                    ScanMessage::PrepareScan(target),
-                                ),
-                            )
-                            .into(),
-                        );
+                        let message: UiMessage = SettingsUiMessage::Workspace(
+                            WorkspaceMessage::Scan(ScanMessage::PrepareScan(
+                                target.clone(),
+                            )),
+                        )
+                        .into();
+                        action_buttons =
+                            action_buttons.push(keyboard_action_with_id(
+                                separate.on_press(message.clone()),
+                                message,
+                                sizes.scale,
+                                scan_controls::opener_id(&target),
+                            ));
+                    } else {
+                        action_buttons = action_buttons.push(separate);
                     }
-                    action_buttons = action_buttons.push(separate);
                 }
             }
         }
@@ -619,16 +635,6 @@ fn scan_request_details<'a>(
                 state,
                 &target,
                 intent.correlation,
-                observation
-                    .scan
-                    .as_ref()
-                    .map(|scan| scan.scan_id)
-                    .or(intent.accepted),
-                observation
-                    .scan
-                    .as_ref()
-                    .and_then(|scan| scan.correlation_id)
-                    .or(intent.canonical),
                 "Request details",
             ));
         }
@@ -674,26 +680,10 @@ fn scan_request_details<'a>(
                     );
                 }
                 body = body.push(check);
-                let checked = observation.previous.get(&previous.correlation);
                 body = body.push(scan_request_disclosure(
                     state,
                     &target,
                     previous.correlation,
-                    checked
-                        .map(|scan| scan.scan_id)
-                        .or_else(|| {
-                            previous.terminal.as_ref().map(|fact| fact.scan_id)
-                        })
-                        .or(previous.scan_id),
-                    checked
-                        .and_then(|scan| scan.correlation_id)
-                        .or_else(|| {
-                            previous
-                                .terminal
-                                .as_ref()
-                                .and_then(|fact| fact.canonical)
-                        })
-                        .or(previous.canonical),
                     "Original request details",
                 ));
             }
@@ -706,10 +696,12 @@ fn scan_request_disclosure<'a>(
     state: &'a State,
     target: &scan_controls::Target,
     command: Uuid,
-    scan: Option<Uuid>,
-    canonical: Option<Uuid>,
     label: &'static str,
 ) -> Element<'a, UiMessage> {
+    let Some(details) = scan_controls::request_details(state, target, command)
+    else {
+        return Space::new().into();
+    };
     let sizes = &state.domains.ui.state.size_provider;
     let expanded = state
         .domains
@@ -723,30 +715,49 @@ fn scan_request_disclosure<'a>(
     } else {
         label.to_owned()
     };
-    let mut body = column![
+    let toggle: UiMessage =
+        SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+            ScanMessage::ToggleDetails(target.clone(), command),
+        ))
+        .into();
+    let mut body = column![keyboard_action_with_id(
         button(text(label).size(sizes.font.caption))
             .style(theme::Button::Secondary.style())
-            .on_press(
-                SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
-                    ScanMessage::ToggleDetails(target.clone(), command),
-                ))
-                .into()
-            ),
-    ]
+            .on_press(toggle.clone()),
+        toggle,
+        sizes.scale,
+        format!("scan-details-toggle:{command}"),
+    )]
     .spacing(sizes.scale(5.0));
     if expanded {
-        body = body
-            .push(text(format!("Request {command}")).size(sizes.font.caption));
-        if let Some(scan) = scan {
+        body = body.push(
+            text(format!("Request {}", details.request))
+                .size(sizes.font.caption)
+                .width(Length::Fill),
+        );
+        if let Some(scan) = details.scan {
             body = body
                 .push(text(format!("Scan {scan}")).size(sizes.font.caption));
         }
-        if let Some(canonical) = canonical {
+        if let Some(canonical) = details.correlation {
             body = body.push(
                 text(format!("Run correlation {canonical}"))
                     .size(sizes.font.caption),
             );
         }
+        let copy: UiMessage =
+            SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                ScanMessage::CopyDetails(target.clone(), command),
+            ))
+            .into();
+        body = body.push(keyboard_action_with_id(
+            button(text("Copy IDs").size(sizes.font.caption))
+                .style(theme::Button::Secondary.style())
+                .on_press(copy.clone()),
+            copy,
+            sizes.scale,
+            format!("scan-details-copy:{command}"),
+        ));
     }
     body.into()
 }

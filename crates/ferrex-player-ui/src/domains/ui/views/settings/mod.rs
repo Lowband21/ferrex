@@ -110,7 +110,8 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     let background =
         sidebar::build_settings_layout(state, current_section, content);
-    let confirmation = workspace::confirmation(state);
+    let confirmation = workspace::confirmation(state)
+        .or_else(|| crate::domains::ui::views::admin::scan_confirmation(state));
     let browser_open = confirmation.is_none()
         && current_section == SettingsSection::Libraries
         && state.domains.library.state.library_form_data.is_some()
@@ -140,6 +141,23 @@ pub fn view_unified_settings<'a>(state: &'a State) -> Element<'a, UiMessage> {
                         crate::domains::library::media_root_browser::Message::Close,
                     ).into()
                 });
+            }
+            if let Some((target, preview)) =
+                crate::domains::settings::scan_intents::controls::preview(state)
+            {
+                use crate::domains::settings::scan_intents::controls::Message as ScanMessage;
+                let message = match key {
+                    Key::Named(Named::Escape) => {
+                        ScanMessage::CancelPrepareScan(target.clone(), preview)
+                    }
+                    Key::Named(Named::Tab) => ScanMessage::TraversePreview(
+                        target.clone(),
+                        preview,
+                        modifiers.shift(),
+                    ),
+                    _ => return None,
+                };
+                return Some(crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(Message::Scan(message)).into());
             }
             let message = match key {
                 Key::Named(Named::Escape) => Message::Cancel,

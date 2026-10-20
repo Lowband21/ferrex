@@ -21,7 +21,7 @@ use crate::{
             shell_ui::{UiShellMessage, tenfoot},
             theme,
             views::components::primitives::{
-                ControlRole, ControlState, ControlStyle,
+                ControlRole, ControlState, ControlStyle, PinnedPanel,
             },
             widgets::modal_scope,
             windows::WindowKind,
@@ -1064,9 +1064,91 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
 
 fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
-    let scale = sizes.scale;
     let short =
         sizes.viewport(bounds.width, bounds.height).design_height < 360.0;
+    if !server_editing(state)
+        && matches!(
+            state.domains.auth.state.auth_flow,
+            AuthenticationFlow::FirstRunSetup { .. }
+        )
+    {
+        // The setup wizard already owns a pinned footer and scrolling body.
+        // Give it the real viewport instead of unbounding it inside Access's
+        // sign-in scroll. Keep the existing native Access input isolation.
+        let retained = &state.domains.ui.state.tenfoot_shell.access;
+        let mut exits = row![].width(Length::Fill).spacing(sizes.spacing.sm);
+        for action in actions(state) {
+            let key = action_key(&action);
+            exits = exits.push(
+                container(
+                    button(text(action.label).size(if short {
+                        sizes.font.caption
+                    } else {
+                        sizes.font.body
+                    }))
+                    .padding(if short {
+                        sizes.spacing.xs
+                    } else {
+                        sizes.spacing.sm
+                    })
+                    .width(Length::Fill)
+                    .on_press(message(Message::ActivateAction {
+                        scene: scene(state),
+                        generation: state.focus.input_generation(),
+                        key: key.clone(),
+                    }))
+                    .style(control_style(
+                        retained.focus.focused() == Some(&key),
+                        sizes,
+                    )),
+                )
+                .id(input_focus::reveal_id(&key))
+                .width(Length::Fill),
+            );
+        }
+        let wizard = crate::domains::ui::views::auth::view_auth(
+            state,
+            &state.domains.auth.state.auth_flow,
+            state.domains.auth.state.user_permissions.as_ref(),
+        );
+        return modal_scope(
+            Space::new().width(Length::Fill).height(Length::Fill),
+            PinnedPanel::new(wizard, exits).spacing(sizes.spacing.xs),
+            |key, modifiers, repeat, composing| {
+                if composing
+                    || modifiers.control()
+                    || modifiers.alt()
+                    || modifiers.logo()
+                {
+                    return None;
+                }
+                use iced::keyboard::{Key, key::Named};
+                let action = match key {
+                    Key::Named(Named::ArrowUp) => {
+                        SpatialAction::Move(SpatialDirection::Up)
+                    }
+                    Key::Named(Named::ArrowDown) => {
+                        SpatialAction::Move(SpatialDirection::Down)
+                    }
+                    Key::Named(Named::Enter) if !repeat => {
+                        SpatialAction::Activate
+                    }
+                    Key::Named(Named::Escape) if !repeat => SpatialAction::Back,
+                    Key::Named(Named::Enter | Named::Escape) => {
+                        return Some(DomainMessage::NoOp);
+                    }
+                    Key::Named(Named::ContextMenu) if !repeat => {
+                        SpatialAction::Menu
+                    }
+                    _ => return None,
+                };
+                Some(shell(UiShellMessage::TenFoot(
+                    super::Message::WidgetInput { action, repeat },
+                )))
+            },
+        );
+    }
+    let scale = sizes.scale;
     let retained = &state.domains.ui.state.tenfoot_shell.access;
     let fields = fields(state);
     let focused = retained.focus.focused().cloned();
@@ -1173,18 +1255,6 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         );
         let control = control.id(input_focus::reveal_id(&field.key()));
         form = form.push(control);
-    }
-    if !server_editing(state)
-        && matches!(
-            state.domains.auth.state.auth_flow,
-            AuthenticationFlow::FirstRunSetup { .. }
-        )
-    {
-        form = form.push(crate::domains::ui::views::auth::view_auth(
-            state,
-            &state.domains.auth.state.auth_flow,
-            state.domains.auth.state.user_permissions.as_ref(),
-        ));
     }
     for action in actions(state) {
         let action_focus = action_key(&action);

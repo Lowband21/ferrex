@@ -257,24 +257,32 @@ impl FocusArea {
 
 /// Keyboard subscription that promotes Tab / Shift+Tab into focus messages.
 pub fn subscription() -> Subscription<FocusMessage> {
-    event::listen_with(|event, status, _id| {
-        if status == event::Status::Captured {
-            return None;
-        }
-
-        let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-            key,
-            modifiers,
-            ..
-        }) = event
-        else {
-            return None;
-        };
-        on_key_press(key, modifiers)
-    })
+    event::listen_with(on_event)
 }
 
-fn on_key_press(key: Key, modifiers: Modifiers) -> Option<FocusMessage> {
+pub(crate) fn on_event(
+    event: iced::Event,
+    status: event::Status,
+    _window: iced::window::Id,
+) -> Option<FocusMessage> {
+    if status == event::Status::Captured {
+        return None;
+    }
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key,
+        modifiers,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    on_key_press(key, modifiers)
+}
+
+pub(crate) fn on_key_press(
+    key: Key,
+    modifiers: Modifiers,
+) -> Option<FocusMessage> {
     if modifiers.control() || modifiers.alt() || modifiers.logo() {
         return None;
     }

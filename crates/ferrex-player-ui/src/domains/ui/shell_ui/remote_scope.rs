@@ -43,6 +43,17 @@ fn scope_widget<'a>(
     preferred: Option<Id>,
     search: bool,
 ) -> RemoteScope<'a> {
+    let directory = state.interface_mode.is_tenfoot()
+        && !state.domains.search.state.presentation.is_open()
+        && matches!(
+            state.domains.ui.state.view,
+            crate::domains::ui::types::ViewState::Channels
+        )
+        && !state.domains.ui.state.channels.personal_finite
+        && matches!(
+            state.domains.ui.state.channels.personal.presentation.route,
+            crate::domains::ui::channels::authoring::personal::model::Route::Directory
+        );
     let content = if search {
         content.map(move |message| {
             super::search_keyboard::bind_native_message(state, message)
@@ -119,17 +130,8 @@ fn scope_widget<'a>(
             None
         },
         search,
-        reveal_on_layout: search
-            || (state.interface_mode.is_tenfoot()
-                && !state.domains.search.state.presentation.is_open()
-                && matches!(
-                state.domains.ui.state.view,
-                crate::domains::ui::types::ViewState::Channels
-            ) && !state.domains.ui.state.channels.personal_finite
-                && matches!(
-                    state.domains.ui.state.channels.personal.presentation.route,
-                    crate::domains::ui::channels::authoring::personal::model::Route::Directory
-                )),
+        reveal_on_layout: search || directory,
+        reveal_on_reflow: directory,
         epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
         session: search
             .then_some(state.domains.ui.state.search_sessions.active),
@@ -351,6 +353,7 @@ struct RemoteScope<'a> {
     // Directory reflow must reveal its retained opener just as Search does.
     // Other channel boards, admin and settings retain their existing behavior.
     reveal_on_layout: bool,
+    reveal_on_reflow: bool,
     session: Option<uuid::Uuid>,
     modal: bool,
     back: DomainMessage,
@@ -368,6 +371,7 @@ struct Local {
     last_point: Option<RemotePoint>,
     last_detail_bounds: Option<Rectangle>,
     viewport: Option<Size>,
+    last_reveal_bounds: Option<Rectangle>,
     keyboard_model:
         Option<crate::domains::search::keyboard::TenFootKeyboardState>,
 }
@@ -1250,12 +1254,21 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         local.restore = false;
         local.viewport = Some(node.bounds().size());
         let selected = local.focus.focused().cloned();
+        let target = selected.as_ref().and_then(|id| {
+            measured.nodes.iter().find(|target| &target.id == id)
+        });
+        let bounds = target.map(|target| target.bounds);
+        // Directory refresh completion can remove a Loading row above the
+        // same retained opener. Compare document geometry, not scroll
+        // translation, so an unchanged layout preserves manual scrolling.
+        let reflowed = self.reveal_on_reflow
+            && local.last_reveal_bounds != bounds;
+        local.last_reveal_bounds = bounds;
         if let Some(id) = selected.clone() {
             self.focus(tree, Layout::new(&node), renderer, id.clone());
             if self.reveal_on_layout
-                && (entering_or_resized || previous != selected)
-                && let Some(target) =
-                    measured.nodes.iter().find(|target| target.id == id)
+                && (entering_or_resized || previous != selected || reflowed)
+                && let Some(target) = target
             {
                 self.reveal(tree, Layout::new(&node), renderer, target);
             }

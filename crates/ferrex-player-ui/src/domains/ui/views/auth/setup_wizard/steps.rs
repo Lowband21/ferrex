@@ -463,10 +463,12 @@ pub fn view_complete_step<'a>(
     let mut content = column![
         text("Ready to Get Started")
             .size(fonts.title_lg)
+            .width(Length::Fill)
             .align_x(Alignment::Center),
         Space::new().height(20),
         text("Your setup details are ready.")
             .size(fonts.body)
+            .width(Length::Fill)
             .style(|theme: &Theme| iced::widget::text::Style {
                 color: Some(theme.extended_palette().background.strong.text),
             })
@@ -474,6 +476,7 @@ pub fn view_complete_step<'a>(
         Space::new().height(32),
         text("Click 'Get Started' to create your admin account and sign in.")
             .size(fonts.caption)
+            .width(Length::Fill)
             .style(|theme: &Theme| iced::widget::text::Style {
                 color: Some(theme.extended_palette().background.weak.text),
             })
@@ -488,7 +491,8 @@ pub fn view_complete_step<'a>(
             .push(error_message(error, fonts.caption))
             .push(Space::new().height(8))
             .push(text("Use Back to correct your details. If verification expired or the server was reset, go back to Device Binding and select Restart verification.")
-                .size(fonts.caption));
+                .size(fonts.caption)
+                .width(Length::Fill));
     }
 
     content.into()

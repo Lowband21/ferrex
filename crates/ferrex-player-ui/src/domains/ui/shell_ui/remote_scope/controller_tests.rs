@@ -24,8 +24,25 @@ struct Frame {
     cached_settings_focus: Option<crate::common::focus::SemanticFocusState>,
     endpoint: Option<String>,
     drop_native_lookup: bool,
+    drop_scan_preflight: bool,
+}
+#[derive(Default)]
+struct TextBounds(Vec<(String, Rectangle)>);
+impl Operation for TextBounds {
+    fn traverse(&mut self, f: &mut dyn FnMut(&mut dyn Operation)) {
+        f(self);
+    }
+    fn text(&mut self, _: Option<&Id>, bounds: Rectangle, content: &str) {
+        self.0.push((content.to_owned(), bounds));
+    }
 }
 fn view(state: &State) -> Element<'_, DomainMessage> {
+    if !state.is_authenticated && !state.interface_mode.is_tenfoot() {
+        return crate::view::view(
+            state,
+            state.windows.get(WindowKind::Main).unwrap(),
+        );
+    }
     let content = if !state.is_authenticated || access::server_editing(state) {
         access::view(state)
     } else if state.domains.search.state.presentation.is_open() {
@@ -76,6 +93,7 @@ impl Frame {
             cached_settings_focus: None,
             endpoint: None,
             drop_native_lookup: false,
+            drop_scan_preflight: false,
         }
     }
     fn operate(&mut self, mut op: Box<dyn Operation>) {
@@ -136,6 +154,38 @@ impl Frame {
         );
         measured
     }
+    fn text_bounds(&mut self) -> TextBounds {
+        let mut texts = TextBounds::default();
+        let mut element = view(&self.state);
+        self.tree.diff(&element);
+        let node = element.as_widget_mut().layout(
+            &mut self.tree,
+            &self.renderer,
+            &layout::Limits::new(Size::ZERO, self.size),
+        );
+        element.as_widget_mut().operate(
+            &mut self.tree,
+            Layout::new(&node),
+            &self.renderer,
+            &mut texts,
+        );
+        texts
+    }
+    async fn click_text(&mut self, label: &str) {
+        let texts = self.text_bounds();
+        let bounds = texts.0.iter().find(|(text, _)| text == label).unwrap().1;
+        assert!(
+            bounds.y >= 0.0
+                && bounds.y + bounds.height <= self.size.height
+                && bounds.x >= 0.0
+                && bounds.x + bounds.width <= self.size.width,
+            "visible native text target: {label}, {bounds:?}"
+        );
+        for event in iced_test::simulator::click() {
+            self.raw_input(event, mouse::Cursor::Available(bounds.center()))
+                .await;
+        }
+    }
     fn output(
         &mut self,
         mut message: DomainMessage,
@@ -152,6 +202,15 @@ impl Frame {
                     message = *inner;
                 }
                 DomainMessage::Ui(message) => {
+                    let scan_preflight = matches!(&message,
+                        crate::domains::ui::messages::UiMessage::Settings(
+                            crate::domains::ui::settings_ui::SettingsUiMessage::Workspace(
+                                crate::domains::settings::workspace::Message::Scan(
+                                    crate::domains::settings::scan_intents::controls::Message::PrepareScan(_)
+                                )
+                            )
+                        )
+                    );
                     let native_submit = matches!(
                         &message,
                         crate::domains::ui::messages::UiMessage::Shell(
@@ -170,7 +229,12 @@ impl Frame {
                     input_focus::synchronize(&mut self.state);
                     super::super::search_keyboard::synchronize(&mut self.state);
                     tenfoot::synchronize_controller(&mut self.state);
-                    return if self.drop_native_lookup && native_submit {
+                    return if self.drop_scan_preflight && scan_preflight {
+                        // The real synchronous owner has created its pending
+                        // read. This native case supplies its explicit fixture
+                        // callback separately and never polls the transport.
+                        iced::Task::none()
+                    } else if self.drop_native_lookup && native_submit {
                         // Drain the real session wrapper and Submit admission;
                         // only its resulting lookup future is outside this case.
                         iced::Task::none()
@@ -462,6 +526,39 @@ impl Frame {
         }
     }
 
+    async fn setup_tab(&mut self, backwards: bool) {
+        let mut event =
+            iced_test::simulator::press_key(Key::Named(Named::Tab), None);
+        if let Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            modifiers,
+            ..
+        }) = &mut event
+        {
+            *modifiers = if backwards {
+                iced::keyboard::Modifiers::SHIFT
+            } else {
+                iced::keyboard::Modifiers::default()
+            };
+        }
+        let captured = self
+            .raw_input(event.clone(), mouse::Cursor::Unavailable)
+            .await;
+        // The production global subscription sees the same native status.
+        // A local owner must capture Tab so this cannot advance a second time.
+        if let Some(message) = crate::common::focus::on_event(
+            event,
+            if captured {
+                iced::event::Status::Captured
+            } else {
+                iced::event::Status::Ignored
+            },
+            self.state.windows.get(WindowKind::Main).unwrap(),
+        ) {
+            let task = self.output(DomainMessage::Focus(message));
+            self.drain(task).await;
+        }
+    }
+
     async fn click_input_control(&mut self, id: Id) {
         let measured = self.measurement();
         let node = measured.nodes.iter().find(|node| node.id == id).unwrap();
@@ -532,6 +629,317 @@ impl Frame {
             let task = self.output(message);
             self.drain(task).await;
         }
+    }
+}
+
+#[tokio::test]
+async fn d6_scan_preview_cancel_preserves_exact_native_library_caller() {
+    use crate::domains::settings::{scan_intents::controls, workspace};
+    use crate::domains::ui::settings_ui::SettingsUiMessage;
+    for size in [Size::new(1440.0, 900.0), Size::new(480.0, 270.0)] {
+        let (state, target) = controls::tests::completed_fixture().await;
+        let retained = state.domains.settings.workspace.scans.entries
+            [&target.library]
+            .intent
+            .clone();
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.drop_scan_preflight = true;
+        frame.size = size;
+        frame.state.window_size = size;
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        let opener = controls::opener_id(&target);
+        let measured = frame.measurement();
+        let node = measured.nodes.iter().find(|n| n.id == opener).unwrap();
+        let region = node
+            .regions
+            .iter()
+            .find(|r| {
+                r.id == Some(Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID))
+            })
+            .unwrap();
+        let offset =
+            (node.bounds.y - region.content.y - region.bounds.height / 2.0)
+                .max(0.0)
+                .ceil();
+        frame.operate(Box::new(operation::scrollable::scroll_to::<()>(
+            Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset }
+                .into(),
+        )));
+        frame.assert_native_action_visible(&opener);
+        let before = frame
+            .measurement()
+            .regions
+            .iter()
+            .find(|r| {
+                r.id == Some(Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID))
+            })
+            .unwrap()
+            .translation;
+        frame.click_input_control(opener.clone()).await;
+        let (_, preview) = controls::preview(&frame.state).unwrap();
+        frame.assert_native_action_visible(&controls::cancel_id(preview));
+        let callback = controls::tests::completed_preparation(&frame.state);
+        let task = frame.output(DomainMessage::Ui(
+            SettingsUiMessage::Workspace(workspace::Message::Scan(callback))
+                .into(),
+        ));
+        frame.drain(task).await;
+        frame.assert_native_action_visible(&controls::cancel_id(preview));
+        frame.assert_native_action_visible(&Id::from(format!(
+            "scan-preview-confirm:{preview}"
+        )));
+        for event in
+            iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
+        {
+            frame.raw_input(event, mouse::Cursor::Unavailable).await;
+        }
+        assert!(controls::preview(&frame.state).is_none());
+        let after = frame.measurement();
+        let scroll = after
+            .regions
+            .iter()
+            .find(|r| {
+                r.id == Some(Id::from(workspace::LIBRARY_MANAGEMENT_SCROLL_ID))
+            })
+            .unwrap();
+        assert_eq!(
+            scroll.translation, before,
+            "Cancel preserves the actual native Libraries scroll offset"
+        );
+        assert!(after.nodes.iter().any(|n| n.id == opener && n.focused));
+        frame.assert_native_action_visible(&opener);
+        assert_eq!(
+            frame.state.domains.settings.workspace.scans.entries
+                [&target.library]
+                .intent,
+            retained,
+            "Prepare/Cancel preserves the exact retained request; no Start is executed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn d6_setup_native_tab_reverse_draft_and_resize_reveal() {
+    use crate::common::focus::ids;
+    use crate::domains::auth::{
+        messages::AuthMessage,
+        types::{AuthenticationFlow, SetupStep},
+    };
+    use crate::state::InterfaceMode;
+    use ferrex_player_api::auth::SetupStatus;
+
+    for mode in [InterfaceMode::Desktop, InterfaceMode::TenFoot] {
+        let mut frame = Frame::new(Box::new(State::new_with_interface_mode(
+            "http://127.0.0.1:9".into(),
+            mode,
+        )))
+        .await;
+        frame.size = Size::new(1440.0, 900.0);
+        frame.state.window_size = frame.size;
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        let task = frame.output(DomainMessage::Auth(
+            AuthMessage::SetupStatusChecked(SetupStatus {
+                needs_setup: true,
+                ..Default::default()
+            }),
+        ));
+        frame.drain(task).await;
+        let task =
+            frame.output(DomainMessage::Auth(AuthMessage::SetupNextStep));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        frame
+            .click_input_control(ids::auth_first_run_username())
+            .await;
+        frame.hardware_text("synthetic").await;
+        frame
+            .raw_input(
+                Event::InputMethod(
+                    iced::advanced::input_method::Event::Preedit(
+                        "pending".into(),
+                        None,
+                    ),
+                ),
+                mouse::Cursor::Unavailable,
+            )
+            .await;
+        frame.setup_tab(false).await;
+        assert!(
+            frame
+                .measurement()
+                .nodes
+                .iter()
+                .any(|n| n.id == ids::auth_first_run_username() && n.focused),
+            "Tab must retain an uncommitted composing editor in both modes"
+        );
+        frame
+            .raw_input(
+                Event::InputMethod(iced::advanced::input_method::Event::Closed),
+                mouse::Cursor::Unavailable,
+            )
+            .await;
+        for backwards in [false, true] {
+            frame.setup_tab(backwards).await;
+            let measured = frame.measurement();
+            let focused = measured
+                .nodes
+                .iter()
+                .find(|node| node.focused)
+                .map(|node| node.id.clone());
+            assert_eq!(
+                focused,
+                Some(if backwards {
+                    ids::auth_first_run_username()
+                } else {
+                    ids::auth_first_run_display_name()
+                }),
+                "actual {mode:?} Tab routes once through the native owner"
+            );
+            frame
+                .hardware_text(if backwards { "x" } else { "Display" })
+                .await;
+        }
+        let AuthenticationFlow::FirstRunSetup {
+            username,
+            display_name,
+            ..
+        } = &frame.state.domains.auth.state.auth_flow
+        else {
+            panic!("retained setup")
+        };
+        assert_eq!(username, "syntheticx");
+        assert_eq!(display_name, "Display");
+        frame.size = Size::new(480.0, 270.0);
+        frame.state.window_size = frame.size;
+        frame.layout_tick().await;
+        frame.assert_focused_input_visible();
+        // Traverse all four live fields while compact. The measured reveal
+        // follows the native editor instead of an estimated field position.
+        for (expected, draft) in [
+            (ids::auth_first_run_display_name(), ""),
+            (ids::auth_first_run_password(), "synthetic-pass"),
+            (ids::auth_first_run_confirm_password(), "synthetic-pass"),
+        ] {
+            frame.setup_tab(false).await;
+            let measured = frame.measurement();
+            assert_eq!(
+                measured
+                    .nodes
+                    .iter()
+                    .find(|n| n.focused)
+                    .map(|n| n.id.clone()),
+                Some(expected)
+            );
+            frame.assert_focused_input_visible();
+            frame.hardware_text(draft).await;
+        }
+        let measured = frame.measurement();
+        assert!(
+            measured
+                .regions
+                .iter()
+                .find(|r| r.id.as_ref()
+                    == Some(&Id::from("auth-setup-step-body")))
+                .unwrap()
+                .translation
+                .y
+                > 0.0
+        );
+        // Returning through a genuine local previous/next transition preserves
+        // owner drafts without submitting any account or claim request.
+        let task =
+            frame.output(DomainMessage::Auth(AuthMessage::SetupPreviousStep));
+        frame.drain(task).await;
+        let task =
+            frame.output(DomainMessage::Auth(AuthMessage::SetupNextStep));
+        frame.drain(task).await;
+        if mode.is_tenfoot() {
+            let endpoint = frame.state.server_url.clone();
+            let texts = frame.text_bounds();
+            assert!(texts.0.iter().any(|(text, _)| text == "Desktop mode"));
+            frame.click_text("Change server").await;
+            assert!(access::server_editing(&frame.state));
+            for event in
+                iced_test::simulator::tap_key(Key::Named(Named::Escape), None)
+            {
+                frame.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+            assert!(!access::server_editing(&frame.state));
+            assert_eq!(frame.state.server_url, endpoint);
+            assert!(
+                frame.endpoint.is_none(),
+                "Cancel never requests an endpoint replacement"
+            );
+        }
+        let AuthenticationFlow::FirstRunSetup {
+            username,
+            display_name,
+            password,
+            confirm_password,
+            current_step,
+            ..
+        } = &mut frame.state.domains.auth.state.auth_flow
+        else {
+            panic!("retained setup")
+        };
+        assert_eq!(username, "syntheticx");
+        assert_eq!(display_name, "Display");
+        assert_eq!(password.as_str(), "synthetic-pass");
+        assert_eq!(confirm_password.as_str(), "synthetic-pass");
+        // A locally supplied already-verified PIN-step fixture exercises final
+        // Review reflow; no device binding or final submission is executed.
+        *current_step = SetupStep::Pin;
+        input_focus::synchronize(&mut frame.state);
+        let task =
+            crate::domains::auth::update::focus_task_for_current_auth_flow(
+                &frame.state,
+            );
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        frame.setup_tab(false).await;
+        frame.assert_focused_input_visible();
+        let task = frame.output(DomainMessage::Auth(AuthMessage::SkipPinSetup));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        let measured = frame.measurement();
+        let body = measured
+            .regions
+            .iter()
+            .find(|r| r.id.as_ref() == Some(&Id::from("auth-setup-step-body")))
+            .unwrap();
+        assert_eq!(
+            body.translation.y, 0.0,
+            "Review starts at its title, never the preceding editor offset"
+        );
+        assert!(body.content.width <= body.bounds.width + 0.1);
+        let texts = frame.text_bounds();
+        for label in [
+            "Ready to Get Started",
+            "Your setup details are ready.",
+            "Click 'Get Started' to create your admin account and sign in.",
+        ] {
+            let bounds =
+                texts.0.iter().find(|(text, _)| text == label).unwrap().1;
+            assert!(
+                bounds.x >= body.bounds.x - 0.1
+                    && bounds.x + bounds.width
+                        <= body.bounds.x + body.bounds.width + 0.1,
+                "{mode:?} Review text wraps within its actual scrolling width: {label}, {bounds:?}"
+            );
+        }
+        for label in ["Back", "Get Started"] {
+            let bounds =
+                texts.0.iter().find(|(text, _)| text == label).unwrap().1;
+            assert!(
+                Rectangle::with_size(frame.size).contains(bounds.position())
+                    && bounds.y + bounds.height <= frame.size.height,
+                "{mode:?} footer remains visible"
+            );
+        }
+        assert!(!frame.state.is_authenticated);
     }
 }
 
@@ -2511,6 +2919,55 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
                 .iter()
                 .any(|node| { node.id == opener && node.focused })
         );
+        // The live Back starts a Directory refresh. The previous fixture left
+        // that read pending forever, so it never removed the Loading row above
+        // the retained opener. Supply an explicit current read completion and
+        // check the actual settled geometry as well as the pending layout.
+        let (key, limits, channels) = {
+            let p = &mut frame.state.domains.ui.state.channels.personal;
+            assert!(p.reads.in_flight(&ReadTarget::Directory));
+            // This fixture has no transport. Replace its unconsumed refresh
+            // with one explicit reducer read so the callback key is available.
+            p.reads.leave_target(&ReadTarget::Directory);
+            let effects = personal::update(p, personal::Message::Load);
+            let key = effects.into_iter().find_map(|effect| match effect {
+                personal::Effect::Read {
+                    key,
+                    request: personal::ReadRequest::Directory,
+                } => Some(key),
+                _ => None,
+            }).expect("current Directory refresh");
+            (key, p.limits.clone(), p.channels.clone())
+        };
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&opener);
+        let task = frame.output(DomainMessage::Ui(
+            channels::ChannelsMessage::Personal(
+                personal::Message::ReadCompleted {
+                    key,
+                    result: Ok(personal::ReadResponse::Directory {
+                        limits,
+                        channels,
+                    }),
+                },
+            ).into(),
+        ));
+        frame.drain(task).await;
+        frame.layout_tick().await;
+        assert!(!frame.state.domains.ui.state.channels.personal.reads
+            .in_flight(&ReadTarget::Directory));
+        frame.assert_native_action_visible(&opener);
+        // A manual scroll is not content reflow and must remain under the
+        // user's control on subsequent layouts with the same selected action.
+        let directory_scroll = Id::from("tenfoot-channels-directory");
+        frame.operate(Box::new(operation::scrollable::scroll_to::<()>(
+            directory_scroll.clone(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 0.0 }.into(),
+        )));
+        frame.layout_tick().await;
+        assert_eq!(frame.measurement().regions.iter()
+            .find(|region| region.id.as_ref()==Some(&directory_scroll))
+            .unwrap().translation.y, 0.0);
     }
     let p = &mut frame.state.domains.ui.state.channels.personal;
     assert!(

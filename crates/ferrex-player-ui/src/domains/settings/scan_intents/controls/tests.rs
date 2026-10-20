@@ -75,8 +75,11 @@ async fn changed_visit_or_denied_authority_discards_completion_without_publishin
 async fn admitted() -> (State, Target) {
     use ferrex_core::player_prelude::{Library, LibraryType, UserPermissions};
     let mut state = State::new("http://127.0.0.1:9".into());
-    let mut library =
-        Library::new("Own scan QA".into(), LibraryType::Movies, vec![]);
+    let mut library = Library::new(
+        "Own scan QA".into(),
+        LibraryType::Movies,
+        vec![std::env::temp_dir().join("ferrex-synthetic-scan-fixture")],
+    );
     library.enabled = true;
     let id = library.id;
     *state.media_repo.write() = Some(
@@ -118,6 +121,224 @@ async fn admitted() -> (State, Target) {
     let target = target(&state, id).unwrap();
     assert!(enabled(&state, &target, Kind::Start));
     (state, target)
+}
+
+pub(crate) async fn completed_fixture() -> (State, Target) {
+    let (mut state, old) = admitted().await;
+    use ferrex_player_api::services::api::ApiService;
+    let mut user =
+        ferrex_player_api::testing::TestApiService::new("http://127.0.0.1:9")
+            .fetch_current_user()
+            .await
+            .unwrap();
+    user.id = state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_ref()
+        .unwrap()
+        .user_id;
+    state.domains.auth.state.auth_flow =
+        crate::domains::auth::types::AuthenticationFlow::Authenticated {
+            user: user.clone(),
+            mode: crate::domains::auth::types::AuthenticationMode::Online,
+        };
+    let now = chrono::Utc::now();
+    state.content_access =
+        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            account_id: user.id,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![old.library],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+    let mut intent = Intent::new(vec![]);
+    intent.dispatched = true;
+    let scan = Uuid::new_v4();
+    let canonical = Some(Uuid::new_v4());
+    intent.accepted = Some(scan);
+    intent.canonical = canonical;
+    intent.terminal = Some(super::super::TerminalFact {
+        scan_id: scan,
+        canonical,
+        status: ferrex_core::player_prelude::ScanLifecycleStatus::Completed,
+        sequence: 3,
+        observed_at: chrono::Utc::now(),
+    });
+    let mut observation = Observation::local(Some(intent));
+    observation.checked = true;
+    observation.active_manual = Some(false);
+    state
+        .domains
+        .settings
+        .workspace
+        .scans
+        .entries
+        .insert(old.library, observation);
+    let target = target(&state, old.library).unwrap();
+    (state, target)
+}
+
+/// Return the actual pending read callback with an explicit completed fixture;
+/// the native layout case never polls a transport or creates a scan command.
+pub(crate) fn completed_preparation(state: &State) -> Message {
+    let request = state
+        .domains
+        .settings
+        .workspace
+        .scans
+        .pending
+        .clone()
+        .expect("current native preparation");
+    let observation = state.domains.settings.workspace.scans.entries
+        [&request.target.library]
+        .clone();
+    Message::Finished(request, Ok(observation))
+}
+
+#[tokio::test]
+async fn copy_uses_exact_current_or_original_ids_and_rejects_stale_targets() {
+    use super::super::{Previous, Status};
+    use ferrex_core::player_prelude::ScanLifecycleStatus;
+    use futures::StreamExt;
+    async fn copied(task: Task<DomainMessage>) -> Vec<String> {
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+            return vec![];
+        };
+        let mut copied = vec![];
+        while let Some(action) = stream.next().await {
+            match action {
+                iced_runtime::Action::Clipboard(
+                    iced_runtime::clipboard::Action::Write { contents, .. },
+                ) => copied.push(contents),
+                other => panic!(
+                    "Copy must have only a local clipboard effect: {other:?}"
+                ),
+            }
+        }
+        copied
+    }
+    let (mut state, mut target) = admitted().await;
+    let current = Uuid::from_u128(11);
+    let original = Uuid::from_u128(12);
+    let current_scan = Uuid::from_u128(21);
+    let original_scan = Uuid::from_u128(22);
+    let current_run = Uuid::from_u128(31);
+    let original_run = Uuid::from_u128(32);
+    let mut intent = Intent::new(vec![Previous {
+        correlation: original,
+        dispatched: true,
+        scan_id: Some(original_scan),
+        canonical: None,
+        disposition: None,
+        terminal: None,
+        status: None,
+    }]);
+    intent.correlation = current;
+    intent.dispatched = true;
+    let mut observation = Observation::local(Some(intent.clone()));
+    observation.scan = Some(Status {
+        scan_id: current_scan,
+        correlation_id: Some(current_run),
+        status: ScanLifecycleStatus::Completed,
+        sequence: 3,
+    });
+    observation.previous.insert(
+        original,
+        Status {
+            scan_id: original_scan,
+            correlation_id: Some(original_run),
+            status: ScanLifecycleStatus::Completed,
+            sequence: 2,
+        },
+    );
+    state
+        .domains
+        .settings
+        .workspace
+        .scans
+        .entries
+        .insert(target.library, observation);
+    target.correlation = Some(current);
+    for (request, scan, run) in [
+        (current, current_scan, current_run),
+        (original, original_scan, original_run),
+    ] {
+        let task =
+            update(&mut state, Message::CopyDetails(target.clone(), request))
+                .task;
+        assert_eq!(
+            copied(task).await,
+            vec![format!(
+                "Request {request}\nScan {scan}\nRun correlation {run}"
+            )]
+        );
+    }
+    let mut old_visit = target.clone();
+    old_visit.visit = old_visit.visit.wrapping_sub(1);
+    let mut wrong_library = target.clone();
+    wrong_library.library = LibraryId::new();
+    let mut old_request = target.clone();
+    old_request.correlation = Some(original);
+    for (target, request) in [
+        (old_visit, current),
+        (wrong_library, current),
+        (old_request, current),
+        (target.clone(), Uuid::new_v4()),
+    ] {
+        assert!(
+            copied(
+                update(&mut state, Message::CopyDetails(target, request)).task
+            )
+            .await
+            .is_empty()
+        );
+    }
+    state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_mut()
+        .unwrap()
+        .permissions
+        .clear();
+    assert!(
+        copied(
+            update(&mut state, Message::CopyDetails(target.clone(), current))
+                .task
+        )
+        .await
+        .is_empty()
+    );
+    state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_mut()
+        .unwrap()
+        .permissions
+        .insert("libraries:scan".into(), true);
+    state.companion_api.set_token(None).await;
+    assert!(
+        copied(
+            update(&mut state, Message::CopyDetails(target.clone(), current))
+                .task
+        )
+        .await
+        .is_empty()
+    );
+    assert_eq!(
+        state.domains.settings.workspace.scans.entries[&target.library]
+            .intent
+            .as_ref(),
+        Some(&intent)
+    );
+    assert!(state.domains.settings.workspace.scans.pending.is_none());
 }
 
 #[tokio::test]
