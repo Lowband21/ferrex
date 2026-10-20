@@ -1312,8 +1312,11 @@ static AUTH_PIN_SETUP_FIELDS: &[FocusId] =
 static AUTH_FIRST_RUN_PIN_FIELDS: &[FocusId] =
     &[&AUTH_FIRST_RUN_PIN, &AUTH_FIRST_RUN_CONFIRM_PIN];
 
-static AUTH_PRE_AUTH_FIELDS: &[FocusId] =
-    &[&AUTH_PRE_AUTH_USERNAME, &AUTH_PRE_AUTH_PASSWORD];
+static AUTH_PRE_AUTH_FIELDS: &[FocusId] = &[
+    &AUTH_PRE_AUTH_USERNAME,
+    &AUTH_PRE_AUTH_PASSWORD,
+    &AUTH_SERVER_CHANGE,
+];
 
 static LIBRARY_FORM_FIELDS: &[FocusId] = &[
     &LIBRARY_FORM_NAME,
@@ -1344,7 +1347,12 @@ mod settings_traversal_tests {
         assert!(!focus.is_generation(generation));
         assert_eq!(focus.resolve_traverse(false, Some(&fields[0])), None);
         focus.activate(FocusArea::AuthPreAuthLogin);
-        assert_eq!(focus.active_field_ids().unwrap().len(), 2);
+        assert!(
+            focus
+                .active_field_ids()
+                .unwrap()
+                .contains(&ids::auth_pre_auth_username())
+        );
         assert!(!focus.active_field_ids().unwrap().contains(&fields[0]));
     }
 }

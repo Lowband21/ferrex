@@ -287,6 +287,8 @@ pub fn view_pre_auth_login<'a>(
 ) -> Element<'a, DomainMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
     let mut content = column![title("Sign in", fonts.title_lg), spacing(),];
+    content =
+        content.push(super::server_recovery::login_server(state, loading));
 
     // Keep a stable widget tree before inputs to preserve focus when errors are cleared.
     let has_error = error.is_some();

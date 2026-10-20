@@ -195,6 +195,18 @@ pub struct Loaded {
     pub data: Value,
     pub libraries: Vec<Value>,
     pub trusted: Vec<Value>,
+    pub current_device_session_id: Option<Uuid>,
+}
+impl Loaded {
+    pub fn device(&self, id: Uuid) -> Option<&Value> {
+        self.data.as_array()?.iter().find(|device| {
+            device["id"].as_str().and_then(|v| v.parse::<Uuid>().ok())
+                == Some(id)
+        })
+    }
+    pub fn device_is_current(&self, id: Uuid) -> bool {
+        self.current_device_session_id == Some(id)
+    }
 }
 #[derive(Debug, Clone)]
 pub enum SignInReason {
@@ -890,8 +902,18 @@ fn load(state: &mut State, roles: bool, broad: bool) -> DomainUpdateResult {
     w.generation = next_request();
     let g = w.generation;
     let route = w.route.clone();
+    let auth = state.domains.auth.state.auth_service.clone();
     DomainUpdateResult::task(Task::perform(
-        read(session, route, roles, broad),
+        async move {
+            let current_device = if matches!(route, Route::Devices) {
+                auth.current_device_session_id().await.map_err(|_| {
+                    "Could not identify this device. Refresh Devices before removing access.".to_owned()
+                })?
+            } else {
+                None
+            };
+            read(session, route, roles, broad, current_device).await
+        },
         move |r| message(Message::Loaded(g, r)),
     ))
 }
@@ -908,6 +930,7 @@ async fn read(
     route: Route,
     roles: bool,
     broad: bool,
+    current_device: Option<Uuid>,
 ) -> Result<Loaded, String> {
     let mut out = Loaded::default();
     match route {
@@ -958,6 +981,7 @@ async fn read(
         Route::Devices => {
             out.data = get(&s, "/api/v1/auth/device/list").await?;
             out.trusted = get(&s, "/api/v1/auth/device/trusted").await?;
+            out.current_device_session_id = current_device;
         }
         Route::Policy => {
             if !broad {
@@ -1352,7 +1376,7 @@ async fn mutate(
             }
         }
     } else {
-        read(s, target.clone(), roles, broad).await.map_err(|e|format!("Saved outcome is unconfirmed: {e} Your non-secret draft is retained; refresh before retrying."))?
+        read(s, target.clone(), roles, broad, current_device).await.map_err(|e|format!("Saved outcome is unconfirmed: {e} Your non-secret draft is retained; refresh before retrying."))?
     };
     match action {
         Action::Delete(id) => {
@@ -1556,6 +1580,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn device_identity_uses_session_id_without_trust_or_row_order() {
+        let current = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let (session, server) = fixture(vec![
+            (
+                200,
+                json!({"status":"success","data":[
+                    {"id":other,"name":"same name","status":"trusted"},
+                    {"id":current,"name":"same name","status":"pending"}
+                ]}),
+            ),
+            (200, json!({"status":"success","data":[{"device_id":other,"is_current":true}]})),
+        ])
+        .await;
+        let mut loaded =
+            read(session, Route::Devices, false, false, Some(current))
+                .await
+                .unwrap();
+        assert!(loaded.device_is_current(current));
+        assert!(!loaded.device_is_current(other));
+        assert_eq!(loaded.device(current).unwrap()["status"], "pending");
+        assert!(
+            !loaded
+                .trusted
+                .iter()
+                .any(|v| v["device_id"] == current.to_string())
+        );
+        loaded.data.as_array_mut().unwrap().reverse();
+        assert!(loaded.device_is_current(current));
+        assert!(!loaded.device_is_current(other));
+        // An unknown session identity never falls back to a trust flag or name.
+        loaded.current_device_session_id = None;
+        assert!(!loaded.device_is_current(current));
+        assert!(!loaded.device_is_current(other));
+        loaded.data = json!([{"id":other,"name":"same name"}]);
+        assert!(loaded.device(current).is_none());
+        assert_eq!(loaded.device(other).unwrap()["id"], other.to_string());
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                "GET /api/v1/auth/device/list HTTP/1.1",
+                "GET /api/v1/auth/device/trusted HTTP/1.1",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn device_identity_read_discards_a_retired_session_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = ferrex_player_api::ApiClient::new(format!(
+            "http://{}",
+            listener.local_addr().unwrap()
+        ));
+        let current = Uuid::new_v4();
+        let token = ferrex_core::player_prelude::AuthToken {
+            access_token: "old-fixture".into(),
+            refresh_token: "fixture".into(),
+            expires_in: 3600,
+            session_id: None,
+            device_session_id: Some(current),
+            user_id: Some(Uuid::new_v4()),
+            scope: Default::default(),
+        };
+        client.set_token(Some(token.clone())).await;
+        let session = client.admin_session().unwrap();
+        let (started, wait_started) = tokio::sync::oneshot::channel();
+        let (respond, wait_response) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut bytes = [0; 8192];
+            let n = socket.read(&mut bytes).unwrap();
+            let request = String::from_utf8_lossy(&bytes[..n])
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned();
+            started.send(()).unwrap();
+            wait_response
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            let body =
+                json!({"status":"success","data":[{"id":current,"name":"old account device"}]})
+                    .to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            request
+        });
+        let pending = tokio::spawn(read(
+            session,
+            Route::Devices,
+            false,
+            false,
+            Some(current),
+        ));
+        wait_started.await.unwrap();
+        client
+            .set_token(Some(ferrex_core::player_prelude::AuthToken {
+                access_token: "replacement-fixture".into(),
+                user_id: Some(Uuid::new_v4()),
+                device_session_id: Some(Uuid::new_v4()),
+                ..token
+            }))
+            .await;
+        respond.send(()).unwrap();
+        let result = pending.await.unwrap();
+        assert!(matches!(result, Err(error) if error.contains("discarded")));
+        assert_eq!(
+            server.join().unwrap(),
+            "GET /api/v1/auth/device/list HTTP/1.1"
+        );
+    }
+
+    #[tokio::test]
     async fn rejected_self_password_does_not_sign_out_or_retry() {
         let (session, server) = fixture(vec![(
             400,
@@ -1701,9 +1837,10 @@ mod tests {
     async fn device_revoke_other_device_keeps_canonical_verification() {
         for trust in [false, true] {
             let device = Uuid::new_v4();
+            let current = Uuid::new_v4();
             let (session, server) = fixture(vec![
                 (200, json!({"status":"success","data":null})),
-                (200, json!({"status":"success","data":[{"id":device,"status":"revoked"}]})),
+                (200, json!({"status":"success","data":[{"id":device,"status":"revoked"},{"id":current,"status":"pending"}]})),
                 (200, json!({"status":"success","data":[]})),
             ]).await;
             let out = mutate(
@@ -1715,11 +1852,13 @@ mod tests {
                 String::new(),
                 false,
                 false,
-                Some(Uuid::new_v4()),
+                Some(current),
             )
             .await
             .unwrap();
             assert!(out.sign_in.is_none() && out.verified);
+            assert!(out.loaded.device_is_current(current));
+            assert!(!out.loaded.device_is_current(device));
             assert_eq!(out.notice, "Saved and verified.");
             let path = if trust { "revoke-trust" } else { "revoke" };
             assert_eq!(

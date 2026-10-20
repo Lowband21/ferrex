@@ -96,6 +96,72 @@ async fn select_idle(state: &mut State, destination: &str, lose_focus: bool) {
 
 #[tokio::test]
 #[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and fresh isolated XDG paths"]
+async fn completion_composed_endpoint_login_change_clears_password_and_rejects_old_editor()
+ {
+    use ferrex_player_ui::domains::auth::{
+        messages::{AuthMessage, ServerRecoveryMessage as Server},
+        security::secure_credential::SecureCredential,
+        types::AuthenticationFlow,
+    };
+    isolated_root();
+    let mut state = Box::new(State::new("http://127.0.0.1:3030".into()));
+    state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+        username: "old-server-user".into(),
+        password: SecureCredential::new("unsubmitted-fixture".into()),
+        show_password: true,
+        remember_device: false,
+        error: None,
+        loading: false,
+    };
+    let generation = state.endpoint.generation;
+    drop(update(
+        &mut state,
+        DomainMessage::Auth(AuthMessage::ServerRecovery(Server::Open {
+            endpoint: generation,
+        })),
+    ));
+    let visit =
+        ferrex_player_ui::domains::auth::server_recovery::current(&state)
+            .expect("healthy desktop Login can open the existing editor")
+            .visit;
+    select_idle(&mut state, "http://127.0.0.1:3031", false).await;
+    drop(update(
+        &mut state,
+        DomainMessage::Auth(AuthMessage::SetupStatusChecked(
+            ferrex_player_ui::infra::api_client::SetupStatus::default(),
+        )),
+    ));
+    for message in [
+        AuthMessage::PreAuthUpdateUsername("stale-account".into()),
+        AuthMessage::UpdateCredential("stale-password".into()),
+        AuthMessage::ServerRecovery(Server::Edit {
+            visit,
+            value: "http://retired.invalid".into(),
+        }),
+    ] {
+        drop(update(
+            &mut state,
+            DomainMessage::EndpointScoped {
+                generation,
+                message: Box::new(DomainMessage::Auth(message)),
+            },
+        ));
+    }
+    assert!(
+        matches!(&state.domains.auth.state.auth_flow,
+        AuthenticationFlow::PreAuthLogin { username, password, show_password: false, .. }
+        if username.is_empty() && password.as_str().is_empty()),
+        "accepted endpoint change starts with empty hidden credentials"
+    );
+    assert!(
+        ferrex_player_ui::domains::auth::server_recovery::current(&state)
+            .is_none()
+    );
+    assert_eq!(state.server_url, "http://127.0.0.1:3031");
+}
+
+#[tokio::test]
+#[ignore = "requires FERREX_ENDPOINT_TEST_ROOT and fresh isolated XDG paths"]
 async fn completion_composed_endpoint_idle_aba_retains_windows_and_rejects_old_callbacks_and_input_scope()
  {
     isolated_root();

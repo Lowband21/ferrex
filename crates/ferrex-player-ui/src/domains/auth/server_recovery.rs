@@ -58,11 +58,17 @@ pub fn message(message: Message) -> DomainMessage {
 fn close(state: &mut State) -> Task<DomainMessage> {
     state.domains.auth.server_editor = None;
     state.focus.clear();
-    if matches!(
-        state.domains.auth.state.auth_flow,
-        AuthenticationFlow::SetupStatusUnavailable
-    ) {
-        state.focus.activate(FocusArea::AuthServerRecovery);
+    let return_area = match state.domains.auth.state.auth_flow {
+        AuthenticationFlow::SetupStatusUnavailable => {
+            Some(FocusArea::AuthServerRecovery)
+        }
+        AuthenticationFlow::PreAuthLogin { .. } => {
+            Some(FocusArea::AuthPreAuthLogin)
+        }
+        _ => None,
+    };
+    if let Some(area) = return_area {
+        state.focus.activate(area);
         input_focus::main(ids::auth_server_change())
     } else {
         super::update::focus_task_for_current_auth_flow(state)
@@ -77,7 +83,11 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
     let task = match message {
         Message::Open { endpoint }
             if endpoint == state.endpoint.generation
-                && state.domains.auth.state.setup_status_failed =>
+                && (state.domains.auth.state.setup_status_failed
+                    || matches!(
+                        state.domains.auth.state.auth_flow,
+                        AuthenticationFlow::PreAuthLogin { loading: false, .. }
+                    )) =>
         {
             if current(state).is_none() {
                 state.domains.auth.server_editor = Some(Draft {

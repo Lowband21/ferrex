@@ -33,6 +33,140 @@ fn action<'a>(
         b.on_press(msg(m)).into()
     }
 }
+fn device_name(device: &serde_json::Value) -> &str {
+    device["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Device")
+}
+fn device_identifier(loaded: &workspace::Loaded, id: Uuid) -> String {
+    // UUIDv7 prefixes describe creation time, so use the random suffix.
+    let compact = id.simple().to_string();
+    let suffix = &compact[20..];
+    let collision = loaded.data.as_array().into_iter().flatten().any(|v| {
+        v["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .is_some_and(|other| {
+                other != id && other.simple().to_string().ends_with(suffix)
+            })
+    });
+    if collision {
+        id.to_string()
+    } else {
+        format!("…{suffix}")
+    }
+}
+fn device_activity(device: &serde_json::Value) -> String {
+    ["last_activity", "last_seen_at"]
+        .iter()
+        .find_map(|key| {
+            device[*key].as_str().and_then(|value| {
+                chrono::DateTime::parse_from_rfc3339(value).ok()
+            })
+        })
+        .map(|time| {
+            format!(
+                "Last active {}",
+                time.with_timezone(&chrono::Utc)
+                    .format("%Y-%m-%d %H:%M UTC")
+            )
+        })
+        .unwrap_or_else(|| "Last active unavailable".into())
+}
+fn device_identity<'a>(
+    state: &State,
+    id: Uuid,
+    confirmation: bool,
+) -> Element<'a, UiMessage> {
+    let loaded = &state.domains.settings.workspace.loaded;
+    let fonts = state.domains.ui.state.size_provider.font;
+    let Some(device) = loaded.device(id) else {
+        return column![
+            text(format!("Device ID {id}"))
+                .size(fonts.body)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            text("Device details are no longer in the loaded list.")
+                .size(fonts.caption)
+        ]
+        .spacing(8)
+        .into();
+    };
+    let name = device_name(device);
+    let mut info = column![
+        text(name.to_owned())
+            .size(fonts.body_lg)
+            .wrapping(text::Wrapping::WordOrGlyph)
+    ]
+    .spacing(6);
+    if loaded.device_is_current(id) {
+        info = info.push(
+            text("This device")
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::SUCCESS),
+        );
+    }
+    let platform = match device["platform"].as_str().unwrap_or("unknown") {
+        "linux" => "Linux",
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "android" => "Android",
+        "ios" => "iOS",
+        "tvos" => "tvOS",
+        "web" => "Web",
+        "unknown" | "" => "Platform unavailable",
+        other => other,
+    };
+    let status = device["status"].as_str().unwrap_or("Unknown status");
+    info = info
+        .push(
+            text(format!("{platform} · {status}"))
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        )
+        .push(
+            text(device_activity(device))
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    let duplicate = loaded
+        .data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| device_name(v) == name)
+        .take(2)
+        .count()
+        > 1;
+    if confirmation || duplicate {
+        info = info.push(
+            text(format!("Device ID {}", device_identifier(loaded, id)))
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        );
+    }
+    info.width(Length::Fill).into()
+}
+fn device_consequence(
+    loaded: &workspace::Loaded,
+    id: Uuid,
+    trust: bool,
+) -> String {
+    let mut result = if trust {
+        "Forget this account’s remembered trust on the device and end its sessions there."
+    } else {
+        "Remove this account’s access to the device and end its sessions there."
+    }.to_owned();
+    if loaded.device_is_current(id) {
+        result.push_str(" Your current session will end. Sign in with your password to continue.");
+    } else if loaded.current_device_session_id.is_none() {
+        result
+            .push_str(" If you are using this device, you will be signed out.");
+    }
+    result
+}
 fn field<'a>(
     state: &State,
     d: &Draft,
@@ -549,49 +683,30 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             ));
             if let Some(devices) = w.loaded.data.as_array() {
                 if devices.is_empty() {
-                    c = c.push(text("No remembered devices.").size(fonts.body));
+                    c = c.push(text("No devices found.").size(fonts.body));
                 }
                 for device in devices {
                     if let Some(id) = device["id"]
                         .as_str()
                         .and_then(|s| s.parse::<Uuid>().ok())
                     {
-                        let trusted = w.loaded.trusted.iter().find(|v| {
-                            v["device_id"].as_str() == Some(&id.to_string())
-                        });
-                        let current = trusted.is_some_and(|v| {
-                            v["is_current"].as_bool() == Some(true)
-                        });
-                        c = c
-                            .push(
-                                text(format!(
-                                    "{}{}",
-                                    device["name"].as_str().unwrap_or("Device"),
-                                    if current {
-                                        " · This device"
-                                    } else {
-                                        ""
-                                    }
-                                ))
-                                .size(fonts.body_lg),
-                            )
-                            .push(
-                                text(
-                                    device["status"]
-                                        .as_str()
-                                        .unwrap_or("Unknown")
-                                        .to_owned(),
-                                )
-                                .size(fonts.caption),
-                            );
+                        let mut card =
+                            column![device_identity(state, id, false)]
+                                .spacing(12);
                         if device["status"].as_str() != Some("revoked") {
-                            c = c.push(action(
+                            let mut actions = row![action(
                                 state,
                                 "Remove access",
                                 Message::Ask(Action::RevokeDevice(id, false)),
-                            ));
-                            if trusted.is_some() {
-                                c = c.push(action(
+                            )]
+                            .spacing(8);
+                            if w.loaded.trusted.iter().any(|v| {
+                                v["device_id"]
+                                    .as_str()
+                                    .and_then(|v| v.parse::<Uuid>().ok())
+                                    == Some(id)
+                            }) {
+                                actions = actions.push(action(
                                     state,
                                     "Forget trust",
                                     Message::Ask(Action::RevokeDevice(
@@ -599,7 +714,14 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                                     )),
                                 ));
                             }
+                            card = card.push(actions.wrap());
                         }
+                        c = c.push(
+                            container(card)
+                                .padding(14)
+                                .width(Length::Fill)
+                                .style(theme::Container::Card.style()),
+                        );
                     }
                 }
             }
@@ -728,8 +850,7 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
         Action::RevokeSession(_) => "End this session’s access. Other sessions stay signed in.".to_owned(),
         Action::Override(permission, true) => format!("Allow “{permission}” for this account, even if its roles do not grant it."),
         Action::Override(permission, false) => format!("Deny “{permission}” for this account, even if its roles grant it."),
-        Action::RevokeDevice(_, true) => "Forget this device’s remembered trust and end this account’s sessions on it.".to_owned(),
-        Action::RevokeDevice(_, false) => "Remove this device’s remembered access and end this account’s sessions on it.".to_owned(),
+        Action::RevokeDevice(id, trust) => device_consequence(&w.loaded, *id, *trust),
         Action::SaveRoles => "Replace this account’s current roles with the selected roles. Its permission overrides stay in place.".to_owned(),
     };
     let mut body = column![text(title).size(fonts.body_lg)].spacing(16);
@@ -739,6 +860,9 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
     };
     if let Some(id) = account_id {
         body = body.push(text(w.account_label(id)).size(fonts.caption));
+    }
+    if let Action::RevokeDevice(id, _) = a {
+        body = body.push(device_identity(state, *id, true));
     }
     body = body.push(text(consequence).size(fonts.caption)).push(
         row![
@@ -765,7 +889,8 @@ pub fn confirmation(state: &State) -> Option<Element<'_, UiMessage>> {
                 )
                 .on_press(msg(Message::Execute))
         ]
-        .spacing(12),
+        .spacing(12)
+        .wrap(),
     );
     Some(
         container(
@@ -798,4 +923,67 @@ fn time_label(value: i64) -> String {
     chrono::DateTime::from_timestamp(seconds, 0)
         .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
         .unwrap_or("Unknown".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn device_identity_identifiers_stay_distinct_and_stable_after_reorder() {
+        let first: Uuid =
+            "01a15769-3782-79f3-8406-dca072b6cff5".parse().unwrap();
+        let second: Uuid =
+            "01a15769-3782-79f3-8406-123456789abc".parse().unwrap();
+        let mut loaded = workspace::Loaded {
+            data: json!([{"id":first,"name":"same name"},{"id":second,"name":"same name"}]),
+            ..Default::default()
+        };
+        let a = device_identifier(&loaded, first);
+        let b = device_identifier(&loaded, second);
+        assert_ne!(a, b);
+        loaded.data.as_array_mut().unwrap().reverse();
+        assert_eq!(device_identifier(&loaded, first), a);
+        assert_eq!(device_identifier(&loaded, second), b);
+        let collision: Uuid =
+            "01a15769-3782-79f3-9999-dca072b6cff5".parse().unwrap();
+        loaded
+            .data
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":collision,"name":"same name"}));
+        assert_eq!(device_identifier(&loaded, first), first.to_string());
+        assert_eq!(
+            device_identifier(&loaded, collision),
+            collision.to_string()
+        );
+    }
+
+    #[test]
+    fn device_identity_confirmation_warns_for_authoritative_self_without_trust()
+    {
+        let current = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let mut loaded = workspace::Loaded {
+            current_device_session_id: Some(current),
+            trusted: vec![json!({"device_id":other,"is_current":true})],
+            ..Default::default()
+        };
+        for trust in [false, true] {
+            assert!(
+                device_consequence(&loaded, current, trust)
+                    .contains("Your current session will end")
+            );
+            assert!(
+                !device_consequence(&loaded, other, trust)
+                    .contains("Your current session will end")
+            );
+        }
+        loaded.current_device_session_id = None;
+        assert!(
+            device_consequence(&loaded, other, false)
+                .contains("If you are using this device")
+        );
+    }
 }

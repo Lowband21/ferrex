@@ -55,6 +55,43 @@ pub(super) fn status(state: &State) -> Element<'_, DomainMessage> {
     .into()
 }
 
+pub(super) fn login_server(
+    state: &State,
+    loading: bool,
+) -> Element<'_, DomainMessage> {
+    if state.interface_mode.is_tenfoot()
+        || state.domains.auth.state.setup_status_failed
+    {
+        return Space::new().into();
+    }
+    let sizes = &state.domains.ui.state.size_provider;
+    let change = message(ServerRecoveryMessage::Open {
+        endpoint: state.endpoint.generation,
+    });
+    let change_button = button(text("Change server").size(sizes.font.body))
+        .style(button::text)
+        .on_press_maybe((!loading).then_some(change.clone()));
+    let change: Element<'_, DomainMessage> = if loading {
+        change_button.into()
+    } else {
+        keyboard_action_with_id(
+            change_button,
+            change,
+            sizes.scale,
+            ids::auth_server_change(),
+        )
+    };
+    column![
+        text(format!("Server: {}", state.server_url))
+            .size(sizes.font.caption)
+            .wrapping(text::Wrapping::WordOrGlyph),
+        change,
+    ]
+    .spacing(sizes.spacing.sm)
+    .width(Length::Fill)
+    .into()
+}
+
 pub(super) fn with_editor<'a>(
     state: &'a State,
     content: Element<'a, DomainMessage>,

@@ -1217,7 +1217,7 @@ fn native_ordinary_player_controls_reference() {
         // top bar, seek bar and entire bottom controls row at their own spacing.
         let element = container(
             player
-                .build_controls()
+                .build_controls(bounds.width)
                 .map(|_| Message::Action("player-control")),
         )
         .width(Length::Fill)

@@ -144,6 +144,207 @@ fn click_domain(state: &State, label: &str) -> DomainMessage {
     messages.into_iter().next().unwrap()
 }
 
+fn login_state() -> State {
+    assert_isolated_process();
+    let mut state = State::new("http://127.0.0.1:39999".into());
+    drop(handlers::handle_setup_status_checked(
+        &mut state,
+        SetupStatus::default(),
+    ));
+    if let AuthenticationFlow::PreAuthLogin {
+        username, password, ..
+    } = &mut state.domains.auth.state.auth_flow
+    {
+        *username = "login-draft".into();
+        *password = SecureCredential::new("unsubmitted-fixture".into());
+    } else {
+        panic!("expected ordinary sign in");
+    }
+    state
+}
+
+#[tokio::test]
+async fn healthy_login_server_selection_preserves_cancel_draft_and_fences_visits()
+ {
+    use ferrex_player_auth::messages::ServerRecoveryMessage as Server;
+    use ferrex_player_ui::{
+        common::focus::{FocusArea, ids},
+        domains::auth::{server_recovery, update::update_auth},
+    };
+
+    let mut state = login_state();
+    assert!(!state.domains.auth.state.setup_status_failed);
+    let mut ui = iced_test::simulator(view_auth(
+        &state,
+        &state.domains.auth.state.auth_flow,
+        None,
+    ));
+    ui.find(format!("Server: {}", state.server_url).as_str())
+        .expect("healthy Sign in identifies the current server");
+    assert!(ui.find("Retry").is_err());
+    drop(ui);
+    state.focus.activate(FocusArea::AuthPreAuthLogin);
+    assert!(
+        state
+            .focus
+            .active_field_ids()
+            .unwrap()
+            .contains(&ids::auth_server_change()),
+        "Change server participates in the existing Login traversal"
+    );
+    let open = click(&state, "Change server");
+    drop(update_auth(&mut state, open.clone()));
+    let first = server_recovery::current(&state).unwrap().visit;
+    drop(update_auth(
+        &mut state,
+        AuthMessage::ServerRecovery(Server::Edit {
+            visit: first,
+            value: "http://127.0.0.1:3000".into(),
+        }),
+    ));
+    let cancel = click(&state, "Cancel");
+    let mut output =
+        iced_runtime::task::into_stream(update_auth(&mut state, cancel).task)
+            .unwrap();
+    assert!(matches!(output.next().await,
+        Some(iced_runtime::Action::Output(DomainMessage::Focus(
+            ferrex_player_ui::common::focus::FocusMessage::Request { action:
+                ferrex_player_ui::common::input_focus::Action::Focus { target, .. }, .. }
+        ))) if target == ids::auth_server_change()));
+    assert!(output.next().await.is_none());
+    assert!(matches!(&state.domains.auth.state.auth_flow,
+        AuthenticationFlow::PreAuthLogin { username, password, .. }
+        if username == "login-draft" && password.as_str() == "unsubmitted-fixture"));
+
+    drop(update_auth(&mut state, open.clone()));
+    let current = server_recovery::current(&state).unwrap().visit;
+    assert_ne!(current, first);
+    for stale in [
+        Server::Edit {
+            visit: first,
+            value: "http://retired.invalid".into(),
+        },
+        Server::Connect { visit: first },
+        Server::Cancel { visit: first },
+    ] {
+        assert!(
+            iced_runtime::task::into_stream(
+                update_auth(&mut state, AuthMessage::ServerRecovery(stale))
+                    .task
+            )
+            .is_none()
+        );
+    }
+    assert_eq!(
+        server_recovery::current(&state).unwrap().value,
+        state.server_url
+    );
+    let cancel = click(&state, "Cancel");
+    drop(update_auth(&mut state, cancel));
+
+    if let AuthenticationFlow::PreAuthLogin { loading, .. } =
+        &mut state.domains.auth.state.auth_flow
+    {
+        *loading = true;
+    }
+    drop(update_auth(&mut state, open.clone()));
+    assert!(
+        server_recovery::current(&state).is_none(),
+        "in-flight sign in cannot open the editor"
+    );
+    if let AuthenticationFlow::PreAuthLogin { loading, .. } =
+        &mut state.domains.auth.state.auth_flow
+    {
+        *loading = false;
+    }
+    state.endpoint.generation = uuid::Uuid::new_v4();
+    drop(update_auth(&mut state, open));
+    assert!(
+        server_recovery::current(&state).is_none(),
+        "retired endpoint cannot reopen the editor"
+    );
+}
+
+#[tokio::test]
+async fn server_selection_short_login_scroll_reaches_every_control_without_submitting()
+ {
+    use iced::{Event, mouse};
+    fn fully_visible(target: &impl iced_test::selector::Bounded) -> bool {
+        // Layout bounds stay in content coordinates; visible bounds include
+        // scroll translation. Compare their extents, not their positions.
+        let bounds = target.bounds();
+        target.visible_bounds().is_some_and(|visible| {
+            (bounds.width - visible.width).abs() < 0.01
+                && (bounds.height - visible.height).abs() < 0.01
+        })
+    }
+    let state = login_state();
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings {
+            default_font: iced::Font::with_name("Inter"),
+            fonts: vec![
+                include_bytes!("../../../design/assets/fonts/Inter.ttf")
+                    .as_slice()
+                    .into(),
+            ],
+            ..Default::default()
+        },
+        iced::Size::new(480.0, 270.0),
+        view_auth(&state, &state.domains.auth.state.auth_flow, None),
+    );
+    let labels = [
+        "Sign in",
+        "Change server",
+        "Show password",
+        "Remember this device",
+        "Sign In",
+        "Reset local auth state",
+    ];
+    let mut seen = [false; 6];
+    let mut username_seen = false;
+    let mut password_seen = false;
+    for _ in 0..20 {
+        for (i, label) in labels.iter().enumerate() {
+            let target = ui.find(*label).unwrap();
+            seen[i] |= fully_visible(&target);
+        }
+        for (id, seen) in [
+            (
+                ferrex_player_ui::common::focus::ids::auth_pre_auth_username(),
+                &mut username_seen,
+            ),
+            (
+                ferrex_player_ui::common::focus::ids::auth_pre_auth_password(),
+                &mut password_seen,
+            ),
+        ] {
+            let target = ui.find(id).unwrap();
+            *seen |= fully_visible(&target);
+        }
+        ui.point_at(iced::Point::new(240.0, 135.0));
+        ui.simulate(std::iter::once(Event::Mouse(
+            mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -60.0 },
+            },
+        )));
+    }
+    assert!(
+        seen.into_iter().all(|seen| seen),
+        "all intended labels must scroll fully into view: {seen:?}"
+    );
+    assert!(
+        username_seen && password_seen,
+        "both complete inputs remain reachable"
+    );
+    ui.click("Reset local auth state")
+        .expect("bottom action is reachable after scrolling");
+    assert!(matches!(
+        ui.into_messages().collect::<Vec<_>>().as_slice(),
+        [DomainMessage::Auth(AuthMessage::ResetLocalAuthState)]
+    ));
+    // The action is observed, never passed to the reducer or a real service.
+}
+
 #[tokio::test]
 async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
     use ferrex_player_auth::messages::ServerRecoveryMessage as Server;
