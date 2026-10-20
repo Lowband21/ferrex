@@ -340,6 +340,25 @@ enum class SeriesPayloadRoot {
     SeriesBundleFetchResponse,
 }
 
+/** Accessor-owned canonical lookup; replacement cache snapshots build their own indexes. */
+private class ReferenceIdentityIndex<T : Any>(references: Iterable<T>, identity: (T) -> String) {
+    private val firstByIdentity = LinkedHashMap<String, T>()
+    private val lastDuplicates = mutableMapOf<String, T>()
+
+    init {
+        references.forEach { reference ->
+            val id = identity(reference)
+            if (firstByIdentity.putIfAbsent(id, reference) != null) lastDuplicates[id] = reference
+        }
+    }
+
+    val size: Int get() = firstByIdentity.size
+    fun first(id: String): T? = firstByIdentity[id]
+
+    // Preserve seriesById's existing last-match semantics without a second full index.
+    fun last(id: String): T? = lastDuplicates[id] ?: firstByIdentity[id]
+}
+
 class SeriesLibraryAccessor internal constructor(
     bundles: List<ParsedSeriesBundle>,
 ) {
@@ -376,6 +395,12 @@ class SeriesLibraryAccessor internal constructor(
             )
     }
 
+    // Build once with this immutable cache snapshot, before repository publication.
+    // Rendering must not scan and format every cached UUID for each forecast row.
+    private val seriesByIdentity = ReferenceIdentityIndex(seriesReferences) { it.id.toUuidString() }
+    private val seasonsByIdentity = ReferenceIdentityIndex(seasonReferences) { it.id.toUuidString() }
+    private val episodesByIdentity = ReferenceIdentityIndex(episodeReferences) { it.id.toUuidString() }
+
     val seriesReferenceCount: Int get() = seriesReferences.size
     val seasonCount: Int get() = seasonReferences.size
     val episodeCount: Int get() = episodeReferences.size
@@ -386,13 +411,10 @@ class SeriesLibraryAccessor internal constructor(
 
     fun episodeAt(index: Int): EpisodeReference? = episodeReferences.getOrNull(index)
 
-    private val seriesByIdentity by lazy { seriesReferences.associateBy { it.id.toUuidString() } }
     val distinctSeriesIdentityCount: Int get() = seriesByIdentity.size
-    fun seriesById(seriesId: String): SeriesReference? = seriesByIdentity[seriesId]
+    fun seriesById(seriesId: String): SeriesReference? = seriesByIdentity.last(seriesId)
 
-    fun episodeById(episodeId: String): EpisodeReference? = episodeReferences.firstOrNull { episode ->
-        runCatching { episode.id.toUuidString() }.getOrNull() == episodeId
-    }
+    fun episodeById(episodeId: String): EpisodeReference? = episodesByIdentity.first(episodeId)
 
     fun bundleForSeries(seriesId: String): SeriesBundleAccessor? {
         val bundle = bundles.firstOrNull { it.seriesId == seriesId } ?: return null
@@ -412,32 +434,14 @@ class SeriesLibraryAccessor internal constructor(
         .filter { it.seasonNumber.toInt() == seasonNumber }
 
 
-    fun findSeries(id: String): CachedMediaReference.Series? {
-        val normalized = id.trim().lowercase()
-        for (index in seriesReferences.indices) {
-            val series = seriesAt(index) ?: continue
-            if (series.id.toUuidString().lowercase() == normalized) return series.toCachedReference()
-        }
-        return null
-    }
+    fun findSeries(id: String): CachedMediaReference.Series? =
+        seriesByIdentity.first(id.trim().lowercase())?.toCachedReference()
 
-    fun findSeason(id: String): CachedMediaReference.Season? {
-        val normalized = id.trim().lowercase()
-        for (index in seasonReferences.indices) {
-            val season = seasonAt(index) ?: continue
-            if (season.id.toUuidString().lowercase() == normalized) return season.toCachedReference()
-        }
-        return null
-    }
+    fun findSeason(id: String): CachedMediaReference.Season? =
+        seasonsByIdentity.first(id.trim().lowercase())?.toCachedReference()
 
-    fun findEpisode(id: String): CachedMediaReference.Episode? {
-        val normalized = id.trim().lowercase()
-        for (index in episodeReferences.indices) {
-            val episode = episodeAt(index) ?: continue
-            if (episode.id.toUuidString().lowercase() == normalized) return episode.toCachedReference()
-        }
-        return null
-    }
+    fun findEpisode(id: String): CachedMediaReference.Episode? =
+        episodesByIdentity.first(id.trim().lowercase())?.toCachedReference()
 
     fun allSeriesReferences(): List<CachedMediaReference.Series> = buildList {
         for (index in seriesReferences.indices) {
