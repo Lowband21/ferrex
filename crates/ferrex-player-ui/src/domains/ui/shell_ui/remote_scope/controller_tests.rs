@@ -2232,3 +2232,197 @@ async fn d6_home_native_rows_reveal_current_occurrence_after_resize_and_menu_ret
     );
     frame.assert_native_action_visible(&Id::from(home::focus_name(&secondary)));
 }
+
+#[tokio::test]
+async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_current_guards()
+ {
+    use crate::domains::ui::{
+        channels::{
+            self,
+            authoring::personal::{self, model::*},
+        },
+        types::ViewState,
+    };
+    let mut state = Box::new(
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await,
+    );
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    state.domains.ui.state.view = ViewState::Channels;
+    state
+        .windows
+        .set(WindowKind::Main, iced::window::Id::unique());
+    drop(channels::personal_root::synchronize(&mut state));
+    let finite = uuid::Uuid::new_v4();
+    let personal_id = uuid::Uuid::new_v4();
+    {
+        let channels = &mut state.domains.ui.state.channels;
+        // Read-only current cache fixtures; no personal transport is exercised.
+        channels.personal_io = None;
+        channels.personal_runtime = None;
+        let p = &mut channels.personal;
+        p.capability_checked = true;
+        p.limits = Some(Limits {
+            max_sources: 12,
+            max_turn_items: 6,
+            max_forecast_items: 18,
+            processing: vec![Processing::AfterTurn],
+            source_orders: vec![SourceOrder::Ordered],
+            turn_kinds: vec![TurnKind::OneItem],
+            caught_up: vec![CaughtUp::Wait],
+            refresh_seconds: 60,
+            manual_watch: false,
+            undo: false,
+            follow: false,
+        });
+        p.channels = vec![
+            ChannelRow {
+                id: finite,
+                title: "First finite channel".into(),
+                personal: false,
+                archived: false,
+            },
+            ChannelRow {
+                id: personal_id,
+                title: "Second personal channel".into(),
+                personal: true,
+                archived: false,
+            },
+        ];
+        p.presentation.route = Route::Directory;
+        // Reproduce the canonical focus left by a preceding finite return.
+        p.presentation.focus = Some(FocusKey::Channel(finite));
+        p.boards.insert(
+            personal_id,
+            Board {
+                channel_id: personal_id,
+                definition_revision: 3,
+                session_revision: 7,
+                title: "Second personal channel".into(),
+                sources: vec![],
+                source_order: SourceOrder::Ordered,
+                turn_size: TurnSize::OneItem,
+                status: PlaybackStatus::Ready,
+                has_started: false,
+                current: None,
+                item_index: 0,
+                future: ForecastView::default(),
+            },
+        );
+    }
+    let mut frame = Frame::new(state).await;
+    frame.size = Size::new(1440.0, 900.0);
+    frame.state.window_size = frame.size;
+    frame.state.domains.ui.state.size_provider =
+        SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+    frame.layout_tick().await;
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Down))
+        .await;
+    let opener = personal::focus_id(&FocusKey::Channel(personal_id));
+    let measured = frame.measurement();
+    assert!(
+        measured
+            .nodes
+            .iter()
+            .any(|node| node.id == opener && node.focused),
+        "actual native Down selects the second channel"
+    );
+    frame.controller(SpatialAction::Activate).await;
+    assert_eq!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .presentation
+            .route,
+        Route::Board(personal_id)
+    );
+    frame.layout_tick().await;
+    frame
+        .click_input_control(personal::action_id(&personal::Message::Edit(
+            personal_id,
+        )))
+        .await;
+    assert!(!frame.state.interface_mode.is_tenfoot());
+    assert!(matches!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .presentation
+            .route,
+        Route::Sources(_)
+    ));
+    frame
+        .click_input_control(personal::action_id(
+            &personal::Message::CancelEditing,
+        ))
+        .await;
+    assert_eq!(
+        frame
+            .state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .presentation
+            .route,
+        Route::Board(personal_id)
+    );
+    let task = frame.output(DomainMessage::Ui(
+        UiShellMessage::ReturnFromDesktopEditor.into(),
+    ));
+    frame.drain(task).await;
+    assert!(frame.state.interface_mode.is_tenfoot());
+    frame.layout_tick().await;
+    frame
+        .raw_input(
+            iced_test::simulator::press_key(Key::Named(Named::Escape), None),
+            mouse::Cursor::Unavailable,
+        )
+        .await;
+    frame.layout_tick().await;
+    let p = &frame.state.domains.ui.state.channels.personal;
+    assert_eq!(p.presentation.route, Route::Directory);
+    assert_eq!(p.presentation.focus, Some(FocusKey::Channel(personal_id)));
+    let measured = frame.measurement();
+    assert!(
+        measured
+            .nodes
+            .iter()
+            .any(|node| node.id == opener && node.focused),
+        "settled native Back restores the actual personal opener"
+    );
+    frame.assert_native_action_visible(&opener);
+    let p = &mut frame.state.domains.ui.state.channels.personal;
+    assert!(
+        p.draft.is_none()
+            && p.writes.is_empty()
+            && p.playback_pending.is_none()
+    );
+    assert_eq!(p.boards[&personal_id].session_revision, 7);
+    // An opener removed while away falls back to current directory contents.
+    drop(personal::update(p, personal::Message::Open(personal_id)));
+    p.channels
+        .iter_mut()
+        .find(|row| row.id == personal_id)
+        .unwrap()
+        .archived = true;
+    drop(personal::update(p, personal::Message::Back));
+    assert_eq!(p.presentation.route, Route::Directory);
+    assert_eq!(p.presentation.focus, Some(FocusKey::Channel(finite)));
+    let stale = p.presentation_return().unwrap();
+    let scene = p.scene;
+    p.authority.as_mut().unwrap().account_id = uuid::Uuid::new_v4();
+    assert!(!p.restore_presentation(&stale));
+    assert_eq!(p.scene, scene);
+    assert_eq!(p.presentation.focus, Some(FocusKey::Channel(finite)));
+    assert!(p.playback_pending.is_none() && p.writes.is_empty());
+}

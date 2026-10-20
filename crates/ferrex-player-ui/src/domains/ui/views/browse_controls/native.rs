@@ -304,7 +304,7 @@ fn traverse(
         query.targets[next].id.clone(),
     );
 }
-struct Reveal(Vec<(Id, f32)>);
+struct Reveal(Vec<(Id, f32, Option<f32>)>);
 impl Operation for Reveal {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
         operate(self);
@@ -317,12 +317,12 @@ impl Operation for Reveal {
         _: Vector,
         state: &mut dyn iced::advanced::widget::operation::Scrollable,
     ) {
-        if let Some((_, x)) =
-            self.0.iter().find(|(target, _)| Some(target) == id)
+        if let Some((_, x, y)) =
+            self.0.iter().find(|(target, _, _)| Some(target) == id)
         {
             state.scroll_to(iced::widget::scrollable::AbsoluteOffset {
                 x: Some(*x),
-                y: None,
+                y: *y,
             });
         }
     }
@@ -332,6 +332,7 @@ fn reveal(
     tree: &mut Tree,
     layout: Layout<'_>,
     renderer: &Renderer,
+    vertical: bool,
 ) {
     let query = query(content, tree, layout, renderer);
     let Some(target) = query.targets.into_iter().find(|target| target.focused)
@@ -352,11 +353,30 @@ fn reveal(
         };
         let x =
             x.clamp(0.0, (scroll.content.width - scroll.bounds.width).max(0.0));
+        let y = if vertical {
+            let y = if bounds.y < scroll.bounds.y + scroll.translation.y {
+                bounds.y - scroll.bounds.y
+            } else if bounds.y + bounds.height
+                > scroll.bounds.y + scroll.bounds.height + scroll.translation.y
+            {
+                bounds.y + bounds.height
+                    - scroll.bounds.y
+                    - scroll.bounds.height
+            } else {
+                scroll.translation.y
+            };
+            Some(y.clamp(
+                0.0,
+                (scroll.content.height - scroll.bounds.height).max(0.0),
+            ))
+        } else {
+            None
+        };
         if let Some(id) = scroll.id {
-            offsets.push((id, x));
+            offsets.push((id, x, y));
         }
         bounds.x -= x;
-        bounds.y -= scroll.translation.y;
+        bounds.y -= y.unwrap_or(scroll.translation.y);
     }
     content.as_widget_mut().operate(
         tree,
@@ -388,7 +408,25 @@ pub fn host<'a>(
         popup,
         opener,
         close,
-        measured: Box::new(measured),
+        measured: Some(Box::new(measured)),
+        vertical: false,
+    })
+}
+/// The same native popup/focus isolation for a page with vertical scroll areas.
+/// Its caller owns transient menu state, messages and current enablement.
+pub(crate) fn popup_host<'a>(
+    content: Element<'a, UiMessage>,
+    popup: Option<Element<'a, UiMessage>>,
+    opener: Option<&'static str>,
+    close: UiMessage,
+) -> Element<'a, UiMessage> {
+    Element::new(Host {
+        content,
+        popup,
+        opener,
+        close,
+        measured: None,
+        vertical: true,
     })
 }
 struct Host<'a> {
@@ -396,7 +434,8 @@ struct Host<'a> {
     popup: Option<Element<'a, UiMessage>>,
     opener: Option<&'static str>,
     close: UiMessage,
-    measured: Box<dyn Fn(f32) -> UiMessage + 'a>,
+    measured: Option<Box<dyn Fn(f32) -> UiMessage + 'a>>,
+    vertical: bool,
 }
 #[derive(Default)]
 struct HostState {
@@ -442,6 +481,7 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
             &mut tree.children[0],
             Layout::new(&node),
             renderer,
+            self.vertical,
         );
         node
     }
@@ -452,13 +492,23 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        if self.vertical && self.popup.is_some() {
+            // An open popup owns focus operations as well as key events.
+            return;
+        }
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
             layout,
             renderer,
             operation,
         );
-        reveal(&mut self.content, &mut tree.children[0], layout, renderer);
+        reveal(
+            &mut self.content,
+            &mut tree.children[0],
+            layout,
+            renderer,
+            self.vertical,
+        );
     }
     fn update(
         &mut self,
@@ -473,11 +523,19 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
     ) {
         let height = layout.bounds().height;
         let state = tree.state.downcast_mut::<HostState>();
-        if (state.published - height).abs() > 0.25 {
+        if (state.published - height).abs() > 0.25
+            && let Some(measured) = &self.measured
+        {
             state.published = height;
-            shell.publish((self.measured)(height));
+            shell.publish(measured(height));
         }
-        reveal(&mut self.content, &mut tree.children[0], layout, renderer);
+        reveal(
+            &mut self.content,
+            &mut tree.children[0],
+            layout,
+            renderer,
+            self.vertical,
+        );
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -551,6 +609,7 @@ impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
             tree: &mut tree.children[1],
             position,
             close: self.close.clone(),
+            vertical: self.vertical,
         })))
     }
 }
@@ -559,6 +618,7 @@ struct Popup<'a, 'b> {
     tree: &'a mut Tree,
     position: Point,
     close: UiMessage,
+    vertical: bool,
 }
 impl overlay::Overlay<UiMessage, iced::Theme, Renderer> for Popup<'_, '_> {
     fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
@@ -646,7 +706,7 @@ impl overlay::Overlay<UiMessage, iced::Theme, Renderer> for Popup<'_, '_> {
         });
         if let Some(backwards) = backwards {
             traverse(self.content, self.tree, layout, renderer, backwards);
-            reveal(self.content, self.tree, layout, renderer);
+            reveal(self.content, self.tree, layout, renderer, self.vertical);
             shell.capture_event();
             shell.request_redraw();
             return;

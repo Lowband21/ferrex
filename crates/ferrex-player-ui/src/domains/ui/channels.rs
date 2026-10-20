@@ -6,7 +6,8 @@ pub(crate) mod personal_root;
 pub(crate) mod playback_bridge;
 mod presentation;
 pub(crate) use presentation::{
-    finite_tenfoot_preferred_focus, finite_tenfoot_view,
+    finite_review_tab_active, finite_tenfoot_preferred_focus,
+    finite_tenfoot_view,
 };
 mod text_probe;
 pub mod upcoming;
@@ -102,6 +103,8 @@ pub struct ChannelsState {
     pub error: Option<String>,
     pub runtime_notice: Option<String>,
     pub preview_notice: Option<String>,
+    /// Native Review popup only; never a channel definition or write intent.
+    pub(crate) finite_review_menu: Option<String>,
     /// Explicit synthetic-preset gate; the probe also requires its environment flag.
     pub text_probe_fixture: bool,
     pub upcoming_applied: bool,
@@ -182,7 +185,14 @@ impl ChannelDraft {
     }
 }
 #[derive(Debug, Clone)]
+pub enum FiniteReviewMenuMessage {
+    Toggle(String),
+    Close(String),
+    Pick(String, Box<ChannelsMessage>),
+}
+#[derive(Debug, Clone)]
 pub enum ChannelsMessage {
+    FiniteReviewMenu(FiniteReviewMenuMessage),
     PersonalPlayback(personal_playback::Message),
     Personal(authoring::personal::Message),
     WatchRecordEscape {
@@ -740,6 +750,9 @@ pub fn update(
     if let ChannelsMessage::Personal(message) = message {
         return DomainUpdateResult::task(personal_root::update(state, message));
     }
+    if let ChannelsMessage::FiniteReviewMenu(message) = message {
+        return presentation::update_review_menu(state, message);
+    }
     if let ChannelsMessage::WatchRecordEscape { window, media } = message {
         if personal_root::watch_record_keyboard_owner(state)
             != Some((window, media))
@@ -759,6 +772,7 @@ pub fn update(
         ));
     }
     if matches!(message, ChannelsMessage::PersonalDirectory) {
+        state.domains.ui.state.channels.finite_review_menu = None;
         if state
             .domains
             .ui
@@ -840,6 +854,7 @@ pub fn update(
     }
     match message {
         ChannelsMessage::Scoped(..)
+        | ChannelsMessage::FiniteReviewMenu(_)
         | ChannelsMessage::Personal(_)
         | ChannelsMessage::WatchRecordEscape { .. }
         | ChannelsMessage::PersonalPlayback(_)

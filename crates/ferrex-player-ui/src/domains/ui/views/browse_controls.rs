@@ -1,5 +1,5 @@
 //! The single normal-desktop Browse row. Query/Save owners retain authority.
-mod native;
+pub(crate) mod native;
 use super::{components::primitives, header, library, library_surface};
 use crate::{
     common::{

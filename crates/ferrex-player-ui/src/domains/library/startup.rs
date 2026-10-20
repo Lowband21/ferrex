@@ -134,6 +134,22 @@ pub fn poster_ready(state: &State) -> bool {
     (controller(state).login.is_none() && controller(state).libraries.is_none())
         || rich_ready(state)
 }
+/// Preloaded canonical cache for native-tree fixtures that exercise a loaded
+/// page rather than the independent catalogue bootstrap transport.
+#[cfg(test)]
+pub(crate) fn fixture_rich_ready(state: &mut State) {
+    let authority =
+        verified(state).expect("current verified fixture authority");
+    let libraries = state.domains.library.state.libraries.clone();
+    *controller_mut(state) = LibraryStartup {
+        epoch: Uuid::new_v4(),
+        login: Some(authority.clone()),
+        authority: Some(authority.clone()),
+        phase: Phase::Ready,
+        libraries: Some(libraries),
+        rich: Rich::Ready(authority),
+    };
+}
 fn verified(state: &State) -> Option<ContentTaskAuthority> {
     ContentTaskAuthority::capture(state)
         .filter(|a| a.snapshot.is_some() && a.is_current(state))

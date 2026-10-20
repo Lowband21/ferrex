@@ -362,6 +362,21 @@ impl PersonalState {
             return false;
         }
         self.presentation = saved.token.presentation.clone();
+        if matches!(self.presentation.route, Route::Directory)
+            && let Some(FocusKey::Channel(id)) = self.presentation.focus
+            && !self
+                .channels
+                .iter()
+                .any(|row| row.id == id && !row.archived)
+        {
+            self.presentation.focus = Some(
+                self.channels
+                    .iter()
+                    .find(|row| !row.archived)
+                    .map(|row| FocusKey::Channel(row.id))
+                    .unwrap_or(FocusKey::NewChannel),
+            );
+        }
         self.scene = Uuid::new_v4();
         self.reads.leave_scene();
         true
@@ -883,6 +898,16 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
         Message::Open(id) => {
             if state.channels.iter().any(|c| c.id == id && !c.personal) {
                 return vec![Effect::OpenFinite(id)];
+            }
+            if matches!(state.presentation.route, Route::Directory)
+                && state
+                    .channels
+                    .iter()
+                    .any(|row| row.id == id && row.personal && !row.archived)
+            {
+                // Native directional focus is not the model's return token.
+                // Capture the actual opener before navigate pushes Directory.
+                state.presentation.focus = Some(FocusKey::Channel(id));
             }
             let mut effects =
                 state.navigate(Route::Board(id), FocusKey::Play(id), true);

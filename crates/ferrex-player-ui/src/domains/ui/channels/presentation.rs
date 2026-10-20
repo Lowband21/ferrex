@@ -28,6 +28,7 @@ use iced::{
         button, column, container, pick_list, responsive, row, scrollable, text,
     },
 };
+
 use iced_aw::menu::{Item, Menu, MenuBar};
 use rkyv::option::ArchivedOption;
 
@@ -186,11 +187,103 @@ impl FiniteControl {
     }
 }
 
+const REVIEW_ACTIONS: &str = "finite-review-actions-open";
+
+fn review_scene(state: &State) -> Option<String> {
+    let s = &state.domains.ui.state.channels;
+    if state.interface_mode.is_tenfoot()
+        || !matches!(state.domains.ui.state.view, super::ViewState::Channels)
+        || !s.personal_finite
+        || state.domains.search.state.presentation.is_open()
+        || state.domains.ui.state.artwork.editor.is_some()
+        || !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state)
+        || !s.available
+        || s.upcoming.is_some()
+        || s.draft.is_none()
+    {
+        return None;
+    }
+    let preview = s
+        .save_attempt
+        .as_ref()
+        .map(|a| &a.preview)
+        .or(s.preview.as_ref())?;
+    Some(format!(
+        "finite-review:{}:{}:{}:{:?}",
+        s.epoch,
+        s.draft_generation,
+        preview.preview_id,
+        s.save_attempt.as_ref().map(|a| (a.id, a.phase))
+    ))
+}
+
+pub(crate) fn finite_review_tab_active(state: &State) -> bool {
+    review_scene(state).is_some()
+}
+
+pub(super) fn update_review_menu(
+    state: &mut State,
+    message: super::FiniteReviewMenuMessage,
+) -> crate::common::messages::DomainUpdateResult {
+    use super::FiniteReviewMenuMessage as M;
+    use crate::common::{input_focus, messages::DomainUpdateResult};
+    let (M::Toggle(scene) | M::Close(scene) | M::Pick(scene, _)) = &message;
+    if review_scene(state).as_ref() != Some(scene) {
+        return DomainUpdateResult::task(iced::Task::none());
+    }
+    let open = state.domains.ui.state.channels.finite_review_menu.as_ref()
+        == Some(scene);
+    match message {
+        M::Toggle(scene) if !open => {
+            state.domains.ui.state.channels.finite_review_menu = Some(scene);
+            DomainUpdateResult::task(iced::Task::none())
+        }
+        M::Close(_) if !open => DomainUpdateResult::task(iced::Task::none()),
+        M::Toggle(_) | M::Close(_) => {
+            state.domains.ui.state.channels.finite_review_menu = None;
+            DomainUpdateResult::task(input_focus::main(REVIEW_ACTIONS))
+        }
+        M::Pick(_, action) if open => {
+            let s = &state.domains.ui.state.channels;
+            let phase = s.save_attempt.as_ref().map(|a| a.phase);
+            let editable = !s.busy
+                && s.commands.pending.is_none()
+                && s.save_attempt.is_none()
+                && s.preview_request.is_none()
+                && s.archive_request.is_none();
+            let enabled = match action.as_ref() {
+                ChannelsMessage::EditDraft
+                | ChannelsMessage::Preview
+                | ChannelsMessage::Cancel => phase.is_none() && editable,
+                ChannelsMessage::ReviewSaved => {
+                    phase == Some(authoring::Phase::ReadbackRequired) && !s.busy
+                }
+                _ => false,
+            };
+            if !enabled {
+                return DomainUpdateResult::task(iced::Task::none());
+            }
+            state.domains.ui.state.channels.finite_review_menu = None;
+            // The original reducer still owns every action and write gate.
+            super::update(state, *action)
+        }
+        M::Pick(..) => DomainUpdateResult::task(iced::Task::none()),
+    }
+}
+
 fn finite_control<'a>(
     state: &'a State,
     p: Palette,
     control: &FiniteControl,
-) -> iced::widget::Button<'a, UiMessage> {
+) -> Element<'a, UiMessage> {
+    finite_control_message(state, p, control, control.message.clone().into())
+}
+fn finite_control_message<'a>(
+    state: &'a State,
+    p: Palette,
+    control: &FiniteControl,
+    message: UiMessage,
+) -> Element<'a, UiMessage> {
     let button = action(
         state,
         p,
@@ -198,8 +291,9 @@ fn finite_control<'a>(
         control.message.clone(),
         control.enabled,
         control.primary,
-    );
-    if control.contextual {
+    )
+    .on_press_maybe(control.enabled.then_some(message.clone()));
+    let button = if control.contextual {
         button.style(
             ControlStyle::new(&state.domains.ui.state.size_provider)
                 .contextual()
@@ -207,10 +301,61 @@ fn finite_control<'a>(
         )
     } else {
         button
+    };
+    if control.enabled
+        && let Some(scene) = review_scene(state)
+    {
+        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+            button,
+            message,
+            state.domains.ui.state.size_provider.scale,
+            format!("{scene}:{}", control.title),
+        )
+    } else {
+        button.into()
     }
 }
 
 fn finite_actions_menu<'a>(
+    state: &'a State,
+    p: Palette,
+    controls: &[FiniteControl],
+    identity: String,
+    width: f32,
+) -> Element<'a, UiMessage> {
+    if review_scene(state).is_none() {
+        return finite_pointer_actions_menu(
+            state, p, controls, identity, width,
+        );
+    }
+    let sizes = &state.domains.ui.state.size_provider;
+    let message: UiMessage = ChannelsMessage::FiniteReviewMenu(
+        super::FiniteReviewMenuMessage::Toggle(identity),
+    )
+    .into();
+    let trigger = button(
+        row![
+            label(state, "Actions", 14.0),
+            crate::common::ui_utils::icon_text_with_size(
+                lucide_icons::Icon::ChevronDown,
+                sizes.icon.sm
+            ),
+        ]
+        .spacing(sizes.scale(4.0))
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 11])
+    .on_press(message.clone())
+    .style(theme::Button::HeaderMenuSecondary.style());
+    crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+        trigger,
+        message,
+        sizes.scale,
+        REVIEW_ACTIONS,
+    )
+}
+
+fn finite_pointer_actions_menu<'a>(
     state: &'a State,
     p: Palette,
     controls: &[FiniteControl],
@@ -237,7 +382,10 @@ fn finite_actions_menu<'a>(
         .iter()
         .filter(|control| !control.primary)
         .map(|control| {
-            Item::new(finite_control(state, p, control).width(Length::Fill))
+            Item::new(
+                container(finite_control(state, p, control))
+                    .width(Length::Fill),
+            )
         })
         .collect();
     let menu = MenuBar::new(vec![Item::with_menu(
@@ -570,6 +718,8 @@ fn surface<'a>(
         );
     }
     let footer: Element<'_, UiMessage>;
+    let mut popup = None;
+    let mut popup_scene = None;
     if reviewing {
         let preview = preview.unwrap();
         for warning in &preview.warnings {
@@ -661,6 +811,40 @@ fn surface<'a>(
         let lineup_copy = || {
             label(state, "Resume keeps your current lineup. Exit playback before starting the saved revision.", 13.0).color(p.muted)
         };
+        if short && let Some(scene) = review_scene(state) {
+            if s.finite_review_menu.as_ref() == Some(&scene) {
+                let entries =
+                    controls.iter().filter(|control| !control.primary).fold(
+                        column![].spacing(sizes.scale(2.0)),
+                        |entries, control| {
+                            let message = ChannelsMessage::FiniteReviewMenu(
+                                super::FiniteReviewMenuMessage::Pick(
+                                    scene.clone(),
+                                    Box::new(control.message.clone()),
+                                ),
+                            )
+                            .into();
+                            entries.push(
+                                container(finite_control_message(
+                                    state, p, control, message,
+                                ))
+                                .width(Length::Fill),
+                            )
+                        },
+                    );
+                popup = Some(
+                    container(
+                        scrollable(entries).id("finite-review-menu-scroll"),
+                    )
+                    .padding(sizes.scale(4.0))
+                    .width(bounds.width.min(sizes.scale(240.0)))
+                    .max_height((bounds.height - sizes.scale(16.0)).max(1.0))
+                    .style(theme::Container::HeaderAccent.style())
+                    .into(),
+                );
+                popup_scene = Some(scene);
+            }
+        }
         if short {
             // Explanations belong to the scroll body. The same immutable Save
             // and secondary messages/gates remain in one compact action row.
@@ -686,13 +870,7 @@ fn surface<'a>(
                     state,
                     p,
                     &controls,
-                    format!(
-                        "finite-review-actions:{}:{}",
-                        s.epoch,
-                        s.save_attempt
-                            .as_ref()
-                            .map_or(preview.preview_id, |a| a.id)
-                    ),
+                    review_scene(state).unwrap_or_default(),
                     bounds.width.min(sizes.scale(240.0)),
                 ));
             }
@@ -889,11 +1067,27 @@ fn surface<'a>(
     ]
     .width(Length::Fill)
     .height(Length::Fill);
-    container(row![rail, details].height(Length::Fill))
+    let page = container(row![rail, details].height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| p.panel(p.background))
-        .into()
+        .into();
+    if reviewing {
+        let close = ChannelsMessage::FiniteReviewMenu(
+            super::FiniteReviewMenuMessage::Close(
+                review_scene(state).unwrap_or_default(),
+            ),
+        )
+        .into();
+        crate::domains::ui::views::browse_controls::native::popup_host(
+            page,
+            popup,
+            popup_scene.as_ref().map(|_| REVIEW_ACTIONS),
+            close,
+        )
+    } else {
+        page
+    }
 }
 
 fn entry_row<'a>(
@@ -1036,3 +1230,7 @@ fn entry_row_with_mode<'a>(
     })
     .into()
 }
+
+#[cfg(test)]
+#[path = "presentation/keyboard_tests.rs"]
+mod keyboard_tests;
