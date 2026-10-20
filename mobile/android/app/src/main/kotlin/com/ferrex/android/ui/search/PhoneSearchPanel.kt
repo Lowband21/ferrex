@@ -61,6 +61,7 @@ internal fun PhoneSearchPanel(
     rowActionLabel: String = "Open",
     showDiscovery: Boolean = true,
     compactEditing: Boolean = false,
+    compactRefinement: Boolean = false,
 ) {
     val state = presentation.state
     val rowKeys = remember(state.rows) { state.rows.mapTo(HashSet()) { it.key } }
@@ -112,7 +113,7 @@ internal fun PhoneSearchPanel(
                 modifier = modifier.fillMaxSize().testTag(FerrexQaTags.Phone.SearchPanel)
                     .onSizeChanged { queryViewport = it },
                 contentPadding = PaddingValues(horizontal = 16.dp,
-                    vertical = if (compactEditing) 0.dp else PhoneSearchListVerticalPadding),
+                    vertical = if (compactEditing || compactRefinement) 0.dp else PhoneSearchListVerticalPadding),
                 verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
             ) {
                 leadingContent()
@@ -163,7 +164,7 @@ internal fun PhoneSearchPanel(
                     }
                 }
                 if (state.mode == PhoneSearchMode.Discovery || state.review?.record != null || state.review?.message != null) item(key = "search:discovery-review", contentType = "review") {
-                    PhoneDiscoveryReview(rendered)
+                    PhoneDiscoveryReview(rendered, queryViewport, compactRefinement)
                 }
                 if (state.mode == PhoneSearchMode.Discovery && state.review?.record?.saveTitle != null) {
                     discoverySaveMembers(rendered)

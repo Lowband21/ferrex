@@ -1,6 +1,8 @@
 package com.ferrex.android.ui.search
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -8,16 +10,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation) {
+internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewport: IntSize, compactEditing: Boolean) {
     val review = presentation.state.review ?: return
     val record = review.record
     val actions = presentation.actions
@@ -94,7 +102,7 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation) {
                 is DiscoveryRefinementTarget.Quality -> "Refine ${target.quality} in ${title ?: "this title"}"
             }
             Surface(color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp).testTag("phone-discovery-refinement"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(PhoneDiscoveryRefinementPadding).testTag("phone-discovery-refinement"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(context, style = MaterialTheme.typography.titleMedium)
                     if (draft.reviewing) {
                         Text(draft.instruction)
@@ -114,10 +122,36 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation) {
                         var input by rememberSaveable(review.visitId, draft.proposalId, draft.target.toString(), stateSaver = TextFieldValue.Saver) {
                             mutableStateOf(TextFieldValue(draft.instruction, TextRange(draft.instruction.length)))
                         }
+                        val bringIntoView = remember { BringIntoViewRequester() }
+                        val pinnable = LocalPinnableContainer.current
+                        var focused by remember { mutableStateOf(false) }
+                        val windowFocused = LocalWindowInfo.current.isWindowFocused
+                        val imeVisible = WindowInsets.isImeVisible
+                        // Keep this same native editor/caret while its lazy item moves out of the
+                        // resized viewport; release the item as soon as editing loses focus.
+                        DisposableEffect(pinnable, focused) {
+                            val pin = if (focused) pinnable?.pin() else null
+                            onDispose { pin?.release() }
+                        }
+                        LaunchedEffect(focused, windowFocused, imeVisible, viewport, compactEditing) {
+                            if (focused && windowFocused) {
+                                withFrameNanos { }
+                                bringIntoView.bringIntoView()
+                            }
+                        }
+                        val invalid = draft.instruction.isNotBlank() && review.draftError != null
                         OutlinedTextField(input, { value -> if (value.text.toByteArray().size <= 8192) { input = value; actions.onRefinementText(value.text) } },
-                            Modifier.fillMaxWidth().testTag("phone-discovery-refinement-text"), label = { Text("What should change?") },
-                            supportingText = { Text(review.draftError ?: "Keeps and exclusions are retained.") },
-                            isError = draft.instruction.isNotBlank() && review.draftError != null, enabled = canEdit, minLines = 2)
+                            Modifier.fillMaxWidth().testTag("phone-discovery-refinement-text")
+                                .bringIntoViewRequester(bringIntoView).onFocusChanged { focused = it.isFocused }
+                                .semantics { if (compactEditing) contentDescription = "What should change?" },
+                            label = if (compactEditing) null else ({ Text("What should change?") }),
+                            placeholder = if (compactEditing) ({ Text("What should change?") }) else null,
+                            supportingText = if (compactEditing) null else ({ Text(review.draftError ?: "Keeps and exclusions are retained.") }),
+                            isError = invalid, enabled = canEdit, minLines = if (compactEditing) 1 else 2,
+                            maxLines = if (compactEditing) phoneDiscoveryVisibleLines(viewport.height) else Int.MAX_VALUE)
+                        if (compactEditing) Text(review.draftError ?: "Keeps and exclusions are retained.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (invalid) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(draft.scope == DiscoveryDraftScope.Remaining, { actions.onRefinementScope(DiscoveryDraftScope.Remaining) },
                                 label = { Text("Remaining suggestions") }, enabled = canEdit)

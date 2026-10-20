@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -357,7 +359,20 @@ internal fun PhoneAccountWorkspace(
     }
     confirm?.let { confirmation ->
         if (confirmation.deviceRemoval?.let(model::acceptsDeviceRemoval) != false) {
-            AlertDialog(onDismissRequest = { confirm = null }, title = { Text(confirmation.title) }, text = { Text(confirmation.body) }, confirmButton = { TextButton(onClick = { confirm = null; confirmation.action() }) { Text("Confirm") } }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+            AlertDialog(
+                onDismissRequest = { confirm = null },
+                title = { Text(confirmation.title) },
+                text = {
+                    // AlertDialog measures the remaining text height after its
+                    // title and actions. Scroll that slot at the user's full
+                    // font size, and start each new confirmation at its target.
+                    key(confirmation) {
+                        Text(confirmation.body, Modifier.verticalScroll(rememberScrollState()))
+                    }
+                },
+                confirmButton = { TextButton(onClick = { confirm = null; confirmation.action() }) { Text("Confirm") } },
+                dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+            )
         } else SideEffect { confirm = null }
     }
 }
