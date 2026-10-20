@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE SCHEMA IF NOT EXISTS ferrex_migration_recovery",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "fe61cbcd27a9e4650f5700c538f84adfdc580638c5e36d528978195797070b65"
+}

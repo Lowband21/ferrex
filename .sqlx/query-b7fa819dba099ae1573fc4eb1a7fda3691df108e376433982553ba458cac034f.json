@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE ferrex._sqlx_migrations SET SCHEMA ferrex_migration_recovery",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b7fa819dba099ae1573fc4eb1a7fda3691df108e376433982553ba458cac034f"
+}

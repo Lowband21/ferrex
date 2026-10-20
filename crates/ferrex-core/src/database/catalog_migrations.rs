@@ -31,7 +31,9 @@ pub async fn run_guarded(
     };
     let latest = migrator.iter().map(|m| m.version).max().unwrap_or(0);
     if applied >= latest {
-        // SQLx still rejects unknown newer migrations/checksum mismatches.
+        // Establish stable, validated ledger authority before SQLx creates
+        // or resolves its history. Its normal checksum validation still runs.
+        super::migration_bootstrap::prepare(&mut connection, migrator).await?;
         return migrator.run(&mut connection).await;
     }
     // A stopped worker's publication socket may still be draining. Retry both
@@ -49,6 +51,7 @@ pub async fn run_guarded(
     }
     // Keep both session locks through migration commit. Disposing the owned
     // raw socket releases them without issuing SQL on a canceled query stream.
+    super::migration_bootstrap::prepare(&mut connection, migrator).await?;
     migrator.run(&mut connection).await
 }
 

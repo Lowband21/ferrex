@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT to_regclass('ferrex._sqlx_migrations') IS NOT NULL AS \"canonical!\",\n                  to_regclass('public._sqlx_migrations') IS NOT NULL AS \"legacy!\",\n                  to_regclass('ferrex_migration_recovery._sqlx_migrations') IS NOT NULL AS \"archive!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "canonical!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "legacy!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "archive!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "bf21efca84ec89afef27dd4fe73f122ad1247973504c17e4de569826cef8aa70"
+}

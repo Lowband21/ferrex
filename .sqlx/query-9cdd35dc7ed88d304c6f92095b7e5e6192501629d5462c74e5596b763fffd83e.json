@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "ALTER TABLE public._sqlx_migrations SET SCHEMA ferrex",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9cdd35dc7ed88d304c6f92095b7e5e6192501629d5462c74e5596b763fffd83e"
+}
