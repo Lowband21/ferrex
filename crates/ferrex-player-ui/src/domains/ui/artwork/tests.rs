@@ -1,6 +1,9 @@
 use super::*;
 use ferrex_core::domain::content_access::ContentAccessSnapshot;
 
+#[path = "native_input_tests.rs"]
+mod native_input;
+
 fn pending(
     account: Uuid,
     server: Uuid,

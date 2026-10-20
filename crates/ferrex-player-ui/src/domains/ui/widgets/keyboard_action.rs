@@ -145,6 +145,33 @@ impl<Message: Clone + 'static>
         shell: &mut iced::advanced::Shell<'_, Message>,
         viewport: &iced::Rectangle,
     ) {
+        if matches!(
+            event,
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(
+                iced::mouse::Button::Left
+            )) | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+        ) {
+            // Native text inputs focus themselves on this same pointer event.
+            // Release stale action focus even when an earlier sibling captured
+            // the press, before a later Space/Enter can activate that action.
+            let position = match event {
+                iced::Event::Touch(iced::touch::Event::FingerPressed {
+                    position,
+                    ..
+                }) => Some(*position),
+                _ => cursor.position(),
+            };
+            let focused = !shell.is_event_captured()
+                && position.is_some_and(|position| {
+                    layout.bounds().contains(position)
+                        && viewport.contains(position)
+                });
+            let state = tree.state.downcast_mut::<ActionFocus>();
+            if state.focused != focused {
+                state.focused = focused;
+                shell.request_redraw();
+            }
+        }
         if !shell.is_event_captured()
             && tree.state.downcast_ref::<ActionFocus>().focused
             && matches!(
