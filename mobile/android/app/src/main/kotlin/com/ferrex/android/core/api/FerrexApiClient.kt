@@ -58,8 +58,10 @@ class FerrexApiClient(
         .retryOnConnectionFailure(false)
         .build()
 
-    fun adminTransport(interceptor: AuthInterceptor, identity: () -> com.ferrex.android.core.admin.AdminIdentity?) =
-        com.ferrex.android.core.admin.AdminTransport(httpClient, interceptor, identity)
+    fun adminTransport(interceptor: AuthInterceptor,
+        deviceSessionId: (com.ferrex.android.core.admin.AdminIdentity) -> String? = { null },
+        identity: () -> com.ferrex.android.core.admin.AdminIdentity?) =
+        com.ferrex.android.core.admin.AdminTransport(httpClient, interceptor, deviceSessionId, identity)
 
     override suspend fun getSetupStatus(serverUrl: String): ApiResult<SetupStatus> =
         get(serverUrl, Routes.SETUP_STATUS)

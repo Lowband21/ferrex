@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 class AdminTransport(
     http: OkHttpClient,
     private val interceptor: AuthInterceptor,
+    private val deviceSessionId: (AdminIdentity) -> String? = { null },
     private val identity: () -> AdminIdentity?,
 ) {
     companion object {
@@ -30,6 +31,13 @@ class AdminTransport(
         .callTimeout(30, TimeUnit.SECONDS).build()
     val json = FerrexApiClient.DefaultJson
     fun isCurrent(expected: AdminIdentity) = identity() == expected
+
+    /** The existing auth owner supplies this registered-device ID, never a row or remembered-trust guess. */
+    internal fun currentDeviceSessionId(expected: AdminIdentity): String? {
+        if (!isCurrent(expected)) return null
+        val id = deviceSessionId(expected)?.takeIf { it.isNotBlank() }
+        return id.takeIf { isCurrent(expected) }
+    }
 
     suspend fun request(expected: AdminIdentity, path: String, method: String = "GET", body: JsonElement? = null): JsonElement {
         if (!isCurrent(expected)) throw AdminFailure(null, "This account has changed. Reopen Account.")

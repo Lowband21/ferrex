@@ -31,6 +31,11 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
     var sessions by mutableStateOf<List<AdminSession>>(emptyList()); private set
     var devices by mutableStateOf<List<AdminDevice>>(emptyList()); private set
     var trusted by mutableStateOf<List<AdminTrustedDevice>>(emptyList()); private set
+    internal val deviceRows: List<AdminDeviceRow> get() {
+        if (!transport.isCurrent(identity)) return emptyList()
+        val rows = adminDeviceRows(identity, devices, trusted, transport.currentDeviceSessionId(identity))
+        return rows.takeIf { transport.isCurrent(identity) }.orEmpty()
+    }
     var libraries by mutableStateOf<List<AdminLibrary>>(emptyList()); private set
     var scans by mutableStateOf<List<AdminScan>>(emptyList()); private set
     var scanProgress by mutableStateOf<String?>(null); private set
@@ -118,7 +123,7 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
             checkRoute(page, generation)
             if (e.status == 401) {
                 permissions = null; users = emptyList(); roles = emptyList(); targetPermissions = null
-                content = null; sessions = emptyList(); devices = emptyList(); libraries = emptyList(); security = null
+                content = null; sessions = emptyList(); devices = emptyList(); trusted = emptyList(); libraries = emptyList(); security = null
                 mustSignIn = true
             } else if (e.status == 403) {
                 // A denied destination does not invalidate the authenticated account or its drafts.
@@ -280,6 +285,17 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
         val write = runCatching { transport.request(identity, if (trustOnly) "/auth/device/revoke-trust" else "/auth/device/revoke", "POST", payload("device_id" to id)) }
         load("devices")
         if ((trustOnly && trusted.none { it.device_id == id }) || (!trustOnly && devices.none { it.id == id && !it.status.equals("revoked", true) })) notice = "Device access removed." else { write.getOrThrow(); throw AdminFailure(null, "Device access could not be confirmed. Refresh before trying again.") }
+    }
+    internal fun deviceRemoval(id: String, trustOnly: Boolean): AdminDeviceRemoval? {
+        if (route != "devices" || !transport.isCurrent(identity)) return null
+        val row = deviceRows.singleOrNull { it.device.id == id } ?: return null
+        if (row.device.status.equals("revoked", true) || trustOnly && !row.remembered) return null
+        return AdminDeviceRemoval(row, trustOnly)
+    }
+    internal fun acceptsDeviceRemoval(removal: AdminDeviceRemoval): Boolean =
+        removal.target.owner == identity && deviceRemoval(removal.target.device.id, removal.trustOnly) == removal
+    internal fun confirmDeviceRemoval(removal: AdminDeviceRemoval) {
+        if (acceptsDeviceRemoval(removal)) revokeDevice(removal.target.device.id, removal.trustOnly)
     }
     fun saveLibrary() = execute {
         val page = route; val id = targetId; val d = drafts[page] ?: throw AdminFailure(null, "Reload this form before saving."); val creating = id == "new"

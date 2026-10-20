@@ -62,8 +62,14 @@ internal fun PhoneAccountWorkspace(
     val identity = remember(state.serverUrl, state.user.id, state.sessionKey) { AdminIdentity(state.serverUrl, state.user.id, state.sessionKey) }
     val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity) } })
     BackHandler(enabled = model.route != "account") { model.back() }
-    var confirm by remember { mutableStateOf<AccountConfirmation?>(null) }
+    var confirm by remember(identity) { mutableStateOf<AccountConfirmation?>(null) }
     val ask: (String, String, () -> Unit) -> Unit = { title, body, action -> confirm = AccountConfirmation(title, body, action) }
+    val askDevice: (String, Boolean) -> Unit = { id, trustOnly ->
+        model.deviceRemoval(id, trustOnly)?.let { removal ->
+            confirm = AccountConfirmation(if (trustOnly) "Forget trusted device?" else "Remove device access?",
+                accountDeviceRemovalBody(removal), { model.confirmDeviceRemoval(removal) }, removal)
+        }
+    }
     val context = LocalContext.current
     var currentPassword by remember(identity, model.route) { mutableStateOf("") }
     var newPassword by remember(identity, model.route) { mutableStateOf("") }
@@ -139,7 +145,7 @@ internal fun PhoneAccountWorkspace(
                             model.route == "account" -> {
                                 item { Text(state.serverUrl, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                                 item { AccountLink("Profile", "Display name and password") { model.open("profile") } }
-                                item { AccountLink("Devices", "Manage remembered devices") { model.open("devices") } }
+                                item { AccountLink("Devices", "Manage device access") { model.open("devices") } }
                                 item { AccountLink("Sessions", "Review active sign-ins") { model.open("sessions:${state.user.id}") } }
                                 if (onOpenTvAuthorization != null) item { AccountLink("Sign in to a TV", "Approve a TV on this account", onOpenTvAuthorization) }
                                 item { AccountLink("App & connection", "Display, connection and downloaded library data") { model.open("settings") } }
@@ -254,14 +260,20 @@ internal fun PhoneAccountWorkspace(
                                 } }
                             }
                             model.route == "devices" -> {
-                                if (!model.busy && !model.error && model.devices.isEmpty()) item { Text("No remembered devices.") }
-                                items(model.devices, key = { it.id }) { device -> FormColumn {
-                                    val current = model.trusted.any { it.device_id == device.id && it.is_current }
-                                    Text(device.name + if (current) " · This device" else "", style = MaterialTheme.typography.titleMedium)
+                                if (!model.busy && !model.error && model.deviceRows.isEmpty()) item { Text("No registered devices.") }
+                                items(model.deviceRows, key = { it.device.id }) { row -> FormColumn {
+                                    val device = row.device
+                                    val presentation = accountDevicePresentation(row)
+                                    Text(presentation.title, style = MaterialTheme.typography.titleMedium)
+                                    if (presentation.isCurrent) Text("This device", style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary)
+                                    Text(presentation.detail, style = MaterialTheme.typography.bodyMedium)
+                                    Text(presentation.activity?.let { "${presentation.activityLabel} ${accountDateTime(java.util.Date.from(it))}" }
+                                        ?: presentation.activityLabel, style = MaterialTheme.typography.bodySmall)
                                     Text(device.status.replaceFirstChar { it.uppercase() } + if (device.pin_configured) " · PIN set" else "")
                                     if (!device.status.equals("revoked", true)) {
-                                        OutlinedButton(enabled = !model.busy, onClick = { ask("Remove device access?", "This device will be signed out and must use a password to return.") { model.revokeDevice(device.id, false) } }) { Text("Remove access") }
-                                        if (model.trusted.any { it.device_id == device.id }) TextButton(enabled = !model.busy, onClick = { ask("Forget trusted device?", "This device will be signed out and must use a password again.") { model.revokeDevice(device.id, true) } }) { Text("Forget trust") }
+                                        OutlinedButton(enabled = !model.busy, onClick = { askDevice(device.id, false) }) { Text("Remove access") }
+                                        if (row.remembered) TextButton(enabled = !model.busy, onClick = { askDevice(device.id, true) }) { Text("Forget trust") }
                                     }; HorizontalDivider()
                                 } }
                             }
@@ -343,10 +355,15 @@ internal fun PhoneAccountWorkspace(
             }
         }
     }
-    confirm?.let { confirmation -> AlertDialog(onDismissRequest = { confirm = null }, title = { Text(confirmation.title) }, text = { Text(confirmation.body) }, confirmButton = { TextButton(onClick = { confirm = null; confirmation.action() }) { Text("Confirm") } }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } }) }
+    confirm?.let { confirmation ->
+        if (confirmation.deviceRemoval?.let(model::acceptsDeviceRemoval) != false) {
+            AlertDialog(onDismissRequest = { confirm = null }, title = { Text(confirmation.title) }, text = { Text(confirmation.body) }, confirmButton = { TextButton(onClick = { confirm = null; confirmation.action() }) { Text("Confirm") } }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } })
+        } else SideEffect { confirm = null }
+    }
 }
 
-private data class AccountConfirmation(val title: String, val body: String, val action: () -> Unit)
+private data class AccountConfirmation(val title: String, val body: String, val action: () -> Unit,
+    val deviceRemoval: AdminDeviceRemoval? = null)
 private fun accountDateTime(date: java.util.Date): String = java.text.DateFormat.getDateTimeInstance(
     java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(date)
 private fun scanStartedAt(iso: String): String = runCatching {

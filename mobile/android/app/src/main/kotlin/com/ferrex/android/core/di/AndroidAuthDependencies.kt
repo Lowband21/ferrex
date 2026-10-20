@@ -91,7 +91,11 @@ internal class AndroidAuthDependencies(
 
     private val storage = EncryptedAuthStorage(context)
     private val apiClient = FerrexApiClient(httpClient, serverConfig)
-    val adminTransport by lazy { apiClient.adminTransport(authInterceptor) {
+    val adminTransport by lazy { apiClient.adminTransport(authInterceptor, deviceSessionId = { expected ->
+        authManager.authenticatedDeviceIdentity()?.takeIf {
+            it.serverUrl == expected.origin && it.accountId == expected.userId && it.sessionKey == expected.sessionKey
+        }?.deviceSessionId
+    }) {
         (authManager.sessionState.value as? com.ferrex.android.core.auth.SessionState.Authenticated)?.let {
             com.ferrex.android.core.admin.AdminIdentity(it.serverUrl, it.user.id, it.sessionKey)
         }
