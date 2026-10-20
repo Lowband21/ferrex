@@ -7,6 +7,7 @@ mod components;
 mod credential_entry;
 mod loading_users;
 mod pin_setup;
+mod server_recovery;
 mod setup_wizard;
 mod user_carousel;
 mod user_selection;
@@ -46,14 +47,12 @@ pub fn view_auth<'a>(
         CheckingSetup => view_loading_users(state), // Show loading while checking
 
         SetupStatusUnavailable => {
-            use iced::widget::{button, column, text};
-            let fonts = &state.domains.ui.state.size_provider.font;
-            auth_container(auth_card(column![
-                text("Could not check server.").size(fonts.body_lg),
-                button("Retry").on_press(DomainMessage::Auth(
-                    crate::domains::auth::messages::AuthMessage::CheckSetupStatus,
-                )),
-            ].spacing(16), &state.domains.ui.state.size_provider), &state.domains.ui.state.size_provider).into()
+            let sizes = &state.domains.ui.state.size_provider;
+            auth_container(
+                auth_card(server_recovery::status(state), sizes),
+                sizes,
+            )
+            .into()
         }
 
         CheckingAutoLogin => view_loading_users(state), // Show loading while checking auto-login
@@ -174,21 +173,22 @@ pub fn view_auth<'a>(
             view_loading_users(state) // Fallback
         }
     };
-    if !state.interface_mode.is_tenfoot()
+    let content = if !state.interface_mode.is_tenfoot()
         && state.domains.auth.state.setup_status_failed
         && !matches!(auth_flow, SetupStatusUnavailable)
     {
-        use iced::widget::{button, column, row, text};
-        column![
-            row![
-                text("Could not check server."),
-                button("Retry").on_press(DomainMessage::Auth(
-                    crate::domains::auth::messages::AuthMessage::CheckSetupStatus,
-                )),
-            ].spacing(16),
-            content,
-        ].spacing(16).width(iced::Length::Fill).height(iced::Length::Fill).into()
+        use iced::widget::column;
+        column![server_recovery::status(state), content,]
+            .spacing(16)
+            .width(iced::Length::Fill)
+            .height(iced::Length::Fill)
+            .into()
     } else {
         content
+    };
+    if state.interface_mode.is_tenfoot() {
+        content
+    } else {
+        server_recovery::with_editor(state, content)
     }
 }

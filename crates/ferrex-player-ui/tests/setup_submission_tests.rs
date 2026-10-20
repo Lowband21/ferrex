@@ -126,6 +126,13 @@ fn rejecting_server(
 }
 
 fn click(state: &State, label: &str) -> AuthMessage {
+    match click_domain(state, label) {
+        DomainMessage::Auth(message) => message,
+        other => panic!("unexpected click message: {other:?}"),
+    }
+}
+
+fn click_domain(state: &State, label: &str) -> DomainMessage {
     let mut ui = iced_test::simulator(view_auth(
         state,
         &state.domains.auth.state.auth_flow,
@@ -134,10 +141,180 @@ fn click(state: &State, label: &str) -> AuthMessage {
     ui.click(label).unwrap();
     let messages: Vec<_> = ui.into_messages().collect();
     assert_eq!(messages.len(), 1);
-    match messages.into_iter().next().unwrap() {
-        DomainMessage::Auth(message) => message,
-        other => panic!("unexpected click message: {other:?}"),
+    messages.into_iter().next().unwrap()
+}
+
+#[tokio::test]
+async fn server_recovery_connect_uses_endpoint_intent_and_existing_retry() {
+    use ferrex_player_auth::messages::ServerRecoveryMessage as Server;
+    use ferrex_player_ui::domains::auth::{
+        server_recovery, update::update_auth,
+    };
+    use std::sync::Arc;
+
+    assert_isolated_process();
+    let mut state = State::new("http://127.0.0.1:39999".into());
+    state.domains.auth.state.auth_flow = AuthenticationFlow::CheckingSetup;
+    drop(update_auth(
+        &mut state,
+        AuthMessage::SetupStatusFailed("refused".into()),
+    ));
+    let original = state.server_url.clone();
+    let api = state.api_service.clone();
+    let auth = state.domains.auth.state.auth_service.clone();
+    let endpoint = state.endpoint.generation;
+    let mut ui = iced_test::simulator(view_auth(
+        &state,
+        &state.domains.auth.state.auth_flow,
+        None,
+    ));
+    ui.click(original.as_str())
+        .expect("the failed address is visible");
+    drop(ui);
+    assert!(matches!(
+        click(&state, "Retry"),
+        AuthMessage::CheckSetupStatus
+    ));
+
+    let open = click(&state, "Change server");
+    drop(update_auth(&mut state, open));
+    let visit = server_recovery::current(&state).unwrap().visit;
+    assert_eq!(server_recovery::current(&state).unwrap().value, original);
+    let destination = "http://127.0.0.1:3000";
+    drop(update_auth(
+        &mut state,
+        AuthMessage::ServerRecovery(Server::Edit {
+            visit,
+            value: destination.into(),
+        }),
+    ));
+    let connect = click(&state, "Connect");
+    let task = update_auth(&mut state, connect).task;
+    let mut output = iced_runtime::task::into_stream(task).unwrap();
+    assert!(matches!(output.next().await,
+        Some(iced_runtime::Action::Output(DomainMessage::Endpoint(
+            ferrex_player_ui::endpoint::Message::Select(value)
+        ))) if value == destination));
+    assert!(output.next().await.is_none());
+    assert_eq!(state.server_url, original);
+    assert_eq!(state.endpoint.generation, endpoint);
+    assert!(Arc::ptr_eq(&state.api_service, &api));
+    assert!(Arc::ptr_eq(&state.domains.auth.state.auth_service, &auth));
+    assert!(
+        server_recovery::current(&state).is_some(),
+        "coordinator errors must remain editable"
+    );
+
+    state.endpoint.error = Some("Invalid server address".into());
+    let mut ui = iced_test::simulator(view_auth(
+        &state,
+        &state.domains.auth.state.auth_flow,
+        None,
+    ));
+    ui.click("Invalid server address")
+        .expect("authoritative selection error stays visible");
+    drop(ui);
+    drop(update_auth(
+        &mut state,
+        AuthMessage::ServerRecovery(Server::Edit {
+            visit,
+            value: format!("{original}/"),
+        }),
+    ));
+    let connect = click(&state, "Connect");
+    let mut output =
+        iced_runtime::task::into_stream(update_auth(&mut state, connect).task)
+            .unwrap();
+    assert!(matches!(
+        output.next().await,
+        Some(iced_runtime::Action::Output(DomainMessage::Auth(
+            AuthMessage::CheckSetupStatus
+        )))
+    ));
+    assert!(output.next().await.is_none());
+    assert!(server_recovery::current(&state).is_none());
+    assert_eq!(state.server_url, original);
+    assert!(Arc::ptr_eq(&state.api_service, &api));
+}
+
+#[tokio::test]
+async fn server_recovery_cancel_preserves_draft_and_fences_retired_callbacks() {
+    use ferrex_player_auth::messages::ServerRecoveryMessage as Server;
+    use ferrex_player_ui::domains::auth::{
+        server_recovery, update::update_auth,
+    };
+
+    let mut state = ready_state("http://127.0.0.1:39999".into());
+    drop(update_auth(
+        &mut state,
+        AuthMessage::SetupStatusFailed("refused".into()),
+    ));
+    let original_endpoint = state.endpoint.generation;
+    let open = click(&state, "Change server");
+    drop(update_auth(&mut state, open.clone()));
+    let old_visit = server_recovery::current(&state).unwrap().visit;
+    drop(update_auth(
+        &mut state,
+        AuthMessage::ServerRecovery(Server::Edit {
+            visit: old_visit,
+            value: "http://draft.invalid".into(),
+        }),
+    ));
+    let mut ui = iced_test::simulator(view_auth(
+        &state,
+        &state.domains.auth.state.auth_flow,
+        None,
+    ));
+    ui.tap_key(iced::keyboard::key::Named::Escape);
+    let mut messages = ui.into_messages();
+    let DomainMessage::Auth(cancel) =
+        messages.next().expect("Escape cancels the current editor")
+    else {
+        panic!("expected local cancellation")
+    };
+    assert!(messages.next().is_none());
+    drop(messages);
+    drop(update_auth(&mut state, cancel));
+    assert!(server_recovery::current(&state).is_none());
+    assert!(matches!(&state.domains.auth.state.auth_flow,
+        AuthenticationFlow::FirstRunSetup { username, display_name, .. }
+        if username == "setup-regression" && display_name == "Setup Regression"));
+    assert!(state.domains.auth.state.setup_status_failed);
+
+    drop(update_auth(&mut state, open.clone()));
+    let visit = server_recovery::current(&state).unwrap().visit;
+    assert_ne!(visit, old_visit);
+    for stale in [
+        Server::Edit {
+            visit: old_visit,
+            value: "http://retired.invalid".into(),
+        },
+        Server::Connect { visit: old_visit },
+        Server::Cancel { visit: old_visit },
+    ] {
+        assert!(
+            iced_runtime::task::into_stream(
+                update_auth(&mut state, AuthMessage::ServerRecovery(stale))
+                    .task
+            )
+            .is_none()
+        );
     }
+    assert_eq!(server_recovery::current(&state).unwrap().visit, visit);
+    assert_eq!(
+        server_recovery::current(&state).unwrap().value,
+        state.server_url
+    );
+    let cancel = click(&state, "Cancel");
+    drop(update_auth(&mut state, cancel));
+    assert!(server_recovery::current(&state).is_none());
+    state.endpoint.generation = uuid::Uuid::new_v4();
+    assert_ne!(state.endpoint.generation, original_endpoint);
+    drop(update_auth(&mut state, open));
+    assert!(
+        server_recovery::current(&state).is_none(),
+        "old endpoint's Open callback is fenced"
+    );
 }
 
 #[tokio::test]

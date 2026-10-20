@@ -31,6 +31,15 @@ pub enum SetupField {
     ClaimToken(String),
 }
 
+/// Local desktop server form intents. Endpoint replacement stays in the app.
+#[derive(Clone)]
+pub enum ServerRecoveryMessage {
+    Open { endpoint: Uuid },
+    Edit { visit: Uuid, value: String },
+    Connect { visit: Uuid },
+    Cancel { visit: Uuid },
+}
+
 #[derive(Clone)]
 pub enum AuthMessage {
     // Core auth flow
@@ -39,6 +48,7 @@ pub enum AuthMessage {
     CheckSetupStatus,
     SetupStatusChecked(ApiSetupStatus),
     SetupStatusFailed(String),
+    ServerRecovery(ServerRecoveryMessage),
     AutoLoginCheckComplete,
     AutoLoginFailed(String),
     AutoLoginSuccessful(User),
@@ -141,6 +151,7 @@ impl std::fmt::Debug for AuthMessage {
             }
             Self::CheckSetupStatus => write!(f, "CheckSetupStatus"),
             Self::SetupStatusFailed(_) => write!(f, "SetupStatusFailed(...)"),
+            Self::ServerRecovery(_) => write!(f, "ServerRecovery(...)"),
             Self::SetupStatusChecked(status) => {
                 write!(
                     f,
@@ -325,6 +336,7 @@ impl AuthMessage {
             Self::CheckSetupStatus => "Auth::CheckSetupStatus",
             Self::SetupStatusChecked(_) => "Auth::SetupStatusChecked",
             Self::SetupStatusFailed(_) => "Auth::SetupStatusFailed",
+            Self::ServerRecovery(_) => "Auth::ServerRecovery",
             Self::AutoLoginFailed(_) => "Auth::AutoLoginFailed",
             Self::AutoLoginCheckComplete => "Auth::AutoLoginCheckComplete",
             Self::AutoLoginSuccessful(_) => "Auth::AutoLoginSuccessful",

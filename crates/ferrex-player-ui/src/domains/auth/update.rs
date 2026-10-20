@@ -20,7 +20,15 @@ fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
         AuthenticationFlow, CredentialType, SetupStep,
     };
 
+    if super::server_recovery::current(state).is_some() {
+        return Some(FocusArea::AuthServerEditor);
+    }
     match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::SetupStatusUnavailable
+            if !state.interface_mode.is_tenfoot() =>
+        {
+            Some(FocusArea::AuthServerRecovery)
+        }
         AuthenticationFlow::PreAuthLogin { .. } => {
             Some(FocusArea::AuthPreAuthLogin)
         }
@@ -47,7 +55,9 @@ fn focus_area_for_current_auth_flow(state: &State) -> Option<FocusArea> {
     }
 }
 
-fn focus_task_for_current_auth_flow(state: &State) -> Task<DomainMessage> {
+pub(crate) fn focus_task_for_current_auth_flow(
+    state: &State,
+) -> Task<DomainMessage> {
     match focus_area_for_current_auth_flow(state) {
         Some(area) => {
             Task::done(DomainMessage::Focus(FocusMessage::Activate(area)))
@@ -116,6 +126,10 @@ pub fn update_auth(
         auth::AuthMessage::SetupStatusFailed(error) => {
             let task = handle_setup_status_failed(state, error);
             auth_task_with_current_focus(task, state)
+        }
+
+        auth::AuthMessage::ServerRecovery(message) => {
+            super::server_recovery::update(state, message)
         }
 
         auth::AuthMessage::AutoLoginCheckComplete => {

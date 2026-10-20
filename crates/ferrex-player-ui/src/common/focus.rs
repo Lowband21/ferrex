@@ -14,6 +14,8 @@ pub enum FocusArea {
     AuthPasswordEntry,
     AuthPinEntry,
     AuthPinSetup,
+    AuthServerRecovery,
+    AuthServerEditor,
     LibraryForm,
     SettingsWorkspace,
 }
@@ -245,6 +247,8 @@ impl FocusArea {
             FocusArea::AuthPasswordEntry => AUTH_PASSWORD_ENTRY_FIELDS,
             FocusArea::AuthPinEntry => AUTH_PIN_ENTRY_FIELDS,
             FocusArea::AuthPinSetup => AUTH_PIN_SETUP_FIELDS,
+            FocusArea::AuthServerRecovery => AUTH_SERVER_RECOVERY_FIELDS,
+            FocusArea::AuthServerEditor => AUTH_SERVER_EDITOR_FIELDS,
             FocusArea::LibraryForm => LIBRARY_FORM_FIELDS,
             FocusArea::SettingsWorkspace => &[],
         }
@@ -1223,6 +1227,28 @@ pub mod ids {
     );
 
     // Pre-auth login form fields
+    define_focus_id!(auth_server_retry, AUTH_SERVER_RETRY, "auth.server.retry");
+    define_focus_id!(
+        auth_server_change,
+        AUTH_SERVER_CHANGE,
+        "auth.server.change"
+    );
+    define_focus_id!(
+        auth_server_address,
+        AUTH_SERVER_ADDRESS,
+        "auth.server.address"
+    );
+    define_focus_id!(
+        auth_server_connect,
+        AUTH_SERVER_CONNECT,
+        "auth.server.connect"
+    );
+    define_focus_id!(
+        auth_server_cancel,
+        AUTH_SERVER_CANCEL,
+        "auth.server.cancel"
+    );
+
     define_focus_id!(
         auth_pre_auth_username,
         AUTH_PRE_AUTH_USERNAME,
@@ -1253,9 +1279,19 @@ use ids::{
     AUTH_FIRST_RUN_PASSWORD, AUTH_FIRST_RUN_PIN, AUTH_FIRST_RUN_SETUP_TOKEN,
     AUTH_FIRST_RUN_USERNAME, AUTH_PASSWORD_ENTRY, AUTH_PIN_ENTRY,
     AUTH_PIN_SETUP_CONFIRM_PIN, AUTH_PIN_SETUP_PIN, AUTH_PRE_AUTH_PASSWORD,
-    AUTH_PRE_AUTH_USERNAME, LIBRARY_FORM_NAME, LIBRARY_FORM_PATHS,
-    LIBRARY_FORM_SCAN_INTERVAL,
+    AUTH_PRE_AUTH_USERNAME, AUTH_SERVER_ADDRESS, AUTH_SERVER_CANCEL,
+    AUTH_SERVER_CHANGE, AUTH_SERVER_CONNECT, AUTH_SERVER_RETRY,
+    LIBRARY_FORM_NAME, LIBRARY_FORM_PATHS, LIBRARY_FORM_SCAN_INTERVAL,
 };
+
+static AUTH_SERVER_RECOVERY_FIELDS: &[FocusId] =
+    &[&AUTH_SERVER_RETRY, &AUTH_SERVER_CHANGE];
+
+static AUTH_SERVER_EDITOR_FIELDS: &[FocusId] = &[
+    &AUTH_SERVER_ADDRESS,
+    &AUTH_SERVER_CONNECT,
+    &AUTH_SERVER_CANCEL,
+];
 
 static AUTH_FIRST_RUN_FIELDS: &[FocusId] = &[
     &AUTH_FIRST_RUN_USERNAME,

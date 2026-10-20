@@ -90,6 +90,7 @@ pub fn scope_id(window: window::Id, generation: u64) -> Id {
 pub fn synchronize(state: &mut State) {
     use crate::domains::ui::types::ViewState;
     use ferrex_player_auth::types::AuthenticationFlow;
+    crate::domains::auth::server_recovery::synchronize(state);
     let view = match &state.domains.ui.state.view {
         ViewState::Channels
             if !state.interface_mode.is_tenfoot()
@@ -176,6 +177,11 @@ pub fn synchronize(state: &mut State) {
         "{signature}:{:?}:{:?}",
         crate::domains::ui::views::tenfoot::access::keyboard_visit(state),
         crate::domains::ui::views::tenfoot::access::server_visit(state),
+    );
+    let signature = format!(
+        "{signature}:{:?}",
+        crate::domains::auth::server_recovery::current(state)
+            .map(|draft| draft.visit),
     );
     let w = &state.domains.settings.workspace;
     let signature = format!(
