@@ -30,10 +30,14 @@ internal fun PhoneCollectionNameSheet(
 ) {
     // Keep caret/selection outside the bottom sheet's adaptive dialog content.
     val input = rememberPhoneCollectionNameInput(visitId, title, canEdit, onChange)
+    // A recreated sheet has a new Window. Carry the caller's already-visible IME
+    // into the outer measurement so its anchors use the available viewport.
+    val callerIme = WindowInsets.ime
     ModalBottomSheet(onDismissRequest = { if (canCancel) onCancel() },
+        modifier = Modifier.windowInsetsPadding(callerIme),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { it != SheetValue.Hidden || canCancel }),
         containerColor = ModernBrowseTheme.Drawer, contentColor = ModernBrowseTheme.Text) {
-        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).testTag("phone-collection-name-sheet"),
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).testTag("phone-collection-name-sheet"),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(heading, style = MaterialTheme.typography.titleLarge)
