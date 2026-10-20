@@ -59,6 +59,6 @@ internal fun PhoneSearchResultMaterial(artwork: PhoneSearchRowArtwork, modifier:
 internal fun PhoneSearchResultArtwork(artwork: PhoneSearchRowArtwork, contentDescription: String?, modifier: Modifier = Modifier) {
     val loader = artwork.source.imageLoader
     if (loader != null && ContentAccessAuthority.isCurrent(artwork.source.scope)) FerrexMediaArt(artwork.art, artwork.resolution, loader, contentDescription, modifier,
-        shape = RoundedCornerShape(4.dp), imageState = artwork.imageState)
+        shape = RoundedCornerShape(4.dp), placeholderRole = MediaArtPlaceholderRole.CompactStatus, imageState = artwork.imageState)
     else FerrexMissingArtPlaceholder(artwork.art.fallbackLabel, modifier, contentDescription)
 }
