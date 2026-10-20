@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -311,19 +312,24 @@ internal fun PhoneAccountWorkspace(
                                     Text(model.libraries.firstOrNull { it.id == model.targetId }?.name ?: "Library scan", style = MaterialTheme.typography.titleLarge)
                                     Text("Starting a scan schedules work. Refresh to follow progress.")
                                     val sent = observation?.receipt?.dispatched == true
-                                    observation?.let { ScanReceiptSummary(it) }
+                                    observation?.let { ScanReceiptSummary(it, busy = model.busy) }
                                     Button(onClick = { target?.let { if (sent) model.checkScan(it) else model.startScan(it) } },
                                         enabled = target != null && !model.busy && model.scanPreview == null && model.allowed("libraries:scan"), modifier = Modifier.fillMaxWidth()) {
-                                        Text(if (sent) "Check scan request" else "Start scan")
+                                        Text(if (model.busy) "Please wait…" else if (sent) "Check scan request" else "Start scan")
                                     }
                                     if (!sent) TextButton(onClick = { target?.let { model.checkScan(it) } }, enabled = target != null && !model.busy && model.scanPreview == null) { Text("Check scan request") }
                                     if (sent) TextButton(onClick = { target?.let { model.prepareScan(it) } }, enabled = target != null && !model.busy && model.scanPreview == null && observation?.consent != null) { Text("Prepare a separate scan") }
+                                    observation?.let { ScanReceiptDetails(it) }
                                 }
                                 items(observation?.receipt?.previous.orEmpty(), key = { "scan:previous:${it.commandId}" }) { previous ->
                                     val checked = observation?.previous?.get(previous.commandId)
                                     val status = checked?.status ?: previous.terminal?.let { "last observed ${it.status}" } ?: "outcome unresolved"
-                                    Text("Previous request ${previous.commandId} · $status", style = MaterialTheme.typography.bodySmall)
+                                    Text("Previous request · $status", style = MaterialTheme.typography.bodySmall)
                                     TextButton(onClick = { target?.let { model.checkScan(it, previous.commandId) } }, enabled = target != null && !model.busy && model.scanPreview == null) { Text("Check original request") }
+                                    ScanRequestDetails(previous.commandId,
+                                        checked?.scanId ?: previous.terminal?.scanId ?: previous.acceptedId,
+                                        checked?.canonical ?: previous.terminal?.canonical ?: previous.canonical,
+                                        label = "Original request details")
                                 }
 
                                 progress?.let { latest -> item("scan:latest-progress") { FormColumn {
@@ -382,10 +388,12 @@ internal fun PhoneAccountWorkspace(
                 Text(model.libraries.firstOrNull { it.id == preview.target.library }?.name ?: "Library scan")
                 if (preview.reading) Text("Reading the original and current active scan state. Nothing has been cleared.")
                 else if (preview.observation?.consent == AdminScanConsent.KeepUnresolved) {
-                    Text("Original request ${preview.target.command} remains unresolved. This sends a different request and may perform additional work. The original stays available for checking.")
+                    Text("The original request remains unresolved. This sends a different request and may perform additional work. The original stays available for checking.")
+                    preview.observation?.let { ScanReceiptDetails(it) }
                 } else {
                     preview.observation?.let { ScanReceiptSummary(it) }
                     Text("This sends one different request. The original request and its observed outcome are retained.")
+                    preview.observation?.let { ScanReceiptDetails(it) }
                 }
             } },
             confirmButton = { if (!preview.reading) TextButton(onClick = { model.confirmScanPreview(preview) }, enabled = !model.busy && model.allowed("libraries:scan")) { Text("Start separate scan") } },
@@ -413,13 +421,38 @@ internal fun PhoneAccountWorkspace(
 }
 
 @Composable
-private fun ScanReceiptSummary(observation: AdminScanObservation) {
-    observation.receipt?.let { Text("Request ${it.commandId}", style = MaterialTheme.typography.bodySmall) }
+private fun ScanReceiptSummary(observation: AdminScanObservation, busy: Boolean = false) {
     observation.run?.let { run ->
-        Text("${if (observation.savedTerminal) "Last observed " else ""}${run.status.replaceFirstChar { it.uppercase() }} · scan ${run.scanId}")
-        run.canonical?.let { Text("Run correlation $it", style = MaterialTheme.typography.bodySmall) }
-    } ?: if (observation.receipt?.dispatched == true) Text("Original outcome unresolved. Its request is retained.") else Text("This request has not been sent.")
+        Text("${if (observation.savedTerminal) "Last observed " else ""}${run.status.replaceFirstChar { it.uppercase() }}")
+    } ?: when {
+        busy -> Text("Waiting for scan request confirmation…")
+        observation.receipt?.dispatched == true -> Text("Original outcome unresolved. Its request is retained.")
+        else -> Text("This request has not been sent.")
+    }
     if (observation.checked && observation.active == null) Text("Current active scans could not be verified. A separate scan is unavailable until that check succeeds.")
+}
+
+@Composable
+private fun ScanReceiptDetails(observation: AdminScanObservation) {
+    observation.receipt?.let { receipt ->
+        ScanRequestDetails(receipt.commandId, observation.run?.scanId ?: receipt.acceptedId,
+            observation.run?.canonical ?: receipt.canonical)
+    }
+}
+
+@Composable
+private fun ScanRequestDetails(commandId: String, scanId: String?, canonical: String?, label: String = "Request details") {
+    var expanded by rememberSaveable(commandId) { mutableStateOf(false) }
+    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("scan.request-details.$commandId")) {
+        Text(if (expanded) "Hide ${label.lowercase()}" else label)
+    }
+    if (expanded) SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Request $commandId", style = MaterialTheme.typography.bodySmall)
+            scanId?.let { Text("Scan $it", style = MaterialTheme.typography.bodySmall) }
+            canonical?.let { Text("Run correlation $it", style = MaterialTheme.typography.bodySmall) }
+        }
+    }
 }
 
 private data class AccountConfirmation(val title: String, val body: String, val action: () -> Unit,

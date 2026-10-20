@@ -2,6 +2,9 @@ package com.ferrex.android.core.playback.receiver
 
 import com.ferrex.android.core.companion.*
 import com.ferrex.android.core.companion.wire.*
+import com.ferrex.android.core.diagnostics.DiagnosticLog
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -49,40 +52,102 @@ internal class ServiceTransferDeliveryBinding(
     private fun current() = client.isCurrent()
     private fun deadline(value: Live) = clock.deadline(value.original.request.expiresAt)
 
+    // Temporary debug capture of admission decisions, never snapshots, bodies, permits or credentials.
+    private enum class TraceStage { Delivery, Ack, Gate, Snapshot, Journal, SourceAuthorization }
+    private enum class TraceReason { Received, Begin, Success, BindingChanged, SessionUnavailable, EndpointChanged,
+        InvalidDelivery, Capacity, OriginalChanged, FactRejected, HttpFailure, Eligible, StateNotReady,
+        AlreadyStarted, DeadlineElapsed, ExecutorChanged, PositionUnavailable, Sampled, SnapshotUnavailable,
+        TransferUnavailable, Captured, NotForced, Facts, Permit, Cancelled, Exception }
+    private enum class TraceDenial { None, DeliveryRequired, SelectionChanged, QueueChanged, ContextChanged,
+        ObservationMismatch, OperationExpired, OperationNotPending, DomainPhaseSuperseded, ContinuationConsumed,
+        InvalidRequest, InvalidDomainRequest, UnsupportedProtocol, UnsupportedAction, UnsupportedContext, Other }
+    private val traceBudget = AtomicInteger(128)
+    private fun trace(delivery: TransferDelivery, stage: TraceStage, reason: TraceReason,
+        receipt: TransferReceipt = delivery.receipt, failure: CompanionHttpResult.Failure? = null) {
+        if (!com.ferrex.android.BuildConfig.DEBUG || traceBudget.getAndDecrement() <= 0) return
+        runCatching {
+            val denial = when (failure?.code) {
+                null -> TraceDenial.None
+                "delivery_required" -> TraceDenial.DeliveryRequired
+                "selection_changed" -> TraceDenial.SelectionChanged
+                "queue_changed" -> TraceDenial.QueueChanged
+                "context_changed" -> TraceDenial.ContextChanged
+                "observation_mismatch" -> TraceDenial.ObservationMismatch
+                "operation_expired" -> TraceDenial.OperationExpired
+                "operation_not_pending" -> TraceDenial.OperationNotPending
+                "domain_phase_superseded" -> TraceDenial.DomainPhaseSuperseded
+                "continuation_consumed" -> TraceDenial.ContinuationConsumed
+                "invalid_request" -> TraceDenial.InvalidRequest
+                "invalid_domain_request" -> TraceDenial.InvalidDomainRequest
+                "unsupported_protocol" -> TraceDenial.UnsupportedProtocol
+                "unsupported_action" -> TraceDenial.UnsupportedAction
+                "unsupported_context" -> TraceDenial.UnsupportedContext
+                else -> TraceDenial.Other
+            }
+            val at = nowMillis()
+            val remaining = runCatching { clock.deadline(delivery.request.expiresAt) - at }.getOrNull()
+            val role = if (delivery.endpointOperationId == receipt.destinationOperationId) TransferEndpointRole.Destination else TransferEndpointRole.Source
+            val message = "stage=$stage reason=$reason operation_id=${delivery.request.operationId.value} endpoint=$role " +
+                "at_ms=$at remaining_ms=$remaining state=${receipt.state} sequence=${receipt.sequence} " +
+                "http_reason=${failure?.reason} delivery=${failure?.delivery} status=${failure?.status?.takeIf { it in 100..599 }} denial=$denial"
+            DiagnosticLog.info("ReceiverTransfer", message)
+            android.util.Log.d("FerrexReceiverTransfer", message)
+        }
+    }
+
     /** First original endpoint event only may start native work. Repeated events/readback remain factual. */
-    suspend fun onDelivery(delivery: TransferDelivery): TransferReceipt? = serial.withLock {
-        if (!current()) { failure("transfer_binding_changed", CompanionDelivery.NotDispatched); return@withLock null }
-        val session = currentSession() ?: return@withLock null
-        if (session.scope.endpoint != endpoint) return@withLock null
+    suspend fun onDelivery(delivery: TransferDelivery): TransferReceipt? {
+        trace(delivery, TraceStage.Delivery, TraceReason.Received)
+        return deliver(delivery)
+    }
+    private suspend fun deliver(delivery: TransferDelivery): TransferReceipt? = serial.withLock {
+        trace(delivery, TraceStage.Gate, TraceReason.Begin)
+        if (!current()) { trace(delivery, TraceStage.Gate, TraceReason.BindingChanged); failure("transfer_binding_changed", CompanionDelivery.NotDispatched); return@withLock null }
+        val session = currentSession() ?: run { trace(delivery, TraceStage.Gate, TraceReason.SessionUnavailable); return@withLock null }
+        if (session.scope.endpoint != endpoint) { trace(delivery, TraceStage.Gate, TraceReason.EndpointChanged); return@withLock null }
         val destination = delivery.endpointOperationId == delivery.receipt.destinationOperationId
         if (runCatching { delivery.validateFor(ReceiverFence(session.scope.incarnation, session.scope.controlEpoch, 1), destination) }.isFailure) {
+            trace(delivery, TraceStage.Gate, TraceReason.InvalidDelivery)
             failure("transfer_delivery_identity_changed", CompanionDelivery.NotDispatched); return@withLock null
         }
         val role = if (destination) TransferEndpointRole.Destination else TransferEndpointRole.Source
         val value = live[delivery.endpointOperationId] ?: run {
-            if (live.size >= 256) { failure("transfer_live_capacity", CompanionDelivery.NotDispatched); return@withLock null }
+            if (live.size >= 256) { trace(delivery, TraceStage.Gate, TraceReason.Capacity); failure("transfer_live_capacity", CompanionDelivery.NotDispatched); return@withLock null }
             Live(delivery, role, ReceiverKey(endpoint.deviceSessionId.value, session.scope.incarnation.value)).also { live[delivery.endpointOperationId] = it }
         }
         if (value.role != role || value.original.request != delivery.request || value.original.payloadDigest != delivery.payloadDigest) {
+            trace(delivery, TraceStage.Gate, TraceReason.OriginalChanged)
             failure("transfer_original_delivery_changed", CompanionDelivery.NotDispatched); return@withLock null
         }
-        if (!admit(value, delivery.receipt)) return@withLock null
+        if (!admit(value, delivery.receipt)) { trace(delivery, TraceStage.Gate, TraceReason.FactRejected); return@withLock null }
         if (!value.acknowledged) {
+            trace(delivery, TraceStage.Ack, TraceReason.Begin, value.latest)
             when (val result = client.acknowledgeTransferDelivery(value.receiver, value.original)) {
-                is CompanionHttpResult.Failure -> { lastFailure = result; return@withLock null }
-                is CompanionHttpResult.Success -> if (!admit(value, result.value)) return@withLock null
+                is CompanionHttpResult.Failure -> { trace(delivery, TraceStage.Ack, TraceReason.HttpFailure, value.latest, result); lastFailure = result; return@withLock null }
+                is CompanionHttpResult.Success -> {
+                    trace(delivery, TraceStage.Ack, TraceReason.Success, result.value)
+                    if (!admit(value, result.value)) { trace(delivery, TraceStage.Gate, TraceReason.FactRejected, result.value); return@withLock null }
+                }
             }
             value.acknowledged = true
         }
         if (!value.started && nowMillis() < deadline(value)) {
             when {
-                value.role == TransferEndpointRole.Source && value.latest.state == TransferState.Accepted -> startSource(value, session)
+                value.role == TransferEndpointRole.Source && value.latest.state == TransferState.Accepted -> {
+                    trace(delivery, TraceStage.Gate, TraceReason.Eligible, value.latest)
+                    try { startSource(value, session) }
+                    catch (cancelled: CancellationException) { trace(delivery, TraceStage.Gate, TraceReason.Cancelled, value.latest); throw cancelled }
+                    catch (error: Exception) { trace(delivery, TraceStage.Gate, TraceReason.Exception, value.latest); throw error }
+                }
                 value.role == TransferEndpointRole.Destination && value.latest.state == TransferState.SourcePausedObserved -> startDestination(value, session)
-                else -> readFacts(value)
+                else -> { trace(delivery, TraceStage.Gate, TraceReason.StateNotReady, value.latest); readFacts(value) }
             }
         } else if (value.role == TransferEndpointRole.Source && value.nativeRecord != null && value.sourceClosed != null && !value.reportStarted) {
             reportSource(value)
-        } else readFacts(value)
+        } else {
+            trace(delivery, TraceStage.Gate, if (value.started) TraceReason.AlreadyStarted else TraceReason.DeadlineElapsed, value.latest)
+            readFacts(value)
+        }
         value.latest.also { lastReceipt = it }
     }
     private suspend fun admit(value: Live, receipt: TransferReceipt): Boolean = try {
@@ -106,26 +171,34 @@ internal class ServiceTransferDeliveryBinding(
     } catch (_: Exception) { failure("transfer_fact_identity_changed"); false }
 
     private suspend fun startSource(value: Live, session: ServiceReceiverSession) {
-        if (session.executor !== supervisor.currentExecutor()) { failure("transfer_source_executor_changed"); return }
+        if (session.executor !== supervisor.currentExecutor()) { trace(value.original, TraceStage.Gate, TraceReason.ExecutorChanged, value.latest); failure("transfer_source_executor_changed"); return }
         if (value.authorizationBody == null) {
-            if (session.refreshPosition() == null) { failure("transfer_source_sample_unavailable", CompanionDelivery.NotDispatched); return }
-            val captured = session.authorizationSnapshot() ?: return
-            if (ActionKind.Transfer !in captured.snapshot.capabilities.actions) { failure("transfer_source_not_ready", CompanionDelivery.NotDispatched); return }
+            trace(value.original, TraceStage.Snapshot, TraceReason.Begin, value.latest)
+            if (session.refreshPosition() == null) { trace(value.original, TraceStage.Snapshot, TraceReason.PositionUnavailable, value.latest); failure("transfer_source_sample_unavailable", CompanionDelivery.NotDispatched); return }
+            trace(value.original, TraceStage.Snapshot, TraceReason.Sampled, value.latest)
+            val captured = session.authorizationSnapshot() ?: run { trace(value.original, TraceStage.Snapshot, TraceReason.SnapshotUnavailable, value.latest); return }
+            if (ActionKind.Transfer !in captured.snapshot.capabilities.actions) { trace(value.original, TraceStage.Snapshot, TraceReason.TransferUnavailable, value.latest); failure("transfer_source_not_ready", CompanionDelivery.NotDispatched); return }
+            trace(value.original, TraceStage.Snapshot, TraceReason.Captured, value.latest)
             val identity = CompanionRequestIdentity.issue(clock, nowMillis())
             value.authorizationBody = connectedJson.encodeToString(AuthorizeTransferSource(WireUuid(identity.id), identity.issuedAt, captured.snapshot))
             value.captured = captured; value.session = session
         }
         val captured = requireNotNull(value.captured)
         val body = requireNotNull(value.authorizationBody)
+        trace(value.original, TraceStage.Journal, TraceReason.Begin, value.latest)
         if (session.executor.captureTransferAuthorization(TransferEndpointRole.Source, connectedJson.encodeToString(value.original), body, captured) == null) {
+            trace(value.original, TraceStage.Journal, TraceReason.NotForced, value.latest)
             failure("transfer_source_authorization_not_forced", CompanionDelivery.NotDispatched); return
         }
+        trace(value.original, TraceStage.Journal, TraceReason.Captured, value.latest)
         value.started = true
+        trace(value.original, TraceStage.SourceAuthorization, TraceReason.Begin, value.latest)
         when (val result = client.authorizeTransferSource(value.receiver, value.original, body)) {
-            is CompanionHttpResult.Failure -> lastFailure = result
+            is CompanionHttpResult.Failure -> { trace(value.original, TraceStage.SourceAuthorization, TraceReason.HttpFailure, value.latest, result); lastFailure = result }
             is CompanionHttpResult.Success -> when (val result = result.value) {
-                is TransferSourceAuthorizationResult.Facts -> admit(value, result.receipt)
+                is TransferSourceAuthorizationResult.Facts -> { trace(value.original, TraceStage.SourceAuthorization, TraceReason.Facts, result.receipt); admit(value, result.receipt) }
                 is TransferSourceAuthorizationResult.Quiesce -> {
+                    trace(value.original, TraceStage.SourceAuthorization, TraceReason.Permit, result.receipt)
                     value.latest = mergeTransferReceipt(value.original.request, value.latest, result.receipt)
                     value.sourcePermit = result.authorization.permit
                     val record = session.enqueueFreshTransferSource(result.authorization, captured, clock.deadline(result.authorization.permit.expiresAt)).await()
