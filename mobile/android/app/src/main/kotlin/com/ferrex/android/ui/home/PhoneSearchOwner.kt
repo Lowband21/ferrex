@@ -3,6 +3,8 @@ package com.ferrex.android.ui.home
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalFocusManager
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.remainingValidityMillis
 import com.ferrex.android.core.image.ImageRepository
@@ -49,6 +51,8 @@ internal fun rememberPhoneSearchPresentation(
     val fallback = remember(shell, repository, retainedController) { if (shell == null && retainedController == null) repository?.let { PhoneSearchController(jobs, it, reviewedDiscovery = true) } else null }
     DisposableEffect(fallback) { onDispose { fallback?.close() } }
     val owner = retainedController ?: shell?.retainedSearch ?: fallback
+    val active = remember(owner) { booleanArrayOf(true) }
+    DisposableEffect(active) { onDispose { active[0] = false } }
     val authority by ContentAccessAuthority.state.collectAsState()
     val captured = binding?.takeIf { it.grantKey == scope.authorizationKey && it.epoch == scope.authorizationEpoch && ContentAccessAuthority.isCurrent(scope) }
         ?.let { PhoneSearchBinding(scope, it) }
@@ -90,23 +94,54 @@ internal fun rememberPhoneSearchPresentation(
         val saved = shell?.viewport(viewportKey)
         retainedList?.invoke(viewportKey) ?: LazyListState(saved?.index ?: 0, saved?.offset ?: 0)
     }
+    val focus = LocalFocusManager.current
+    var refinementCaller by rememberSaveable(stateSaver = PhoneSearchRefinementCallerSaver) {
+        mutableStateOf<PhoneSearchRefinementCaller?>(null)
+    }
+    val refinementVisit = phoneSearchRefinementVisit(display, scope.authorizationEpoch, selectionVisitKey)
+    val callbackRefinementId = refinementCaller?.id
+    val renderedDraft = display.review?.record?.draft
+    val liveSelectionVisit by rememberUpdatedState(selectionVisitKey)
+    fun bound() = active[0] && captured != null && liveBinding == captured && owner?.isBound(captured) == true && ContentAccessAuthority.isCurrent(scope) && liveView()
+    fun action() = bound() && owner?.accepts(display.identityKey, display.generation) == true
+    fun reviewAction() = action() && !liveSaveState.busy
+    fun discoveryRow(key: String) = owner?.row(key)?.sourceId
+    fun currentRefinementVisit(): PhoneSearchRefinementVisit? {
+        val currentOwner = owner ?: return null
+        return phoneSearchRefinementVisit(currentOwner.state.value.copy(review = currentOwner.review?.state?.value),
+            scope.authorizationEpoch, liveSelectionVisit)
+    }
+    fun refinementAction(): Boolean {
+        val expected = renderedDraft ?: return false
+        val draft = owner?.review?.state?.value?.record?.draft ?: return false
+        return reviewAction() && refinementVisit != null && currentRefinementVisit() == refinementVisit &&
+            refinementCaller?.id == callbackRefinementId && refinementCaller?.returning != true &&
+            expected.proposalId == draft.proposalId && expected.proposalRevision == draft.proposalRevision && expected.target == draft.target
+    }
+    LaunchedEffect(admitted, refinementVisit) {
+        if (admitted && refinementCaller?.visit != refinementVisit) refinementCaller = null
+    }
     // Reattach to the latest caller anchor, rather than this result generation's first snapshot.
     val saved = remember(shell, list, display.generation, visible) { shell?.viewport(viewportKey) }
     var restored by remember(list, display.generation, visible) { mutableStateOf(saved == null) }
-    LaunchedEffect(list, display.generation, visible) {
-        if (visible && !restored) list.interactionSource.interactions.collectLatest {
-            if (it is DragInteraction.Start) restored = true
+    LaunchedEffect(list, display.generation, visible, refinementCaller) {
+        val pendingReturn = refinementCaller?.takeIf { it.returning }
+        if (visible && (!restored || pendingReturn != null)) list.interactionSource.interactions.collectLatest {
+            if (it is DragInteraction.Start) {
+                restored = true
+                if (pendingReturn != null && refinementCaller == pendingReturn) refinementCaller = null
+            }
         }
     }
-    LaunchedEffect(list, display.identityKey, display.generation, display.phase, demand, visible, restored) {
-        if (!visible || !admitted || display.phase != PhoneSearchPhase.Ready || restored) return@LaunchedEffect
+    LaunchedEffect(list, display.identityKey, display.generation, display.phase, demand, visible, restored, refinementCaller?.returning) {
+        if (!visible || !admitted || display.phase != PhoneSearchPhase.Ready || restored || refinementCaller?.returning == true) return@LaunchedEffect
         val caller = saved ?: return@LaunchedEffect
         val target = snapshotFlow {
             val info = list.layoutInfo
             if (list.isScrollInProgress) null else phoneSearchRestoreTarget(caller, info.totalItemsCount,
                 info.visibleItemsInfo.map { it.key.toString() to it.index }, demand.indexByKey)
         }.filterNotNull().first()
-        if (!liveView()) return@LaunchedEffect
+        if (!action() || refinementCaller?.returning == true) return@LaunchedEffect
         list.scrollToItem(target.index, target.offset)
         restored = true
     }
@@ -115,17 +150,54 @@ internal fun rememberPhoneSearchPresentation(
         return phoneSearchCaptureViewport(viewportKey, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
             info.visibleItemsInfo.map { it.key.toString() to it.index }, demand.indexByKey.keys)
     }
-    LaunchedEffect(shell, list, display.identityKey, display.generation, display.phase, restored, visible, demand) {
-        if (!visible || !admitted || display.phase != PhoneSearchPhase.Ready || !restored) return@LaunchedEffect
+    LaunchedEffect(list, refinementCaller, refinementVisit, display.phase, display.review?.busy, renderedDraft != null, demand, visible) {
+        val pending = refinementCaller?.takeIf { it.returning } ?: return@LaunchedEffect
+        val caller = pending.returnViewport(refinementVisit, pending.id) ?: return@LaunchedEffect
+        val review = display.review ?: return@LaunchedEffect
+        if (!visible || !admitted || display.phase != PhoneSearchPhase.Ready || review.busy || renderedDraft != null) return@LaunchedEffect
+        // Let removal dispose the focused/pinned editor before resolving the caller's item.
+        withFrameNanos { }
+        val target = snapshotFlow {
+            val info = list.layoutInfo
+            if (list.isScrollInProgress) null else phoneSearchRestoreTarget(caller, info.totalItemsCount,
+                info.visibleItemsInfo.map { it.key.toString() to it.index }, demand.indexByKey, pending.resultLeadingIndex)
+        }.filterNotNull().first()
+        fun current() = action() && refinementCaller == pending && owner?.review?.state?.value?.record?.draft == null &&
+            pending.returnViewport(currentRefinementVisit(), pending.id) != null
+        if (!current()) return@LaunchedEffect
+        list.scrollToItem(target.index, target.offset)
+        if (!current()) return@LaunchedEffect
+        // A recreated layout can have a different prefix. Once rows are rendered,
+        // prefer their live stable-key position to the editor's captured prefix.
+        val info = list.layoutInfo
+        val aligned = phoneSearchRestoreTarget(caller, info.totalItemsCount,
+            info.visibleItemsInfo.map { it.key.toString() to it.index }, demand.indexByKey) ?: target
+        if (aligned != target) list.scrollToItem(aligned.index, aligned.offset)
+        if (current()) {
+            shell?.recordViewport(aligned)
+            restored = true
+            refinementCaller = null
+        }
+    }
+    LaunchedEffect(shell, list, display.identityKey, display.generation, display.phase, restored, visible, demand, refinementCaller?.returning) {
+        if (!visible || !admitted || display.phase != PhoneSearchPhase.Ready || !restored || refinementCaller?.returning == true) return@LaunchedEffect
         snapshotFlow {
             currentViewport()
-        }.collectLatest { anchor -> if (anchor != null && liveBinding == captured && liveView()) shell?.recordViewport(anchor) }
+        }.collectLatest { anchor -> if (anchor != null && action() && refinementCaller?.returning != true) shell?.recordViewport(anchor) }
     }
-    val liveSelectionVisit by rememberUpdatedState(selectionVisitKey)
-    fun bound() = captured != null && liveBinding == captured && owner?.isBound(captured) == true && ContentAccessAuthority.isCurrent(scope) && liveView()
-    fun action() = bound() && owner?.accepts(display.identityKey, display.generation) == true
-    fun reviewAction() = action() && !liveSaveState.busy
-    fun discoveryRow(key: String) = owner?.row(key)?.sourceId
+    fun beginRefinement(target: DiscoveryRefinementTarget) {
+        val review = owner?.review ?: return
+        val visit = refinementVisit ?: return
+        if (!reviewAction() || visit != currentRefinementVisit() || !review.state.value.editable ||
+            review.state.value.record?.draft != null || refinementCaller?.returning == true) return
+        val viewport = currentViewport()
+        // Draft/review content changes inside one lazy item. Its result prefix remains valid
+        // for this exact visit/proposal, including when the editor has scrolled all rows away.
+        val leading = viewport?.let { anchor -> anchor.itemId?.let(demand.indexByKey::get)?.let { anchor.index - it } }
+        val caller = PhoneSearchRefinementCaller(visit, java.util.UUID.randomUUID().toString(), viewport, leading)
+        review.refine(target)
+        if (review.state.value.record?.draft?.target == target && visit == currentRefinementVisit()) refinementCaller = caller
+    }
     val callbacks = PhoneSearchActions(
         onQueryChange = { value -> if (bound() && !liveSaveState.busy && owner?.editQuery(value) == true) liveQuery(value) },
         onResultTab = { tab -> if (bound()) { owner?.selectTab(tab); liveTab(tab) } },
@@ -139,6 +211,7 @@ internal fun rememberPhoneSearchPresentation(
         onOpenRow = { key -> if (selectionVisitKey == liveSelectionVisit && action()) owner?.row(key)?.takeIf { ContentAccessAuthority.permits(scope, it.libraryId) }?.let {
             if (onSelectSource != null) onSelectSource(it) else {
                 // Commit the click's actual viewport before navigation can cancel its observer.
+                if (refinementCaller?.returning == true) refinementCaller = null
                 currentViewport()?.let { anchor -> shell?.recordViewport(anchor) }
                 restored = true
                 liveOpen(it.target)
@@ -150,14 +223,21 @@ internal fun rememberPhoneSearchPresentation(
         onExcludeDiscovery = { key -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.exclude(it) } },
         onReconsiderDiscovery = { id -> if (reviewAction()) owner?.review?.reconsider(id) },
         onRefineDiscovery = { key -> if (reviewAction()) {
-            if (key == null) owner?.review?.refine() else discoveryRow(key)?.let { owner?.review?.refine(DiscoveryRefinementTarget.Title(it)) }
+            if (key == null) beginRefinement(DiscoveryRefinementTarget.Results) else discoveryRow(key)?.let { beginRefinement(DiscoveryRefinementTarget.Title(it)) }
         } },
-        onRefineQuality = { key, quality -> if (reviewAction()) discoveryRow(key)?.let { owner?.review?.refine(DiscoveryRefinementTarget.Quality(it, quality)) } },
-        onRefinementText = { if (reviewAction()) owner?.review?.editDraft(it) },
-        onRefinementScope = { if (reviewAction()) owner?.review?.draftScope(it) },
-        onReviewRefinement = { if (reviewAction()) owner?.review?.reviewDraft() },
-        onCancelRefinement = { if (reviewAction()) owner?.review?.cancelDraft() },
-        onContinueRefinement = { if (online && reviewAction()) owner?.review?.continueRefinement() },
+        onRefineQuality = { key, quality -> if (reviewAction()) discoveryRow(key)?.let { beginRefinement(DiscoveryRefinementTarget.Quality(it, quality)) } },
+        onRefinementText = { if (refinementAction()) owner?.review?.editDraft(it) },
+        onRefinementScope = { if (refinementAction()) owner?.review?.draftScope(it) },
+        onReviewRefinement = { if (refinementAction()) owner?.review?.reviewDraft() },
+        onCancelRefinement = { if (refinementAction()) {
+            focus.clearFocus()
+            owner?.review?.cancelDraft()
+            if (owner?.review?.state?.value?.record?.draft == null) {
+                refinementCaller = refinementCaller?.cancel(refinementVisit, callbackRefinementId)
+                    ?.takeIf { it.viewport != null }
+            }
+        } },
+        onContinueRefinement = { if (online && refinementAction()) owner?.review?.continueRefinement() },
         onContinueEvaluation = { if (online && reviewAction()) owner?.review?.continueRefinement(evaluation = true) },
         onReviewSave = { if (reviewAction()) owner?.review?.reviewSave() },
         onSaveTitle = { if (reviewAction()) owner?.review?.saveTitle(it) },
@@ -193,13 +273,13 @@ internal fun rememberPhoneSearchPresentation(
 
 /** Resolve an existing shell viewport against the rendered Search item keys. */
 internal fun phoneSearchRestoreTarget(saved: PhoneViewport, itemCount: Int,
-    visible: List<Pair<String, Int>>, rowIndices: Map<String, Int>): PhoneViewport? {
+    visible: List<Pair<String, Int>>, rowIndices: Map<String, Int>, fallbackLeadingIndex: Int? = null): PhoneViewport? {
     if (itemCount <= 0) return null
     val resultAnchor = saved.itemId?.let(rowIndices::containsKey) == true
-    if (resultAnchor && visible.none { it.first in rowIndices }) return null
+    if (resultAnchor && visible.none { it.first in rowIndices } && fallbackLeadingIndex == null) return null
     val sameItem = visible.firstOrNull { it.first == saved.itemId }?.second
     val firstRow = visible.firstOrNull { it.first in rowIndices }
-    val leading = firstRow?.let { it.second - rowIndices.getValue(it.first) }
+    val leading = firstRow?.let { it.second - rowIndices.getValue(it.first) } ?: fallbackLeadingIndex
     val stable = saved.itemId?.let(rowIndices::get)?.let { ordinal -> leading?.plus(ordinal) }
     return saved.copy(index = (sameItem ?: stable ?: saved.index).coerceIn(0, itemCount - 1))
 }
