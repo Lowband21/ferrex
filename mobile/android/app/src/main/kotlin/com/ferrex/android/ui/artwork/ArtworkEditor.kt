@@ -68,7 +68,11 @@ import kotlin.math.roundToInt
     val enabled = state.supported && !state.busy && !draft.pending && !draft.conflict
     val value = draft.command.variant(slot)
     val stage = draft.stages.find { it.id == value?.source?.upload_id }
-    val shown = if(value == null) draft.base.variant(slot)?.takeIf { it.origin == "automatic" } else ArtworkVariant(value.source.iid ?: stage?.uploaded?.iid.orEmpty(), "selected", value.crop)
+    val base = draft.base.variant(slot)
+    val selectedIid = value?.source?.iid ?: stage?.uploaded?.iid
+    val shown = if(value == null) base?.takeIf { it.origin == "automatic" }
+        else base?.takeIf { it.iid == selectedIid }?.copy(crop = value.crop)
+            ?: ArtworkVariant(selectedIid.orEmpty(), "selected", value.crop)
     fun closePicker() {
         pickingExisting = false
         queryFocused = false

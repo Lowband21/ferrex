@@ -605,7 +605,7 @@ fun FerrexStageSurface(
         shape = RoundedCornerShape(tokenSpec.cornerRadius),
         color = colors.container,
         contentColor = colors.content,
-        border = stageSurfaceBorder(tokenSpec, colors),
+        border = stageSurfaceBorder(colors),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -703,18 +703,20 @@ private data class StageSurfaceColors(
     val container: Color,
     val content: Color,
     val border: Color,
+    val borderWidth: Dp,
     val divider: Color,
 )
 
 @Composable
 private fun FerrexStageSurfaceTone.colors(tokenSpec: FerrexStageSurfaceTokenSpec): StageSurfaceColors {
     val palette = FerrexDesignTokens.Palette
+    val warningBand = this == FerrexStageSurfaceTone.Warning && tokenSpec.treatment.drawsContainer
     val base = when (this) {
         FerrexStageSurfaceTone.Neutral -> palette.SlatePanel
         FerrexStageSurfaceTone.Primary -> palette.SignalCyanDim
         FerrexStageSurfaceTone.Cache -> palette.PrivateVioletDim
         FerrexStageSurfaceTone.StaleOffline -> palette.SlateElevated
-        FerrexStageSurfaceTone.Warning -> palette.Warning
+        FerrexStageSurfaceTone.Warning -> palette.SlatePanel
         FerrexStageSurfaceTone.Error -> palette.ErrorDim
     }
     val content = when (this) {
@@ -737,16 +739,16 @@ private fun FerrexStageSurfaceTone.colors(tokenSpec: FerrexStageSurfaceTokenSpec
             Color.Transparent
         },
         content = content,
-        border = border.copy(alpha = tokenSpec.borderAlpha.controlOrZero()),
+        border = border.copy(alpha = if (warningBand) 1f else tokenSpec.borderAlpha.controlOrZero()),
+        borderWidth = if (warningBand) FerrexDesignTokens.Focus.TvRestingBorder else tokenSpec.borderWidth,
         divider = border.copy(alpha = tokenSpec.dividerAlpha.controlOrZero()),
     )
 }
 
 private fun stageSurfaceBorder(
-    tokenSpec: FerrexStageSurfaceTokenSpec,
     colors: StageSurfaceColors,
-): BorderStroke? = if (tokenSpec.borderWidth.value > 0f && colors.border.alpha > 0f) {
-    BorderStroke(tokenSpec.borderWidth, colors.border)
+): BorderStroke? = if (colors.borderWidth.value > 0f && colors.border.alpha > 0f) {
+    BorderStroke(colors.borderWidth, colors.border)
 } else {
     null
 }

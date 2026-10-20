@@ -1,5 +1,8 @@
 //! A bounded, transient Search page, independent of library/member caches.
-use super::{CandidateSelection, ContentTaskAuthority, Entity, Variant};
+use super::{
+    ArtworkImageCategory, CandidateSelection, ContentTaskAuthority, Entity,
+    Variant,
+};
 use ferrex_core::{
     api::types::search::{
         GlobalSearchCard, GlobalSearchRequest, GlobalSearchResponse,
@@ -29,6 +32,7 @@ pub struct Request {
 pub struct Choice {
     pub title: String,
     pub iid: Uuid,
+    pub category: ArtworkImageCategory,
 }
 #[derive(Debug, Clone)]
 pub struct Page {
@@ -186,11 +190,21 @@ fn append(
         Variant::Thumbnail => [poster, backdrop],
         _ => [None, None],
     };
-    for iid in images.into_iter().flatten() {
-        out.push(Choice {
-            title: card.title.clone(),
-            iid,
-        });
+    for (index, iid) in images.into_iter().enumerate() {
+        if let Some(iid) = iid {
+            let category = if variant == Variant::Backdrop || index == 1 {
+                ArtworkImageCategory::Backdrop
+            } else if episode {
+                ArtworkImageCategory::Thumbnail
+            } else {
+                ArtworkImageCategory::Poster
+            };
+            out.push(Choice {
+                title: card.title.clone(),
+                iid,
+                category,
+            });
+        }
     }
     Ok(())
 }

@@ -2152,6 +2152,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn artwork_source_metadata_survives_cold_read_replay_and_old_response_contract()
+     {
+        use crate::artwork::*;
+        let iid = Uuid::new_v4();
+        let entity = Uuid::new_v4();
+        let crop = ArtworkCrop {
+            x: 3334,
+            y: 3334,
+            width: 3333,
+            height: 3333,
+        };
+        let command = UpdateArtworkRequest {
+            command_id: Uuid::new_v4(),
+            expected_revision: 3,
+            poster: None,
+            backdrop: None,
+            thumbnail: Some(ArtworkOverride {
+                source: ArtworkSelection::Existing { iid },
+                crop,
+            }),
+        };
+        let original = serde_json::to_string(&command).unwrap();
+        let expected_body = original.clone();
+        let (url, server) = fake_server(5, move |request| {
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer source-fixture")
+            );
+            if request.starts_with("GET /api/v1/native-capabilities") {
+                (
+                    "200 OK",
+                    "application/json",
+                    r#"{"status":"success","data":{"schema_version":1,"server_id":"00000000-0000-0000-0000-000000000001","artwork":{"version":1,"source_metadata_version":1}}}"#,
+                )
+            } else {
+                if request.starts_with("PUT ") {
+                    assert_eq!(
+                        request.split_once("\r\n\r\n").unwrap().1,
+                        expected_body
+                    );
+                } else {
+                    assert!(request.starts_with(&format!(
+                        "GET /api/v1/artwork/collection/{entity}"
+                    )));
+                }
+                let body = serde_json::json!({"status":"success","data":{"revision":4,"poster":null,"backdrop":null,
+                    "thumbnail":{"iid":iid,"origin":"selected","crop":crop,"image_source":{"kind":"catalog","category":"poster"}}}}).to_string();
+                (
+                    "200 OK",
+                    "application/json",
+                    Box::leak(body.into_boxed_str()),
+                )
+            }
+        });
+        let client = ApiClient::new(url.clone());
+        client.set_token(Some(fake_token("source-fixture"))).await;
+        let session = client.artwork_session().await.unwrap();
+        assert_eq!(session.source_metadata_version(), Some(1));
+        let saved = session
+            .save(ArtworkEntity::Collection, entity, &command)
+            .await
+            .unwrap();
+        let fresh = ApiClient::new(url);
+        fresh.set_token(Some(fake_token("source-fixture"))).await;
+        let fresh_session = fresh.artwork_session().await.unwrap();
+        let cold = fresh_session
+            .read(ArtworkEntity::Collection, entity)
+            .await
+            .unwrap();
+        assert_eq!(saved, cold);
+        let variant = cold.thumbnail.as_ref().unwrap();
+        assert_eq!((variant.iid, variant.crop), (iid, crop));
+        assert_eq!(
+            variant.image_size(ArtworkImageCategory::Thumbnail, None, true),
+            Some(ferrex_model::ImageSize::poster())
+        );
+        assert_eq!(
+            fresh_session
+                .save(ArtworkEntity::Collection, entity, &command)
+                .await
+                .unwrap(),
+            cold
+        );
+        assert_eq!(serde_json::to_string(&command).unwrap(), original);
+        #[derive(serde::Deserialize)]
+        struct OldVariant {
+            iid: Uuid,
+            crop: ArtworkCrop,
+        }
+        let old: OldVariant =
+            serde_json::from_value(serde_json::to_value(variant).unwrap())
+                .unwrap();
+        assert_eq!((old.iid, old.crop), (iid, crop));
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn artwork_raw_upload_and_null_delete_keep_captured_auth() {
         use crate::artwork::*;
         let upload_id = Uuid::new_v4();
@@ -2200,6 +2298,7 @@ mod tests {
         let client = ApiClient::new(url);
         client.set_token(Some(fake_token("artwork-test"))).await;
         let session = client.artwork_session().await.unwrap();
+        assert_eq!(session.source_metadata_version(), None);
         assert_eq!(
             session
                 .upload(upload_id, b"raw-image-body")

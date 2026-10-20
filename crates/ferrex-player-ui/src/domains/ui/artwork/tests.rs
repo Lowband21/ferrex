@@ -70,6 +70,7 @@ fn pending(
             ],
             variant: Variant::Poster,
             search: candidates::Search::default(),
+            known_sources: [None; 3],
             uploads: vec![Staged {
                 upload,
                 preview: None,
@@ -94,6 +95,7 @@ fn acknowledged(record: &journal::Record) -> ArtworkPresentation {
         poster: Some(ArtworkVariant {
             iid: record.uploads[0].iid,
             origin: ArtworkOrigin::Uploaded,
+            image_source: None,
             crop: record.command.poster.as_ref().unwrap().crop,
         }),
         backdrop: None,
@@ -107,6 +109,7 @@ fn search_editor(entity: Entity) -> Editor {
         backdrop: Some(ArtworkVariant {
             iid: Uuid::new_v4(),
             origin: ArtworkOrigin::Selected,
+            image_source: None,
             crop: ArtworkCrop {
                 x: 100,
                 y: 200,
@@ -125,6 +128,7 @@ fn search_editor(entity: Entity) -> Editor {
         base,
         variant: Variant::Poster,
         search: candidates::Search::default(),
+        known_sources: [None; 3],
         uploads: vec![],
         pending_upload: None,
         command: None,
@@ -398,6 +402,7 @@ async fn candidate_search_cannot_rewrite_unknown_command_or_recovery_journal() {
     editor.search.choices.push(candidates::Choice {
         title: "Search result".into(),
         iid: poster,
+        category: ArtworkImageCategory::Poster,
     });
     assert!(editor.search.accepts(token, editor.visit, editor.variant));
     assert!(art.accepts_save(&identity));
@@ -575,4 +580,129 @@ fn retirement_sync_failure_republishes_and_retries_the_original_command() {
     assert!(journal.load().unwrap().is_none());
     assert!(art.recovery.is_none());
     assert!(art.editor.as_ref().unwrap().command.is_none());
+}
+
+#[test]
+fn source_metadata_selects_intrinsic_size_and_keeps_legacy_known_sources() {
+    use ferrex_model::ImageSize;
+    let iid = Uuid::new_v4();
+    let mut variant = ArtworkVariant {
+        iid,
+        origin: ArtworkOrigin::Selected,
+        crop: ArtworkCrop {
+            x: 3334,
+            y: 3334,
+            width: 3333,
+            height: 3333,
+        },
+        image_source: None,
+    };
+    assert_eq!(
+        variant.image_size(ArtworkImageCategory::Poster, None, false),
+        Some(ImageSize::poster())
+    );
+    assert!(
+        variant
+            .image_size(ArtworkImageCategory::Thumbnail, None, false)
+            .is_none()
+    );
+    assert!(
+        variant
+            .image_size(
+                ArtworkImageCategory::Thumbnail,
+                Some((Uuid::new_v4(), ArtworkImageCategory::Poster)),
+                true
+            )
+            .is_none()
+    );
+    assert_eq!(
+        variant.image_size(
+            ArtworkImageCategory::Thumbnail,
+            Some((iid, ArtworkImageCategory::Poster)),
+            true
+        ),
+        Some(ImageSize::poster())
+    );
+    for category in [
+        ArtworkImageCategory::Poster,
+        ArtworkImageCategory::Backdrop,
+        ArtworkImageCategory::Thumbnail,
+    ] {
+        variant.image_source = Some(ArtworkImageSource::Catalog { category });
+        for frame in [
+            ArtworkImageCategory::Poster,
+            ArtworkImageCategory::Backdrop,
+            ArtworkImageCategory::Thumbnail,
+        ] {
+            assert_eq!(
+                variant.image_size(frame, None, true),
+                Some(category.image_size())
+            );
+        }
+    }
+    variant.image_source = Some(ArtworkImageSource::AttachedBlob);
+    assert_eq!(
+        variant.image_size(ArtworkImageCategory::Thumbnail, None, true),
+        Some(ImageSize::thumbnail())
+    );
+    variant.image_source = None;
+    for origin in [ArtworkOrigin::Automatic, ArtworkOrigin::Uploaded] {
+        variant.origin = origin;
+        assert!(
+            variant
+                .image_size(ArtworkImageCategory::Thumbnail, None, false)
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn source_metadata_journal_keeps_legacy_bytes_integrity_and_original_command() {
+    let (_root, art, _, original) = pending(Uuid::new_v4(), Uuid::new_v4());
+    let mut editor = art.editor.clone().unwrap();
+    editor.base.thumbnail = Some(ArtworkVariant {
+        iid: Uuid::new_v4(),
+        origin: ArtworkOrigin::Selected,
+        crop: ArtworkCrop::default(),
+        image_source: None,
+    });
+    let scope = journal::Scope::of(art.authority.as_ref().unwrap()).unwrap();
+    let legacy =
+        journal::Record::new(scope.clone(), &editor, original.command.clone());
+    editor.base.thumbnail.as_mut().unwrap().image_source =
+        Some(ArtworkImageSource::Catalog {
+            category: ArtworkImageCategory::Poster,
+        });
+    let enriched =
+        journal::Record::new(scope, &editor, original.command.clone());
+    assert_eq!(
+        serde_json::to_vec(&enriched).unwrap(),
+        serde_json::to_vec(&legacy).unwrap()
+    );
+    assert!(
+        !String::from_utf8(serde_json::to_vec(&enriched).unwrap())
+            .unwrap()
+            .contains("image_source")
+    );
+    let target = tempfile::tempdir().unwrap();
+    let journal = journal::Journal::at(
+        target.path().to_owned(),
+        journal::Scope::of(art.authority.as_ref().unwrap()).unwrap(),
+    )
+    .unwrap();
+    journal.prepare(&enriched).unwrap();
+    let loaded = journal.load().unwrap().unwrap();
+    assert_eq!(
+        serde_json::to_vec(&loaded.command).unwrap(),
+        serde_json::to_vec(&original.command).unwrap()
+    );
+    assert!(
+        editor
+            .base
+            .thumbnail
+            .as_ref()
+            .unwrap()
+            .image_source
+            .is_some()
+    );
 }

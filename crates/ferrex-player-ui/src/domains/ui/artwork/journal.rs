@@ -58,7 +58,7 @@ impl Record {
             scope,
             entity: editor.entity,
             title: editor.title.clone(),
-            base: editor.base.clone(),
+            base: editor.base.without_image_sources(),
             command,
             uploads: editor.uploads.iter().map(|s| s.upload.clone()).collect(),
         }

@@ -26,9 +26,9 @@ class ArtworkController(val authority: CollectionAuthority, private val transpor
     }
     fun checkAvailability() {
         if(!admitted()) return
-        scope.launch { when (val r = transport.supported(authority)) {
-            is ApiResult.Success -> if (admitted()) mutable.value = mutable.value.copy(supported = r.data)
-            else -> if(admitted()) mutable.value = mutable.value.copy(supported = false)
+        scope.launch { when (val r = transport.capabilities(authority)) {
+            is ApiResult.Success -> if (admitted()) mutable.value = mutable.value.copy(supported = r.data.supported, sourceMetadataVersion = r.data.sourceMetadataVersion)
+            else -> if(admitted()) mutable.value = mutable.value.copy(supported = false, sourceMetadataVersion = null)
         } }
     }
     fun close() { closed = true; clearCandidateSearch() }

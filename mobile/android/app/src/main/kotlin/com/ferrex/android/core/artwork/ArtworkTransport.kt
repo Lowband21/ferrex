@@ -33,6 +33,10 @@ import kotlin.coroutines.resume
 
 interface ArtworkTransport {
     suspend fun candidates(authority: CollectionAuthority, slot: ArtworkSlot, query: String): ApiResult<ArtworkCandidatePage> = ApiResult.ServerError("Artwork search is unavailable")
+    suspend fun capabilities(authority: CollectionAuthority): ApiResult<ArtworkCapabilities> = when(val result = supported(authority)) {
+        is ApiResult.Success -> ApiResult.Success(ArtworkCapabilities(result.data))
+        else -> result.failure()
+    }
     suspend fun supported(authority: CollectionAuthority): ApiResult<Boolean>
     suspend fun read(authority: CollectionAuthority, entity: ArtworkEntity): ApiResult<ArtworkPresentation>
     suspend fun save(authority: CollectionAuthority, entity: ArtworkEntity, command: ArtworkCommand): ApiResult<ArtworkPresentation>
@@ -134,9 +138,17 @@ class OkHttpArtworkTransport(client: OkHttpClient, private val credentials: () -
             }
         })
     }
-    override suspend fun supported(authority: CollectionAuthority): ApiResult<Boolean> = when(val r = execute<JsonObject>(authority, "/api/v1/native-capabilities")) {
-        is ApiResult.Success -> ApiResult.Success(r.data["artwork"]?.jsonObject?.get("version")?.jsonPrimitive?.intOrNull == 1)
-        is ApiResult.HttpError -> if (r.code == 404) ApiResult.Success(false) else r
+    override suspend fun supported(authority: CollectionAuthority): ApiResult<Boolean> = when(val r = capabilities(authority)) {
+        is ApiResult.Success -> ApiResult.Success(r.data.supported)
+        else -> r.failure()
+    }
+    override suspend fun capabilities(authority: CollectionAuthority): ApiResult<ArtworkCapabilities> = when(val r = execute<JsonObject>(authority, "/api/v1/native-capabilities")) {
+        is ApiResult.Success -> {
+            val artwork = r.data["artwork"] as? JsonObject
+            ApiResult.Success(ArtworkCapabilities(artwork?.get("version")?.jsonPrimitive?.intOrNull == 1,
+                artwork?.get("source_metadata_version")?.jsonPrimitive?.intOrNull))
+        }
+        is ApiResult.HttpError -> if (r.code == 404) ApiResult.Success(ArtworkCapabilities(false)) else r.failure()
         else -> r.failure()
     }
     override suspend fun read(authority: CollectionAuthority, entity: ArtworkEntity) = execute<ArtworkPresentation>(authority, path(entity))

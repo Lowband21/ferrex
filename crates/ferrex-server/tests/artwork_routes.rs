@@ -92,6 +92,10 @@ async fn upload_attachment_and_reset_enforce_http_image_authority(
     attached.assert_status_ok();
     let attached: Value = attached.json();
     assert_eq!(attached["data"]["revision"], 1);
+    assert_eq!(
+        attached["data"]["poster"]["image_source"],
+        json!({"kind":"attached_blob"})
+    );
     let replay: Value = server
         .put(&entity)
         .add_header("Authorization", &auth)
@@ -99,6 +103,39 @@ async fn upload_attachment_and_reset_enforce_http_image_authority(
         .await
         .json();
     assert_eq!(replay["data"]["revision"], 1);
+    let caps: Value = server
+        .get("/api/v1/native-capabilities")
+        .add_header("Authorization", &auth)
+        .await
+        .json();
+    assert_eq!(
+        caps["data"]["artwork"],
+        json!({"version":1,"source_metadata_version":1})
+    );
+    let cross_slot = json!({"command_id":Uuid::now_v7(),"expected_revision":1,"poster":null,"backdrop":null,
+        "thumbnail":{"source":{"kind":"existing","iid":iid},"crop":{"x":1000,"y":2000,"width":5000,"height":6000}}});
+    let selected: Value = server
+        .put(&entity)
+        .add_header("Authorization", &auth)
+        .json(&cross_slot)
+        .await
+        .json();
+    let cold: Value = server
+        .get(&entity)
+        .add_header("Authorization", &auth)
+        .await
+        .json();
+    assert_eq!(selected, cold);
+    assert_eq!(
+        cold["data"]["thumbnail"]["image_source"],
+        json!({"kind":"attached_blob"})
+    );
+    assert_eq!(
+        cold["data"]["thumbnail"]["crop"],
+        cross_slot["thumbnail"]["crop"]
+    );
+    assert!(cold["data"]["poster"].is_null());
+
     server
         .delete(&upload)
         .add_header("Authorization", &auth)
@@ -137,7 +174,7 @@ async fn upload_attachment_and_reset_enforce_http_image_authority(
         .add_header("Authorization", &other_auth)
         .await
         .assert_status_ok();
-    server.put(&entity).add_header("Authorization",&auth).json(&json!({"command_id":Uuid::now_v7(),"expected_revision":1,"poster":null,"backdrop":null,"thumbnail":null})).await.assert_status_ok();
+    server.put(&entity).add_header("Authorization",&auth).json(&json!({"command_id":Uuid::now_v7(),"expected_revision":2,"poster":null,"backdrop":null,"thumbnail":null})).await.assert_status_ok();
     server
         .get(&blob)
         .add_header("Authorization", &auth)

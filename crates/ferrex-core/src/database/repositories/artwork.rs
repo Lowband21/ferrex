@@ -1,4 +1,8 @@
 //! Atomic entity-artwork attachment and image delivery. No playback writes.
+use crate::database::{
+    repositories::images::PostgresImageRepository,
+    repository_ports::images::ImageRepository,
+};
 use crate::{
     api::types::{artwork::*, collections::*},
     database::{
@@ -14,7 +18,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub(super) const AUTOMATIC_CANDIDATES: u16 = 16;
@@ -71,6 +75,7 @@ impl PostgresArtworkRepository {
                     iid,
                     origin: ArtworkOrigin::Selected,
                     crop: ArtworkCrop::default(),
+                    image_source: None,
                 })
             };
             ArtworkPresentation {
@@ -229,8 +234,41 @@ impl PostgresArtworkRepository {
                     iid,
                     origin: ArtworkOrigin::Automatic,
                     crop: ArtworkCrop::default(),
+                    image_source: None,
                 });
             }
+        }
+        // Source information is a response projection of already admitted IIDs.
+        // Never trust a stored hint, inspect another IID, or persist enrichment.
+        let iids: BTreeSet<_> =
+            [&stored.poster, &stored.backdrop, &stored.thumbnail]
+                .into_iter()
+                .flatten()
+                .map(|v| v.iid)
+                .collect();
+        let images = PostgresImageRepository::new(self.pool.clone());
+        let mut sources = BTreeMap::new();
+        for iid in iids {
+            let source = if self.manifest(iid).await?.is_some() {
+                Some(ArtworkImageSource::AttachedBlob)
+            } else {
+                images.lookup_variant_by_iid(iid).await?.map(|image| {
+                    ArtworkImageSource::Catalog {
+                        category: ArtworkImageCategory::from_size(image.imz),
+                    }
+                })
+            };
+            sources.insert(iid, source);
+        }
+        for value in [
+            &mut stored.poster,
+            &mut stored.backdrop,
+            &mut stored.thumbnail,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            value.image_source = sources.get(&value.iid).copied().flatten();
         }
         Ok(stored)
     }
@@ -424,6 +462,7 @@ impl PostgresArtworkRepository {
                 iid,
                 origin,
                 crop: selection.crop,
+                image_source: None,
             });
         }
         let value = serde_json::to_value(&updated)?;

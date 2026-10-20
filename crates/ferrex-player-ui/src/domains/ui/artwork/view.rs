@@ -109,15 +109,37 @@ pub fn entity_image<'a>(
     };
     artwork_image(
         iid,
+        selected
+            .and_then(|v| {
+                v.image_size(variant.category(), None, source_metadata(state))
+            })
+            .or_else(|| {
+                if presentation.is_none() {
+                    Some(ImageSize::poster())
+                } else {
+                    None
+                }
+            }),
         selected.map(|v| v.crop).unwrap_or_default(),
         None,
         width,
         height,
     )
 }
-fn handle_for(iid: Uuid) -> Option<Handle> {
+fn source_metadata(state: &State) -> bool {
+    state
+        .domains
+        .ui
+        .state
+        .artwork
+        .session
+        .as_ref()
+        .and_then(ArtworkSession::source_metadata_version)
+        .is_some()
+}
+fn handle_for(iid: Uuid, size: ImageSize) -> Option<Handle> {
     let service = crate::infra::service_registry::get_image_service()?;
-    let request = ImageRequest::new(iid, ImageSize::poster());
+    let request = ImageRequest::new(iid, size);
     let handle = service.get(&request);
     if handle.is_none() {
         service.request_image(request);
@@ -139,12 +161,15 @@ fn dimensions(handle: &Handle) -> Option<(u32, u32)> {
 }
 fn artwork_image<'a>(
     iid: Option<Uuid>,
+    size: Option<ImageSize>,
     crop: ArtworkCrop,
     preview: Option<Handle>,
     width: f32,
     height: f32,
 ) -> Element<'a, UiMessage> {
-    let handle = preview.or_else(|| iid.and_then(handle_for));
+    let handle = preview.or_else(|| {
+        iid.zip(size).and_then(|(iid, size)| handle_for(iid, size))
+    });
     if let Some(handle) = handle {
         let size = dimensions(&handle);
         let mut widget = image(handle)
@@ -169,10 +194,14 @@ fn artwork_image<'a>(
             .color(theme::MediaServerTheme::TEXT_SECONDARY)
             .into()
     } else {
-        text("Loading artwork…")
-            .size(13)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY)
-            .into()
+        text(if size.is_none() {
+            "Artwork unavailable"
+        } else {
+            "Loading artwork…"
+        })
+        .size(13)
+        .color(theme::MediaServerTheme::TEXT_SECONDARY)
+        .into()
     };
     container(placeholder)
         .center_x(width)
@@ -207,6 +236,12 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                     None,
                 ),
             };
+            let size = iid.and_then(|iid| {
+                let shown = base.filter(|v| v.iid == iid).cloned().unwrap_or(ArtworkVariant {
+                    iid, origin: ArtworkOrigin::Selected, crop: ArtworkCrop::default(), image_source: None,
+                });
+                shown.image_size(e.variant.category(), e.known_sources[index], source_metadata(state))
+            });
             let crop = selection.map(|s| s.crop).unwrap_or_default();
             let available_width = (bounds.width - 48.0 * scale).max(120.0);
             let preview_height = (bounds.height * 0.36)
@@ -286,7 +321,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                         .step(0.01),
                     );
             }
-            let preview = container(artwork_image(iid, crop, preview, pw, ph))
+            let preview = container(artwork_image(iid, size, crop, preview, pw, ph))
                 .center_x(Length::Fill);
             let panel: Element<'_, UiMessage> = if available_width
                 > 720.0 * scale
@@ -326,7 +361,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                 let mut choices = row![].spacing(12);
                 for choice in &e.search.choices {
                     let card = column![
-                        artwork_image(Some(choice.iid), ArtworkCrop::default(), None, 96.0 * scale, 144.0 * scale),
+                        artwork_image(Some(choice.iid), Some(choice.category.image_size()), ArtworkCrop::default(), None, 96.0 * scale, 144.0 * scale),
                         text(choice.title.clone()).size(sizes.font.caption).width(96.0 * scale)
                     ].spacing(6);
                     if let Some(request) = &e.search.request {

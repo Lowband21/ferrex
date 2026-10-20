@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import com.ferrex.android.ui.theme.FerrexLayoutPolicy
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,7 +58,9 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
         title = { Text(chooser?.target?.title ?: operation!!.target.title) },
         text = {
             if (chooser != null) {
-                LazyColumn(modifier = Modifier.height((64 + chooser.destinations.size.coerceAtMost(5) * 56).dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // AlertDialog bounds this body after measuring its title and footer.
+                // Let measured rows determine its height, scrolling only when they exceed it.
+                LazyColumn(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     item { Text("Save to collection") }
                     if (chooser.loading) item { CircularProgressIndicator(color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal) }
                     chooser.error?.let { error -> item {
@@ -66,7 +69,10 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
                     } }
                     if (!chooser.loading && chooser.error == null && chooser.destinations.isEmpty()) item { Text("No editable collections") }
                     items(chooser.destinations, key = { it.identity.id }) { destination ->
-                        TextButton(onClick = { controller.choose(chooser.id, destination.identity.id) }, modifier = Modifier.fillMaxWidth().testTag("collection-destination-${destination.identity.id}")) { Text(destination.title) }
+                        TextButton(onClick = { controller.choose(chooser.id, destination.identity.id) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("collection-destination-${destination.identity.id}")) {
+                            Text(destination.title, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Start)
+                        }
                     }
                 }
             } else if (operation != null) {

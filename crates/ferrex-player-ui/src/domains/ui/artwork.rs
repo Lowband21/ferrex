@@ -60,6 +60,13 @@ impl Variant {
             Self::Thumbnail => 2,
         }
     }
+    fn category(self) -> ArtworkImageCategory {
+        match self {
+            Self::Poster => ArtworkImageCategory::Poster,
+            Self::Backdrop => ArtworkImageCategory::Backdrop,
+            Self::Thumbnail => ArtworkImageCategory::Thumbnail,
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Self::Poster => "Poster",
@@ -95,6 +102,7 @@ pub struct Editor {
     overrides: [Option<ArtworkOverride>; 3],
     variant: Variant,
     search: candidates::Search,
+    known_sources: [Option<(Uuid, ArtworkImageCategory)>; 3],
     uploads: Vec<Staged>,
     pending_upload: Option<files::LocalImage>,
     command: Option<UpdateArtworkRequest>,
@@ -424,7 +432,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     art.editor = Some(Editor {
                         entity: pending.entity, return_entity: entity, title: pending.title, visit: Uuid::new_v4(),
                         base: pending.base, overrides: [pending.command.poster.clone(), pending.command.backdrop.clone(), pending.command.thumbnail.clone()],
-                        variant: Variant::Poster, search: candidates::Search::default(),
+                        variant: Variant::Poster, search: candidates::Search::default(), known_sources: [None; 3],
                         uploads: pending.uploads.into_iter().map(|upload| Staged { upload, preview: None }).collect(),
                         pending_upload: None, command: Some(pending.command), busy: false, unknown: true, conflict: false,
                         error: Some("A previous artwork save needs confirmation. Retry the original save before editing artwork.".into()),
@@ -441,6 +449,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         visit: Uuid::new_v4(),
                         variant: Variant::Poster,
                         search: candidates::Search::default(),
+                        known_sources: [None; 3],
                         uploads: vec![],
                         pending_upload: None,
                         command: None,
@@ -528,6 +537,12 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         Message::Select(token) => {
             if let Some(e) = editable(state) {
                 if e.search.accepts(token, e.visit, e.variant) {
+                    e.known_sources[e.variant.index()] = e
+                        .search
+                        .choices
+                        .iter()
+                        .find(|choice| choice.iid == token.iid)
+                        .map(|choice| (choice.iid, choice.category));
                     e.overrides[e.variant.index()] = Some(ArtworkOverride {
                         source: ArtworkSelection::Existing { iid: token.iid },
                         crop: ArtworkCrop::default(),

@@ -236,6 +236,10 @@ async fn staged_attachment_replay_conflict_reset_and_cleanup(
         .update(f.owner, ArtworkEntity::Channel, f.channel, update.clone())
         .await?;
     assert_eq!(first.poster.as_ref().unwrap().iid, upload.iid);
+    assert_eq!(
+        first.poster.as_ref().unwrap().image_source,
+        Some(ArtworkImageSource::AttachedBlob)
+    );
     assert_eq!(first.revision, 1);
     assert_eq!(
         repo.update(f.owner, ArtworkEntity::Channel, f.channel, update.clone())
@@ -510,6 +514,121 @@ async fn upload_admission_retry_cancel_and_soft_delete(
     assert_eq!(
         remaining, 0,
         "soft deletion must collect the attached bytes atomically"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn source_metadata_cold_cross_slot_read_replay_and_summary_preserve_storage_and_authority(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::database::{
+        repositories::content_access::PostgresContentAccessRepository,
+        repository_ports::content_access::ContentAccessRepository,
+    };
+    let f = fixture(&pool).await?;
+    let repo = PostgresArtworkRepository::new(f.pool.clone());
+    let crop = ArtworkCrop {
+        x: 3334,
+        y: 3334,
+        width: 3333,
+        height: 3333,
+    };
+    let corpus = PostgresContentAccessRepository::new(f.pool.clone())
+        .resolve_corpus(f.owner)
+        .await?;
+    for (revision, (wire, category)) in [
+        ("poster", ArtworkImageCategory::Poster),
+        ("backdrop", ArtworkImageCategory::Backdrop),
+        ("thumbnail", ArtworkImageCategory::Thumbnail),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let iid = Uuid::now_v7();
+        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,$2::text::image_variant,$3,$4,'series',900,600,0,0)")
+            .bind(iid).bind(wire).bind(format!("/{iid}.jpg")).bind(f.series).execute(&f.pool).await?;
+        let command = UpdateArtworkRequest {
+            command_id: Uuid::now_v7(),
+            expected_revision: revision as u64,
+            poster: None,
+            backdrop: None,
+            thumbnail: Some(ArtworkOverride {
+                source: ArtworkSelection::Existing { iid },
+                crop,
+            }),
+        };
+        let original_command = serde_json::to_value(&command)?;
+        let updated = repo
+            .update(
+                f.owner,
+                ArtworkEntity::Collection,
+                f.collection,
+                command.clone(),
+            )
+            .await?;
+        let expected = Some(ArtworkImageSource::Catalog { category });
+        let selected = updated.thumbnail.as_ref().unwrap();
+        assert_eq!(
+            (selected.iid, selected.crop, selected.image_source),
+            (iid, crop, expected)
+        );
+        assert!(updated.poster.is_none() && updated.backdrop.is_none());
+        let stored: Value = sqlx::query_scalar(
+            "SELECT artwork FROM collection_definitions WHERE id=$1",
+        )
+        .bind(f.collection)
+        .fetch_one(&f.pool)
+        .await?;
+        assert!(
+            stored["presentation"]["thumbnail"]
+                .get("image_source")
+                .is_none()
+        );
+        let receipt: (Value, Value) = sqlx::query_as("SELECT request,response FROM artwork_commands WHERE owner_id=$1 AND command_id=$2").bind(f.owner).bind(command.command_id).fetch_one(&f.pool).await?;
+        assert_eq!(receipt.0, original_command);
+        assert!(receipt.1["thumbnail"].get("image_source").is_none());
+        // A separate repository instance has no chooser/Browse state.
+        let cold = PostgresArtworkRepository::new(f.pool.clone())
+            .get(f.owner, ArtworkEntity::Collection, f.collection)
+            .await?;
+        assert_eq!(cold, updated);
+        assert_eq!(
+            repo.update(
+                f.owner,
+                ArtworkEntity::Collection,
+                f.collection,
+                command
+            )
+            .await?,
+            updated
+        );
+        let mut input = cold.without_image_sources();
+        input.thumbnail.as_mut().unwrap().image_source =
+            Some(ArtworkImageSource::AttachedBlob);
+        let summary = repo.project_from_media(&corpus, input, vec![]).await?;
+        assert_eq!(summary, updated); // Stored/untrusted hints cannot override intrinsic source.
+        let after: Value = sqlx::query_scalar(
+            "SELECT artwork FROM collection_definitions WHERE id=$1",
+        )
+        .bind(f.collection)
+        .fetch_one(&f.pool)
+        .await?;
+        assert_eq!(stored, after);
+    }
+    assert!(
+        repo.get(f.other, ArtworkEntity::Collection, f.collection)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1").bind(f.owner).execute(&f.pool).await?;
+    let denied = repo
+        .get(f.owner, ArtworkEntity::Collection, f.collection)
+        .await?;
+    assert!(
+        denied.poster.is_none()
+            && denied.backdrop.is_none()
+            && denied.thumbnail.is_none()
     );
     Ok(())
 }

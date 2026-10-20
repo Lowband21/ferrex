@@ -43,7 +43,8 @@ import kotlin.math.roundToInt
     compactStatus: Boolean = false, sourceKey: ImageRequestKey? = null) {
     val ui = LocalArtworkUi.current
     val context = LocalContext.current
-    val key = variant?.imageKey(slot, sourceKey)
+    val state = ui?.controller?.state?.collectAsState()?.value
+    val key = variant?.imageKey(slot, sourceKey, state?.sourceMetadataVersion)
     DisposableEffect(ui?.demand, key, localPath) {
         if(key != null && localPath == null && ui != null) ui.demand[key] = (ui.demand[key] ?: 0) + 1
         onDispose { if(key != null && ui != null) { val count = (ui.demand[key] ?: 1) - 1; if(count <= 0) ui.demand.remove(key) else ui.demand[key] = count } }
@@ -63,7 +64,7 @@ import kotlin.math.roundToInt
                 contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
         } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = key?.category ?: slot.category,
             placeholderRole = if (compactStatus) com.ferrex.android.ui.components.MediaArtPlaceholderRole.CompactStatus else com.ferrex.android.ui.components.MediaArtPlaceholderRole.Default)
-        else Text("No artwork", style = MaterialTheme.typography.labelSmall, color = com.ferrex.android.ui.theme.ModernBrowseTheme.Muted)
+        else Text(if (variant != null && key == null) "Artwork unavailable" else "No artwork", style = MaterialTheme.typography.labelSmall, color = com.ferrex.android.ui.theme.ModernBrowseTheme.Muted)
     }
 }
 internal class ArtworkCropScale(private val crop: ArtworkCrop) : ContentScale {

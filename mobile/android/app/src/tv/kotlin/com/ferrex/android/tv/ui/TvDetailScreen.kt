@@ -610,7 +610,7 @@ private fun TvDetailStatusSlab(
                     surfaceKey = recoverySurfaceKey,
                     focusRestorer = focusRestorer,
                     autoFocus = autoFocus,
-                    title = "Recovery and diagnostics",
+                    title = null,
                     testTag = "${slab.testTag}.actions",
                     contentDescription = "Recovery actions for ${slab.title}",
                 )

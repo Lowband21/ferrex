@@ -37,7 +37,7 @@ internal class ArtworkViewModel : ViewModel() {
                     override fun save(draft: ArtworkDraft?) {
                         if(draft == null) { file.delete(); return }
                         val stream = file.startWrite()
-                        try { stream.write(artworkJson.encodeToString(draft).toByteArray()); file.finishWrite(stream) }
+                        try { stream.write(artworkJson.encodeToString(draft.forJournal()).toByteArray()); file.finishWrite(stream) }
                         catch(e: Exception) { file.failWrite(stream); throw e }
                     }
                 }

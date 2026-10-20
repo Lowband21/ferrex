@@ -6,6 +6,12 @@ pub struct NativeServiceVersion {
     pub version: u32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtworkServiceCapabilities {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_metadata_version: Option<u32>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeServiceCapabilities {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -19,7 +25,7 @@ pub struct HistoryCapability {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artwork: Option<NativeServiceVersion>,
+    pub artwork: Option<ArtworkServiceCapabilities>,
     pub schema_version: u32,
     pub server_id: Uuid,
     pub home: Option<HomeServiceCapabilities>,

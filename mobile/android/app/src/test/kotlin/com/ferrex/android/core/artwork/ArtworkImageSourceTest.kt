@@ -33,7 +33,7 @@ class ArtworkImageSourceTest {
         val presentation = ArtworkPresentation(3, poster = poster)
         val sources = ArtworkSlot.entries.map { presentation.imageSource(it)!! }
         sources.forEach { assertEquals(poster, it.variant); assertEquals(crop, it.variant.crop) }
-        val keys = sources.map { it.key }.distinct()
+        val keys = sources.map { requireNotNull(it.key) }.distinct()
         MockWebServer().use { server ->
             server.start()
             server.dispatcher = object : Dispatcher() {
@@ -68,13 +68,13 @@ class ArtworkImageSourceTest {
     }
 
     @Test fun explicitVariantsKeepTheirOwnSourceAndCropAndEmptyPresentationCreatesNoDemand() {
-        val backdrop = ArtworkVariant(UUID.randomUUID().toString(), "selected", ArtworkCrop(100, 200, 6000, 5000))
-        val thumbnail = ArtworkVariant(UUID.randomUUID().toString(), "selected", ArtworkCrop(20, 40, 9000, 8000))
+        val backdrop = ArtworkVariant(UUID.randomUUID().toString(), "selected", ArtworkCrop(100, 200, 6000, 5000), ArtworkImageSource("catalog", "backdrop"))
+        val thumbnail = ArtworkVariant(UUID.randomUUID().toString(), "selected", ArtworkCrop(20, 40, 9000, 8000), ArtworkImageSource("catalog", "thumbnail"))
         val presentation = ArtworkPresentation(3, poster, backdrop, thumbnail)
         assertEquals(backdrop, presentation.imageSource(ArtworkSlot.Backdrop)!!.variant)
-        assertEquals(BrowseImageCategory.Backdrop, presentation.imageSource(ArtworkSlot.Backdrop)!!.key.category)
+        assertEquals(BrowseImageCategory.Backdrop, presentation.imageSource(ArtworkSlot.Backdrop)!!.key!!.category)
         assertEquals(thumbnail, presentation.imageSource(ArtworkSlot.Thumbnail)!!.variant)
-        assertEquals(BrowseImageCategory.Episode, presentation.imageSource(ArtworkSlot.Thumbnail)!!.key.category)
+        assertEquals(BrowseImageCategory.Episode, presentation.imageSource(ArtworkSlot.Thumbnail)!!.key!!.category)
         ArtworkSlot.entries.forEach { assertNull(ArtworkPresentation(3).imageSource(it)) }
     }
 
@@ -89,7 +89,6 @@ class ArtworkImageSourceTest {
             assertEquals(crop, poster.crop)
         }
         val other = ImageRequestKey(UUID.randomUUID().toString(), BrowseImageCategory.Backdrop)
-        assertEquals(posterId, poster.imageKey(ArtworkSlot.Thumbnail, other).iid)
-        assertNotEquals(other, poster.imageKey(ArtworkSlot.Thumbnail, other))
+        assertNull(poster.imageKey(ArtworkSlot.Thumbnail, other))
     }
 }

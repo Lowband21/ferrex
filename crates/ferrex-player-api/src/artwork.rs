@@ -15,6 +15,7 @@ use uuid::Uuid;
 pub struct ArtworkSession {
     client: ApiClient,
     lineage: NativeLineage,
+    source_metadata_version: Option<u32>,
 }
 impl std::fmt::Debug for ArtworkSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -42,15 +43,27 @@ impl ApiClient {
                 )
                 .await?;
             if caps.schema_version != 1
-                || !caps.artwork.is_some_and(|a| a.version == ARTWORK_VERSION)
+                || !caps
+                    .artwork
+                    .as_ref()
+                    .is_some_and(|a| a.version == ARTWORK_VERSION)
             {
                 return Err(HistoryError::read(HistoryFailure::Unsupported));
             }
-            Ok(ArtworkSession { client, lineage })
+            Ok(ArtworkSession {
+                client,
+                lineage,
+                source_metadata_version: caps
+                    .artwork
+                    .and_then(|a| a.source_metadata_version),
+            })
         }
     }
 }
 impl ArtworkSession {
+    pub fn source_metadata_version(&self) -> Option<u32> {
+        self.source_metadata_version
+    }
     pub fn current(&self) -> bool {
         self.client
             .check_native_lineage(&self.lineage, Delivery::ReadOnly)

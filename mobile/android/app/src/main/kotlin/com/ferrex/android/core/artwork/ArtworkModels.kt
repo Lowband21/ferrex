@@ -1,6 +1,9 @@
 package com.ferrex.android.core.artwork
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import com.ferrex.android.core.image.BackdropImageSize
 import kotlinx.serialization.json.Json
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
@@ -12,21 +15,47 @@ internal val artworkJson = Json { ignoreUnknownKeys = true; encodeDefaults = tru
 @Serializable data class ArtworkCrop(val x: Int = 0, val y: Int = 0, val width: Int = 10000, val height: Int = 10000) {
     init { require(x >= 0 && y >= 0 && width in 1..10000 && height in 1..10000 && x + width <= 10000 && y + height <= 10000) }
 }
-@Serializable data class ArtworkVariant(val iid: String, val origin: String, val crop: ArtworkCrop = ArtworkCrop())
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable data class ArtworkVariant(val iid: String, val origin: String, val crop: ArtworkCrop = ArtworkCrop(),
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val image_source: ArtworkImageSource? = null)
+@Serializable data class ArtworkImageSource(val kind: String, val category: String? = null) {
+    fun key(iid: String, slot: ArtworkSlot): ImageRequestKey? = when(kind) {
+        "attached_blob" -> ImageRequestKey(iid, slot.category)
+        "catalog" -> when(category) {
+            "poster" -> ImageRequestKey(iid, BrowseImageCategory.Poster)
+            "backdrop" -> ImageRequestKey(iid, BrowseImageCategory.Backdrop, BackdropImageSize.W780)
+            "thumbnail" -> ImageRequestKey(iid, BrowseImageCategory.Episode)
+            "profile" -> ImageRequestKey(iid, BrowseImageCategory.Profile)
+            else -> null
+        }
+        else -> null
+    }
+}
+data class ArtworkCapabilities(val supported: Boolean, val sourceMetadataVersion: Int? = null)
 @Serializable data class ArtworkPresentation(val revision: Long, val poster: ArtworkVariant? = null, val backdrop: ArtworkVariant? = null, val thumbnail: ArtworkVariant? = null) {
     fun variant(slot: ArtworkSlot) = when (slot) { ArtworkSlot.Poster -> poster; ArtworkSlot.Backdrop -> backdrop; ArtworkSlot.Thumbnail -> thumbnail }
     fun command(): ArtworkCommand = ArtworkCommand(expected_revision = revision, poster = poster.override(), backdrop = backdrop.override(), thumbnail = thumbnail.override())
 }
 /** The display frame may inherit a poster; its manifest key still belongs to that source slot. */
-data class ArtworkImageSource(val variant: ArtworkVariant, val sourceSlot: ArtworkSlot) {
-    val key: ImageRequestKey get() = variant.imageKey(sourceSlot)
+data class ArtworkDisplaySource(val variant: ArtworkVariant, val sourceSlot: ArtworkSlot) {
+    val key: ImageRequestKey? get() = variant.imageKey(sourceSlot)
 }
-fun ArtworkPresentation.imageSource(target: ArtworkSlot): ArtworkImageSource? =
-    variant(target)?.let { ArtworkImageSource(it, target) }
-        ?: poster?.let { ArtworkImageSource(it, ArtworkSlot.Poster) }
+fun ArtworkPresentation.imageSource(target: ArtworkSlot): ArtworkDisplaySource? =
+    variant(target)?.let { ArtworkDisplaySource(it, target) }
+        ?: poster?.let { ArtworkDisplaySource(it, ArtworkSlot.Poster) }
 /** A known chooser key is provenance for this exact IID, never permission to replace it. */
-fun ArtworkVariant.imageKey(target: ArtworkSlot, knownSource: ImageRequestKey? = null): ImageRequestKey =
-    knownSource?.takeIf { it.iid == iid } ?: ImageRequestKey(iid, target.category)
+fun ArtworkVariant.imageKey(target: ArtworkSlot, knownSource: ImageRequestKey? = null, sourceMetadataVersion: Int? = null): ImageRequestKey? {
+    image_source?.let { return it.key(iid, target) }
+    knownSource?.takeIf { it.iid == iid }?.let { return it }
+    // v1 automatic slots are canonical, and attached uploads accept every category.
+    if (origin == "automatic" || origin == "uploaded") return ImageRequestKey(iid, target.category)
+    // v1 Poster/Backdrop choosers are category restricted. Thumbnail accepts several sources.
+    if (sourceMetadataVersion == null && target != ArtworkSlot.Thumbnail) return ImageRequestKey(iid, target.category)
+    return null
+}
+fun ArtworkPresentation.withoutImageSources() = copy(poster = poster?.copy(image_source = null),
+    backdrop = backdrop?.copy(image_source = null), thumbnail = thumbnail?.copy(image_source = null))
+internal fun ArtworkDraft.forJournal() = copy(base = base.withoutImageSources())
 private fun ArtworkVariant?.override(): ArtworkOverride? = this?.takeIf { it.origin != "automatic" }?.let { ArtworkOverride(ArtworkSource("existing", iid = it.iid), it.crop) }
 @Serializable enum class ArtworkSlot(val label: String, val category: BrowseImageCategory) {
     Poster("Poster", BrowseImageCategory.Poster), Backdrop("Backdrop", BrowseImageCategory.Backdrop), Thumbnail("Thumbnail", BrowseImageCategory.Episode)
@@ -49,7 +78,7 @@ internal fun ArtworkDraft.requiresDiscardConfirmation(): Boolean = conflict || s
     ArtworkSlot.entries.any { command.variant(it) != base.variant(it).override() }
 data class ArtworkState(val supported: Boolean = false, val presentations: Map<ArtworkEntity, ArtworkPresentation> = emptyMap(),
     val draft: ArtworkDraft? = null, val busy: Boolean = false, val message: String? = null,
-    val search: ArtworkCandidateSearch = ArtworkCandidateSearch())
+    val search: ArtworkCandidateSearch = ArtworkCandidateSearch(), val sourceMetadataVersion: Int? = null)
 /** A queued close uses this command's latest edits, never a replacement editor's draft. */
 internal fun ArtworkState.currentDraftForClose(rendered: ArtworkDraft): ArtworkDraft? = draft?.takeIf {
     it.entity == rendered.entity && it.command.command_id == rendered.command.command_id
