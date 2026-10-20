@@ -18,6 +18,11 @@ import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.companion.*
 import com.ferrex.android.core.companion.wire.TransferState
 import com.ferrex.android.ui.theme.ModernBrowseTheme as T
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
 @Composable fun PhoneDestinationChooser(state: CompanionState, now: Long, refreshing: Boolean,
     onChoose: (ReceiverKey) -> Unit, onRefresh: () -> Unit, onDismiss: () -> Unit) {
@@ -104,6 +109,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
     onCheckStatus: (String?) -> Unit, onDismiss: () -> Unit,
     history: List<CompanionTransferHistory> = emptyList(), checkingHistory: Boolean = false,
     historyProblem: String? = null, onCheckHistory: () -> Unit = {}) {
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     CompanionSheet("Transfer playback", onDismiss) {
         val operation = state.operation?.takeIf { it.operation.command is CompanionCommand.Transfer }
         val transfer = operation?.operation?.command as? CompanionCommand.Transfer
@@ -113,7 +119,9 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
             Text("Recent transfers", color = T.Muted, fontSize = 13.sp)
             history.filterNot { pending && it.operationId == operation?.operation?.id }.takeLast(10).reversed().forEach { item ->
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Previous transfer", fontSize = 15.sp)
+                    // The retained receipt has no historical device labels or media title.
+                    val acceptedTime = transferAcceptanceTime(item.receipt?.acceptedAt, locale)
+                    Text(acceptedTime?.let { "Accepted $it" } ?: "Acceptance time unavailable", fontSize = 15.sp)
                     Text(when (item.receipt?.state) {
                         TransferState.DestinationStarted -> "Destination started"
                         TransferState.DestinationStartUnknown -> "Destination start unconfirmed"
@@ -179,6 +187,13 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
             CompanionOperationNotice(operation?.status, operation?.operation?.id, onCheckStatus)
         }
     }
+}
+
+private fun transferAcceptanceTime(acceptedAt: String?, locale: Locale): String? = acceptedAt?.let { value ->
+    runCatching {
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.LONG)
+            .withLocale(locale).withZone(ZoneId.systemDefault()).format(Instant.parse(value))
+    }.getOrNull()
 }
 
 @Composable private fun DestinationRow(target: CompanionTarget, selected: Boolean, label: String, enabled: Boolean = true, onClick: () -> Unit) {
