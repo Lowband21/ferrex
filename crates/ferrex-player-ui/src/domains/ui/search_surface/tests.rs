@@ -124,6 +124,8 @@ async fn detached_viewport_rejects_retired_windows_queries_tabs_and_sessions() {
     drop(close(&mut s));
     drop(pop_out(&mut s));
     let current = viewport::identity(&s).unwrap();
+    let current_window = s.search_window_id;
+    let previous_session = s.domains.ui.state.search_sessions.active;
     assert_ne!(retired, current);
     detached_scroll(&mut s, retired, SearchMessage::ResultsScrolled(999.0));
     assert_eq!(viewport::position(&s, current).0, 317.0);
@@ -133,12 +135,20 @@ async fn detached_viewport_rejects_retired_windows_queries_tabs_and_sessions() {
         SearchMessage::UpdateQuery("new intention".into()),
     ));
     let new_query = viewport::identity(&s).unwrap();
+    assert_eq!(s.search_window_id, current_window);
+    assert_ne!(s.domains.ui.state.search_sessions.active, previous_session);
+    assert_eq!(
+        s.domains.search.state.presentation,
+        SearchPresentation::DetachedWindow
+    );
+    assert_ne!(new_query, current);
     detached_scroll(&mut s, current, SearchMessage::ResultsScrolled(999.0));
     assert_eq!(
         viewport::position(&s, new_query).0,
         s.domains.search.state.window_scroll_offset
     );
     detached_scroll(&mut s, new_query, SearchMessage::ResultsScrolled(173.0));
+    assert_eq!(viewport::position(&s, new_query).0, 173.0);
     drop(crate::domains::search::update::update(
         &mut s,
         SearchMessage::SetMediaTab(SearchMediaTab::Movies),

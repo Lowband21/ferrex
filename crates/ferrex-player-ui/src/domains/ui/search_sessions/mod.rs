@@ -525,6 +525,9 @@ pub fn before_query_edit(state: &mut State, query: &str) {
             || state.domains.ui.state.exploration.pending().is_some())
     {
         // The public update wrapper checkpoints before this rotation.
+        let detached = state.domains.search.state.presentation
+            == crate::domains::search::types::SearchPresentation::DetachedWindow
+            && state.search_window_id.is_some();
         let draft = SearchCheckpoint::capture(&state.domains.search.state);
         retain_active(state);
         let s = &mut state.domains.ui.state.search_sessions;
@@ -532,8 +535,12 @@ pub fn before_query_edit(state: &mut State, query: &str) {
         s.legacy = false;
         s.generation = s.generation.wrapping_add(1);
         state.domains.search.state = draft.restore(s.generation);
-        state.domains.search.state.presentation =
-            crate::domains::search::types::SearchPresentation::Page;
+        // Rotating a retained results session does not move its native editor.
+        state.domains.search.state.presentation = if detached {
+            crate::domains::search::types::SearchPresentation::DetachedWindow
+        } else {
+            crate::domains::search::types::SearchPresentation::Page
+        };
         state.domains.ui.state.view =
             ViewState::Search(Route::Results(s.active));
     }
