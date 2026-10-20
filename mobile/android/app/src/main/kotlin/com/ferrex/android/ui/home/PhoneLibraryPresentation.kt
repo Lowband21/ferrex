@@ -121,6 +121,7 @@ internal fun LibraryDestinationContent(
     onRepairSeriesCache: (() -> Unit)? = null,
     seriesMetadataLoading: Boolean = false,
     seriesMetadataError: String? = null,
+    onRetryQuery: () -> Unit = onSyncSelected,
     contextContent: (@Composable () -> Unit)? = null,
 ) {
     var showStatus by remember { mutableStateOf(false) }
@@ -147,18 +148,21 @@ internal fun LibraryDestinationContent(
             }
             androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
             contextContent?.invoke()
-            if (selectedTab == HomeLibraryTab.Series && (seriesMetadataLoading || seriesMetadataError != null)) {
+            if (seriesMetadataLoading || seriesMetadataError != null) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(seriesMetadataError ?: "Loading series artwork and summaries…", style = MaterialTheme.typography.bodySmall,
+                    Text(seriesMetadataError ?: "Loading artwork and summaries…", style = MaterialTheme.typography.bodySmall,
                         color = PhoneMediaColors.Secondary, modifier = Modifier.weight(1f))
-                    if (seriesMetadataError != null) TextButton(onClick = onSyncSelected) { Text("Retry") }
+                    if (seriesMetadataError != null) TextButton(onClick = onRetryQuery) { Text("Retry") }
                 }
             }
             val queryOrder = browseQuery.currentOrder
             if (queryOrder == null) {
                 Box(Modifier.fillMaxWidth().weight(1f).padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
-                    Text(browseQuery.state.error ?: if (browseQuery.state.loading) "Updating Browse…" else "Browse results not ready",
-                        color = PhoneMediaColors.Secondary)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(browseQuery.state.error ?: if (browseQuery.state.loading) "Updating Browse…" else "Browse results not ready",
+                            color = PhoneMediaColors.Secondary)
+                        if (!browseQuery.state.loading) TextButton(onClick = onRetryQuery) { Text("Retry") }
+                    }
                 }
             } else if (queryOrder.counts.matched == 0) {
                 Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {

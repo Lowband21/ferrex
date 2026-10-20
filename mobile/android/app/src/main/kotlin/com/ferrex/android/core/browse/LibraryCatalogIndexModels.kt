@@ -2,6 +2,7 @@ package com.ferrex.android.core.browse
 
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.collections.CollectionCardSummary
 import com.ferrex.android.core.collections.CollectionBrowseObservation
 import com.ferrex.android.core.collections.CollectionAuthoringAuthority
 import com.ferrex.android.core.collections.collectionCanonicalHash
@@ -213,6 +214,26 @@ internal fun resolveLibraryMovieOrder(
         is LibraryIndexResult.Unsupported -> resolved
         is LibraryIndexResult.Preparing -> resolved
         is LibraryIndexResult.Incomplete -> resolved
+    }
+}
+
+internal fun libraryEntryKey(entry: LibraryCatalogEntry) = "${entry.media_id.kind}:${entry.library_id}:${entry.media_id.id}"
+
+/** The validated index owns every position; archive coverage is only a presentation fast path. */
+internal fun movieIndexCards(library: LibraryInfo, items: List<LibraryCatalogEntry>,
+    summaries: Map<CollectionMediaId, CollectionCardSummary>, cached: CachedMovieLibrary?,
+    backdropSize: BackdropImageSize?): List<LibraryMediaCard> {
+    val unambiguousCache = cached?.takeIf { it.library.id == library.id &&
+        it.accessor.distinctMovieIdentityCount == it.accessor.movieCount }
+    return items.map { entry ->
+        val summary = summaries[entry.media_id]
+        val card = if (summary != null) summary.takeIf { it.library_id == entry.library_id }?.card(backdropSize)
+        else unambiguousCache?.accessor?.movieById(entry.media_id.id)
+            ?.takeIf { it.libraryId.toUuidString() == entry.library_id }
+            ?.let { LibraryBrowseModels.movieCard(library, it, backdropSize) }
+        card?.copy(stableKey = libraryEntryKey(entry), libraryName = library.name)
+            ?: LibraryMediaCard(libraryEntryKey(entry), if (summary != null) "Movie unavailable" else "Loading movie…", "Movie", library.name,
+                MediaRouteArgs(BrowseMediaType.Movie, entry.media_id.id, entry.library_id, BrowseSourceSurface.LibraryGrid), null, null, null)
     }
 }
 

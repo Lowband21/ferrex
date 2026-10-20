@@ -514,8 +514,8 @@ internal fun PhoneHomeScreen(
             else -> Unit
         }
     }
-    val currentSeriesOrder = browseQuery.admittedOrder?.takeIf { it.library.kind == LibraryKind.Series }
-    val seriesSummaryState = browseQuery.summaries
+    val currentLibraryOrder = browseQuery.admittedOrder
+    val browseSummaryState = browseQuery.summaries
     val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
         if (selectedTab == HomeLibraryTab.Movies) browseQuery.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
     val selectedSeriesCards = if (selectedTab == HomeLibraryTab.Series) browseQuery.cards else emptyList()
@@ -792,9 +792,9 @@ internal fun PhoneHomeScreen(
     fun collectionCard(member: CollectionMember) = cachedBrowse.cardForMember(member)
         ?: collectionSummaries[member.mediaId]?.card(browseBackdropSize)
     fun cardPresentation(card: LibraryMediaCard) = cachedBrowse.presentation(card)
-        ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() ?: seriesSummaryState.cards[it]?.presentation() ?: collectionLibrary.query.summaries.cards[it]?.presentation() }
+        ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() ?: browseSummaryState.cards[it]?.presentation() ?: collectionLibrary.query.summaries.cards[it]?.presentation() }
     val collectionViewRows = remember(collectionViewBase, collectionEditDisplay, collectionViewDemand, cachedBrowse, collectionSummaries,
-        browseBackdropSize, seriesSummaryState.cards, collectionLibrary.query.summaries.cards) {
+        browseBackdropSize, browseSummaryState.cards, collectionLibrary.query.summaries.cards) {
         collectionViewBase?.items.orEmpty().map { item ->
             val member = collectionEditDisplay.memberFor(item)
             val card = member?.takeIf { item.item_key in collectionViewDemand }?.let(::collectionCard)
@@ -817,8 +817,8 @@ internal fun PhoneHomeScreen(
     val collectionCards = collectionMemberCards + collectionQueryImageCards
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
     val gridCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
-    val libraryItemKeys = remember(selectedTab, gridCards, currentSeriesOrder) {
-        if (selectedTab == HomeLibraryTab.Series && currentSeriesOrder == null) emptyList()
+    val libraryItemKeys = remember(selectedTab, gridCards, currentLibraryOrder) {
+        if (currentLibraryOrder == null) emptyList()
         else listOf("browse-section:${selectedTab.name}") + gridCards.map { it.stableKey }
     }
     val activeLibraryId = if (selectedTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId
@@ -836,7 +836,7 @@ internal fun PhoneHomeScreen(
     val libraryGridVisibleKeys by remember(libraryGridState) {
         derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
     }
-    LaunchedEffect(browseQuery.controls, currentSeriesOrder, libraryGridVisibleKeys, browseVisible) {
+    LaunchedEffect(browseQuery.controls, currentLibraryOrder, libraryGridVisibleKeys, browseVisible) {
         if (browseVisible) browseQuery.loadVisible(libraryGridVisibleKeys)
     }
     // Observe scroll in composition; reading it only inside SideEffect misses physical scroll updates.
@@ -1750,7 +1750,8 @@ internal fun PhoneHomeScreen(
                             else coroutineScope.launch { if (browseViewCurrent()) browseQuery.controls?.refreshApplied() }
                         },
                         onRepairSeriesCache = { syncSelectedLibrary() },
-                        seriesMetadataLoading = seriesSummaryState.loading, seriesMetadataError = seriesSummaryState.error,
+                        seriesMetadataLoading = browseSummaryState.loading, seriesMetadataError = browseSummaryState.error,
+                        onRetryQuery = { coroutineScope.launch { if (browseViewCurrent()) browseQuery.controls?.refreshApplied() } },
                         onClearSelected = { clearSelectedLibraryCache() },
                         onChangeServer = onChangeServer,
                         onResetConnection = onResetConnection,

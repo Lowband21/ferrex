@@ -36,7 +36,8 @@ class LibraryBrowseQueryTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
         transport.capability = LibraryIndexResult.Success(capabilities())
         val retained = mutableListOf<LibraryBrowseSelection>()
-        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler))) { _, _, value -> retained += value }
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)),
+            retain = { _, _, value -> retained += value })
         controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies))
         controls.refreshApplied(); assertEquals(10, controls.state.value.allowedSortFields.size)
         controls.editDraft(rich()); assertTrue(controls.state.value.canApply)
@@ -106,7 +107,8 @@ class LibraryBrowseQueryTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
         transport.capability = LibraryIndexResult.Success(capabilities())
         var retained = LibraryBrowseSelection()
-        fun owner() = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler))) { _, _, value -> retained = value }
+        fun owner() = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)),
+            retain = { _, _, value -> retained = value })
         var controls = owner()
         val library = LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)
         controls.bind(binding, library); controls.refreshApplied()
@@ -213,12 +215,12 @@ class LibraryBrowseQueryTest {
         transport.capability = LibraryIndexResult.Success(capabilities())
         lateinit var controls: LibraryBrowseControls
         var rebindOnRetain = false
-        controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler))) { _, _, _ ->
+        controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)), retain = { _, _, _ ->
             if (rebindOnRetain) {
                 transport.current = replacement
                 controls.bind(replacement, LibraryInfo(INDEX039_LIBRARY, "Replacement library", LibraryKind.Movies))
             }
-        }
+        })
         controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies))
         controls.refreshApplied()
         val reads = transport.requests.size

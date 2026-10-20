@@ -164,6 +164,8 @@ internal fun PhoneBrowseQueryEditor(
                 if (shortWindow) EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
                     Modifier.padding(end = 12.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
             }
+            if (shortWindow) EditorErrors(state, Modifier.fillMaxWidth()
+                .background(ModernBrowseTheme.Canvas.copy(alpha = .93f)).padding(horizontal = 16.dp))
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
                 item("library") {
@@ -211,22 +213,29 @@ internal fun PhoneBrowseQueryEditor(
                         }
                     }
                 }
-                item("errors") {
-                    val errors = listOfNotNull(state.error, state.draftError?.takeIf { it !in state.inputErrors.values }).distinct()
-                    errors.forEach { Text(it, Modifier.padding(vertical = 8.dp), color = FerrexDesignTokens.Palette.Error, fontSize = 12.sp, lineHeight = 18.sp) }
-                }
             }
             if (!shortWindow) {
                 HorizontalDivider(color = EditorLine)
-                Row(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    EditorButton("Cancel", callbacks.onCancel, Modifier.widthIn(min = 105.dp).testTag("phone-browse-query-cancel"))
-                    Spacer(Modifier.weight(1f))
-                    EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
-                        Modifier.widthIn(min = 140.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
+                Column(Modifier.fillMaxWidth().background(ModernBrowseTheme.Drawer).padding(horizontal = 16.dp)) {
+                    EditorErrors(state)
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        EditorButton("Cancel", callbacks.onCancel, Modifier.widthIn(min = 105.dp).testTag("phone-browse-query-cancel"))
+                        Spacer(Modifier.weight(1f))
+                        EditorButton(if (state.loading) "Applying…" else "Apply", callbacks.onApply,
+                            Modifier.widthIn(min = 140.dp).testTag("phone-browse-query-apply"), enabled = state.canApply, primary = true)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun EditorErrors(state: LibraryBrowseControlsState, modifier: Modifier = Modifier) {
+    val errors = listOfNotNull(state.error, state.draftError?.takeIf { it !in state.inputErrors.values }).distinct()
+    if (errors.isNotEmpty()) Column(modifier) {
+        errors.forEach { Text(it, Modifier.padding(vertical = 8.dp), color = FerrexDesignTokens.Palette.Error, fontSize = 12.sp, lineHeight = 18.sp) }
     }
 }
 
