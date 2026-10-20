@@ -331,12 +331,13 @@ impl Frame {
         self.drain(task).await;
     }
 
-    fn raw_enter(&mut self) -> (bool, Vec<DomainMessage>) {
+    fn raw_event(
+        &mut self,
+        event: &Event,
+        cursor: mouse::Cursor,
+    ) -> (bool, Vec<DomainMessage>) {
         let mut messages = Vec::new();
-        let mut captured = false;
-        for event in
-            iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
-        {
+        let captured = {
             let mut element = view(&self.state);
             self.tree.diff(&element);
             let node = element.as_widget_mut().layout(
@@ -347,17 +348,96 @@ impl Frame {
             let mut shell = Shell::new(&mut messages);
             element.as_widget_mut().update(
                 &mut self.tree,
-                &event,
+                event,
                 Layout::new(&node),
-                mouse::Cursor::Unavailable,
+                cursor,
                 &self.renderer,
                 &mut iced_test::core::clipboard::Null,
                 &mut shell,
                 &Rectangle::with_size(self.size),
             );
-            captured |= shell.is_event_captured();
+            shell.is_event_captured()
+        };
+        (captured, messages)
+    }
+
+    fn raw_enter(&mut self) -> (bool, Vec<DomainMessage>) {
+        let mut captured = false;
+        let mut messages = Vec::new();
+        for event in
+            iced_test::simulator::tap_key(Key::Named(Named::Enter), None)
+        {
+            let (status, output) =
+                self.raw_event(&event, mouse::Cursor::Unavailable);
+            captured |= status;
+            messages.extend(output);
         }
         (captured, messages)
+    }
+
+    async fn raw_input(&mut self, event: Event, cursor: mouse::Cursor) -> bool {
+        fn query_edit(message: &DomainMessage) -> bool {
+            match message {
+                DomainMessage::Search(
+                    crate::domains::search::SearchMessage::UpdateQuery(_),
+                ) => true,
+                DomainMessage::ContentScoped { message, .. }
+                | DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::SearchSession(
+                        crate::domains::ui::search_sessions::Message::Forward {
+                            message,
+                            ..
+                        },
+                    ),
+                ) => query_edit(message),
+                _ => false,
+            }
+        }
+        let (captured, messages) = self.raw_event(&event, cursor);
+        for message in messages {
+            let editing = query_edit(&message);
+            let task = self.output(message);
+            if editing {
+                // Exercise the real synchronous draft reducer; this input
+                // regression does not submit each intermediate lookup debounce.
+                drop(task);
+            } else {
+                self.drain(task).await;
+            }
+        }
+        captured
+    }
+
+    async fn hardware_text(&mut self, text: &str) {
+        for character in text.chars() {
+            let key = if character == ' ' {
+                Key::Named(Named::Space)
+            } else {
+                Key::Character(character.to_string().into())
+            };
+            for event in iced_test::simulator::tap_key(
+                key,
+                Some(character.to_string().into()),
+            ) {
+                self.raw_input(event, mouse::Cursor::Unavailable).await;
+            }
+        }
+    }
+
+    async fn click_input_control(&mut self, id: Id) {
+        let measured = self.measurement();
+        let node = measured.nodes.iter().find(|node| node.id == id).unwrap();
+        let position = clipped_bounds(
+            node.bounds,
+            &node.regions,
+            Rectangle::with_size(self.size),
+        )
+        .expect("the actual pointer target is visible")
+        .center();
+        for event in iced_test::simulator::click() {
+            self.raw_input(event, mouse::Cursor::Available(position))
+                .await;
+        }
     }
 
     async fn layout_tick(&mut self) {
@@ -719,6 +799,150 @@ async fn d6_constrained_browse_measures_each_pane_and_releases_native_enter_to_h
 }
 
 #[tokio::test]
+async fn d6_couch_search_hardware_text_keeps_native_editor_and_remote_key_ownership()
+ {
+    use crate::domains::ui::{
+        shell_ui::search_keyboard as keyboard, types::ViewState,
+    };
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    state.domains.ui.state.view = ViewState::UserSettings;
+    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    state.domains.search.state.query.clear();
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.size = Size::new(1440.0, 900.0);
+    frame.controller(SpatialAction::Activate).await;
+    assert!(frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    let remote_key = frame.state.domains.search.state.tenfoot_keyboard.focus();
+    let query = "Lighthearted adventure movies where friends work together";
+    frame.hardware_text(query).await;
+    assert_eq!(frame.state.domains.search.state.query, query);
+    assert_eq!(
+        frame.state.domains.search.state.tenfoot_keyboard.focus(),
+        remote_key
+    );
+    let input = keyboard::Field::Query.id();
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|node| node.id == input && node.focused)
+    );
+
+    frame.operate(Box::new(operation::text_input::move_cursor_to::<()>(
+        input, 6,
+    )));
+    frame.hardware_text("-").await;
+    let mut expected = query.to_owned();
+    expected.insert(6, '-');
+    assert_eq!(
+        frame.state.domains.search.state.query, expected,
+        "layout must retain an in-place native caret"
+    );
+    let mut space =
+        iced_test::simulator::press_key(Named::Space, Some(" ".into()));
+    if let Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        repeat, ..
+    }) = &mut space
+    {
+        *repeat = true;
+    }
+    frame.raw_input(space, mouse::Cursor::Unavailable).await;
+    expected.insert(7, ' ');
+    assert_eq!(
+        frame.state.domains.search.state.query, expected,
+        "hardware Space repeat edits text rather than activating A"
+    );
+
+    frame.controller(SpatialAction::Activate).await;
+    expected.insert(8, 'a');
+    frame
+        .controller(SpatialAction::Move(SpatialDirection::Right))
+        .await;
+    frame.controller(SpatialAction::Activate).await;
+    expected.insert(9, 'b');
+    assert_eq!(
+        frame.state.domains.search.state.query, expected,
+        "D-pad and OK still edit through the selected virtual key"
+    );
+    frame.controller(SpatialAction::Back).await;
+    assert!(!frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    assert!(frame.state.domains.search.state.presentation.is_open());
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert!(matches!(
+        frame.state.domains.ui.state.navigation_history.as_slice(),
+        [ViewState::Library]
+    ));
+}
+
+#[tokio::test]
+async fn d6_couch_search_pointer_close_targets_current_editor_and_retains_exact_caller()
+ {
+    use crate::domains::ui::{
+        shell_ui::search_keyboard as keyboard, types::ViewState,
+    };
+    let mut state =
+        crate::domains::ui::home_rows::runtime::layout::tests::fixture().await;
+    state.domains.ui.state.view = ViewState::UserSettings;
+    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    state.domains.search.state.presentation =
+        crate::domains::search::types::SearchPresentation::Overlay;
+    state.domains.search.state.query = "Retained unsent intention".into();
+    let session = state.domains.ui.state.search_sessions.active;
+    let mut frame = Frame::new(Box::new(state)).await;
+    frame.size = Size::new(1440.0, 900.0);
+    frame.controller(SpatialAction::Activate).await;
+    let retired_close = keyboard::close_message(&frame.state);
+    frame
+        .click_input_control(Id::from(keyboard::TOGGLE_ID))
+        .await;
+    assert!(
+        !frame.state.domains.search.state.tenfoot_keyboard.is_open(),
+        "the visible Hide keyboard button must receive its pointer action"
+    );
+    frame.controller(SpatialAction::Activate).await;
+    assert!(frame.state.domains.search.state.tenfoot_keyboard.is_open());
+    let task = frame.output(retired_close);
+    frame.drain(task).await;
+    assert!(
+        frame.state.domains.search.state.tenfoot_keyboard.is_open(),
+        "a queued close from a retired visit cannot dismiss the reopened editor"
+    );
+    frame.click_input_control(keyboard::Field::Query.id()).await;
+    assert!(
+        !frame.state.domains.search.state.tenfoot_keyboard.is_open(),
+        "clicking the bound editor closes OSK and delivers the native caret event"
+    );
+    assert!(
+        frame
+            .measurement()
+            .nodes
+            .iter()
+            .any(|node| node.id == keyboard::Field::Query.id() && node.focused)
+    );
+    assert_eq!(
+        frame.state.domains.search.state.query,
+        "Retained unsent intention"
+    );
+    assert_eq!(frame.state.domains.ui.state.search_sessions.active, session);
+    assert!(frame.state.domains.search.state.presentation.is_open());
+    assert!(matches!(
+        frame.state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert!(matches!(
+        frame.state.domains.ui.state.navigation_history.as_slice(),
+        [ViewState::Library]
+    ));
+}
+
+#[tokio::test]
 async fn completion_gamepad_root_uses_measured_keyboard_and_rejects_retired_window_epoch()
  {
     let mut state =
@@ -764,7 +988,19 @@ async fn completion_gamepad_root_uses_measured_keyboard_and_rejects_retired_wind
         Rectangle::with_size(frame.size),
     )
     .expect("measured keyboard key visible");
-    assert!((clipped.height - target.bounds.height).abs() < 0.1);
+    // Pinned Iced rounds rendered scroll translation to whole logical pixels.
+    // Allow half a pixel plus floating-point slack; real clipping still fails.
+    assert!(
+        (clipped.height - target.bounds.height).abs() <= 0.51,
+        "selected key {:?}, clipped {:?}, scroll viewports {:?}",
+        target.bounds,
+        clipped,
+        target
+            .regions
+            .iter()
+            .map(|region| (region.bounds, region.translation))
+            .collect::<Vec<_>>()
+    );
     let retired = tenfoot::controller_binding(&frame.state).unwrap();
     drop(crate::update::update(
         &mut frame.state,
@@ -945,6 +1181,132 @@ async fn completion_measured_access_and_settings_reveal_scaled_controls_with_wra
     assert_eq!(key.entity, "Done");
     frame.assert_control_visible(&input_focus::reveal_id(&key));
     assert!(frame.state.domains.ui.state.tenfoot_shell.access.scroll_y > 0.0);
+}
+
+#[tokio::test]
+async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_first_back()
+ {
+    use crate::domains::auth::{
+        security::secure_credential::SecureCredential,
+        types::AuthenticationFlow,
+    };
+    for field in [access::Field::Server, access::Field::Username] {
+        let mut state =
+            crate::domains::ui::home_rows::runtime::layout::tests::fixture()
+                .await;
+        state.domains.ui.state.view =
+            crate::domains::ui::types::ViewState::UserSettings;
+        if field == access::Field::Username {
+            state.is_authenticated = false;
+            state.domains.auth.state.is_authenticated = false;
+            state.domains.auth.state.auth_flow =
+                AuthenticationFlow::PreAuthLogin {
+                    username: String::new(),
+                    password: SecureCredential::new(String::new()),
+                    show_password: false,
+                    remember_device: false,
+                    error: None,
+                    loading: false,
+                };
+        }
+        let endpoint = state.server_url.clone();
+        let mut frame = Frame::new(Box::new(state)).await;
+        frame.size = Size::new(480.0, 270.0);
+        frame.state.window_size = frame.size;
+        frame.state.domains.settings.preferences.user_scale =
+            ferrex_core::player_prelude::UserScale::Custom(1.0);
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(1.0));
+        if field == access::Field::Server {
+            let task =
+                access::update(&mut frame.state, access::Message::OpenServer)
+                    .task;
+            frame.drain(task).await;
+        }
+        access::synchronize(&mut frame.state);
+        input_focus::synchronize(&mut frame.state);
+        tenfoot::synchronize_controller(&mut frame.state);
+        let field_focus = frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .focus
+            .focused()
+            .unwrap()
+            .clone();
+        frame.controller(SpatialAction::Activate).await;
+        assert_eq!(
+            frame.state.domains.ui.state.tenfoot_shell.access.keyboard,
+            Some(field)
+        );
+        let editor = input_focus::reveal_id(&field_focus);
+        frame.assert_control_visible(&editor);
+        frame.controller(SpatialAction::Activate).await;
+        for _ in 0..4 {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Down))
+                .await;
+        }
+        for _ in 0..4 {
+            frame
+                .controller(SpatialAction::Move(SpatialDirection::Right))
+                .await;
+        }
+        let key = frame
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .focus
+            .focused()
+            .unwrap()
+            .clone();
+        assert_eq!(key.entity, "Done");
+        frame.assert_control_visible(&input_focus::reveal_id(&key));
+        frame.assert_control_visible(&editor);
+        frame.controller(SpatialAction::Back).await;
+        assert!(
+            frame
+                .state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .keyboard
+                .is_none()
+        );
+        frame.assert_control_visible(&editor);
+        assert_eq!(
+            frame
+                .state
+                .domains
+                .ui
+                .state
+                .tenfoot_shell
+                .access
+                .focus
+                .focused(),
+            Some(&field_focus)
+        );
+        assert_eq!(frame.state.server_url, endpoint);
+        assert!(
+            frame.endpoint.is_none(),
+            "editing and first Back must never Connect or Sign in"
+        );
+        if field == access::Field::Server {
+            assert!(access::server_editing(&frame.state));
+        } else {
+            assert!(
+                matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::PreAuthLogin { username, .. } if username == "1")
+            );
+        }
+    }
 }
 
 #[tokio::test]

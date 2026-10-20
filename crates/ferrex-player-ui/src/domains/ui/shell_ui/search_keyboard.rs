@@ -23,6 +23,8 @@ use ferrex_core::{
 use iced::{Task, widget::Id};
 use uuid::Uuid;
 
+pub const TOGGLE_ID: &str = "tenfoot-search-edit";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Query,
@@ -238,6 +240,11 @@ pub fn message(message: Message) -> DomainMessage {
 pub fn key_message(state: &State, key: TenFootKeyboardKey) -> DomainMessage {
     token(state)
         .map(|token| message(Message::Key(token, key)))
+        .unwrap_or(DomainMessage::NoOp)
+}
+pub fn close_message(state: &State) -> DomainMessage {
+    token(state)
+        .map(|token| message(Message::Close(token)))
         .unwrap_or(DomainMessage::NoOp)
 }
 pub fn is_key_id(id: &Id) -> bool {

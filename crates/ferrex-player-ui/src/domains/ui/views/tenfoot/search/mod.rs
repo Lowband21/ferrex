@@ -10,6 +10,7 @@ use crate::{
         search::SearchMessage,
         ui::{
             search_sessions::{self, Focus, Message as Session, Route},
+            shell_ui::search_keyboard,
             types::ViewState,
             views::tenfoot::discovery,
             windows::focus::SEARCH_WINDOW_INPUT_ID,
@@ -20,7 +21,10 @@ use crate::{
 };
 use iced::{
     Alignment, Color, Element, Length, Padding, Size,
-    widget::{column, container, opaque, responsive, row, text_input},
+    widget::{
+        column, container, opaque, responsive, row, scrollable, stack,
+        text_input,
+    },
 };
 
 pub fn view(state: &State) -> Element<'_, DomainMessage> {
@@ -39,8 +43,12 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let sessions = &state.domains.ui.state.search_sessions;
     let search = &state.domains.search.state;
     let surfaces = SurfaceTokens::from_sizes(sizes);
+    let short =
+        sizes.viewport(bounds.width, bounds.height).design_height < 360.0;
     let full_history = history::is_full(state);
-    let pad = sizes.scale(24.0).min(bounds.width * 0.04);
+    let pad = sizes
+        .scale(if short { 8.0 } else { 24.0 })
+        .min(bounds.width * 0.04);
     if sessions.confirm_clear {
         // No active keyboard or history controls exist behind this modal.
         return opaque(
@@ -142,19 +150,19 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                 ),
                 controls::action(
                     state,
-                    "tenfoot-search-edit",
+                    search_keyboard::TOGGLE_ID,
                     if search.tenfoot_keyboard.is_open() {
                         "Hide keyboard"
                     } else {
                         "Edit query"
                     },
-                    Some(DomainMessage::Search(
-                        if search.tenfoot_keyboard.is_open() {
-                            SearchMessage::HideTenFootKeyboard
-                        } else {
-                            SearchMessage::ShowTenFootKeyboard
-                        }
-                    )),
+                    Some(if search.tenfoot_keyboard.is_open() {
+                        search_keyboard::close_message(state)
+                    } else {
+                        DomainMessage::Search(
+                            SearchMessage::ShowTenFootKeyboard,
+                        )
+                    }),
                     false
                 ),
                 controls::action(
@@ -171,52 +179,60 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         .spacing(sizes.scale(14.0))
         .into()
     };
-    let work_height = (bounds.height - sizes.scale(172.0) - pad * 2.0).max(1.0);
+    let inspector = discovery::inspector(state, sizes.scale * 1.5);
     let body: Element<'_, DomainMessage> = if full_history {
         history::view(state)
-    } else if search.tenfoot_keyboard.is_open() {
-        let keyboard = keyboard::view(state);
-        if bounds.width >= sizes.scale(1500.0)
-            && work_height >= sizes.scale(480.0)
-        {
-            let width = (bounds.width * 0.44).min(sizes.scale(860.0));
-            row![
-                container(keyboard).width(width),
-                if has_results {
-                    results::view(state)
-                } else {
-                    history::view(state)
-                }
-            ]
-            .spacing(sizes.scale(24.0))
-            .height(Length::Fill)
-            .into()
-        } else {
-            column![
-                container(
-                    iced::widget::scrollable(keyboard)
-                        .id("tenfoot-search-keyboard-scroll")
+    } else if search.tenfoot_keyboard.is_open() && inspector.is_none() {
+        responsive(move |work| {
+            let keyboard = keyboard::view(state);
+            let results = if has_results {
+                results::view(state)
+            } else {
+                history::view(state)
+            };
+            if work.width >= sizes.scale(1500.0)
+                && work.height >= sizes.scale(480.0)
+            {
+                row![
+                    container(keyboard)
+                        .width((work.width * 0.44).min(sizes.scale(860.0))),
+                    results
+                ]
+                .spacing(sizes.scale(24.0))
+                .height(Length::Fill)
+                .into()
+            } else {
+                super::components::editor::with_keyboard(
+                    results,
+                    Some(
+                        scrollable(keyboard)
+                            .id("tenfoot-search-keyboard-scroll")
+                            .height(Length::Fill)
+                            .into(),
+                    ),
+                    work,
+                    sizes.scale,
                 )
-                .max_height(work_height * 0.52),
-                if has_results {
-                    results::view(state)
-                } else {
-                    history::view(state)
-                },
-            ]
-            .spacing(sizes.scale(18.0))
-            .height(Length::Fill)
-            .into()
-        }
+            }
+        })
+        .into()
     } else if has_results {
         results::view(state)
     } else {
         history::view(state)
     };
     let contents: Element<'_, DomainMessage> = container(
-        column![heading, body]
-            .spacing(sizes.scale(20.0))
-            .height(Length::Fill),
+        column![
+            container(
+                scrollable(heading)
+                    .id("tenfoot-search-heading-scroll")
+                    .height(Length::Shrink)
+            )
+            .max_height(bounds.height * if short { 0.28 } else { 0.6 }),
+            body
+        ]
+        .spacing(sizes.scale(if short { 8.0 } else { 20.0 }))
+        .height(Length::Fill),
     )
     .padding(Padding::from(pad))
     .width(Length::Fill)
@@ -226,7 +242,42 @@ fn scene(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         ..Default::default()
     })
     .into();
-    contents
+    if let Some(inspector) = inspector {
+        // Keep the result/query trees and their native scroll/evidence state
+        // mounted under the child. Its existing owner guards input and Back.
+        let keyboard = search.tenfoot_keyboard.is_open().then(|| {
+            scrollable(keyboard::view(state))
+                .id("tenfoot-search-keyboard-scroll")
+                .height(Length::Fill)
+                .into()
+        });
+        let editor = super::components::editor::with_keyboard(
+            inspector,
+            keyboard,
+            Size::new(
+                (bounds.width - 2.0 * pad).max(1.0),
+                (bounds.height - 2.0 * pad).max(1.0),
+            ),
+            sizes.scale,
+        );
+        let layer = opaque(
+            container(
+                container(editor)
+                    .max_width(sizes.scale(1000.0))
+                    .height(Length::Fill),
+            )
+            .padding(pad)
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(Color::BLACK.scale_alpha(0.78).into()),
+                ..Default::default()
+            }),
+        );
+        stack![contents, layer].into()
+    } else {
+        stack![contents].into()
+    }
 }
 
 #[cfg(test)]

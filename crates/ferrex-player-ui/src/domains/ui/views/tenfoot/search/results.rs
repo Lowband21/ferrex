@@ -24,6 +24,8 @@ pub(super) fn view(state: &State) -> Element<'_, DomainMessage> {
 fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let search = &state.domains.search.state;
     let sizes = &state.domains.ui.state.size_provider;
+    let short =
+        sizes.viewport(bounds.width, bounds.height).design_height < 360.0;
     // Scale the shared card's reading roles, never the stored user preference.
     let scale = sizes.scale * 1.5;
     let surfaces = SurfaceTokens::from_sizes(sizes);
@@ -44,7 +46,9 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             search.media_tab == tab,
         ));
     }
-    let mut body = column![].spacing(spacing);
+    // Tabs share the work scroll instead of consuming its remaining height.
+    // This one tree also retains card/evidence state across viewport changes.
+    let mut body = column![tabs].spacing(spacing);
     if let Some(guidance) = discovery::guidance(state, scale) {
         body = body.push(guidance);
     }
@@ -215,12 +219,6 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             body = body.push(controls::label(state, notice, 22.0, true));
         }
     }
-    if let Some(inspector) = discovery::inspector(state, scale) {
-        body = body.push(
-            container(inspector)
-                .height((bounds.height * 0.7).max(sizes.scale(240.0))),
-        );
-    }
     let results = scrollable(
         container(body).padding(iced::Padding::ZERO.right(sizes.scale(12.0))),
     )
@@ -231,10 +229,15 @@ fn content(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         ))
     })
     .height(Length::Fill);
-    let mut content = column![tabs, results]
-        .spacing(sizes.scale(16.0))
+    let mut content = column![results]
+        .spacing(sizes.scale(if short { 8.0 } else { 16.0 }))
         .height(Length::Fill);
-    if let Some(shelf) = discovery::shelf(state, scale) {
+    let shelf = if short {
+        exploration::view::shelf_bounded(state, scale, bounds.height * 0.4)
+    } else {
+        discovery::shelf(state, scale)
+    };
+    if let Some(shelf) = shelf {
         content = content.push(shelf);
     }
     // Retain actual result/card offsets and IME without legacy action-key

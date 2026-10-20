@@ -28,11 +28,14 @@ use crate::{
     state::State,
 };
 use iced::{
-    Element, Length, Task,
+    Element, Length, Size, Task,
     widget::{
-        Id, Space, button, column, container, row, scrollable, text, text_input,
+        Id, Space, button, column, container, responsive, row, scrollable,
+        text, text_input,
     },
 };
+
+const KEYBOARD_SCROLL_ID: &str = "tenfoot-access-keyboard-scroll";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -173,6 +176,12 @@ pub enum Message {
     Input(SpatialAction),
     Revealed {
         key: SemanticFocusKey,
+        keyboard_visit: Option<uuid::Uuid>,
+        measurement: input_focus::RevealMeasurement,
+    },
+    EditorRevealed {
+        field: Field,
+        visit: uuid::Uuid,
         measurement: input_focus::RevealMeasurement,
     },
     OpenKeyboard(Field),
@@ -208,6 +217,7 @@ impl std::fmt::Debug for Message {
             Self::ServerTyped { .. } => "Access::ServerTyped",
             Self::Input(_) => "Access::Input",
             Self::Revealed { .. } => "Access::Revealed",
+            Self::EditorRevealed { .. } => "Access::EditorRevealed",
             Self::OpenKeyboard(_) => "Access::OpenKeyboard",
             Self::CloseKeyboard => "Access::CloseKeyboard",
             Self::Key(_) => "Access::Key",
@@ -538,15 +548,43 @@ fn reveal_focus(state: &mut State) -> Task<DomainMessage> {
     let Some(key) = retained.focus.focused().cloned() else {
         return Task::none();
     };
-    let id = retained.scrollable_id.clone();
+    let visit = keyboard_visit(state);
+    let id = if visit.is_some() {
+        Id::from(KEYBOARD_SCROLL_ID)
+    } else {
+        retained.scrollable_id.clone()
+    };
     input_focus::measure_reveal(state, input_focus::reveal_id(&key), id).map(
         move |measurement| {
             message(Message::Revealed {
                 key: key.clone(),
+                keyboard_visit: visit,
                 measurement,
             })
         },
     )
+}
+
+fn reveal_editor(state: &State, field: Field) -> Task<DomainMessage> {
+    let Some(visit) = keyboard_visit(state) else {
+        return Task::none();
+    };
+    let id = state
+        .domains
+        .ui
+        .state
+        .tenfoot_shell
+        .access
+        .scrollable_id
+        .clone();
+    input_focus::measure_reveal(state, input_focus::reveal_id(&field.key()), id)
+        .map(move |measurement| {
+            message(Message::EditorRevealed {
+                field,
+                visit,
+                measurement,
+            })
+        })
 }
 
 pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
@@ -642,17 +680,48 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 .focus(field.key());
             edit_field(state, field, value)
         }
-        Message::Revealed { key, measurement } => {
+        Message::Revealed {
+            key,
+            keyboard_visit: visit,
+            measurement,
+        } => {
             if !measurement.is_current(state)
+                || keyboard_visit(state) != visit
                 || state.domains.ui.state.tenfoot_shell.access.focus.focused()
                     != Some(&key)
             {
                 return DomainUpdateResult::task(Task::none());
             }
+            if visit.is_some() {
+                return DomainUpdateResult::task(
+                    measurement.apply(state, Id::from(KEYBOARD_SCROLL_ID)),
+                );
+            }
             let retained = &mut state.domains.ui.state.tenfoot_shell.access;
             retained.scroll_y = measurement.y;
             retained.viewport_height = measurement.viewport_height;
             let id = retained.scrollable_id.clone();
+            DomainUpdateResult::task(measurement.apply(state, id))
+        }
+        Message::EditorRevealed {
+            field,
+            visit,
+            measurement,
+        } => {
+            let retained = &mut state.domains.ui.state.tenfoot_shell.access;
+            if retained.keyboard != Some(field)
+                || retained.keyboard_visit != visit
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let id = retained.scrollable_id.clone();
+            if !measurement.is_current(state) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.domains.ui.state.tenfoot_shell.access.scroll_y =
+                measurement.y;
+            state.domains.ui.state.tenfoot_shell.access.viewport_height =
+                measurement.viewport_height;
             DomainUpdateResult::task(measurement.apply(state, id))
         }
         Message::OpenKeyboard(field) => {
@@ -675,10 +744,12 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 input_focus::main(
                     field.id(&state.domains.auth.state.auth_flow),
                 ),
+                reveal_editor(state, field),
                 reveal_focus(state),
             ]))
         }
         Message::CloseKeyboard => {
+            let field = state.domains.ui.state.tenfoot_shell.access.keyboard;
             state.domains.ui.state.tenfoot_shell.access.keyboard = None;
             state.domains.ui.state.tenfoot_shell.access.keyboard_visit =
                 uuid::Uuid::new_v4();
@@ -690,7 +761,17 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
                 .access
                 .focus
                 .pop_modal();
-            DomainUpdateResult::task(Task::none())
+            input_focus::synchronize(state);
+            DomainUpdateResult::task(Task::batch([
+                field
+                    .map(|field| {
+                        input_focus::main(
+                            field.id(&state.domains.auth.state.auth_flow),
+                        )
+                    })
+                    .unwrap_or_else(Task::none),
+                reveal_focus(state),
+            ]))
         }
         Message::BoundKey { field, visit, key } => {
             let retained = &state.domains.ui.state.tenfoot_shell.access;
@@ -917,8 +998,14 @@ pub fn update(state: &mut State, input: Message) -> DomainUpdateResult {
 }
 
 pub fn view(state: &State) -> Element<'_, DomainMessage> {
+    responsive(move |bounds| access_view(state, bounds)).into()
+}
+
+fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let scale = sizes.scale;
+    let short =
+        sizes.viewport(bounds.width, bounds.height).design_height < 360.0;
     let retained = &state.domains.ui.state.tenfoot_shell.access;
     let fields = fields(state);
     let focused = retained.focus.focused().cloned();
@@ -1092,15 +1179,30 @@ pub fn view(state: &State) -> Element<'_, DomainMessage> {
     } else {
         keyboard = keyboard.push(Space::new());
     }
-    let content = scrollable(
-        container(column![form, keyboard].spacing(24.0 * scale))
-            .max_width(1100.0 * scale)
-            .padding(32.0 * scale),
+    let form = scrollable(
+        container(form).max_width(1100.0 * scale).padding(if short {
+            8.0 * scale
+        } else {
+            32.0 * scale
+        }),
     )
     .id(retained.scrollable_id.clone())
     .on_scroll(|viewport| message(Message::Scrolled(viewport)))
     .width(Length::Fill)
     .height(Length::Fill);
+    let keyboard = retained.keyboard.map(|_| {
+        scrollable(container(keyboard).padding(8.0 * scale))
+            .id(KEYBOARD_SCROLL_ID)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    });
+    let content = super::components::editor::with_keyboard(
+        form.into(),
+        keyboard,
+        bounds,
+        scale,
+    );
     let content = container(content)
         .width(Length::Fill)
         .height(Length::Fill)

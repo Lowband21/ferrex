@@ -1211,6 +1211,24 @@ pub fn card_actions(
 }
 
 pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
+    shelf_with_limit(state, scale, None)
+}
+
+/// The couch pane supplies its actual remaining height; text and actions keep
+/// their native scale while the same context scroll owns all Keep controls.
+pub fn shelf_bounded(
+    state: &State,
+    scale: f32,
+    height: f32,
+) -> Option<Element<'_, DomainMessage>> {
+    shelf_with_limit(state, scale, Some(height))
+}
+
+fn shelf_with_limit(
+    state: &State,
+    scale: f32,
+    height: Option<f32>,
+) -> Option<Element<'_, DomainMessage>> {
     if !is_showing(state) {
         return None;
     }
@@ -1326,8 +1344,12 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                 .id("exploration-context-scroll")
                 .height(Length::Shrink),
         )
-        .max_height(144.0 * scale)
-        .padding(12.0 * scale)
+        .max_height(height.unwrap_or(144.0 * scale))
+        .padding(if height.is_some() {
+            6.0 * scale
+        } else {
+            12.0 * scale
+        })
         .width(Length::Fill)
         .style(|_| container::Style {
             background: Some(TEAL.into()),

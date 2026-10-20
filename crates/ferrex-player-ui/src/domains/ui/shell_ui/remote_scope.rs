@@ -350,6 +350,7 @@ struct Local {
     last_move: Option<std::time::Instant>,
     last_point: Option<RemotePoint>,
     last_detail_bounds: Option<Rectangle>,
+    viewport: Option<Size>,
     keyboard_model:
         Option<crate::domains::search::keyboard::TenFootKeyboardState>,
 }
@@ -1036,7 +1037,12 @@ impl RemoteScope<'_> {
             &mut measured,
         );
         measured.nodes.retain(|node| {
-            if self.keyboard && super::search_keyboard::is_key_id(&node.id) {
+            if self.keyboard
+                && (super::search_keyboard::is_key_id(&node.id)
+                    || (self.keyboard_token.is_some()
+                        && node.id
+                            == Id::from(super::search_keyboard::TOGGLE_ID)))
+            {
                 return true;
             }
             if let Some(owner) = &self.active_owner {
@@ -1057,6 +1063,18 @@ impl RemoteScope<'_> {
         renderer: &Renderer,
         id: Id,
     ) {
+        // Virtual key selection belongs to the core/spatial model. The one
+        // canonical editor keeps native text/IME focus, so hardware Space and
+        // letters cannot activate a highlighted key. SetFocus does not refocus
+        // an already-focused input or replace its retained caret/selection.
+        let id = if self.keyboard {
+            self.keyboard_token
+                .as_ref()
+                .map(|token| token.field.id())
+                .unwrap_or(id)
+        } else {
+            id
+        };
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
             layout,
@@ -1172,6 +1190,9 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         }
         let local = tree.state.downcast_mut::<Local>();
         let old = local.focus.focused().cloned();
+        let previous = old.clone();
+        let entering_or_resized =
+            local.restore || local.viewport != Some(node.bounds().size());
         local.focus.set_focusables(
             measured
                 .nodes
@@ -1210,8 +1231,27 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
             local.focus.focus(chosen);
         }
         local.restore = false;
-        if let Some(id) = local.focus.focused().cloned() {
-            self.focus(tree, Layout::new(&node), renderer, id);
+        local.viewport = Some(node.bounds().size());
+        let selected = local.focus.focused().cloned();
+        if let Some(id) = selected.clone() {
+            self.focus(tree, Layout::new(&node), renderer, id.clone());
+            if self.search
+                && (entering_or_resized || previous != selected)
+                && let Some(target) =
+                    measured.nodes.iter().find(|target| target.id == id)
+            {
+                self.reveal(tree, Layout::new(&node), renderer, target);
+            }
+        }
+        if self.keyboard
+            && entering_or_resized
+            && let Some(editor) =
+                self.keyboard_token.as_ref().map(|token| token.field.id())
+            && let Some(target) =
+                measured.nodes.iter().find(|target| target.id == editor)
+        {
+            // Editor and virtual keys have independent bounded scroll regions.
+            self.reveal(tree, Layout::new(&node), renderer, target);
         }
         node
     }
@@ -1278,7 +1318,18 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                 .map(|node| node.id.clone())
             {
                 self.focus(tree, layout, renderer, id.clone());
-                tree.state.downcast_mut::<Local>().focus.focus(id);
+                tree.state.downcast_mut::<Local>().focus.focus(id.clone());
+                if let Some(token) = self.keyboard_token.as_ref()
+                    && self.keyboard
+                    && id == token.field.id()
+                    && measured.inputs.contains(&id)
+                {
+                    // Keep this pointer event for the actual input's caret.
+                    // Its modal close is scoped to the rendered editor/visit.
+                    shell.publish(super::search_keyboard::message(
+                        super::search_keyboard::Message::Close(token.clone()),
+                    ));
+                }
                 if let Some(detail) = self.detail {
                     shell.publish(self.bind_detail_outcome(detail_message(crate::domains::ui::views::tenfoot::detail::TenFootDetailMessage::Focus(
                         crate::domains::ui::views::tenfoot::detail::TenFootDetailFocusId::ChannelControls(detail.media),
@@ -1496,10 +1547,9 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
                 }
                 shell.capture_event();
             } else if *repeat
-                && matches!(
-                    key,
-                    Key::Named(Named::Enter | Named::Space | Named::Escape)
-                )
+                && (matches!(key, Key::Named(Named::Enter | Named::Escape))
+                    || (!self.keyboard
+                        && matches!(key, Key::Named(Named::Space))))
             {
                 shell.capture_event();
                 return;

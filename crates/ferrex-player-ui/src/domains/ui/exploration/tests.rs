@@ -309,7 +309,46 @@ async fn completion_native_child_keyboard_edits_canonical_fields_closes_before_c
         "the real current-session Forward must reopen the canonical Refine child"
     );
     drop(update_task(&mut state, Message::CloseRefine));
-    drop(update_task(&mut state, Message::ReviewSave));
+    let retained_query = state.domains.search.state.query.clone();
+    let retained_keeps = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .keeps
+        .clone();
+    let retained_evidence = state.domains.search.state.explanation_id.clone();
+    let retained_scroll = state.domains.search.state.window_scroll_offset;
+    let retained_cards = state.domains.search.state.card_scroll_offsets.clone();
+    let mut review = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1440.0, 900.0),
+        remote_scope::search(&state, tenfoot::search::view(&state)),
+    );
+    review.click("Review & save").unwrap();
+    for message in review.into_messages().collect::<Vec<_>>() {
+        drop(crate::update::update(&mut state, message));
+    }
+    for bounds in [
+        iced::Size::new(1440.0, 900.0),
+        iced::Size::new(480.0, 270.0),
+    ] {
+        let mut review = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            bounds,
+            remote_scope::search(&state, tenfoot::search::view(&state)),
+        );
+        let editor = review
+            .find(iced_test::selector::id(keyboard::Field::SaveTitle.id()))
+            .unwrap();
+        assert!(
+            editor.visible_bounds().is_some(),
+            "the actual Review action must expose its canonical Save form at {bounds:?}"
+        );
+    }
     crate::common::input_focus::synchronize(&mut state);
     let binding = keyboard::capture(&state, Field::SaveTitle).unwrap();
     drop(keyboard::update(&mut state, K::Open(binding)));
@@ -339,6 +378,63 @@ async fn completion_native_child_keyboard_edits_canonical_fields_closes_before_c
         Some("Tonight's collection")
     );
     assert!(state.domains.ui.state.exploration.pending().is_none());
+    let mut cancel = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(480.0, 270.0),
+        remote_scope::search(&state, tenfoot::search::view(&state)),
+    );
+    let region = cancel
+        .find(iced_test::selector::id("exploration-inspector-scroll"))
+        .unwrap();
+    cancel.point_at(
+        region
+            .visible_bounds()
+            .expect("current editor owns a visible scroll region")
+            .center(),
+    );
+    cancel.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -100.0 },
+    })]);
+    cancel
+        .click("Cancel")
+        .expect("native Cancel is reachable inside the bounded Save editor");
+    for message in cancel.into_messages().collect::<Vec<_>>() {
+        drop(crate::update::update(&mut state, message));
+    }
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .is_none()
+    );
+    assert_eq!(state.domains.search.state.query, retained_query);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .keeps,
+        retained_keeps
+    );
+    assert_eq!(state.domains.search.state.explanation_id, retained_evidence);
+    assert_eq!(
+        state.domains.search.state.window_scroll_offset,
+        retained_scroll
+    );
+    assert_eq!(
+        state.domains.search.state.card_scroll_offsets,
+        retained_cards
+    );
     assert_eq!(api.discovery_requests().len(), requests);
     assert!(api.live_create_requests().is_empty());
 }
