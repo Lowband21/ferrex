@@ -1,5 +1,9 @@
 //! Library management view with permission-based controls
 
+use crate::domains::settings::scan_intents::controls::{
+    self as scan_controls, Kind as ScanKind, Message as ScanMessage,
+};
+use crate::domains::settings::workspace::Message as WorkspaceMessage;
 use crate::{
     common::ui_utils::icon_text,
     domains::{
@@ -38,12 +42,13 @@ use uuid::Uuid;
 pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let permissions = state.permission_checker();
-    let destructive_action_pending = state
-        .domains
-        .ui
-        .state
-        .library_maintenance_confirmation
-        .is_some()
+    let destructive_action_pending = scan_controls::blocking(state)
+        || state
+            .domains
+            .ui
+            .state
+            .library_maintenance_confirmation
+            .is_some()
         || state
             .domains
             .ui
@@ -59,9 +64,82 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
     let mut content = column![]
         .spacing(sizes.scale(20.0))
         .padding(sizes.scale(20.0));
-    if state.domains.settings.workspace.scan_confirmation.is_some() {
-        use crate::domains::settings::workspace::Message;
-        content=content.push(container(column![text("Prepare a separate scan?").size(sizes.font.subtitle),text("First check active scans and history. A separate scan is a new request even when the previous start is unconfirmed."),row![button(text("Cancel").size(sizes.font.caption)).on_press(SettingsUiMessage::Workspace(Message::CancelPrepareScan).into()),button(text("Prepare separate scan").size(sizes.font.caption)).on_press(SettingsUiMessage::Workspace(Message::ConfirmPrepareScan).into())].spacing(sizes.scale(12.0))].spacing(sizes.scale(12.0))).padding(sizes.scale(16.0)).style(theme::Container::Card.style()));
+    let controls = &state.domains.settings.workspace.scans;
+    if let Some(error) = &controls.error {
+        content = content.push(
+            text(error)
+                .size(sizes.font.caption)
+                .color(theme::MediaServerTheme::ERROR_COLOR),
+        );
+    }
+    if let Some(preview) = &controls.confirmation {
+        let target = &preview.target;
+        let observation = &preview.observation;
+        let context = if observation.consent()
+            == Some(
+                crate::domains::settings::scan_intents::Consent::KeepUnresolved,
+            ) {
+            format!(
+                "Original request {} remains unresolved. This sends a different request and may perform additional work. The original will be kept for later checking.",
+                target
+                    .correlation
+                    .map(|id| id.to_string())
+                    .unwrap_or_default()
+            )
+        } else {
+            observation.scan.as_ref().map_or_else(
+                || "No active manual scan was reported. This creates a separate request.".to_owned(),
+                |scan| format!("{}scan {} is {}. Original request {} will be retained.",
+                    if observation.saved_terminal { "Last observed " } else { "The " },
+                    scan.scan_id, scan.status.as_str(), target.correlation.map(|id| id.to_string()).unwrap_or_default()),
+            )
+        };
+        let mut confirm =
+            button(text("Start separate scan").size(sizes.font.caption))
+                .style(theme::Button::Primary.style());
+        if scan_controls::enabled(state, target, ScanKind::New) {
+            confirm = confirm.on_press(
+                SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                    ScanMessage::ConfirmPrepareScan(target.clone(), preview.id),
+                ))
+                .into(),
+            );
+        }
+        content = content.push(container(column![
+            text("Start a separate scan?").size(sizes.font.subtitle),
+            text(state.domains.ui.state.repo_accessor.get_archived_library_yoke(&target.library.0)
+                .ok().flatten().map(|l| l.get().name.as_str().to_owned())
+                .unwrap_or_else(|| target.library.to_string())).size(sizes.font.body),
+            text(context).size(sizes.font.caption),
+            text("This sends one new request. Checking the original request never starts another scan.")
+                .size(sizes.font.caption),
+            row![
+                button(text("Cancel").size(sizes.font.caption)).on_press(
+                    SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                        ScanMessage::CancelPrepareScan(target.clone(), preview.id),
+                    )).into()),
+                confirm,
+            ].spacing(sizes.scale(12.0)).wrap(),
+        ].spacing(sizes.scale(12.0))).padding(sizes.scale(16.0))
+            .style(theme::Container::Card.style()));
+    }
+
+    if let Some((target, preview)) = scan_controls::preparing(state) {
+        content = content.push(
+            column![
+                text(
+                    "Checking the previous scan before preparing a new request…"
+                )
+                .size(sizes.font.caption),
+                button(text("Cancel").size(sizes.font.caption)).on_press(
+                    SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                        ScanMessage::CancelPrepareScan(target.clone(), preview),
+                    ))
+                    .into()
+                ),
+            ]
+            .spacing(sizes.scale(8.0)),
+        );
     }
 
     // Build header with conditional buttons
@@ -226,12 +304,13 @@ fn create_library_card<'a>(
 
     if let Some(library_yoke) = library_opt {
         let library = *library_yoke.get();
-        let action_pending = state
-            .domains
-            .ui
-            .state
-            .library_maintenance_confirmation
-            .is_some()
+        let action_pending = scan_controls::blocking(state)
+            || state
+                .domains
+                .ui
+                .state
+                .library_maintenance_confirmation
+                .is_some()
             || state
                 .domains
                 .ui
@@ -253,48 +332,85 @@ fn create_library_card<'a>(
 
         let mut action_buttons = row![].spacing(sizes.scale(10.0));
 
-        // Scan button (only if user has scan permission)
-        if permissions.can_scan_libraries() && library.enabled {
-            let domain_library_id = LibraryId(library.id.as_uuid());
-            let active_manual_scan =
-                state.domains.library.state.active_scan_by_library_mode(
-                    domain_library_id,
-                    ScanRunMode::Manual,
-                );
-            let scan_start_pending = state
-                .domains
-                .library
-                .state
-                .is_scan_start_pending(domain_library_id, ScanRunMode::Manual);
-            let scan_button_label = if scan_start_pending {
-                "Starting…"
-            } else if let Some(scan) = active_manual_scan {
-                match &scan.status {
-                    ScanLifecycleStatus::Pending => "Scan pending",
-                    ScanLifecycleStatus::Running => "Scanning…",
-                    ScanLifecycleStatus::Paused => "Scan paused",
-                    ScanLifecycleStatus::Completed
-                    | ScanLifecycleStatus::Failed
-                    | ScanLifecycleStatus::Canceled => "Scan",
-                }
-            } else {
-                "Scan"
-            };
-
-            let scan_button =
-                button(text(scan_button_label).size(sizes.font.caption))
+        // Saved starts always offer a read-only Check; only a deliberately
+        // confirmed new operation can replace an authoritatively terminal one.
+        if permissions.can_scan_libraries() {
+            let id = LibraryId(library.id.as_uuid());
+            if let Some(target) = scan_controls::target(state, id) {
+                let observation =
+                    state.domains.settings.workspace.scans.entries.get(&id);
+                let dispatched = observation
+                    .and_then(|o| o.intent.as_ref())
+                    .is_some_and(|i| i.dispatched);
+                let pending = scan_controls::pending(state, id);
+                let pending_label = pending.map(|kind| match kind {
+                    ScanKind::Start | ScanKind::New => "Starting…",
+                    ScanKind::Check | ScanKind::Prepare => "Checking…",
+                });
+                let (label, message, kind) = if dispatched {
+                    (
+                        pending_label.unwrap_or("Check scan status"),
+                        ScanMessage::Check(target.clone()),
+                        ScanKind::Check,
+                    )
+                } else {
+                    (
+                        pending_label.unwrap_or("Start scan"),
+                        ScanMessage::Start(target.clone()),
+                        ScanKind::Start,
+                    )
+                };
+                let mut primary = button(text(label).size(sizes.font.caption))
                     .style(theme::Button::Secondary.style());
-            let scan_button = if active_manual_scan.is_some()
-                || scan_start_pending
-                || action_pending
-            {
-                scan_button
-            } else {
-                scan_button.on_press(
-                    SettingsUiMessage::ScanLibrary(domain_library_id).into(),
-                )
-            };
-            action_buttons = action_buttons.push(scan_button);
+                if scan_controls::enabled(state, &target, kind) {
+                    primary = primary.on_press(
+                        SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                            message,
+                        ))
+                        .into(),
+                    );
+                }
+                action_buttons = action_buttons.push(primary);
+                // A receipt that was saved before a failed initial read has not
+                // dispatched yet. Checking it is still a distinct read-only action.
+                if !dispatched {
+                    let mut check = button(
+                        text("Check scan status").size(sizes.font.caption),
+                    );
+                    if scan_controls::enabled(state, &target, ScanKind::Check) {
+                        check = check.on_press(
+                            SettingsUiMessage::Workspace(
+                                WorkspaceMessage::Scan(ScanMessage::Check(
+                                    target.clone(),
+                                )),
+                            )
+                            .into(),
+                        );
+                    }
+                    action_buttons = action_buttons.push(check);
+                }
+                if dispatched {
+                    let mut separate =
+                        button(text("New scan…").size(sizes.font.caption));
+                    if observation.is_some_and(|o| o.can_start_new())
+                        && scan_controls::enabled(
+                            state,
+                            &target,
+                            ScanKind::Prepare,
+                        )
+                    {
+                        separate = separate.on_press(
+                            SettingsUiMessage::Workspace(
+                                WorkspaceMessage::Scan(
+                                    ScanMessage::PrepareScan(target),
+                                ),
+                            )
+                            .into(),
+                        );
+                    }
+                    action_buttons = action_buttons.push(separate);
+                }
+            }
         }
 
         // Reset crosses the same destructive and creation authority boundary as
@@ -383,6 +499,10 @@ fn create_library_card<'a>(
                             status_text,
                         ]
                         .align_y(iced::Alignment::Center),
+                        scan_request_details(
+                            state,
+                            LibraryId(library.id.as_uuid())
+                        ),
                         text(
                             library
                                 .paths
@@ -430,6 +550,102 @@ fn create_library_card<'a>(
         .center_y(Length::Fill)
         .into()
     }
+}
+
+fn scan_request_details<'a>(
+    state: &'a State,
+    id: LibraryId,
+) -> Element<'a, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let mut body = column![].spacing(sizes.scale(5.0));
+    let Some(observation) =
+        state.domains.settings.workspace.scans.entries.get(&id)
+    else {
+        return text("No saved scan request")
+            .size(sizes.font.caption)
+            .into();
+    };
+    let request = observation
+        .intent
+        .as_ref()
+        .map(|i| i.correlation.to_string())
+        .unwrap_or_else(|| "none".into());
+    let status = observation
+        .scan
+        .as_ref()
+        .map(|scan| {
+            format!(
+                "{}{} · scan {}",
+                if observation.saved_terminal {
+                    "Last observed "
+                } else {
+                    ""
+                },
+                scan.status.as_str(),
+                scan.scan_id
+            )
+        })
+        .unwrap_or_else(|| {
+            if observation.intent.as_ref().is_some_and(|i| i.dispatched) {
+                "outcome unresolved".into()
+            } else {
+                "not sent".into()
+            }
+        });
+    body = body.push(
+        text(format!("Request {request} · {status}")).size(sizes.font.caption),
+    );
+    if observation.checked && observation.active_manual.is_none() {
+        body = body.push(text("Current active scans could not be verified. A separate scan is unavailable until that check succeeds.").size(sizes.font.caption));
+    }
+    if let Some(intent) = &observation.intent {
+        for previous in &intent.previous {
+            let status = observation
+                .previous
+                .get(&previous.correlation)
+                .map(|s| s.status.as_str())
+                .or_else(|| {
+                    previous.terminal.as_ref().map(|f| f.status.as_str())
+                })
+                .or_else(|| previous.status.as_ref().map(|s| s.as_str()))
+                .unwrap_or("unresolved");
+            body = body.push(
+                text(format!(
+                    "Previous request {} · {}{}",
+                    previous.correlation,
+                    if previous.terminal.is_some()
+                        && !observation
+                            .previous
+                            .contains_key(&previous.correlation)
+                    {
+                        "last observed "
+                    } else {
+                        ""
+                    },
+                    status
+                ))
+                .size(sizes.font.caption),
+            );
+            if let Some(target) = scan_controls::target(state, id) {
+                let mut check = button(
+                    text("Check original request").size(sizes.font.caption),
+                );
+                if scan_controls::enabled(state, &target, ScanKind::Check) {
+                    check = check.on_press(
+                        SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                            ScanMessage::CheckPrevious(
+                                target,
+                                previous.correlation,
+                            ),
+                        ))
+                        .into(),
+                    );
+                }
+                body = body.push(check);
+            }
+        }
+    }
+    body.into()
 }
 
 fn active_scan_panel_snapshots(state: &State) -> Vec<ScanSnapshotDto> {
@@ -748,15 +964,21 @@ fn scan_status_panel(state: &State) -> Element<'_, UiMessage> {
                 reason_details,
                 skipped_items,
                 needs_attention_items,
-            ) {
-                actions = actions.push(
-                    button(text("Rescan library").size(sizes.font.caption))
-                        .on_press(
-                            SettingsUiMessage::ScanLibrary(snapshot.library_id)
-                                .into(),
-                        )
-                        .style(theme::Button::Primary.style()),
-                );
+            ) && let Some(target) =
+                scan_controls::target(state, snapshot.library_id)
+            {
+                let mut rescan =
+                    button(text("New scan…").size(sizes.font.caption))
+                        .style(theme::Button::Primary.style());
+                if scan_controls::enabled(state, &target, ScanKind::Prepare) {
+                    rescan = rescan.on_press(
+                        SettingsUiMessage::Workspace(WorkspaceMessage::Scan(
+                            ScanMessage::PrepareScan(target),
+                        ))
+                        .into(),
+                    );
+                }
+                actions = actions.push(rescan);
             }
 
             let mut scan_details = column![

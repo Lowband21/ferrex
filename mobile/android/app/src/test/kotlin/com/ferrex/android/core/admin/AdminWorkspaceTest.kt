@@ -23,13 +23,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 @OptIn(ExperimentalCoroutinesApi::class)
 class AdminWorkspaceTest {
     private val owners = ViewModelStore()
+    private val scanStores = java.util.WeakHashMap<SavedStateHandle, AdminScanReceiptStore>()
     @Before fun before() { Dispatchers.setMain(Dispatchers.Unconfined) }
     @After fun after() { owners.clear(); Dispatchers.resetMain() }
     private fun response(data: String) = MockResponse().setBody("""{"status":"success","data":$data}""")
     private fun model(server: MockWebServer, saved: SavedStateHandle = SavedStateHandle()): AdminWorkspace {
         val identity = AdminIdentity(server.url("/").toString().trimEnd('/'), "self", "session")
         val auth = AuthInterceptor().apply { beginAuthOperation(identity.origin); setAccessToken("test-bearer") }
-        return AdminWorkspace(saved, AdminTransport(OkHttpClient.Builder().addInterceptor(auth).build(), auth) { identity }, identity).also { owners.put("account", it); idle(it) }
+        return AdminWorkspace(saved, AdminTransport(OkHttpClient.Builder().addInterceptor(auth).build(), auth) { identity }, identity,
+            scanStores.getOrPut(saved) { AdminScanMemoryStore() }).also { owners.put("account", it); idle(it) }
     }
     private fun idle(model: AdminWorkspace) { val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); while(model.busy && System.nanoTime() < until) Thread.sleep(10); assertFalse("Operation did not settle", model.busy) }
     private val permissionData = """{"user_id":"self","roles":[],"permissions":{"users:read":true,"users:manage_roles":true}}"""
@@ -198,11 +200,13 @@ class AdminWorkspaceTest {
     @Test fun acceptedScanIsReconciledByIdWhenHistoryOmitsCorrelation() {
         MockWebServer().use { server ->
             val starts = java.util.concurrent.atomic.AtomicInteger(0)
+            val scan = java.util.UUID.randomUUID().toString()
+            val canonical = java.util.UUID.randomUUID().toString()
             server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when(request.path) {
                 "/api/v1/users/self/permissions" -> response("""{"user_id":"self","permissions":{"libraries:scan":true}}""")
                 "/api/v1/scan/active" -> response("""{"scans":[]}""")
-                "/api/v1/scan/history?limit=100" -> response(if (starts.get() == 0) """{"history":[]}""" else """{"history":[{"scan_id":"scan","library_id":"library","status":"completed"}]}""")
-                "/api/v1/libraries/library/scans:start" -> { starts.incrementAndGet(); response("""{"scan_id":"scan","correlation_id":"intent","status":"running"}""") }
+                "/api/v1/scan/history?limit=100" -> response(if (starts.get() == 0) """{"history":[]}""" else """{"history":[{"scan_id":"$scan","library_id":"library","status":"completed"}]}""")
+                "/api/v1/libraries/library/scans:start" -> { starts.incrementAndGet(); response("""{"scan_id":"$scan","correlation_id":"$canonical","mode":"manual","status":"running","idempotency_key":"library-run-key","run_key":"library:library:mode:manual","disposition":"created"}""") }
                 else -> MockResponse().setResponseCode(404)
             } }; server.start()
             val model = model(server); model.open("scans:library"); idle(model)
@@ -247,9 +251,16 @@ class AdminWorkspaceTest {
             model.startScan(); idle(model)
             model = model(server, saved); model.startScan(); idle(model)
             assertEquals(1, starts.get()); assertTrue(model.error)
-            assertTrue(model.notice!!.contains("will not start another scan"))
-            model.newScanIntent(); model.startScan(); idle(model)
-            assertEquals("A deliberate separate intent may start again", 2, starts.get())
+            assertTrue(model.notice!!.contains("no scan was started"))
+            val original = model.scanObservation!!.receipt!!.commandId
+            model.checkScan(model.scanTarget()!!); idle(model)
+            model.prepareScan(model.scanTarget()!!); idle(model)
+            val preview = model.scanPreview!!
+            assertEquals(AdminScanConsent.KeepUnresolved, preview.observation!!.consent)
+            model.confirmScanPreview(preview); idle(model)
+            assertEquals("Only an explicitly confirmed separate intent may start again", 2, starts.get())
+            assertEquals(original, model.scanObservation!!.receipt!!.previous.single().commandId)
+            assertNull(model.scanObservation!!.receipt!!.previous.single().terminal)
         }
     }
 

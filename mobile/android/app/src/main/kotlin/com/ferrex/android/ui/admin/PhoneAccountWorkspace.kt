@@ -62,7 +62,9 @@ internal fun PhoneAccountWorkspace(
     freshness: LibraryFreshness,
 ) {
     val identity = remember(state.serverUrl, state.user.id, state.sessionKey) { AdminIdentity(state.serverUrl, state.user.id, state.sessionKey) }
-    val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity) } })
+    val scanContext = LocalContext.current.applicationContext
+    val scanStore = remember(scanContext) { AdminScanFileStore(directory = { scanContext.noBackupFilesDir.toPath().resolve("ferrex/admin-scans/v1") }) }
+    val model: AdminWorkspace = viewModel(key = "account:${identity.origin}:${identity.userId}:${identity.sessionKey}", factory = viewModelFactory { initializer { AdminWorkspace(createSavedStateHandle(), transport, identity, scanStore) } })
     BackHandler(enabled = model.route != "account") { model.back() }
     var confirm by remember(identity) { mutableStateOf<AccountConfirmation?>(null) }
     val ask: (String, String, () -> Unit) -> Unit = { title, body, action -> confirm = AccountConfirmation(title, body, action) }
@@ -297,6 +299,8 @@ internal fun PhoneAccountWorkspace(
                                 items(model.browser?.entries.orEmpty().filter { it.kind.equals("directory", true) && it.name != ".." }, key = { it.relative_path }) { entry -> AccountLink(entry.name, "Folder") { model.open("folders:${entry.relative_path}") } }
                             }
                             model.route.startsWith("scans:") -> {
+                                val target = model.scanTarget()
+                                val observation = model.scanObservation
                                 val scans = model.scans.filter { it.library_id == model.targetId }
                                 // A details read may be newer than history. Hide only an exact
                                 // duplicate, keeping different snapshots and missing-event feedback.
@@ -306,15 +310,28 @@ internal fun PhoneAccountWorkspace(
                                 item {
                                     Text(model.libraries.firstOrNull { it.id == model.targetId }?.name ?: "Library scan", style = MaterialTheme.typography.titleLarge)
                                     Text("Starting a scan schedules work. Refresh to follow progress.")
-                                    Button(onClick = model::startScan, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text(if (model.draft("scan-intent:${model.targetId}").text("correlation_id").isEmpty()) "Start scan" else "Check scan request") }
-                                    if (model.draft("scan-intent:${model.targetId}").text("correlation_id").isNotEmpty()) TextButton(onClick = { ask("Start a separate scan?", "Use this only after reviewing the previous request's result.", model::newScanIntent) }) { Text("Prepare a new scan") }
+                                    val sent = observation?.receipt?.dispatched == true
+                                    observation?.let { ScanReceiptSummary(it) }
+                                    Button(onClick = { target?.let { if (sent) model.checkScan(it) else model.startScan(it) } },
+                                        enabled = target != null && !model.busy && model.scanPreview == null && model.allowed("libraries:scan"), modifier = Modifier.fillMaxWidth()) {
+                                        Text(if (sent) "Check scan request" else "Start scan")
+                                    }
+                                    if (!sent) TextButton(onClick = { target?.let { model.checkScan(it) } }, enabled = target != null && !model.busy && model.scanPreview == null) { Text("Check scan request") }
+                                    if (sent) TextButton(onClick = { target?.let { model.prepareScan(it) } }, enabled = target != null && !model.busy && model.scanPreview == null && observation?.consent != null) { Text("Prepare a separate scan") }
                                 }
+                                items(observation?.receipt?.previous.orEmpty(), key = { "scan:previous:${it.commandId}" }) { previous ->
+                                    val checked = observation?.previous?.get(previous.commandId)
+                                    val status = checked?.status ?: previous.terminal?.let { "last observed ${it.status}" } ?: "outcome unresolved"
+                                    Text("Previous request ${previous.commandId} · $status", style = MaterialTheme.typography.bodySmall)
+                                    TextButton(onClick = { target?.let { model.checkScan(it, previous.commandId) } }, enabled = target != null && !model.busy && model.scanPreview == null) { Text("Check original request") }
+                                }
+
                                 progress?.let { latest -> item("scan:latest-progress") { FormColumn {
                                     Text("Progress update", style = MaterialTheme.typography.titleMedium)
                                     Text(latest)
                                 } } }
                                 if (scans.isEmpty() && !model.busy && !model.error) item { Text("No scans to show.") }
-                                if (scans.isNotEmpty()) item("scan:history") { SectionLabel("Scan history") }
+                                if (scans.isNotEmpty()) item("scan:history") { SectionLabel("Scan status") }
                                 items(scans, key = { it.scan_id }) { scan -> FormColumn {
                                     Text(scan.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleMedium)
                                     Text(scanCounts(scan))
@@ -357,6 +374,24 @@ internal fun PhoneAccountWorkspace(
             }
         }
     }
+    model.scanPreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = { model.cancelScanPreview(preview.id) },
+            title = { Text(if (preview.reading) "Checking original request" else "Start a separate scan?") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(model.libraries.firstOrNull { it.id == preview.target.library }?.name ?: "Library scan")
+                if (preview.reading) Text("Reading the original and current active scan state. Nothing has been cleared.")
+                else if (preview.observation?.consent == AdminScanConsent.KeepUnresolved) {
+                    Text("Original request ${preview.target.command} remains unresolved. This sends a different request and may perform additional work. The original stays available for checking.")
+                } else {
+                    preview.observation?.let { ScanReceiptSummary(it) }
+                    Text("This sends one different request. The original request and its observed outcome are retained.")
+                }
+            } },
+            confirmButton = { if (!preview.reading) TextButton(onClick = { model.confirmScanPreview(preview) }, enabled = !model.busy && model.allowed("libraries:scan")) { Text("Start separate scan") } },
+            dismissButton = { TextButton(onClick = { model.cancelScanPreview(preview.id) }) { Text("Cancel") } },
+        )
+    }
     confirm?.let { confirmation ->
         if (confirmation.deviceRemoval?.let(model::acceptsDeviceRemoval) != false) {
             AlertDialog(
@@ -375,6 +410,16 @@ internal fun PhoneAccountWorkspace(
             )
         } else SideEffect { confirm = null }
     }
+}
+
+@Composable
+private fun ScanReceiptSummary(observation: AdminScanObservation) {
+    observation.receipt?.let { Text("Request ${it.commandId}", style = MaterialTheme.typography.bodySmall) }
+    observation.run?.let { run ->
+        Text("${if (observation.savedTerminal) "Last observed " else ""}${run.status.replaceFirstChar { it.uppercase() }} · scan ${run.scanId}")
+        run.canonical?.let { Text("Run correlation $it", style = MaterialTheme.typography.bodySmall) }
+    } ?: if (observation.receipt?.dispatched == true) Text("Original outcome unresolved. Its request is retained.") else Text("This request has not been sent.")
+    if (observation.checked && observation.active == null) Text("Current active scans could not be verified. A separate scan is unavailable until that check succeeds.")
 }
 
 private data class AccountConfirmation(val title: String, val body: String, val action: () -> Unit,

@@ -189,7 +189,7 @@ class AdminDeviceIdentityTest {
             transport = AdminTransport(OkHttpClient.Builder().addInterceptor(auth).build(), auth,
                 deviceSessionId = { currentDevice.get() }) { bound.get() }
         }
-        fun model(identity: AdminIdentity = this.identity) = AdminWorkspace(saved, transport, identity).also {
+        fun model(identity: AdminIdentity = this.identity) = AdminWorkspace(saved, transport, identity, AdminScanMemoryStore()).also {
             owners.put("owner", it); idle(it)
         }
         fun idle(model: AdminWorkspace) {

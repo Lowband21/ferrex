@@ -14,8 +14,11 @@ import java.net.URLEncoder
 import java.util.UUID
 
 /** One account-scoped workspace. Drafts contain no passwords or transport credentials. */
-class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTransport, val identity: AdminIdentity) : ViewModel() {
+class AdminWorkspace internal constructor(private val saved: SavedStateHandle, val transport: AdminTransport, val identity: AdminIdentity, scanStore: AdminScanReceiptStore) : ViewModel() {
     private val json = transport.json
+    private val scanRecovery = AdminScanRecovery(transport, identity, scanStore)
+    internal var scanObservation by mutableStateOf<AdminScanObservation?>(null); private set
+    internal var scanPreview by mutableStateOf<AdminScanPreview?>(null); private set
     var route by mutableStateOf("account"); private set
     var profileDisplayName by mutableStateOf<String?>(null); private set
     private var stack = listOf("account")
@@ -60,8 +63,16 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
             pendingLibrary = saved["pendingLibrary"] ?: false
             pendingUser = saved["pendingUser"] ?: false
         } else {
+            // A fresh login clears unrelated UI drafts but must not erase an
+            // available original scan receipt for the same server/account.
+            val previousOwner = saved.get<String>("owner")?.let { runCatching { json.decodeFromString<AdminIdentity>(it) }.getOrNull() }
+            val scans = if (previousOwner?.origin == identity.origin && previousOwner.userId == identity.userId) {
+                saved.get<String>("drafts")?.let { runCatching { json.decodeFromString<Map<String, AdminDraft>>(it) }.getOrNull() }
+                    .orEmpty().filterKeys { it.startsWith("scan-intent:") }
+            } else emptyMap()
             saved.keys().forEach { saved.remove<Any>(it) }
             saved["owner"] = json.encodeToString(identity)
+            if (scans.isNotEmpty()) { drafts = scans; saved["drafts"] = json.encodeToString(scans) }
         }
         refresh()
     }
@@ -77,18 +88,18 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
         refresh()
     }
     fun forget(key: String = route) { drafts = drafts - key; saved["drafts"] = json.encodeToString(drafts) }
-    fun open(next: String) { if (busy) return; stack = stack + next; route = next; routeGeneration++; saved["routes"] = ArrayList(stack); notice = null; scanProgress = null; conflict = false; createMatch = null; refresh() }
+    fun open(next: String) { if (busy) return; stack = stack + next; route = next; routeGeneration++; scanPreview = null; scanObservation = null; saved["routes"] = ArrayList(stack); notice = null; scanProgress = null; conflict = false; createMatch = null; refresh() }
     fun back(): Boolean {
         if (stack.size <= 1) return false
         if (busy && mutating) return true
-        stack = stack.dropLast(1); route = stack.last(); routeGeneration++
+        stack = stack.dropLast(1); route = stack.last(); routeGeneration++; scanPreview = null; scanObservation = null
         saved["routes"] = ArrayList(stack); notice = null; scanProgress = null; conflict = false
         if (busy) refreshPending = true else refresh()
         return true
     }
     fun overview() {
         if (busy) return
-        stack = listOf("account"); route = "account"; routeGeneration++
+        stack = listOf("account"); route = "account"; routeGeneration++; scanPreview = null; scanObservation = null
         saved["routes"] = ArrayList(stack); notice = null; scanProgress = null; conflict = false
         refresh()
     }
@@ -192,7 +203,7 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
                     seed(page, AdminDraft(mapOf("name" to l.name, "library_type" to l.library_type, "paths" to l.paths.joinToString("\n"), "enabled" to l.enabled.toString(), "auto_scan" to l.auto_scan.toString(), "watch_for_changes" to l.watch_for_changes.toString(), "analyze_on_scan" to l.analyze_on_scan.toString(), "scan_interval_minutes" to l.scan_interval_minutes.toString(), "max_retry_attempts" to l.max_retry_attempts.toString(), "movie_ref_batch_size" to l.movie_ref_batch_size.toString())))
                 }
             }
-            page.startsWith("scans:") -> loadScans(page, generation)
+            page.startsWith("scans:") -> { requirePermission("libraries:scan"); readScanPage(page, generation) }
             page == "security" -> { checkAdmin(); security = pageRequest(page, generation, "/admin/security/password-policy").objectValue(); seed(page, securityDraft(security!!)) }
             page.startsWith("folders:") -> browser = pageRead(page, generation, "/admin/media/root-browser?path=" + URLEncoder.encode(page.substringAfter(':'), "UTF-8"))
         }
@@ -331,41 +342,110 @@ class AdminWorkspace(private val saved: SavedStateHandle, val transport: AdminTr
         if (libraries.any { it.id == id }) { write.getOrThrow(); throw AdminFailure(null, "The library is still present.") }
         forget("library:$id"); stack = listOf("account", "libraries"); route = "libraries"; saved["routes"] = ArrayList(stack); notice = "Library removed."
     }
-    private suspend fun loadScans(page: String? = null, generation: Long = routeGeneration) {
-        val active = transport.read<AdminScans>(identity, "/scan/active").scans
-        val history = transport.request(identity, "/scan/history?limit=100").objectValue()["history"] ?: JsonArray(emptyList())
-        if (page != null) checkRoute(page, generation)
-        scans = (active + json.decodeFromJsonElement<List<AdminScan>>(history)).distinctBy { it.scan_id }
-    }
-    fun startScan() = execute {
-        requirePermission("libraries:scan"); val id = targetId; val key = "scan-intent:$id"
-        val correlation = draft(key).text("correlation_id").ifBlank { UUID.randomUUID().toString().also { putDraft(key, AdminDraft(mapOf("correlation_id" to it))) } }
-        loadScans()
-        fun knownScan() = scans.firstOrNull {
-            it.library_id == id && (it.correlation_id == correlation ||
-                it.scan_id == correlation || it.scan_id == draft(key).text("scan_id"))
-        }
-        val known = knownScan()
-        if (known != null) { notice = "Scan ${known.status}."; return@execute }
-        if (draft(key).flag("dispatched")) {
-            throw AdminFailure(null, "This scan request has not been confirmed. Review the scan history before preparing a separate scan; checking again will not start another scan.")
-        }
-        // Persist dispatch before IO. A lost acknowledgement may have reused a
-        // different active run, so the same correlation alone is not safe to replay.
-        putDraft(key, draft(key).with("dispatched", "true"))
-        val write = runCatching { transport.request(identity, "/libraries/$id/scans:start", "POST", payload("correlation_id" to correlation)) }
-        val accepted = write.getOrNull()?.let { json.decodeFromJsonElement<AdminScanAccepted>(it) }
-        if (accepted != null) putDraft(key, draft(key).with("scan_id", accepted.scan_id))
-        loadScans()
-        knownScan()?.let { notice = "Scan ${it.status}."; return@execute }
-        if (accepted == null) { write.getOrThrow(); return@execute }
-        notice = "Scan ${accepted.status}${if (accepted.disposition == "reused") " (already requested)" else ""}. Refresh for progress."
-    }
-    fun newScanIntent() { forget("scan-intent:$targetId"); notice = "Ready to start a new scan." }
-    fun scanCommand(scan: AdminScan, command: String) = execute {
+    internal fun scanTarget(): AdminScanTarget? = if (route.startsWith("scans:") && transport.isCurrent(identity))
+        AdminScanTarget(identity, targetId, routeGeneration, scanObservation?.receipt?.commandId) else null
+    private fun scanGuard(target: AdminScanTarget, mutation: Boolean = false) {
+        checkRoute("scans:${target.library}", target.visit)
+        if (target.identity != identity || !transport.isCurrent(identity)) throw SupersededRoute()
         requirePermission("libraries:scan")
+        if (mutation && libraries.firstOrNull { it.id == target.library }?.enabled == false) throw AdminFailure(null, "This library is disabled.")
+    }
+    private suspend fun scanPermission(target: AdminScanTarget) {
+        scanGuard(target)
+        val latest = pageRead<AdminPermissions>("scans:${target.library}", target.visit, "/users/${identity.userId}/permissions")
+        permissions = latest
+        scanGuard(target)
+    }
+    private suspend fun readScanPage(page: String, generation: Long) {
+        val id = page.substringAfter(':')
+        val target = AdminScanTarget(identity, id, generation, null)
+        scanRecovery.migrate(id, draft("scan-intent:$id")); scanGuard(target)
+        scanObservation = scanRecovery.local(id); scanGuard(target)
+        val observation = scanRecovery.check(id, { scanGuard(target) })
+        publishScans(target, observation)
+    }
+    private suspend fun publishScans(target: AdminScanTarget, observation: AdminScanObservation) {
+        scanGuard(target)
+        scanObservation = observation
+        val rows = scanRecovery.list(target.library) { scanGuard(target) }
+        scanGuard(target)
+        val current = observation.run?.let { run -> AdminScan(scan_id = run.scanId, library_id = target.library,
+            correlation_id = run.canonical, status = run.status, sequence = run.sequence,
+            completed_items = run.completed ?: 0, total_items = run.total ?: 0, failed_items = run.failed ?: 0) }
+        scans = if (current == null || observation.savedTerminal) rows else (listOf(current) + rows).distinctBy { it.scan_id }
+    }
+    internal fun checkScan(target: AdminScanTarget, previous: String? = null) = execute(write = false) {
+        scanGuard(target); scanPermission(target)
+        val observation = scanRecovery.check(target.library, { scanGuard(target) }, previous)
+        publishScans(target, observation)
+        notice = observation.run?.let { "${if (observation.savedTerminal) "Last observed " else "Scan "}${it.status}." }
+            ?: if (observation.receipt?.dispatched == true) "Original outcome unresolved. The original request is retained." else "This request has not been sent."
+    }
+    /** Kept for deliberate current-route callers; production buttons capture scanTarget. */
+    fun startScan() { scanTarget()?.let(::startScan) }
+    internal fun startScan(target: AdminScanTarget) = execute {
+        if (scanPreview != null) throw SupersededRoute()
+        scanGuard(target, true); scanPermission(target)
+        try {
+            val observation = scanRecovery.start(target.library, target.command) { scanGuard(target, true) }
+            publishScans(target, observation)
+            notice = observation.run?.let { "Scan ${it.status}." } ?: "Original result unresolved. Check its status."
+        } catch (e: Exception) {
+            if (e is CancellationException || e is SupersededRoute) throw e
+            scanGuard(target)
+            scanObservation = scanRecovery.local(target.library); scanGuard(target)
+            throw e
+        }
+    }
+    internal fun prepareScan(target: AdminScanTarget) {
+        if (busy || scanPreview != null || !transport.isCurrent(identity)) return
+        try { scanGuard(target, true) } catch (_: Exception) { return }
+        val preview = AdminScanPreview(UUID.randomUUID().toString(), target)
+        scanPreview = preview
+        execute(write = false) {
+            fun guard() { scanGuard(target, true); if (scanPreview?.id != preview.id) throw SupersededRoute() }
+            try {
+                scanPermission(target); guard()
+                val observation = scanRecovery.check(target.library, ::guard)
+                guard(); scanObservation = observation
+                if (observation.consent == null) throw AdminFailure(null, "The original or active scan state cannot yet authorize a separate request. Nothing was cleared.")
+                scanPreview = preview.copy(target = target.copy(command = observation.receipt?.commandId), observation = observation)
+            } catch (e: Exception) {
+                if (scanPreview?.id == preview.id) scanPreview = null
+                throw e
+            }
+        }
+    }
+    internal fun cancelScanPreview(id: String) { if (scanPreview?.id == id) scanPreview = null }
+    internal fun confirmScanPreview(expected: AdminScanPreview) {
+        if (busy || scanPreview != expected || expected.observation?.consent == null || !transport.isCurrent(identity)) return
+        try { scanGuard(expected.target, true) } catch (_: Exception) { return }
+        val consent = expected.observation.consent ?: return
+        scanPreview = null
+        execute {
+            val target = expected.target; scanGuard(target, true); scanPermission(target)
+            try {
+                val observation = scanRecovery.separate(target.library, target.command, consent) { scanGuard(target, true) }
+                publishScans(target, observation)
+                notice = observation.run?.let { "Scan ${it.status}. The previous request is retained." } ?: "Original result unresolved. Check its status."
+            } catch (e: Exception) {
+                if (e is CancellationException || e is SupersededRoute) throw e
+                scanGuard(target)
+                scanObservation = scanRecovery.local(target.library); scanGuard(target)
+                throw e
+            }
+        }
+    }
+    fun scanCommand(scan: AdminScan, command: String) = execute {
+        if (scanPreview != null) throw SupersededRoute()
+        val target = scanTarget() ?: throw SupersededRoute()
+        scanGuard(target); scanPermission(target)
+        if (scan.library_id != target.library) throw SupersededRoute()
         val write = runCatching { transport.request(identity, "/libraries/${scan.library_id}/scans:$command", "POST", payload("scan_id" to scan.scan_id)) }
-        loadScans(); write.getOrThrow(); notice = "${command.replaceFirstChar { it.uppercase() }} requested. Refresh to check progress."
+        scanGuard(target)
+        val observation = scanRecovery.check(target.library, { scanGuard(target) })
+        publishScans(target, observation); write.getOrThrow()
+        notice = "${command.replaceFirstChar { it.uppercase() }} requested. Refresh to check progress."
     }
     fun scanDetails(scan: AdminScan) = execute(write = false) {
         val page = route; val generation = routeGeneration

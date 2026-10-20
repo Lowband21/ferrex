@@ -158,9 +158,7 @@ pub enum Action {
 }
 #[derive(Clone)]
 pub enum Message {
-    PrepareScan(ferrex_model::LibraryId),
-    ConfirmPrepareScan,
-    CancelPrepareScan,
+    Scan(super::scan_intents::controls::Message),
     Open(Route),
     OpenSection(SettingsSection, Route),
     Scrolled(ViewportScope, f32),
@@ -225,7 +223,7 @@ pub struct Outcome {
 #[derive(Default)]
 pub struct Workspace {
     pub performance_scroll_y: f32,
-    pub scan_confirmation: Option<ferrex_model::LibraryId>,
+    pub scans: super::scan_intents::controls::Controls,
     pub route: Route,
     pub stack: Vec<ReturnPoint>,
     pub viewport: Option<Viewport>,
@@ -392,7 +390,7 @@ fn unregister_fields(state: &mut State) {
         state.focus.clear();
     }
 }
-fn begin_viewport(state: &mut State, offset: f32) -> Task<DomainMessage> {
+pub(super) fn begin_viewport(state: &mut State, offset: f32) -> Task<DomainMessage> {
     let location = location(state);
     let w = &mut state.domains.settings.workspace;
     w.viewport = Some(Viewport {
@@ -456,7 +454,9 @@ pub fn finish_library_form(state: &mut State) -> Task<DomainMessage> {
     } else {
         0.0
     };
-    begin_viewport(state, offset)
+    let scroll = begin_viewport(state, offset);
+    super::scan_intents::controls::begin_visit(state);
+    scroll
 }
 /// A deliberate sidebar/root entry starts its own viewport, without discarding drafts.
 pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
@@ -476,6 +476,7 @@ pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
         _ => None,
     };
     let scroll = begin_viewport(state, 0.0);
+    super::scan_intents::controls::begin_visit(state);
     if let Some(id) = owned_scroll_id {
         Task::batch([
             scroll,
@@ -516,6 +517,9 @@ fn update_with_entry(state: &mut State, msg: Message, root_entry: bool) -> Domai
         msg => msg,
     };
     bind_workspace_identity(state);
+    if let Message::Scan(message) = msg {
+        return super::scan_intents::controls::update(state, message);
+    }
     let leaving_workspace = matches!(&msg, Message::Back)
         && !state.domains.settings.workspace.busy
         && state.domains.settings.workspace.stack.is_empty();
@@ -646,19 +650,7 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
     let section = state.domains.settings.current_section;
     let w = &mut state.domains.settings.workspace;
     match msg {
-        Message::PrepareScan(id) => w.scan_confirmation = Some(id),
-        Message::CancelPrepareScan => w.scan_confirmation = None,
-        Message::ConfirmPrepareScan => {
-            let Some(id) = w.scan_confirmation.take() else {
-                return DomainUpdateResult::task(Task::none());
-            };
-            if let Some(key) = super::scan_intents::key(state, id) {
-                if let Err(error) = super::scan_intents::prepare(&key) {
-                    state.domains.ui.state.error_message = Some(error);
-                }
-            }
-            return DomainUpdateResult::task(Task::none());
-        }
+        Message::Scan(_) => unreachable!("scan controls own their messages"),
 
         Message::Loaded(g, result) if g == w.generation => {
             w.busy = false;
