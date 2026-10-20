@@ -165,6 +165,7 @@ struct FiniteControl {
     title: &'static str,
     message: ChannelsMessage,
     enabled: bool,
+    primary: bool,
     contextual: bool,
 }
 
@@ -179,6 +180,7 @@ impl FiniteControl {
             title,
             message,
             enabled,
+            primary: contextual,
             contextual,
         }
     }
@@ -195,7 +197,7 @@ fn finite_control<'a>(
         control.title,
         control.message.clone(),
         control.enabled,
-        control.contextual,
+        control.primary,
     );
     if control.contextual {
         button.style(
@@ -233,7 +235,7 @@ fn finite_actions_menu<'a>(
     // including visible disabled states.
     let items = controls
         .iter()
-        .filter(|control| !control.contextual)
+        .filter(|control| !control.primary)
         .map(|control| {
             Item::new(finite_control(state, p, control).width(Length::Fill))
         })
@@ -284,9 +286,7 @@ fn surface<'a>(
     let reviewing = s.draft.is_some() && preview.is_some();
     let p = Palette::new(state);
     let sizes = &state.domains.ui.state.size_provider;
-    let viewport = sizes.viewport(bounds.width, bounds.height);
-    let short = viewport.design_height < 360.0;
-    let compact = viewport.design_width < 720.0 || short;
+    let (compact, short) = super::viewport_modes(state, bounds);
     let editable = !s.busy
         && s.commands.pending.is_none()
         && s.save_attempt.is_none()
@@ -616,61 +616,98 @@ fn surface<'a>(
                         | authoring::Phase::ReadbackRequired
                 )
             });
-        let mut controls = row![action(
-            state,
-            p,
-            save_label,
-            ChannelsMessage::Save,
-            save_enabled,
-            true
-        )]
-        .spacing(8);
+        let mut controls = vec![FiniteControl {
+            title: save_label,
+            message: ChannelsMessage::Save,
+            enabled: save_enabled,
+            primary: true,
+            contextual: false,
+        }];
         if phase.is_none() {
-            controls = controls
-                .push(action(
-                    state,
-                    p,
+            controls.extend([
+                FiniteControl::new(
                     "Edit program",
                     ChannelsMessage::EditDraft,
                     editable,
                     false,
-                ))
-                .push(action(
-                    state,
-                    p,
+                ),
+                FiniteControl::new(
                     "Refresh preview",
                     ChannelsMessage::Preview,
                     editable,
                     false,
-                ))
-                .push(action(
-                    state,
-                    p,
+                ),
+                FiniteControl::new(
                     "Cancel",
                     ChannelsMessage::Cancel,
                     editable,
                     false,
-                ));
+                ),
+            ]);
         } else if phase == Some(authoring::Phase::ReadbackRequired) {
-            controls = controls.push(action(
-                state,
-                p,
+            controls.push(FiniteControl::new(
                 "Review current channel",
                 ChannelsMessage::ReviewSaved,
                 !s.busy,
                 false,
             ));
         }
-        let mut foot = column![
+        let copy = column![
             label(state, heading, 16.0),
             label(state, explanation, 13.0).color(p.muted),
-            controls.wrap()
         ]
         .spacing(6);
-        if s.draft.as_ref().is_some_and(|d| d.editing.is_some()) {
-            foot = foot.push(label(state, "Resume keeps your current lineup. Exit playback before starting the saved revision.", 13.0).color(p.muted));
+        let editing = s.draft.as_ref().is_some_and(|d| d.editing.is_some());
+        let lineup_copy = || {
+            label(state, "Resume keeps your current lineup. Exit playback before starting the saved revision.", 13.0).color(p.muted)
+        };
+        if short {
+            // Explanations belong to the scroll body. The same immutable Save
+            // and secondary messages/gates remain in one compact action row.
+            content = content.push(copy);
+            if editing {
+                content = content.push(lineup_copy());
+            }
+            let concise = if phase == Some(authoring::Phase::ReadbackRequired) {
+                "Needs verification"
+            } else if phase == Some(authoring::Phase::Verifying) {
+                "Checking save…"
+            } else {
+                heading
+            };
+            let mut bar = row![
+                finite_control(state, p, &controls[0]),
+                label(state, concise, 16.0).width(Length::Fill),
+            ]
+            .spacing(sizes.scale(8.0))
+            .align_y(Alignment::Center);
+            if controls.len() > 1 {
+                bar = bar.push(finite_actions_menu(
+                    state,
+                    p,
+                    &controls,
+                    format!(
+                        "finite-review-actions:{}:{}",
+                        s.epoch,
+                        s.save_attempt
+                            .as_ref()
+                            .map_or(preview.preview_id, |a| a.id)
+                    ),
+                    bounds.width.min(sizes.scale(240.0)),
+                ));
+            }
+            footer = bar.width(Length::Fill).into();
+        } else {
+            let controls =
+                controls.iter().fold(row![].spacing(8), |row, control| {
+                    row.push(finite_control(state, p, control))
+                });
+            let mut full = copy.push(controls.wrap());
+            if editing {
+                full = full.push(lineup_copy());
+            }
+            footer = full.into();
         }
-        footer = foot.into();
     } else {
         let d = definition.unwrap();
         let session = selected_session(s);
@@ -786,7 +823,7 @@ fn surface<'a>(
             let mut bar =
                 row![].spacing(sizes.scale(8.0)).align_y(Alignment::Center);
             if let Some(primary) =
-                controls.iter().find(|control| control.contextual)
+                controls.iter().find(|control| control.primary)
             {
                 bar = bar.push(finite_control(state, p, primary));
             }
@@ -834,8 +871,8 @@ fn surface<'a>(
                 .id("finite-channel-controls")
                 .width(Length::Fill),
         )
-        .max_height(bounds.height * 0.75)
-        .padding(if short && !reviewing {
+        .max_height(bounds.height * if short { 0.4 } else { 0.75 })
+        .padding(if short {
             [sizes.scale(6.0), sizes.scale(12.0)]
         } else {
             [10.0, 16.0]

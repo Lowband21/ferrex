@@ -5,10 +5,17 @@ use super::{
 };
 use iced::{
     Element, Length,
-    widget::{column, container, row, scrollable, text_input},
+    widget::{column, container, responsive, row, scrollable, text_input},
 };
 
 pub(super) fn view<'a>(
+    state: &'a PersonalState,
+    c: Context<'a>,
+) -> Element<'a, Message> {
+    responsive(move |bounds| picker(state, c.measured(bounds))).into()
+}
+
+fn picker<'a>(
     state: &'a PersonalState,
     c: Context<'a>,
 ) -> Element<'a, Message> {
@@ -146,68 +153,70 @@ pub(super) fn view<'a>(
         ));
     }
     container(
-        column![
-            visual::header(
-                c,
-                if following {
-                    "Choose a series to follow"
-                } else {
-                    "Add sources"
-                },
-                true
-            ),
-            row![
-                c.choice(
-                    "Series",
-                    tab == PickerTab::Series,
-                    Message::PickerTab(PickerTab::Series),
+        scrollable(
+            column![
+                visual::header(
+                    c,
+                    if following {
+                        "Choose a series to follow"
+                    } else {
+                        "Add sources"
+                    },
                     true
                 ),
-                c.choice(
-                    "Collections",
-                    tab == PickerTab::Collections,
-                    Message::PickerTab(PickerTab::Collections),
-                    !following
-                ),
-            ]
-            .spacing(c.scale(8.0)),
-            text_input(
-                if tab == PickerTab::Series {
-                    "Search series"
-                } else {
-                    "Search saved collections"
-                },
-                query
-            )
-            .id(iced::widget::Id::from(format!(
-                "personal-picker:{:?}:{tab:?}",
-                draft.id
-            )))
-            .on_input(Message::PickerQuery)
-            .on_submit(Message::PickerSearch)
-            .padding(c.scale(12.0))
-            .size(c.scale(15.0)),
-            scrollable(results)
+                row![
+                    c.choice(
+                        "Series",
+                        tab == PickerTab::Series,
+                        Message::PickerTab(PickerTab::Series),
+                        true
+                    ),
+                    c.choice(
+                        "Collections",
+                        tab == PickerTab::Collections,
+                        Message::PickerTab(PickerTab::Collections),
+                        !following
+                    ),
+                ]
+                .spacing(c.scale(8.0)),
+                text_input(
+                    if tab == PickerTab::Series {
+                        "Search series"
+                    } else {
+                        "Search saved collections"
+                    },
+                    query
+                )
                 .id(iced::widget::Id::from(format!(
-                    "personal-picker-list:{:?}:{tab:?}",
+                    "personal-picker:{:?}:{tab:?}",
                     draft.id
                 )))
-                .on_scroll(|v| Message::PickerScrolled(v.absolute_offset().y))
-                .height(Length::Fill),
-            c.action(
-                if following { "Cancel" } else { "Done" },
-                if following {
-                    Message::CancelEditing
-                } else {
-                    Message::PickerDone
-                },
-                true,
-                true
-            ),
-        ]
-        .spacing(c.scale(18.0)),
+                .on_input(Message::PickerQuery)
+                .on_submit(Message::PickerSearch)
+                .padding(c.scale(12.0))
+                .size(c.scale(15.0)),
+                results,
+                c.action(
+                    if following { "Cancel" } else { "Done" },
+                    if following {
+                        Message::CancelEditing
+                    } else {
+                        Message::PickerDone
+                    },
+                    true,
+                    true
+                ),
+            ]
+            .spacing(c.scale(if c.short() { 10.0 } else { 18.0 })),
+        )
+        .id(iced::widget::Id::from(format!(
+            "personal-picker-list:{:?}:{tab:?}",
+            draft.id
+        )))
+        .on_scroll(|v| Message::PickerScrolled(v.absolute_offset().y))
+        .height(Length::Fill),
     )
-    .padding(c.scale(28.0))
+    .padding(c.inset())
     .width(Length::Fill)
     .height(Length::Fill)
     .style(move |_| p.panel(p.background))

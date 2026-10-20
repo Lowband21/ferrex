@@ -7,7 +7,7 @@ use super::{
 };
 use iced::{
     Element, Length,
-    widget::{column, container, row, scrollable, text_input},
+    widget::{column, container, responsive, row, scrollable, text_input},
 };
 
 pub(super) fn view<'a>(
@@ -512,22 +512,81 @@ pub(super) fn watch_record<'a>(
     state: &'a PersonalState,
     c: Context<'a>,
 ) -> Element<'a, Message> {
+    responsive(move |bounds| watch_record_contents(state, c.measured(bounds)))
+        .into()
+}
+
+fn watch_record_contents<'a>(
+    state: &'a PersonalState,
+    c: Context<'a>,
+) -> Element<'a, Message> {
     let Route::WatchRecord(id) = state.presentation.route else {
         unreachable!()
     };
     let p = c.palette;
-    let mut content = column![visual::header(c, "Watch record", false)]
-        .spacing(c.scale(20.0));
-    content = content.push(watch::controls(state, c, id)).push(c.action(
-        "Back to watching",
-        Message::Back,
-        true,
-        false,
-    ));
-    container(content)
-        .padding(c.inset())
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| p.panel(p.background))
-        .into()
+    // The exact Board caller already retains the server's current item. Do not
+    // infer a target from another channel or replace its canonical title.
+    let item = state.parents.iter().rev().find_map(|parent| {
+        if state.authority.as_ref() != Some(&parent.authority) {
+            return None;
+        }
+        let Route::Board(channel) = parent.token.presentation.route else {
+            return None;
+        };
+        let board = state.boards.get(&channel)?;
+        board
+            .current
+            .as_ref()?
+            .items
+            .get(board.item_index)
+            .filter(|item| item.media_id == id)
+    });
+    let mut record = column![].spacing(c.scale(16.0));
+    if let Some(item) = item {
+        let mut identity = column![c.label(&item.title, 22.0)]
+            .spacing(c.scale(6.0))
+            .width(Length::Fill);
+        if let Some(subtitle) = c.item_subtitle(item) {
+            identity = identity.push(c.muted(subtitle, 14.0));
+        }
+        identity =
+            identity.push(c.muted(visual::duration(item.duration_ms), 14.0));
+        record = record.push(
+            row![
+                c.artwork(
+                    id,
+                    format!("personal-watch-record:{id:?}"),
+                    if c.short() { 64.0 } else { 84.0 }
+                ),
+                identity,
+            ]
+            .spacing(c.scale(16.0))
+            .align_y(iced::Alignment::Center),
+        );
+    } else {
+        record = record.push(c.muted("Title unavailable", 18.0));
+    }
+    record = record.push(watch::controls(state, c, id));
+    let content = column![
+        visual::header(c, "Watch record", false),
+        container(record)
+            .padding(c.scale(16.0))
+            .width(Length::Fill)
+            .style(move |_| p.panel(p.panel)),
+        c.action("Back to watching", Message::Back, true, false,)
+    ]
+    .spacing(c.scale(16.0))
+    .max_width(c.scale(800.0));
+    container(
+        scrollable(content)
+            .id(iced::widget::Id::from(format!(
+                "personal-watch-record:{id:?}"
+            )))
+            .height(Length::Fill),
+    )
+    .padding(c.inset())
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| p.panel(p.background))
+    .into()
 }

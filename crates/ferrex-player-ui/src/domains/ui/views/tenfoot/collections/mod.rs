@@ -39,7 +39,7 @@ use crate::{
             },
             tenfoot::EditorTarget,
         },
-        widgets::{image_for, keyboard_action::keyboard_action_with_id},
+        widgets::keyboard_action::keyboard_action_with_id,
     },
     infra::shader_widgets::poster::PosterInstanceKey,
     state::State,
@@ -49,7 +49,7 @@ use ferrex_core::{
         CollectionId, CollectionMember,
         CollectionMemberAvailabilityStatus as Availability, CollectionSummary,
     },
-    player_prelude::{ImageSize, MediaID, Priority},
+    player_prelude::{MediaID, Priority},
 };
 use iced::{
     Element, Length,
@@ -251,21 +251,17 @@ fn directory_card<'a>(
     } else {
         192.0 * scale
     };
-    let image: Element<'a, UiMessage> = image_for(summary.identity.id.0)
-        .iid(summary.artwork.poster_iid)
-        .skip_request(summary.artwork.poster_iid.is_none())
-        .request_size(ImageSize::Poster(
-            state.domains.settings.display.library_poster_quality,
-        ))
-        .display_size(art_height * 2.0 / 3.0, art_height)
-        .tight_bounds()
-        .radius(4.0 * scale)
-        .priority(Priority::Visible)
-        .placeholder(lucide_icons::Icon::Layers)
-        .context_menu(false)
-        .hover_scale_enabled(false)
-        .on_click(message.clone())
-        .into();
+    // Mount only in the existing virtualized card cohort. Channel/collection
+    // identity uses its authorized presentation revision/crop, independently
+    // of the programme images used by member cards below.
+    let image = crate::domains::ui::artwork::entity_image(
+        state,
+        crate::domains::ui::artwork::Entity::Collection(summary.identity.id.0),
+        crate::domains::ui::artwork::Variant::Poster,
+        summary.artwork.poster_iid,
+        art_height * 2.0 / 3.0,
+        art_height,
+    );
     let copy = if compact {
         // The card remains the existing Open action. Full title reading is in
         // its detail; description and duplicate CTA do not displace identity.

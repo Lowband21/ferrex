@@ -109,14 +109,29 @@ fn board_contents<'a>(
         .height(Length::Fill)
         .into();
     };
-    let mut content = column![
+    let identity = row![
+        crate::domains::ui::artwork::entity_image(
+            c.root,
+            crate::domains::ui::artwork::Entity::Channel(id),
+            crate::domains::ui::artwork::Variant::Poster,
+            None,
+            c.scale(80.0),
+            c.scale(120.0),
+        )
+        .map(DomainMessage::Ui),
         row![
             c.label(&board.title, 40.0),
             controls::action(c, "Back to channels", Message::Back, true, false)
         ]
         .spacing(c.scale(24.0))
         .align_y(Alignment::Center)
+        .width(Length::Fill)
         .wrap(),
+    ]
+    .spacing(c.scale(24.0))
+    .align_y(Alignment::Center);
+    let mut content = column![
+        identity,
         row![
             c.muted(personal::order_label(board.source_order), 22.0),
             c.muted(personal::turn_label(board.turn_size), 22.0),

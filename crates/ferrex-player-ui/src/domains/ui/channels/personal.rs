@@ -1359,6 +1359,7 @@ pub fn update(state: &mut PersonalState, message: Message) -> Vec<Effect> {
                 return Vec::new();
             }
             state.watch_error = None;
+            state.presentation.focus = Some(FocusKey::Watch(id));
             let mut effects = state.navigate(
                 Route::WatchRecord(id),
                 FocusKey::Watch(id),

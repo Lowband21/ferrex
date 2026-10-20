@@ -311,6 +311,64 @@ pub(crate) fn subscription(state: &State) -> Subscription<DomainMessage> {
     )
 }
 
+pub(super) fn watch_record_keyboard_owner(
+    state: &State,
+) -> Option<(iced::window::Id, ferrex_model::MediaID)> {
+    if state.interface_mode.is_tenfoot()
+        || !visible(state)
+        || state.domains.ui.state.artwork.editor.is_some()
+        || state.domains.search.state.presentation.is_open()
+        || state.domains.ui.state.collection_save.visible
+        || crate::domains::ui::collections::authoring::browse_save_visible(
+            state,
+        )
+        || authority(state).as_ref()
+            != state.domains.ui.state.channels.personal.authority.as_ref()
+    {
+        return None;
+    }
+    let personal::model::Route::WatchRecord(media) =
+        state.domains.ui.state.channels.personal.presentation.route
+    else {
+        return None;
+    };
+    state
+        .windows
+        .get(WindowKind::Main)
+        .map(|window| (window, media))
+}
+
+pub(crate) fn keyboard_subscription(
+    state: &State,
+) -> Subscription<DomainMessage> {
+    let Some((owner, media)) = watch_record_keyboard_owner(state) else {
+        return Subscription::none();
+    };
+    let epoch = state.domains.ui.state.channels.epoch;
+    // Reuse the existing desktop ignored-Escape selector: child overlays/IME
+    // receive input first, and secondary windows never navigate this caller.
+    iced::event::listen_with(
+        crate::domains::ui::settings_ui::keyboard::ignored_escape_window,
+    )
+    .with((owner, media, epoch))
+    .map(|((owner, media, epoch), window)| {
+        if owner != window {
+            DomainMessage::NoOp
+        } else {
+            DomainMessage::Ui(
+                ChannelsMessage::Scoped(
+                    epoch,
+                    Box::new(ChannelsMessage::WatchRecordEscape {
+                        window,
+                        media,
+                    }),
+                )
+                .into(),
+            )
+        }
+    })
+}
+
 pub(crate) fn invalidate(state: &mut State) -> Task<DomainMessage> {
     if visible(state) {
         update(state, personal::Message::Refresh)
@@ -387,6 +445,192 @@ mod tests {
         state.domains.ui.state.view = ViewState::Channels;
         let _ = synchronize(&mut state);
         state
+    }
+
+    #[tokio::test]
+    async fn personal_watch_escape_restores_exact_caller_without_watch_or_playback_mutation()
+     {
+        use ferrex_model::{MediaID, MovieID};
+        use personal::model::{
+            Board, FocusKey, ForecastView, GlobalItem, ItemView,
+            PlaybackStatus, Progress, Route, SourceOrder, TurnSize, TurnView,
+        };
+
+        let mut state = fixture().await;
+        let channel = Uuid::new_v4();
+        let media = MediaID::Movie(MovieID(Uuid::new_v4()));
+        let owner = state.windows.get(WindowKind::Main).unwrap();
+        let epoch = state.domains.ui.state.channels.epoch;
+        state.domains.ui.state.navigation_history = vec![ViewState::Library];
+        let p = &mut state.domains.ui.state.channels.personal;
+        p.boards.insert(
+            channel,
+            Board {
+                channel_id: channel,
+                definition_revision: 3,
+                session_revision: 7,
+                title: "Original channel".into(),
+                sources: vec![],
+                source_order: SourceOrder::Ordered,
+                turn_size: TurnSize::OneItem,
+                status: PlaybackStatus::Paused,
+                has_started: true,
+                current: Some(TurnView {
+                    key: "committed-turn".into(),
+                    source_id: Uuid::new_v4(),
+                    source_title: "Original source".into(),
+                    progress: Progress::Ordinary,
+                    items: vec![ItemView {
+                        media_id: media,
+                        title: "Current movie".into(),
+                        subtitle: None,
+                        duration_ms: Some(120_000),
+                        position_ms: 18_000,
+                        occurrence_id: Some(Uuid::new_v4()),
+                    }],
+                    partial: false,
+                }),
+                item_index: 0,
+                future: ForecastView::default(),
+            },
+        );
+        p.global.observe(GlobalItem {
+            media_id: media,
+            canonical_key: "v1:tmdb:movie:71".into(),
+            watched: false,
+            completion_count: 0,
+            revision: 4,
+        });
+        let _ = personal::update(p, personal::Message::Open(channel));
+        p.presentation.board_scroll = 147.5;
+        let _ = personal::update(p, personal::Message::Watch(media));
+        assert_eq!(watch_record_keyboard_owner(&state), Some((owner, media)));
+
+        // An overlay can open after the subscription queued Escape. Recheck
+        // ownership at reduction so closing its child never also pops Watch.
+        let queued_escape_stays_in_watch = |state: &mut State| {
+            assert_eq!(watch_record_keyboard_owner(state), None);
+            drop(super::super::update(
+                state,
+                ChannelsMessage::Scoped(
+                    epoch,
+                    Box::new(ChannelsMessage::WatchRecordEscape {
+                        window: owner,
+                        media,
+                    }),
+                ),
+            ));
+            assert_eq!(
+                state.domains.ui.state.channels.personal.presentation.route,
+                Route::WatchRecord(media)
+            );
+        };
+        use crate::domains::search::SearchPresentation;
+        state.domains.search.state.presentation = SearchPresentation::Overlay;
+        queued_escape_stays_in_watch(&mut state);
+        state.domains.search.state.presentation = SearchPresentation::Hidden;
+        state.domains.ui.state.collection_save.visible = true;
+        queued_escape_stays_in_watch(&mut state);
+        state.domains.ui.state.collection_save.visible = false;
+
+        use crate::common::messages::ContentTaskAuthority;
+        use crate::domains::ui::{
+            collections::state::{BrowseSaveDraft, BrowseSavePhase},
+            tabs::{TabId, TabState},
+        };
+        let authority = ContentTaskAuthority::capture(&state).unwrap();
+        state.domains.auth.state.user_permissions =
+            Some(ferrex_core::domain::users::rbac::UserPermissions {
+                user_id: authority.account_id,
+                ..Default::default()
+            });
+        let origin =
+            crate::domains::ui::collection_save::capture_origin(&state, None)
+                .unwrap();
+        let TabState::Collections(tab) =
+            state.tab_manager.get_or_create_tab(TabId::Collections)
+        else {
+            unreachable!()
+        };
+        tab.browse_save = Some(BrowseSaveDraft {
+            visible: true,
+            authority,
+            origin,
+            generation: Uuid::new_v4(),
+            input: ferrex_player_api::collection_authoring::BrowseCollectionInput::Expression {
+                query: ferrex_player_api::collection_authoring::CollectionBrowseQuery {
+                    filters: Default::default(),
+                    search: None,
+                    expression: None,
+                    sort: Default::default(),
+                },
+            },
+            title: String::new(),
+            error: None,
+            phase: BrowseSavePhase::Loading,
+            result_checked: false,
+            checking_result: false,
+        });
+        queued_escape_stays_in_watch(&mut state);
+        let TabState::Collections(tab) =
+            state.tab_manager.get_or_create_tab(TabId::Collections)
+        else {
+            unreachable!()
+        };
+        tab.browse_save.as_mut().unwrap().visible = false;
+
+        // A queued key from a different window, old authority epoch, or old
+        // target must not pop the newly active presentation's caller.
+        for (event_epoch, window, target) in [
+            (epoch, iced::window::Id::unique(), media),
+            (Uuid::new_v4(), owner, media),
+            (epoch, owner, MediaID::Movie(MovieID(Uuid::new_v4()))),
+        ] {
+            drop(super::super::update(
+                &mut state,
+                ChannelsMessage::Scoped(
+                    event_epoch,
+                    Box::new(ChannelsMessage::WatchRecordEscape {
+                        window,
+                        media: target,
+                    }),
+                ),
+            ));
+            assert_eq!(
+                state.domains.ui.state.channels.personal.presentation.route,
+                Route::WatchRecord(media)
+            );
+        }
+        drop(super::super::update(
+            &mut state,
+            ChannelsMessage::Scoped(
+                epoch,
+                Box::new(ChannelsMessage::WatchRecordEscape {
+                    window: owner,
+                    media,
+                }),
+            ),
+        ));
+        let p = &state.domains.ui.state.channels.personal;
+        assert_eq!(p.presentation.route, Route::Board(channel));
+        assert_eq!(p.presentation.focus, Some(FocusKey::Watch(media)));
+        assert_eq!(p.presentation.board_scroll, 147.5);
+        assert!(p.writes.is_empty() && p.playback_pending.is_none());
+        let watched = p.global.get(&media).unwrap();
+        assert!(!watched.watched);
+        assert_eq!((watched.completion_count, watched.revision), (0, 4));
+        let board = &p.boards[&channel];
+        assert_eq!((board.definition_revision, board.session_revision), (3, 7));
+        let current = board.current.as_ref().unwrap();
+        assert_eq!(current.key, "committed-turn");
+        assert_eq!(current.items[0].position_ms, 18_000);
+        assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+        assert!(matches!(
+            state.domains.ui.state.navigation_history.as_slice(),
+            [ViewState::Library]
+        ));
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        assert_eq!(watch_record_keyboard_owner(&state), None);
     }
 
     #[tokio::test]
@@ -610,7 +854,15 @@ mod tests {
         state.interface_mode = crate::state::InterfaceMode::TenFoot;
         state.domains.ui.state.view = ViewState::Channels;
         let _ = synchronize(&mut state);
-        assert!(!state.domains.ui.state.channels.personal.visible);
+        // Couch uses the same personal controller; returning to its channel
+        // route reactivates the retained draft after the Player scene revoked it.
+        let personal = &state.domains.ui.state.channels.personal;
+        assert!(personal.visible);
+        assert!(matches!(
+            personal.presentation.route,
+            personal::model::Route::Sources(_)
+        ));
+        assert_eq!(personal.draft.as_ref().unwrap().title, "Edited channel");
     }
 
     #[tokio::test]

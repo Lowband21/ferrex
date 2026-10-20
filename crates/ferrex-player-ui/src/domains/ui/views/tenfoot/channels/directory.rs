@@ -1,4 +1,5 @@
 use super::{EditorTarget, controls};
+use crate::domains::ui::artwork::{self, Entity, Variant};
 use crate::{
     common::messages::DomainMessage,
     domains::ui::channels::authoring::personal::{
@@ -92,10 +93,25 @@ pub(super) fn view<'a>(
             }
         }
         content = content.push(
-            container(card)
-                .padding(c.scale(22.0))
-                .width(Length::Fill)
-                .style(move |_| c.palette.panel(c.palette.panel)),
+            container(
+                row![
+                    artwork::entity_image(
+                        c.root,
+                        Entity::Channel(channel.id),
+                        Variant::Poster,
+                        None,
+                        c.scale(80.0),
+                        c.scale(120.0),
+                    )
+                    .map(DomainMessage::Ui),
+                    card.width(Length::Fill),
+                ]
+                .spacing(c.scale(22.0))
+                .align_y(Alignment::Center),
+            )
+            .padding(c.scale(22.0))
+            .width(Length::Fill)
+            .style(move |_| c.palette.panel(c.palette.panel)),
         );
     }
     content = content.push(controls::errors(state, c));

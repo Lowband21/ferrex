@@ -39,6 +39,12 @@ pub struct Context<'a> {
     pub bounds: iced::Size,
 }
 impl<'a> Context<'a> {
+    pub fn measured(self, bounds: iced::Size) -> Self {
+        Self { bounds, ..self }
+    }
+    pub fn short(self) -> bool {
+        crate::domains::ui::channels::viewport_modes(self.root, self.bounds).1
+    }
     pub fn new(root: &'a State) -> Self {
         let tokens =
             SurfaceTokens::from_sizes(&root.domains.ui.state.size_provider);
@@ -57,7 +63,14 @@ impl<'a> Context<'a> {
         }
     }
     pub fn inset(self) -> f32 {
-        self.scale(if self.bounds.height < self.scale(600.0) {
+        let viewport = self
+            .root
+            .domains
+            .ui
+            .state
+            .size_provider
+            .viewport(self.bounds.width, self.bounds.height);
+        self.scale(if viewport.design_height < 600.0 {
             14.0
         } else {
             28.0

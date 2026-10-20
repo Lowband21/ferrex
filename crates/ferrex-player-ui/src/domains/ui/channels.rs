@@ -185,6 +185,10 @@ impl ChannelDraft {
 pub enum ChannelsMessage {
     PersonalPlayback(personal_playback::Message),
     Personal(authoring::personal::Message),
+    WatchRecordEscape {
+        window: iced::window::Id,
+        media: MediaID,
+    },
     PersonalDirectory,
     Engine(ferrex_player_playback::channel_mode::ChannelCommand),
     PlayAcknowledged(ChannelPlaybackTicket),
@@ -736,6 +740,19 @@ pub fn update(
     if let ChannelsMessage::Personal(message) = message {
         return DomainUpdateResult::task(personal_root::update(state, message));
     }
+    if let ChannelsMessage::WatchRecordEscape { window, media } = message {
+        if personal_root::watch_record_keyboard_owner(state)
+            != Some((window, media))
+        {
+            return DomainUpdateResult::task(Task::none());
+        }
+        // Use the button's existing guarded Back path, including its exact
+        // personal caller/scroll/focus restoration and navigation admission.
+        return update(
+            state,
+            ChannelsMessage::Personal(authoring::personal::Message::Back),
+        );
+    }
     if let ChannelsMessage::PersonalPlayback(message) = message {
         return DomainUpdateResult::task(personal_playback::update(
             state, message,
@@ -824,6 +841,7 @@ pub fn update(
     match message {
         ChannelsMessage::Scoped(..)
         | ChannelsMessage::Personal(_)
+        | ChannelsMessage::WatchRecordEscape { .. }
         | ChannelsMessage::PersonalPlayback(_)
         | ChannelsMessage::PersonalDirectory
         | ChannelsMessage::Engine(_)
@@ -1846,8 +1864,26 @@ pub(crate) fn with_player_recovery<'a>(
     )
 }
 
+/// Bounds belong to the actual channel pane beneath shell/editor chrome.
+/// SizeProvider applies the user's scale once; system DPI stays with Iced.
+pub(super) fn viewport_modes(
+    state: &State,
+    bounds: iced::Size,
+) -> (bool, bool) {
+    let viewport = state
+        .domains
+        .ui
+        .state
+        .size_provider
+        .viewport(bounds.width, bounds.height);
+    let short = viewport.design_height < 360.0;
+    (viewport.design_width < 720.0 || short, short)
+}
+
 pub fn view(state: &State) -> Element<'_, UiMessage> {
-    if let Some(editor) = super::artwork::editor_view(state) { return editor; }
+    if let Some(editor) = super::artwork::editor_view(state) {
+        return editor;
+    }
     if !state.interface_mode.is_tenfoot()
         && !state.domains.ui.state.channels.personal_finite
     {
@@ -1875,10 +1911,21 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             .into();
         }
         use authoring::personal::model::Route;
-        if let Route::Board(id) = state.domains.ui.state.channels.personal.presentation.route {
-            if let Some(board) = state.domains.ui.state.channels.personal.boards.get(&id) {
-                let entry = super::artwork::entry(state, super::artwork::Entity::Channel(id), &board.title, true);
-                return column![container(entry).padding([8,28]), view].height(Length::Fill).into();
+        if let Route::Board(id) =
+            state.domains.ui.state.channels.personal.presentation.route
+        {
+            if let Some(board) =
+                state.domains.ui.state.channels.personal.boards.get(&id)
+            {
+                let entry = super::artwork::entry(
+                    state,
+                    super::artwork::Entity::Channel(id),
+                    &board.title,
+                    true,
+                );
+                return column![container(entry).padding([8, 28]), view]
+                    .height(Length::Fill)
+                    .into();
             }
         }
         return view;
@@ -1904,9 +1951,15 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         }
         return view;
     }
+    iced::widget::responsive(move |bounds| authoring_view(state, bounds)).into()
+}
+
+fn authoring_view(state: &State, bounds: iced::Size) -> Element<'_, UiMessage> {
     use super::theme;
 
     let s = &state.domains.ui.state.channels;
+    let (compact, short) = viewport_modes(state, bounds);
+    let sizes = &state.domains.ui.state.size_provider;
     let probe_sidebar_text = text_probe::enabled(s.text_probe_fixture);
     let authoring_editable = !s.busy
         && s.commands.pending.is_none()
@@ -1948,12 +2001,21 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                         | ChannelsMessage::TailMove(..)
                         | ChannelsMessage::TailRemove(_)
                 ));
+        let style = if !enabled {
+            theme::Button::Disabled
+        } else {
+            style
+        };
         button(text(label))
             .padding([8, 12])
-            .style(if !enabled {
-                theme::Button::Disabled.style()
-            } else {
-                style.style()
+            .style(move |theme, status| {
+                // Some owner predicates are attached with on_press_maybe
+                // below. Paint their actual native Disabled status as well.
+                if status == button::Status::Disabled {
+                    theme::Button::Disabled.style()(theme, status)
+                } else {
+                    style.style()(theme, status)
+                }
             })
             .on_press_maybe(enabled.then(|| message.into()))
     };
@@ -2498,7 +2560,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                             ),
                     );
                 }
-                body = body.push(controls);
+                body = body.push(controls.wrap());
                 if draft.is_reviewed() && !stale {
                     let mut review = column![
                         text("Review changes").size(18),
@@ -2580,8 +2642,37 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             "Select a channel, or create one to choose what plays next.",
         ));
     }
+    if let Some(draft) = s.draft.as_ref().filter(|_| short) {
+        body = body.push(text("Up to 50 titles · Stops at end"));
+        if draft.editing.is_some() {
+            body = body.push(text("Your current lineup stays pinned. Resume keeps it; starting the saved revision requires exiting playback first.").size(14));
+        }
+    }
+    // Keep the work/input subtree first at every size. Compact navigation lives
+    // after it in the same scroll body, never in a clipped keyboard subtree.
+    let rail: Element<'_, UiMessage> = if compact {
+        let mut navigation =
+            row![action("Refresh", ChannelsMessage::Refresh)].spacing(10);
+        if !state.interface_mode.is_tenfoot() && s.personal_finite {
+            navigation = navigation.push(action(
+                "All channels",
+                ChannelsMessage::PersonalDirectory,
+            ));
+        }
+        body = body.push(navigation.wrap()).push(sidebar);
+        container(iced::widget::Space::new())
+            .width(0)
+            .height(Length::Fill)
+            .into()
+    } else {
+        container(scrollable(sidebar).height(Length::Fill))
+            .width(240)
+            .height(Length::Fill)
+            .into()
+    };
     let mut details = column![
         scrollable(container(body).padding(4).width(Length::Fill))
+            .id("finite-channel-authoring-body")
             .height(Length::Fill)
     ]
     .spacing(16)
@@ -2630,9 +2721,11 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 ChannelsMessage::Preview,
             ))
             .push(action("Cancel", ChannelsMessage::Cancel));
-        let mut footer =
-            column![text("Up to 50 titles · Stops at end"), actions]
-                .spacing(10);
+        let mut footer = column![].spacing(if short { 0 } else { 10 });
+        if !short {
+            footer = footer.push(text("Up to 50 titles · Stops at end"));
+        }
+        footer = footer.push(actions.wrap());
         if let Some(attempt) = &s.save_attempt {
             footer = footer.push(
                 text(format!(
@@ -2649,25 +2742,46 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 authoring::Phase::ReadbackRequired => "Save returned, but readback needs attention. Verification does not save again.",
             }).size(14));
         }
-        if draft.editing.is_some() {
+        if draft.editing.is_some() && !short {
             footer = footer.push(text("Your current lineup stays pinned. Resume keeps it; starting the saved revision requires exiting playback first.").size(14));
         }
         details = details.push(
-            container(footer)
-                .padding(16)
-                .width(Length::Fill)
-                .style(theme::Container::Card.style()),
+            container(
+                scrollable(footer).id("finite-channel-authoring-controls"),
+            )
+            .max_height(bounds.height * if short { 0.4 } else { 0.75 })
+            .padding(if short { 8 } else { 16 })
+            .width(Length::Fill)
+            .style(theme::Container::Card.style()),
         );
     }
-    container(column![
-        heading,
-        text("Start when you are ready. Other channels wait where you left them."),
-        row![
-            scrollable(sidebar).width(240).height(Length::Fill),
-            details
-        ].spacing(24).height(Length::Fill)
-    ].spacing(16).height(Length::Fill))
-    .padding(24).width(Length::Fill).height(Length::Fill).into()
+    let intro: Element<'_, UiMessage> = if compact {
+        container(iced::widget::Space::new())
+            .height(0)
+            .width(Length::Fill)
+            .into()
+    } else {
+        container(column![
+            heading,
+            text("Start when you are ready. Other channels wait where you left them.")
+        ].spacing(16))
+        .width(Length::Fill)
+        .into()
+    };
+    container(
+        column![
+            intro,
+            row![rail, details]
+                .spacing(if compact { 0 } else { 24 })
+                .height(Length::Fill)
+        ]
+        .spacing(if compact { 0 } else { 16 })
+        .height(Length::Fill),
+    )
+    .padding(sizes.scale(if compact { 12.0 } else { 24.0 }))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 fn duration(ms: Option<u64>) -> String {
     ms.map(|ms| format!("{} min", ms / 60_000))
