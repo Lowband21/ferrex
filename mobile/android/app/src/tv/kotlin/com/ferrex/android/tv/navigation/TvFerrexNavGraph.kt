@@ -47,6 +47,9 @@ import com.ferrex.android.ui.recovery.ContentAccessScreen
 import com.ferrex.android.tv.ui.TvLoginScreen
 import com.ferrex.android.tv.ui.TvRecoverableScreen
 import com.ferrex.android.tv.ui.TvServerConnectScreen
+import com.ferrex.android.tv.ui.foundation.TvActionPanel
+import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
+import com.ferrex.android.tv.ui.foundation.TvActionRole
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.nio.ByteBuffer
@@ -150,7 +153,15 @@ internal fun TvFerrexNavGraph(
             onOpenDiagnostics = { diagnosticsOpen = true },
         )
         is SessionState.Authenticated -> ContentAccessGate(state.serverUrl, state.user.id,
-            unavailable = { ContentAccessScreen(authManager::signOut) }) {
+            unavailable = {
+                ContentAccessScreen(onSignOut = authManager::signOut, tv = true) { onSignOut ->
+                    TvActionPanel(
+                        actions = listOf(TvActionPanelAction("sign-out", "Sign out", TvActionRole.Recovery, onSelect = onSignOut)),
+                        surfaceKey = "content-access-recovery",
+                        autoFocus = true,
+                    )
+                }
+            }) {
             TvHomeScreen(
             state = state,
             channelFeature = channelFeature,

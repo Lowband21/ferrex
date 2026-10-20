@@ -21,6 +21,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
@@ -30,6 +31,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import com.ferrex.android.core.search.*
 import com.ferrex.android.ui.components.*
 import com.ferrex.android.ui.home.PhoneViewSwitch
@@ -58,6 +60,7 @@ internal fun PhoneSearchPanel(
     trailingContent: LazyListScope.() -> Unit = {},
     rowActionLabel: String = "Open",
     showDiscovery: Boolean = true,
+    compactEditing: Boolean = false,
 ) {
     val state = presentation.state
     val rowKeys = remember(state.rows) { state.rows.mapTo(HashSet()) { it.key } }
@@ -76,6 +79,7 @@ internal fun PhoneSearchPanel(
     val queryInput = rememberPhoneSearchQueryInput(presentation.queryIdentity, state.query) {
         presentation.queryCurrent() && queryEnabled
     }
+    var queryViewport by remember { mutableStateOf(IntSize.Zero) }
     val focusManager = LocalFocusManager.current
     val liveState by rememberUpdatedState(state)
     val actions = presentation.actions.copy(onClear = {
@@ -105,8 +109,10 @@ internal fun PhoneSearchPanel(
         MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(secondary = MaterialTheme.colorScheme.primary)) {
             LazyColumn(
                 state = presentation.listState,
-                modifier = modifier.fillMaxSize().testTag(FerrexQaTags.Phone.SearchPanel),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = modifier.fillMaxSize().testTag(FerrexQaTags.Phone.SearchPanel)
+                    .onSizeChanged { queryViewport = it },
+                contentPadding = PaddingValues(horizontal = 16.dp,
+                    vertical = if (compactEditing) 0.dp else PhoneSearchListVerticalPadding),
                 verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
             ) {
                 leadingContent()
@@ -115,7 +121,7 @@ internal fun PhoneSearchPanel(
                         Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.SearchHeader),
                         verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
                     ) {
-                        SearchQueryField(queryInput, queryEnabled, actions.onQueryChange)
+                        SearchQueryField(queryInput, queryEnabled, actions.onQueryChange, compactEditing, queryViewport)
                     }
                 }
                 item(key = "search:tabs", contentType = "tabs") {
@@ -231,7 +237,8 @@ internal fun PhoneSearchPanel(
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun SearchQueryField(input: PhoneSearchQueryInput, enabled: Boolean, onQuery: (String) -> Unit) {
+private fun SearchQueryField(input: PhoneSearchQueryInput, enabled: Boolean, onQuery: (String) -> Unit,
+    compactEditing: Boolean, viewport: IntSize) {
     val requester = remember { FocusRequester() }
     val bringIntoView = remember { BringIntoViewRequester() }
     val widget = remember(input) { input.beginWidget() }
@@ -252,7 +259,7 @@ private fun SearchQueryField(input: PhoneSearchQueryInput, enabled: Boolean, onQ
             input.finishRestore(widget)
         }
     }
-    LaunchedEffect(input, widget, windowFocused, imeVisible, input.widgetFocused, input.restorePending) {
+    LaunchedEffect(input, widget, windowFocused, imeVisible, input.widgetFocused, input.restorePending, compactEditing, viewport) {
         input.keyboardChanged(widget, imeVisible, windowFocused)
         if (windowFocused && input.hasFocus(widget) && !input.restorePending) bringIntoView.bringIntoView()
     }
@@ -263,7 +270,9 @@ private fun SearchQueryField(input: PhoneSearchQueryInput, enabled: Boolean, onQ
             .bringIntoViewRequester(bringIntoView).focusRequester(requester)
             .onFocusChanged { input.focusChanged(widget, it.isFocused, liveWindowFocused) }
             .semantics { contentDescription = "Search media query field" },
-        label = { Text("Search") }, placeholder = { Text("Titles, episodes, people…") },
+        label = if (compactEditing) null else ({ Text("Search") }),
+        leadingIcon = if (compactEditing) ({ BrowseIcon("search") }) else null,
+        placeholder = { Text("Titles, episodes, people…") },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = {
             if (liveWindowFocused && input.hasFocus(widget) && input.retire()) {

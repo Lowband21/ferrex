@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -25,10 +26,13 @@ import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.appearance.LocalSelectedBackground
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.search.phoneSearchNeedsCompactEditing
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.ui.theme.ModernBrowseTypography
 import kotlinx.coroutines.launch
 import com.ferrex.android.ui.qa.browseViewportDiagnostics
+
+private val PhoneShellHeaderHeight = 48.dp
 
 @Composable
 internal fun AuthenticatedPhoneShell(
@@ -103,50 +107,81 @@ internal fun AuthenticatedPhoneShell(
                 }
             },
         ) {
-            Scaffold(
-                modifier = Modifier.fillMaxSize().browseViewportDiagnostics("phone-root"),
-                containerColor = if (LocalSelectedBackground.current) Color.Transparent else ModernBrowseTheme.Canvas,
-                contentColor = ModernBrowseTheme.Text,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                bottomBar = { companionStrip?.invoke() },
-                topBar = {
-                    Row(
-                        Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f))
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                            .height(48.dp).padding(horizontal = 8.dp).testTag("phone-sticky-header"),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
-                        if (nowPlayingSelected) ShellIconButton("back", "Back to browsing", onClick = onNowPlayingBack)
-                        if (inspectionTitle != null) ShellIconButton("back", "Back", onClick = onInspectionBack)
-                        if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && !nowPlayingSelected) {
-                            Row(Modifier.weight(1f).height(48.dp).clickable(enabled = !modalVisible, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose library: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
-                                Text("Browse", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                                Spacer(Modifier.width(8.dp))
-                                Text(libraryScopeLabel, fontSize = 11.sp, color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                BrowseIcon("down", size = 14.dp)
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+                val direction = LocalLayoutDirection.current
+                var measuredBottomAllocation by remember { mutableStateOf(0.dp) }
+                // Scaffold supplies the bar's measured height (including its own insets), or the
+                // bottom safe inset when no bar is emitted. Both obstructions share the bottom edge.
+                val bottomObstruction = maxOf(safePadding.calculateBottomPadding(), measuredBottomAllocation)
+                // Budget the ordinary header even while it is absent, avoiding a show/hide feedback loop.
+                val ordinaryBodyHeight = (maxHeight - safePadding.calculateTopPadding() -
+                    bottomObstruction - PhoneShellHeaderHeight).coerceAtLeast(0.dp)
+                val safeWidth = (maxWidth - safePadding.calculateLeftPadding(direction) -
+                    safePadding.calculateRightPadding(direction)).coerceAtLeast(0.dp)
+                val rootSearch = selectedDestination == PhoneShellDestination.Search &&
+                    inspectionTitle == null && !nowPlayingSelected
+                val compactSearchEditing = rootSearch && !modalVisible &&
+                    phoneSearchNeedsCompactEditing(safeWidth, ordinaryBodyHeight)
+                Scaffold(
+                    modifier = Modifier.fillMaxSize().browseViewportDiagnostics("phone-root"),
+                    containerColor = if (LocalSelectedBackground.current) Color.Transparent else ModernBrowseTheme.Canvas,
+                    contentColor = ModernBrowseTheme.Text,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    bottomBar = { companionStrip?.invoke() },
+                    topBar = {
+                        if (!compactSearchEditing) {
+                            Row(
+                                Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f))
+                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                                    .height(PhoneShellHeaderHeight).padding(horizontal = 8.dp).testTag("phone-sticky-header"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
+                                if (nowPlayingSelected) ShellIconButton("back", "Back to browsing", onClick = onNowPlayingBack)
+                                if (inspectionTitle != null) ShellIconButton("back", "Back", onClick = onInspectionBack)
+                                if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && !nowPlayingSelected) {
+                                    Row(Modifier.weight(1f).height(48.dp).clickable(enabled = !modalVisible, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose library: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Browse", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(libraryScopeLabel, fontSize = 11.sp, color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        BrowseIcon("down", size = 14.dp)
 
-                            }
-                        } else Text(if (nowPlayingSelected) "Now Playing" else inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                        ShellIconButton("search", "Search media") { select(PhoneShellDestination.Search) }
-                        Box {
-                            val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
-                            ShellIconButton(if (refresh) "refresh" else "more", if (refresh) "Refresh collections" else "More actions") {
-                                if (refresh) onRefreshCollections() else more = true
-                            }
-                            DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
-                                if (selectedDestination == PhoneShellDestination.Home && onManageHome != null && !nowPlayingSelected)
-                                    DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
-                                if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && onSaveBrowse != null && !nowPlayingSelected)
-                                    DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
-                                DropdownMenuItem(text = { Text("Account") }, onClick = { select(PhoneShellDestination.AccountServer) })
-                                DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
+                                    }
+                                } else Text(if (nowPlayingSelected) "Now Playing" else inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                ShellIconButton("search", "Search media") { select(PhoneShellDestination.Search) }
+                                Box {
+                                    val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
+                                    ShellIconButton(if (refresh) "refresh" else "more", if (refresh) "Refresh collections" else "More actions") {
+                                        if (refresh) onRefreshCollections() else more = true
+                                    }
+                                    DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
+                                        if (selectedDestination == PhoneShellDestination.Home && onManageHome != null && !nowPlayingSelected)
+                                            DropdownMenuItem(text = { Text("Manage Home") }, onClick = { more = false; onManageHome() })
+                                        if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null && onSaveBrowse != null && !nowPlayingSelected)
+                                            DropdownMenuItem(text = { Text("Save collection") }, onClick = { more = false; onSaveBrowse() })
+                                        DropdownMenuItem(text = { Text("Account") }, onClick = { select(PhoneShellDestination.AccountServer) })
+                                        DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
+                                    }
+                                }
                             }
                         }
-                    }
-                },
-                content = content,
-            )
+                    },
+                    content = { padding ->
+                        val bottom = padding.calculateBottomPadding()
+                        SideEffect { measuredBottomAllocation = bottom }
+                        // A present bottom bar replaces Scaffold's bottom inset, so retain IME
+                        // clearance for Search without adding insets already included by the strip.
+                        val visibleBottom = maxOf(bottom, safePadding.calculateBottomPadding())
+                        content(if (rootSearch && visibleBottom > bottom) PaddingValues(
+                            start = padding.calculateStartPadding(direction),
+                            top = padding.calculateTopPadding(),
+                            end = padding.calculateEndPadding(direction),
+                            bottom = visibleBottom,
+                        ) else padding)
+                    },
+                )
+            }
         }
     }
 }

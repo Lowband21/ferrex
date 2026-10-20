@@ -27,10 +27,12 @@ import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.search.PhoneSearchPresentation
 import com.ferrex.android.ui.search.PhoneSearchPanel
+import com.ferrex.android.ui.search.phoneSearchNeedsCompactEditing
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
+import com.ferrex.android.ui.theaterplate.tokens
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 @Composable
@@ -53,6 +55,7 @@ internal fun SearchDestinationContent(
             .fillMaxSize()
             .padding(contentPadding),
     ) {
+        val compactEditing = phoneSearchNeedsCompactEditing(maxWidth, maxHeight)
         val viewport = remember(maxWidth, maxHeight) {
             TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value)
         }
@@ -79,6 +82,7 @@ internal fun SearchDestinationContent(
                 .testTag(FerrexQaTags.Phone.Search),
             contentDescription = "Search",
             showStateLabel = false,
+            contentPadding = if (compactEditing) PaddingValues(horizontal = density.tokens().outerPaddingHorizontal) else null,
         ) {
             PhoneSearchPanel(
                 presentation = presentation,
@@ -89,6 +93,7 @@ internal fun SearchDestinationContent(
                 onChangeServer = onChangeServer,
                 onResetConnection = onResetConnection,
                 density = density,
+                compactEditing = compactEditing,
                 leadingContent = {
                     if (connectionStatus.visible) {
                         item(key = "search:connection", contentType = "status") {

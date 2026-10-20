@@ -248,7 +248,7 @@ internal fun PhoneAccountWorkspace(
                                 if (!model.busy && !model.error && model.sessions.isEmpty()) item { Text("No active sessions.") }
                                 items(model.sessions, key = { it.id }) { session -> FormColumn {
                                     Text(session.device_name ?: "Unnamed device", style = MaterialTheme.typography.titleMedium)
-                                    Text("Last active ${java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(if (session.last_active < 100_000_000_000L) session.last_active * 1000 else session.last_active))}")
+                                    Text("Last active ${accountDateTime(java.util.Date(if (session.last_active < 100_000_000_000L) session.last_active * 1000 else session.last_active))}")
                                     session.ip_address?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                                     OutlinedButton(onClick = { ask("Sign out this session?", "This device will need to sign in again.") { model.revokeSession(session.id) } }, enabled = !model.busy) { Text("Sign out session") }; HorizontalDivider()
                                 } }
@@ -283,23 +283,32 @@ internal fun PhoneAccountWorkspace(
                                 items(model.browser?.entries.orEmpty().filter { it.kind.equals("directory", true) && it.name != ".." }, key = { it.relative_path }) { entry -> AccountLink(entry.name, "Folder") { model.open("folders:${entry.relative_path}") } }
                             }
                             model.route.startsWith("scans:") -> {
+                                val scans = model.scans.filter { it.library_id == model.targetId }
+                                // A details read may be newer than history. Hide only an exact
+                                // duplicate, keeping different snapshots and missing-event feedback.
+                                val progress = model.scanProgress?.takeUnless { latest -> scans.any { scan ->
+                                    latest == "${scan.status.replaceFirstChar { it.uppercase() }} · ${scanCounts(scan)}."
+                                } }
                                 item {
                                     Text(model.libraries.firstOrNull { it.id == model.targetId }?.name ?: "Library scan", style = MaterialTheme.typography.titleLarge)
                                     Text("Starting a scan schedules work. Refresh to follow progress.")
                                     Button(onClick = model::startScan, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) { Text(if (model.draft("scan-intent:${model.targetId}").text("correlation_id").isEmpty()) "Start scan" else "Check scan request") }
                                     if (model.draft("scan-intent:${model.targetId}").text("correlation_id").isNotEmpty()) TextButton(onClick = { ask("Start a separate scan?", "Use this only after reviewing the previous request's result.", model::newScanIntent) }) { Text("Prepare a new scan") }
-                                    model.scanProgress?.let { Text(it) }
                                 }
-                                val scans = model.scans.filter { it.library_id == model.targetId }
+                                progress?.let { latest -> item("scan:latest-progress") { FormColumn {
+                                    Text("Progress update", style = MaterialTheme.typography.titleMedium)
+                                    Text(latest)
+                                } } }
                                 if (scans.isEmpty() && !model.busy && !model.error) item { Text("No scans to show.") }
+                                if (scans.isNotEmpty()) item("scan:history") { SectionLabel("Scan history") }
                                 items(scans, key = { it.scan_id }) { scan -> FormColumn {
                                     Text(scan.status.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.titleMedium)
-                                    Text("${scan.completed_items} of ${scan.total_items} items · ${scan.failed_items} failed · ${scan.needs_attention_items} need attention")
-                                    if (scan.started_at.isNotBlank()) Text(scan.started_at, style = MaterialTheme.typography.bodySmall)
+                                    Text(scanCounts(scan))
+                                    if (scan.started_at.isNotBlank()) Text(scanStartedAt(scan.started_at), style = MaterialTheme.typography.bodySmall)
                                     if (scan.status in setOf("running", "pending")) OutlinedButton(enabled = !model.busy, onClick = { model.scanCommand(scan, "pause") }) { Text("Pause") }
                                     if (scan.status == "paused") OutlinedButton(enabled = !model.busy, onClick = { model.scanCommand(scan, "resume") }) { Text("Resume") }
                                     if (scan.status in setOf("running", "pending", "paused")) TextButton(enabled = !model.busy, onClick = { ask("Cancel scan?", "Completed indexing is retained.") { model.scanCommand(scan, "cancel") } }) { Text("Cancel scan") }
-                                    TextButton(onClick = { model.scanDetails(scan) }, enabled = !model.busy) { Text("Progress details") }; HorizontalDivider()
+                                    TextButton(onClick = { model.scanDetails(scan) }, enabled = !model.busy) { Text("Refresh progress") }; HorizontalDivider()
                                 } }
                             }
                             model.route == "security" -> item { SecurityForm(model) }
@@ -338,6 +347,13 @@ internal fun PhoneAccountWorkspace(
 }
 
 private data class AccountConfirmation(val title: String, val body: String, val action: () -> Unit)
+private fun accountDateTime(date: java.util.Date): String = java.text.DateFormat.getDateTimeInstance(
+    java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(date)
+private fun scanStartedAt(iso: String): String = runCatching {
+    "Started ${accountDateTime(java.util.Date.from(java.time.Instant.parse(iso)))}"
+}.getOrDefault("Start time unavailable")
+private fun scanCounts(scan: AdminScan): String =
+    "${scan.completed_items} of ${scan.total_items} items · ${scan.failed_items} failed · ${scan.needs_attention_items} need attention"
 private fun accountLibraryStatus(freshness: LibraryFreshness): String = when (freshness) {
     LibraryFreshness.Empty -> "No library information downloaded for this selection."
     LibraryFreshness.Syncing -> "Downloading library information…"
