@@ -5,7 +5,7 @@ use crate::error::Result;
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::from_value;
-use sqlx::{Executor, PgPool};
+use sqlx::{Executor, PgConnection, PgPool};
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use tracing::{debug, info, trace, warn};
@@ -304,16 +304,21 @@ where
 {
     let row = sqlx::query!(
         r#"
-        WITH mergeable_job AS MATERIALIZED (
+        WITH RECURSIVE mergeable_job AS MATERIALIZED (
             SELECT id
             FROM orchestrator_jobs
             WHERE id = $2
               AND state IN ('ready','deferred','leased')
             FOR UPDATE
+        ), descendants(id) AS (
+            SELECT id FROM mergeable_job
+            UNION
+            SELECT edge.child_job_id FROM orchestrator_job_children edge
+            JOIN descendants parent ON parent.id = edge.parent_job_id
         ), enrollment AS (
             INSERT INTO orchestrator_job_enrollments (correlation_id, job_id)
             SELECT $1::uuid, id
-            FROM mergeable_job
+            FROM descendants
             WHERE $1::uuid IS NOT NULL
             ON CONFLICT (correlation_id, job_id) DO NOTHING
             RETURNING job_id
@@ -335,6 +340,115 @@ where
 
     let _ = row.enrollment_count;
     Ok(row.mergeable)
+}
+
+// Serialize lineage changes and late owner enrollment before taking job-row
+// locks. A fresh statement snapshot after this lock observes every descendant
+// published by an earlier worker, including one that had already leased its
+// parent before the new run joined. Sorted batch locks avoid cross-library
+// lock-order inversions.
+async fn lock_job_lineage(
+    connection: &mut PgConnection,
+    library_id: uuid::Uuid,
+) -> Result<()> {
+    let lock_key = format!("scan-job-lineage:{library_id}");
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0)) IS NULL AS \"locked!\"",
+        lock_key,
+    ).fetch_one(connection).await.map_err(|err| {
+        MediaError::Internal(format!("scan job lineage lock failed: {err}"))
+    })?;
+    Ok(())
+}
+
+async fn enroll_active_job_in_pool(
+    pool: &PgPool,
+    correlation_id: Option<uuid::Uuid>,
+    job_id: JobId,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let library_id = sqlx::query_scalar!(
+        "SELECT library_id FROM orchestrator_jobs WHERE id = $1",
+        job_id.0,
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(library_id) = library_id else {
+        return Ok(false);
+    };
+    lock_job_lineage(&mut tx, library_id).await?;
+    let enrolled = enroll_active_job(&mut *tx, correlation_id, job_id).await?;
+    tx.commit().await?;
+    Ok(enrolled)
+}
+
+async fn enroll_follow_up(
+    connection: &mut PgConnection,
+    parent_job_id: Option<JobId>,
+    child_job_id: JobId,
+    library_id: uuid::Uuid,
+) -> Result<()> {
+    let Some(parent_job_id) = parent_job_id else {
+        return Ok(());
+    };
+    let parent_library = sqlx::query_scalar!(
+        "SELECT library_id FROM orchestrator_jobs WHERE id = $1",
+        parent_job_id.0,
+    )
+    .fetch_optional(&mut *connection)
+    .await?;
+    if parent_library != Some(library_id) {
+        return Err(MediaError::InvalidMedia(
+            "follow-up parent is missing or belongs to another library".into(),
+        ));
+    }
+    let would_cycle = sqlx::query_scalar!(
+        r#"
+        WITH RECURSIVE descendants(id) AS (
+            SELECT $1::uuid
+            UNION
+            SELECT edge.child_job_id FROM orchestrator_job_children edge
+            JOIN descendants parent ON parent.id = edge.parent_job_id
+        )
+        SELECT EXISTS(SELECT 1 FROM descendants WHERE id = $2) AS "cycle!"
+        "#,
+        child_job_id.0,
+        parent_job_id.0,
+    )
+    .fetch_one(&mut *connection)
+    .await?;
+    if would_cycle {
+        return Err(MediaError::InvalidMedia(
+            "follow-up job lineage must be acyclic".into(),
+        ));
+    }
+    sqlx::query!(
+        "INSERT INTO orchestrator_job_children(parent_job_id, child_job_id) VALUES($1, $2) ON CONFLICT DO NOTHING",
+        parent_job_id.0, child_job_id.0,
+    ).execute(&mut *connection).await?;
+    // A merged child can already have descendants of its own. Inherit only
+    // exact explicit parent owners across this exact subtree, never cohorts
+    // selected by an older job-row correlation.
+    sqlx::query!(
+        r#"
+        WITH RECURSIVE descendants(id) AS (
+            SELECT $1::uuid
+            UNION
+            SELECT edge.child_job_id FROM orchestrator_job_children edge
+            JOIN descendants parent ON parent.id = edge.parent_job_id
+        )
+        INSERT INTO orchestrator_job_enrollments(correlation_id, job_id)
+        SELECT owner.correlation_id, descendants.id
+        FROM orchestrator_job_enrollments owner CROSS JOIN descendants
+        WHERE owner.job_id = $2
+        ON CONFLICT DO NOTHING
+        "#,
+        child_job_id.0,
+        parent_job_id.0,
+    )
+    .execute(connection)
+    .await?;
+    Ok(())
 }
 
 impl fmt::Debug for PostgresQueueService {
@@ -956,6 +1070,18 @@ impl QueueService for PostgresQueueService {
     }
 
     async fn enqueue(&self, request: EnqueueRequest) -> Result<JobHandle> {
+        if request.parent_job_id.is_some() {
+            return self
+                .enqueue_many(vec![request])
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| {
+                    MediaError::Internal(
+                        "follow-up enqueue returned no handle".into(),
+                    )
+                });
+        }
         request.validate()?;
         let job_id = crate::domain::scan::orchestration::job::JobId::new();
         let payload_json =
@@ -1009,8 +1135,12 @@ impl QueueService for PostgresQueueService {
                 let existing_priority = existing.priority;
                 let existing_state = existing.state;
                 let existing_attempts = existing.attempts;
-                if !enroll_active_job(&self.pool, correlation_id, existing_id)
-                    .await?
+                if !enroll_active_job_in_pool(
+                    &self.pool,
+                    correlation_id,
+                    existing_id,
+                )
+                .await?
                 {
                     continue;
                 }
@@ -1165,7 +1295,7 @@ impl QueueService for PostgresQueueService {
                         })?;
 
                         if let Some(row) = existing
-                            && enroll_active_job(
+                            && enroll_active_job_in_pool(
                                 &self.pool,
                                 correlation_id,
                                 JobId(row.id),
@@ -1364,7 +1494,7 @@ impl QueueService for PostgresQueueService {
                                 })?;
 
                                     if let Some(w) = winner
-                                        && enroll_active_job(
+                                        && enroll_active_job_in_pool(
                                             &self.pool,
                                             correlation_id,
                                             JobId(w.id),
@@ -1461,6 +1591,16 @@ impl QueueService for PostgresQueueService {
         let mut tx = self.pool.begin().await.map_err(|e| {
             MediaError::Internal(format!("begin enqueue_many tx failed: {e}"))
         })?;
+
+        let mut libraries: Vec<_> = requests
+            .iter()
+            .map(|request| request.payload.library_id().to_uuid())
+            .collect();
+        libraries.sort_unstable();
+        libraries.dedup();
+        for library_id in libraries {
+            lock_job_lineage(&mut tx, library_id).await?;
+        }
 
         let mut out: Vec<JobHandle> = Vec::with_capacity(requests.len());
         let mut transcript_status_updates: Vec<(
@@ -1583,6 +1723,13 @@ impl QueueService for PostgresQueueService {
                             correlation_id.or(existing_correlation_id),
                         ));
                     }
+                    enroll_follow_up(
+                        &mut tx,
+                        request.parent_job_id,
+                        existing_id,
+                        library_id,
+                    )
+                    .await?;
                     out.push(JobHandle::merged(
                         existing_id,
                         &request.payload,
@@ -1628,6 +1775,13 @@ impl QueueService for PostgresQueueService {
                                 correlation_id,
                             ));
                         }
+                        enroll_follow_up(
+                            &mut tx,
+                            request.parent_job_id,
+                            job_id,
+                            library_id,
+                        )
+                        .await?;
                         out.push(JobHandle::accepted(
                             job_id,
                             &request.payload,
@@ -1730,6 +1884,13 @@ impl QueueService for PostgresQueueService {
                                     correlation_id.or(row_correlation_id),
                                 ));
                             }
+                            enroll_follow_up(
+                                &mut tx,
+                                request.parent_job_id,
+                                JobId(row_id),
+                                library_id,
+                            )
+                            .await?;
                             out.push(JobHandle::merged(
                                 crate::domain::scan::orchestration::job::JobId(
                                     row_id,

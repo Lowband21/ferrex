@@ -729,9 +729,14 @@ impl RuntimeTaskGraph {
                                     // Process actor-emitted events (e.g., enqueue requests).
                                     // Batch enqueue requests for transactional queue implementations.
                                     let mut batch: Vec<EnqueueRequest> = Vec::new();
+                                    let mut provisional_folder_jobs = Vec::new();
                                     for evt in actor_events {
                                         match evt {
                                             crate::domain::scan::actors::LibraryActorEvent::EnqueueFolderScan { request } => {
+                                                provisional_folder_jobs.push(request.dedupe_key());
+                                                batch.push(*request);
+                                            }
+                                            crate::domain::scan::actors::LibraryActorEvent::JoinFolderScan { request } => {
                                                 batch.push(*request);
                                             }
                                             crate::domain::scan::actors::LibraryActorEvent::EnqueueMetadataEnrich { job, priority, correlation_id } => {
@@ -756,14 +761,6 @@ impl RuntimeTaskGraph {
                                     // enqueue fails, release those provisional
                                     // records so the retained watcher batch (or a
                                     // retried seed command) can be admitted again.
-                                    let provisional_folder_jobs: Vec<_> = batch
-                                        .iter()
-                                        .filter(|request| {
-                                            matches!(request.payload, JobPayload::FolderScan(_))
-                                        })
-                                        .map(|request| request.dedupe_key())
-                                        .collect();
-
                                     let handles = if batch.is_empty() {
                                         Vec::new()
                                     } else {

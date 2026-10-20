@@ -122,6 +122,11 @@ pub enum LibraryActorEvent {
     EnqueueFolderScan {
         request: Box<EnqueueRequest>,
     },
+    /// Enroll a bulk run in already-active work without owning or rolling
+    /// back the original actor admission if this queue transaction fails.
+    JoinFolderScan {
+        request: Box<EnqueueRequest>,
+    },
     /// Request orchestrator to enqueue a metadata enrich job (e.g., series pre-seed).
     EnqueueMetadataEnrich {
         job: Box<MetadataEnrichJob>,
@@ -359,6 +364,18 @@ where
         let dedupe_key = request.dedupe_key();
 
         if self.state.is_scan_active(&folder_path) {
+            // A correlated bulk seed must enroll in the active durable job.
+            // The queue owns dedupe and exact shared-work ownership; keeping
+            // this request here would acknowledge an empty manual scan.
+            if matches!(
+                reason,
+                crate::domain::scan::orchestration::job::ScanReason::BulkSeed
+            ) && request.correlation_id.is_some()
+            {
+                return Ok(vec![LibraryActorEvent::JoinFolderScan {
+                    request: Box::new(request),
+                }]);
+            }
             return Ok(vec![LibraryActorEvent::JobThrottled { dedupe_key }]);
         }
 
@@ -927,7 +944,8 @@ mod tests {
         events
             .iter()
             .filter_map(|event| {
-                if let LibraryActorEvent::EnqueueFolderScan { request } = event
+                if let LibraryActorEvent::EnqueueFolderScan { request }
+                | LibraryActorEvent::JoinFolderScan { request } = event
                     && let JobPayload::FolderScan(job) = &request.payload
                 {
                     Some(job.context.folder_path_norm().to_string())
@@ -944,7 +962,8 @@ mod tests {
         events
             .iter()
             .filter_map(|event| {
-                if let LibraryActorEvent::EnqueueFolderScan { request } = event
+                if let LibraryActorEvent::EnqueueFolderScan { request }
+                | LibraryActorEvent::JoinFolderScan { request } = event
                 {
                     Some(request.correlation_id)
                 } else {
@@ -982,6 +1001,58 @@ mod tests {
             publisher,
             CorrelationCache::default(),
         )
+    }
+
+    #[tokio::test]
+    async fn manual_seed_joins_active_watcher_work_without_duplicate_actor_state()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let folder = temp.path().join("watcher-first");
+        std::fs::create_dir(&folder)?;
+        let queue = Arc::new(RecordingQueue::default());
+        let publisher = Arc::new(RecordingPublisher::default());
+        let mut actor = make_actor(queue, temp.path().to_owned(), publisher);
+        let library_id = actor.config.library.id;
+        let watcher = actor
+            .handle_command(LibraryActorCommand::FsEvents {
+                root: LibraryRootsId(0),
+                events: vec![make_event(
+                    &folder,
+                    FileSystemEventKind::Modified,
+                    library_id,
+                    None,
+                )?],
+                correlation_id: None,
+            })
+            .await?;
+        assert_eq!(enqueued_correlations(&watcher), vec![None]);
+        let outstanding: HashSet<_> =
+            actor.state.outstanding_jobs.keys().cloned().collect();
+        let active = actor.state.active_folder_scans.clone();
+        let correlation = Uuid::now_v7();
+        let manual = actor
+            .handle_command(LibraryActorCommand::Start {
+                mode: StartMode::Bulk,
+                correlation_id: Some(correlation),
+            })
+            .await?;
+        assert_eq!(enqueued_correlations(&manual), vec![Some(correlation)]);
+        assert_eq!(
+            enqueued_folder_paths(&manual),
+            enqueued_folder_paths(&watcher)
+        );
+        assert_eq!(
+            actor
+                .state
+                .outstanding_jobs
+                .keys()
+                .cloned()
+                .collect::<HashSet<_>>(),
+            outstanding
+        );
+        assert_eq!(actor.state.active_folder_scans, active);
+        assert_eq!(actor.state.outstanding_jobs.len(), 1);
+        Ok(())
     }
 
     #[tokio::test]

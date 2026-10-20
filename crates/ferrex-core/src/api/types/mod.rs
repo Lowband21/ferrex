@@ -65,9 +65,11 @@ pub use media_repo_sync::{
 };
 pub use responses::{ApiResponse, MediaStats, MetadataRequest};
 pub use scan::{
-    ActiveScansResponse, LatestProgressResponse, ScanCommandAcceptedResponse,
-    ScanCommandRequest, ScanLifecycleStatus, ScanRunMode, ScanSnapshotDto,
-    ScanStartDisposition, StartScanRequest,
+    ActiveScansResponse, LatestProgressResponse, ScanActiveRunsResponse,
+    ScanCommandAcceptedResponse, ScanCommandRequest, ScanLifecycleStatus,
+    ScanRecoveryCapabilities, ScanRunLookupResponse, ScanRunMode,
+    ScanRunStatusDto, ScanSnapshotDto, ScanStartCommandLookupResponse,
+    ScanStartCommandStatus, ScanStartDisposition, StartScanRequest,
 };
 pub use search::*;
 pub use system_collections::*;
@@ -114,9 +116,11 @@ pub mod player {
     };
     pub use super::responses::ApiResponse;
     pub use super::scan::{
-        ActiveScansResponse, LatestProgressResponse,
+        ActiveScansResponse, LatestProgressResponse, ScanActiveRunsResponse,
         ScanCommandAcceptedResponse, ScanCommandRequest, ScanLifecycleStatus,
-        ScanRunMode, ScanSnapshotDto, ScanStartDisposition, StartScanRequest,
+        ScanRecoveryCapabilities, ScanRunLookupResponse, ScanRunMode,
+        ScanRunStatusDto, ScanSnapshotDto, ScanStartCommandLookupResponse,
+        ScanStartCommandStatus, ScanStartDisposition, StartScanRequest,
         events::*,
     };
     pub use super::search::*;

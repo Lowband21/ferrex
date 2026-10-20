@@ -649,6 +649,9 @@ pub struct EnqueueRequest {
     pub correlation_id: Option<Uuid>,
     #[serde(default)]
     pub dependency_key: Option<DependencyKey>,
+    /// Exact durable parent whose owners also own this follow-up outcome.
+    #[serde(default)]
+    pub parent_job_id: Option<JobId>,
 }
 
 impl EnqueueRequest {
@@ -660,6 +663,7 @@ impl EnqueueRequest {
             requested_at: Utc::now(),
             correlation_id: None,
             dependency_key: None,
+            parent_job_id: None,
         }
     }
 

@@ -55,18 +55,29 @@ async fn build_server(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
     Ok((server, state, tempdir))
 }
 
-async fn register_user(server: &TestServer, username: &str) -> Result<String> {
-    let response = server
-        .post(v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": username.replace('_', " "),
-            "password": "Password#123"
-        }))
-        .await;
-    response.assert_status_ok();
-    let body: Value = response.json();
-    Ok(extract_token_field(&body, "access_token").to_string())
+async fn register_user(
+    server: &TestServer,
+    state: &AppState,
+    username: &str,
+) -> Result<String> {
+    // Administrative scanner fixtures use the real password login; public
+    // registration is disabled by today's authentication policy.
+    let (user, token) =
+        common::create_test_account(server, state, username).await?;
+    let role = state
+        .unit_of_work()
+        .rbac
+        .get_all_roles()
+        .await?
+        .into_iter()
+        .find(|role| role.name == "admin")
+        .context("admin role")?;
+    state
+        .unit_of_work()
+        .rbac
+        .assign_user_role(user, role.id, user)
+        .await?;
+    Ok(token)
 }
 
 async fn create_registered_library(
@@ -117,8 +128,16 @@ async fn create_registered_library(
                     .scanner
                     .library_actor_max_outstanding_jobs,
             },
-            true,
+            false,
         )
+        .await?;
+    // Manual scan lifecycle tests own their synthetic work. A live watcher
+    // can enqueue HotChange first and throttle the later manual seed.
+    state
+        .scan_control()
+        .orchestrator()
+        .runtime()
+        .start_mailbox_runner()
         .await?;
 
     Ok(library_id)
@@ -253,8 +272,14 @@ async fn wait_for_job_correlation(
         sleep(Duration::from_millis(20)).await;
     }
 
+    let jobs: Vec<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT id, correlation_id, state FROM orchestrator_jobs WHERE library_id=$1",
+    ).bind(library_id.to_uuid()).fetch_all(pool).await?;
+    let enrollments: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT e.job_id, e.correlation_id FROM orchestrator_job_enrollments e JOIN orchestrator_jobs j ON j.id=e.job_id WHERE j.library_id=$1",
+    ).bind(library_id.to_uuid()).fetch_all(pool).await?;
     Err(anyhow!(
-        "timed out waiting for job correlation {correlation_id}"
+        "timed out waiting for job correlation {correlation_id}; synthetic jobs={jobs:?}; enrollments={enrollments:?}"
     ))
 }
 
@@ -263,7 +288,7 @@ async fn concurrent_start_posts_reuse_one_active_run_and_snapshot(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _app_tempdir) = build_server(pool.clone()).await?;
-    let token = register_user(&server, "scan_concurrent_user").await?;
+    let token = register_user(&server, &state, "scan_concurrent_user").await?;
     let library_root = tempfile::tempdir()?;
     std::fs::create_dir(library_root.path().join("Concurrent Movie"))?;
     let library_id =
@@ -411,7 +436,7 @@ async fn scan_commands_reject_wrong_library_and_reuse_compatible_states(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _app_tempdir) = build_server(pool.clone()).await?;
-    let token = register_user(&server, "scan_commands_user").await?;
+    let token = register_user(&server, &state, "scan_commands_user").await?;
     let library_root = tempfile::tempdir()?;
     std::fs::create_dir(library_root.path().join("Command Movie"))?;
     let other_root = tempfile::tempdir()?;
@@ -531,7 +556,7 @@ async fn manual_and_maintenance_starts_keep_separate_watch_mode_runs(
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _app_tempdir) = build_server(pool.clone()).await?;
-    let token = register_user(&server, "scan_modes_user").await?;
+    let token = register_user(&server, &state, "scan_modes_user").await?;
     let library_root = tempfile::tempdir()?;
     std::fs::create_dir(library_root.path().join("Mode Movie"))?;
     let library_id =

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO orchestrator_job_children(parent_job_id, child_job_id) VALUES($1, $2) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc69e85be75d0e9fa91b9aefdd0afe75c581c222080d3e9b89ed222a363aafb6"
+}

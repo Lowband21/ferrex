@@ -8,7 +8,10 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::{
-    api::types::{ScanLifecycleStatus, ScanRunMode, ScanStartDisposition},
+    api::types::{
+        ScanCommandAcceptedResponse, ScanLifecycleStatus, ScanRunMode,
+        ScanRunStatusDto, ScanStartCommandStatus, ScanStartDisposition,
+    },
     error::{MediaError, Result},
     types::LibraryId,
 };
@@ -51,6 +54,89 @@ impl LibraryScanRun {
     pub fn is_active(&self) -> bool {
         self.status.is_active()
     }
+}
+
+impl From<LibraryScanRun> for ScanRunStatusDto {
+    fn from(run: LibraryScanRun) -> Self {
+        Self {
+            scan_id: run.scan_id,
+            library_id: run.library_id,
+            mode: run.mode,
+            correlation_id: run.correlation_id,
+            status: run.status,
+            sequence: run.sequence,
+            completed_items: run.completed_items,
+            total_items: run.total_items,
+            retrying_items: run.retrying_items,
+            dead_lettered_items: run.dead_lettered_items,
+            started_at: run.started_at,
+            updated_at: run.updated_at,
+            terminal_at: run.terminal_at,
+            last_error: run.last_error,
+        }
+    }
+}
+
+/// Identity and immutable payload supplied by the authenticated HTTP boundary.
+#[derive(Clone, Debug)]
+pub struct NewScanStartCommand {
+    pub caller_id: Uuid,
+    pub command_id: Uuid,
+    pub library_id: LibraryId,
+    pub mode: ScanRunMode,
+}
+
+/// A caller-private original admission. Current lifecycle belongs to the run.
+#[derive(Clone, Debug)]
+pub struct ScanStartCommandReceipt {
+    pub caller_id: Uuid,
+    pub command_id: Uuid,
+    pub library_id: LibraryId,
+    pub mode: ScanRunMode,
+    pub scan_id: Uuid,
+    pub disposition: ScanStartDisposition,
+    pub admitted_status: ScanLifecycleStatus,
+    pub admitted_at: DateTime<Utc>,
+}
+
+/// Exact original admission and the latest available durable run state.
+#[derive(Clone, Debug)]
+pub struct ScanStartCommandRecord {
+    pub receipt: ScanStartCommandReceipt,
+    pub run: LibraryScanRun,
+}
+
+impl ScanStartCommandRecord {
+    pub fn admission(&self) -> ScanCommandAcceptedResponse {
+        ScanCommandAcceptedResponse {
+            scan_id: self.run.scan_id,
+            correlation_id: self.run.correlation_id,
+            status: self.receipt.admitted_status.clone(),
+            mode: self.receipt.mode,
+            idempotency_key: self.run.run_key.clone(),
+            run_key: self.run.run_key.clone(),
+            disposition: self.receipt.disposition,
+        }
+    }
+
+    pub fn status(self) -> ScanStartCommandStatus {
+        let admission = self.admission();
+        ScanStartCommandStatus {
+            command_id: self.receipt.command_id,
+            library_id: self.receipt.library_id,
+            mode: self.receipt.mode,
+            admitted_at: self.receipt.admitted_at,
+            admission,
+            run: self.run.into(),
+        }
+    }
+}
+
+/// Replay is an observation and must never enter the runtime seed path.
+#[derive(Clone, Debug)]
+pub struct ScanStartCommandAdmission {
+    pub record: ScanStartCommandRecord,
+    pub replayed: bool,
 }
 
 /// Request for creating the active run for a library+mode pair.
@@ -117,6 +203,18 @@ pub struct LibraryScanRunProgressUpdate {
 /// Repository contract for durable library scan runs.
 #[async_trait]
 pub trait ScanRunRepository: Send + Sync {
+    async fn admit_start_command(
+        &self,
+        command: NewScanStartCommand,
+    ) -> Result<ScanStartCommandAdmission>;
+
+    async fn load_start_command(
+        &self,
+        caller_id: Uuid,
+        library_id: LibraryId,
+        command_id: Uuid,
+    ) -> Result<Option<ScanStartCommandRecord>>;
+
     async fn get_or_create_active(
         &self,
         request: NewLibraryScanRun,
@@ -130,10 +228,21 @@ pub trait ScanRunRepository: Send + Sync {
 
     async fn list_active(&self) -> Result<Vec<LibraryScanRun>>;
 
+    async fn list_active_for_library(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<Vec<LibraryScanRun>>;
+
     /// Load a run regardless of lifecycle status for idempotent finalization.
     async fn load_by_scan_id(
         &self,
         scan_id: Uuid,
+    ) -> Result<Option<LibraryScanRun>>;
+
+    async fn load_by_scan_id_for_library(
+        &self,
+        scan_id: Uuid,
+        library_id: LibraryId,
     ) -> Result<Option<LibraryScanRun>>;
 
     async fn update_progress(
@@ -331,28 +440,22 @@ fn row_to_run(row: LibraryScanRunRow) -> Result<LibraryScanRun> {
     LibraryScanRun::try_from(row)
 }
 
-#[async_trait]
-impl ScanRunRepository for PostgresScanRunRepository {
-    async fn get_or_create_active(
+impl PostgresScanRunRepository {
+    // One transaction-level single-flight implementation serves both internal
+    // starts and caller-bound HTTP admission. No queue side effects occur here.
+    async fn get_or_create_active_row(
         &self,
-        request: NewLibraryScanRun,
-    ) -> Result<LibraryScanRunGetOrCreate> {
-        let scan_id = request.scan_id.unwrap_or_else(Uuid::now_v7);
-        let correlation_id = request.correlation_id.unwrap_or(scan_id);
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        request: &NewLibraryScanRun,
+        scan_id: Uuid,
+        correlation_id: Uuid,
+    ) -> Result<Option<(LibraryScanRunRow, ScanStartDisposition)>> {
         let mode = request.mode.as_str();
         let status = request.status.as_str();
         let library_id = request.library_id.to_uuid();
-
-        for attempt in 0..2 {
-            let mut tx = self.pool.begin().await.map_err(|e| {
-                MediaError::Internal(format!(
-                    "begin library scan run transaction failed: {e}"
-                ))
-            })?;
-
-            let inserted = sqlx::query_as!(
-                LibraryScanRunRow,
-                r#"
+        let inserted = sqlx::query_as!(
+            LibraryScanRunRow,
+            r#"
                 INSERT INTO library_scan_runs (
                     scan_id, library_id, mode, correlation_id, status,
                     started_at, created_at, updated_at
@@ -380,35 +483,24 @@ impl ScanRunRepository for PostgresScanRunRepository {
                     created_at,
                     updated_at
                 "#,
-                scan_id,
-                library_id,
-                mode,
-                correlation_id,
-                status
-            )
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!(
-                    "insert library scan run failed: {e}"
-                ))
-            })?;
+            scan_id,
+            library_id,
+            mode,
+            correlation_id,
+            status
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!("insert library scan run failed: {e}"))
+        })?;
 
-            if let Some(row) = inserted {
-                tx.commit().await.map_err(|e| {
-                    MediaError::Internal(format!(
-                        "commit library scan run insert failed: {e}"
-                    ))
-                })?;
-                return Ok(LibraryScanRunGetOrCreate {
-                    run: self.hydrate_metadata(row_to_run(row)?).await?,
-                    disposition: ScanStartDisposition::Created,
-                });
-            }
-
-            let existing = sqlx::query_as!(
-                LibraryScanRunRow,
-                r#"
+        if let Some(row) = inserted {
+            return Ok(Some((row, ScanStartDisposition::Created)));
+        }
+        let existing = sqlx::query_as!(
+            LibraryScanRunRow,
+            r#"
                 SELECT
                     scan_id,
                     library_id,
@@ -435,46 +527,87 @@ impl ScanRunRepository for PostgresScanRunRepository {
                 LIMIT 1
                 FOR UPDATE
                 "#,
-                library_id,
-                mode
-            )
-            .fetch_optional(&mut *tx)
+            library_id,
+            mode
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "load active library scan run after conflict failed: {e}"
+            ))
+        })?;
+
+        Ok(existing.map(|row| (row, ScanStartDisposition::Reused)))
+    }
+}
+
+#[path = "scan_start_command.rs"]
+mod start_command;
+
+#[async_trait]
+impl ScanRunRepository for PostgresScanRunRepository {
+    async fn admit_start_command(
+        &self,
+        command: NewScanStartCommand,
+    ) -> Result<ScanStartCommandAdmission> {
+        self.admit_start_command_record(command).await
+    }
+
+    async fn load_start_command(
+        &self,
+        caller_id: Uuid,
+        library_id: LibraryId,
+        command_id: Uuid,
+    ) -> Result<Option<ScanStartCommandRecord>> {
+        self.load_start_command_record(caller_id, library_id, command_id)
             .await
-            .map_err(|e| {
+    }
+
+    async fn get_or_create_active(
+        &self,
+        request: NewLibraryScanRun,
+    ) -> Result<LibraryScanRunGetOrCreate> {
+        let scan_id = request.scan_id.unwrap_or_else(Uuid::now_v7);
+        let correlation_id = request.correlation_id.unwrap_or(scan_id);
+        for attempt in 0..2 {
+            let mut tx = self.pool.begin().await.map_err(|e| {
                 MediaError::Internal(format!(
-                    "load active library scan run after conflict failed: {e}"
+                    "begin library scan run transaction failed: {e}"
                 ))
             })?;
-
-            if let Some(row) = existing {
+            if let Some((row, disposition)) = self
+                .get_or_create_active_row(
+                    &mut tx,
+                    &request,
+                    scan_id,
+                    correlation_id,
+                )
+                .await?
+            {
                 tx.commit().await.map_err(|e| {
                     MediaError::Internal(format!(
-                        "commit library scan run reuse failed: {e}"
+                        "commit library scan run admission failed: {e}"
                     ))
                 })?;
                 return Ok(LibraryScanRunGetOrCreate {
                     run: self.hydrate_metadata(row_to_run(row)?).await?,
-                    disposition: ScanStartDisposition::Reused,
+                    disposition,
                 });
             }
-
             tx.rollback().await.map_err(|e| {
                 MediaError::Internal(format!(
                     "rollback library scan run conflict retry failed: {e}"
                 ))
             })?;
-            warn!(
-                attempt,
-                library = %request.library_id,
-                mode = %mode,
+            warn!(attempt, library = %request.library_id, mode = %request.mode.as_str(),
                 active_statuses = ACTIVE_STATUS_SQL,
-                "active library scan run conflict raced with terminal transition; retrying"
-            );
+                "active library scan run conflict raced with terminal transition; retrying");
         }
-
         Err(MediaError::Conflict(format!(
             "could not get or create active scan run for library {} mode {}",
-            request.library_id, mode
+            request.library_id,
+            request.mode.as_str()
         )))
     }
 
@@ -570,6 +703,52 @@ impl ScanRunRepository for PostgresScanRunRepository {
         Ok(runs)
     }
 
+    async fn list_active_for_library(
+        &self,
+        library_id: LibraryId,
+    ) -> Result<Vec<LibraryScanRun>> {
+        let rows = sqlx::query_as!(
+            LibraryScanRunRow,
+            r#"
+            SELECT
+                scan_id as "scan_id!",
+                library_id as "library_id!",
+                mode as "mode!",
+                run_key as "run_key!",
+                correlation_id,
+                status as "status!",
+                completed_items as "completed_items!",
+                total_items as "total_items!",
+                retrying_items as "retrying_items!",
+                dead_lettered_items as "dead_lettered_items!",
+                current_path,
+                last_error,
+                sequence as "sequence!",
+                started_at,
+                terminal_at,
+                created_at,
+                updated_at
+            FROM library_scan_runs
+            WHERE library_id = $1 AND status::text IN ('pending','running','paused')
+            ORDER BY started_at ASC
+            "#,
+            library_id.to_uuid()
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "list active runs for authorized library failed: {e}"
+            ))
+        })?;
+
+        let mut runs = Vec::with_capacity(rows.len());
+        for row in rows {
+            runs.push(self.hydrate_metadata(row_to_run(row)?).await?);
+        }
+        Ok(runs)
+    }
+
     async fn load_by_scan_id(
         &self,
         scan_id: Uuid,
@@ -599,6 +778,52 @@ impl ScanRunRepository for PostgresScanRunRepository {
             WHERE scan_id = $1
             "#,
             scan_id,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| {
+            MediaError::Internal(format!(
+                "load library scan run by scan ID failed: {err}"
+            ))
+        })?;
+
+        match row.map(row_to_run).transpose()? {
+            Some(run) => Ok(Some(self.hydrate_metadata(run).await?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn load_by_scan_id_for_library(
+        &self,
+        scan_id: Uuid,
+        library_id: LibraryId,
+    ) -> Result<Option<LibraryScanRun>> {
+        let row = sqlx::query_as!(
+            LibraryScanRunRow,
+            r#"
+            SELECT
+                scan_id as "scan_id!",
+                library_id as "library_id!",
+                mode as "mode!",
+                run_key as "run_key!",
+                correlation_id,
+                status as "status!",
+                completed_items as "completed_items!",
+                total_items as "total_items!",
+                retrying_items as "retrying_items!",
+                dead_lettered_items as "dead_lettered_items!",
+                current_path,
+                last_error,
+                sequence as "sequence!",
+                started_at,
+                terminal_at,
+                created_at,
+                updated_at
+            FROM library_scan_runs
+            WHERE scan_id = $1 AND library_id = $2
+            "#,
+            scan_id,
+            library_id.to_uuid(),
         )
         .fetch_optional(&self.pool)
         .await
@@ -811,10 +1036,89 @@ mod tests {
     #[derive(Default)]
     struct InMemoryScanRunRepository {
         runs: Mutex<HashMap<Uuid, LibraryScanRun>>,
+        commands: Mutex<HashMap<(Uuid, Uuid), ScanStartCommandReceipt>>,
+        admission: Mutex<()>,
     }
 
     #[async_trait]
     impl ScanRunRepository for InMemoryScanRunRepository {
+        async fn admit_start_command(
+            &self,
+            command: NewScanStartCommand,
+        ) -> Result<ScanStartCommandAdmission> {
+            let _claim = self.admission.lock().await;
+            if command.command_id.is_nil() || command.caller_id.is_nil() {
+                return Err(MediaError::InvalidMedia(
+                    "Invalid scan command identity".into(),
+                ));
+            }
+            let key = (command.caller_id, command.command_id);
+            let existing = self.commands.lock().await.get(&key).cloned();
+            if let Some(receipt) = existing {
+                if receipt.library_id != command.library_id
+                    || receipt.mode != command.mode
+                {
+                    return Err(MediaError::Conflict(
+                        "Scan command payload changed".into(),
+                    ));
+                }
+                let run = self.load_by_scan_id(receipt.scan_id).await?.unwrap();
+                return Ok(ScanStartCommandAdmission {
+                    record: ScanStartCommandRecord { receipt, run },
+                    replayed: true,
+                });
+            }
+            let id = Uuid::now_v7();
+            let selected = self
+                .get_or_create_active(
+                    NewLibraryScanRun::new(command.library_id, command.mode)
+                        .with_scan_id(id)
+                        .with_correlation_id(id)
+                        .running(),
+                )
+                .await?;
+            let receipt = ScanStartCommandReceipt {
+                caller_id: command.caller_id,
+                command_id: command.command_id,
+                library_id: command.library_id,
+                mode: command.mode,
+                scan_id: selected.run.scan_id,
+                disposition: selected.disposition,
+                admitted_status: selected.run.status.clone(),
+                admitted_at: Utc::now(),
+            };
+            self.commands.lock().await.insert(key, receipt.clone());
+            Ok(ScanStartCommandAdmission {
+                record: ScanStartCommandRecord {
+                    receipt,
+                    run: selected.run,
+                },
+                replayed: false,
+            })
+        }
+
+        async fn load_start_command(
+            &self,
+            caller_id: Uuid,
+            library_id: LibraryId,
+            command_id: Uuid,
+        ) -> Result<Option<ScanStartCommandRecord>> {
+            let receipt = self
+                .commands
+                .lock()
+                .await
+                .get(&(caller_id, command_id))
+                .cloned();
+            let Some(receipt) = receipt.filter(|r| r.library_id == library_id)
+            else {
+                return Ok(None);
+            };
+            Ok(self
+                .load_by_scan_id(receipt.scan_id)
+                .await?
+                .map(|run| ScanStartCommandRecord { receipt, run }))
+        }
+
         async fn get_or_create_active(
             &self,
             request: NewLibraryScanRun,
@@ -887,11 +1191,39 @@ mod tests {
                 .collect())
         }
 
+        async fn list_active_for_library(
+            &self,
+            library_id: LibraryId,
+        ) -> Result<Vec<LibraryScanRun>> {
+            Ok(self
+                .runs
+                .lock()
+                .await
+                .values()
+                .filter(|run| run.library_id == library_id && run.is_active())
+                .cloned()
+                .collect())
+        }
+
         async fn load_by_scan_id(
             &self,
             scan_id: Uuid,
         ) -> Result<Option<LibraryScanRun>> {
             Ok(self.runs.lock().await.get(&scan_id).cloned())
+        }
+
+        async fn load_by_scan_id_for_library(
+            &self,
+            scan_id: Uuid,
+            library_id: LibraryId,
+        ) -> Result<Option<LibraryScanRun>> {
+            Ok(self
+                .runs
+                .lock()
+                .await
+                .get(&scan_id)
+                .filter(|run| run.library_id == library_id)
+                .cloned())
         }
 
         async fn update_progress(

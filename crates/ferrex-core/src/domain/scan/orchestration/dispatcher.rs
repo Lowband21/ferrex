@@ -34,9 +34,9 @@ use crate::domain::scan::orchestration::{
     events::{ScanEvent, ScanEventBus},
     job::{
         AnalyzeScanHierarchy, DependencyKey, EnqueueRequest, EpisodeMatchJob,
-        FolderScanJob, ImageFetchJob, IndexUpsertJob, JobHandle, JobPayload,
-        JobPriority, MediaAnalyzeJob, MediaFingerprint, MetadataEnrichJob,
-        ScanReason, SeriesResolveJob, TranscriptExtractJob,
+        FolderScanJob, ImageFetchJob, IndexUpsertJob, JobHandle, JobId,
+        JobPayload, JobPriority, MediaAnalyzeJob, MediaFingerprint,
+        MetadataEnrichJob, ScanReason, SeriesResolveJob, TranscriptExtractJob,
         TranscriptExtractTrigger,
     },
     lease::JobLease,
@@ -319,6 +319,21 @@ fn classify_media_error(err: MediaError) -> DispatchStatus {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FollowUpParent {
+    job_id: JobId,
+    correlation_id: Option<Uuid>,
+}
+
+impl From<&JobLease> for FollowUpParent {
+    fn from(lease: &JobLease) -> Self {
+        Self {
+            job_id: lease.job.id,
+            correlation_id: lease.job.correlation_id,
+        }
+    }
+}
+
 struct FollowUpEnqueuer<Q, E>
 where
     Q: QueueService + Send + Sync + 'static,
@@ -371,10 +386,11 @@ where
 
     async fn enqueue(
         &self,
-        parent_correlation: Option<Uuid>,
+        parent: FollowUpParent,
         mut request: EnqueueRequest,
     ) -> DispatchStatus {
-        request.correlation_id = parent_correlation;
+        request.correlation_id = parent.correlation_id;
+        request.parent_job_id = Some(parent.job_id);
         match self.enqueuer.enqueue(request).await {
             Ok(_) => DispatchStatus::Success,
             Err(err) => classify_media_error(err),
@@ -383,13 +399,10 @@ where
 
     async fn enqueue_many(
         &self,
-        parent_correlation: Option<Uuid>,
+        parent: FollowUpParent,
         requests: Vec<EnqueueRequest>,
     ) -> DispatchStatus {
-        match self
-            .enqueue_many_with_handles(parent_correlation, requests)
-            .await
-        {
+        match self.enqueue_many_with_handles(parent, requests).await {
             Ok(_) => DispatchStatus::Success,
             Err(err) => classify_media_error(err),
         }
@@ -397,11 +410,12 @@ where
 
     async fn enqueue_many_with_handles(
         &self,
-        parent_correlation: Option<Uuid>,
+        parent: FollowUpParent,
         mut requests: Vec<EnqueueRequest>,
     ) -> Result<Vec<JobHandle>> {
         for request in &mut requests {
-            request.correlation_id = parent_correlation;
+            request.correlation_id = parent.correlation_id;
+            request.parent_job_id = Some(parent.job_id);
         }
         self.enqueuer.enqueue_many(requests).await
     }
@@ -1182,7 +1196,7 @@ where
                     );
                     match self
                         .follow_ups
-                        .enqueue(lease.job.correlation_id, req)
+                        .enqueue(lease.into(), req)
                         .await
                     {
                         DispatchStatus::Success => {}
@@ -1220,7 +1234,7 @@ where
                 let req = self.planner.media_analyze_for_discovery(media);
                 match self
                     .follow_ups
-                    .enqueue(lease.job.correlation_id, req)
+                    .enqueue(lease.into(), req)
                     .await
                 {
                     DispatchStatus::Success => {}
@@ -1279,7 +1293,7 @@ where
             let child_handles = match self
                 .follow_ups
                 .enqueue_many_with_handles(
-                    lease.job.correlation_id,
+                    lease.into(),
                     child_requests,
                 )
                 .await
@@ -1493,24 +1507,20 @@ where
                 error: "folder scan payload routed to media pipeline".into(),
             },
             JobPayload::SeriesResolve(job) => {
-                self.handle_series_resolve(lease.job.correlation_id, job)
-                    .await
+                self.handle_series_resolve(lease.into(), job).await
             }
             JobPayload::MediaAnalyze(job) => {
-                self.handle_media_analyze(lease.job.correlation_id, job)
-                    .await
+                self.handle_media_analyze(lease.into(), job).await
             }
             JobPayload::MetadataEnrich(job) => {
-                self.handle_metadata_enrich(lease.job.correlation_id, job)
-                    .await
+                self.handle_metadata_enrich(lease.into(), job).await
             }
             JobPayload::IndexUpsert(job) => {
                 self.handle_index_upsert(lease, job).await
             }
             JobPayload::ImageFetch(job) => self.handle_image_fetch(job).await,
             JobPayload::EpisodeMatch(job) => {
-                self.handle_episode_match(lease.job.correlation_id, job)
-                    .await
+                self.handle_episode_match(lease.into(), job).await
             }
             JobPayload::TranscriptExtract(job) => {
                 self.handle_transcript_extract(lease, job).await
@@ -1520,7 +1530,7 @@ where
 
     async fn handle_media_analyze(
         &self,
-        parent_correlation: Option<Uuid>,
+        parent: FollowUpParent,
         job: &MediaAnalyzeJob,
     ) -> DispatchStatus {
         // TODO: Refactor clone
@@ -1570,10 +1580,7 @@ where
                             .metadata_after_resolved_episode_analysis(
                                 job, &analyzed, hierarchy,
                             );
-                        return self
-                            .follow_ups
-                            .enqueue(parent_correlation, req)
-                            .await;
+                        return self.follow_ups.enqueue(parent, req).await;
                     }
                     EpisodeDependencyDecision::Deferred { dependency_key } => {
                         let req = self.planner.episode_match_after_analysis(
@@ -1582,10 +1589,7 @@ where
                             episode_hierarchy,
                             dependency_key,
                         );
-                        let status = self
-                            .follow_ups
-                            .enqueue(parent_correlation, req)
-                            .await;
+                        let status = self.follow_ups.enqueue(parent, req).await;
                         if !matches!(status, DispatchStatus::Success) {
                             return status;
                         }
@@ -1614,12 +1618,12 @@ where
         }
 
         let req = self.planner.metadata_after_analysis(job, &analyzed);
-        self.follow_ups.enqueue(parent_correlation, req).await
+        self.follow_ups.enqueue(parent, req).await
     }
 
     async fn handle_series_resolve(
         &self,
-        parent_correlation: Option<Uuid>,
+        parent: FollowUpParent,
         job: &SeriesResolveJob,
     ) -> DispatchStatus {
         let resolution = match self.series_coordinator.resolve_series(job).await
@@ -1673,12 +1677,12 @@ where
         }
 
         let req = self.planner.index_for_ready(job.library_id, &ready);
-        self.follow_ups.enqueue(parent_correlation, req).await
+        self.follow_ups.enqueue(parent, req).await
     }
 
     async fn handle_metadata_enrich(
         &self,
-        parent_correlation: Option<Uuid>,
+        parent: FollowUpParent,
         job: &MetadataEnrichJob,
     ) -> DispatchStatus {
         let analyzed = MediaAnalyzed {
@@ -1724,18 +1728,14 @@ where
         if !ready.image_jobs.is_empty() {
             let image_requests = self.planner.image_fetches_for_ready(&ready);
 
-            match self
-                .follow_ups
-                .enqueue_many(parent_correlation, image_requests)
-                .await
-            {
+            match self.follow_ups.enqueue_many(parent, image_requests).await {
                 DispatchStatus::Success => {}
                 status => return status,
             }
         }
 
         let req = self.planner.index_for_ready(job.library_id, &ready);
-        self.follow_ups.enqueue(parent_correlation, req).await
+        self.follow_ups.enqueue(parent, req).await
     }
 
     async fn handle_index_upsert(
@@ -1862,9 +1862,7 @@ where
             TranscriptExtractTrigger::IndexUpsert,
             lease.job.correlation_id,
         );
-        self.follow_ups
-            .enqueue(lease.job.correlation_id, request)
-            .await
+        self.follow_ups.enqueue(lease.into(), request).await
     }
 
     fn transcript_attempt(lease: &JobLease) -> i32 {
@@ -2193,7 +2191,7 @@ where
 
     async fn handle_episode_match(
         &self,
-        parent_correlation: Option<Uuid>,
+        parent: FollowUpParent,
         job: &EpisodeMatchJob,
     ) -> DispatchStatus {
         let hierarchy = match self
@@ -2206,7 +2204,7 @@ where
         };
 
         let req = self.planner.metadata_after_episode_match(job, hierarchy);
-        self.follow_ups.enqueue(parent_correlation, req).await
+        self.follow_ups.enqueue(parent, req).await
     }
 }
 
@@ -4436,6 +4434,7 @@ mod tests {
         assert_eq!(enqueued.len(), 1);
         assert!(matches!(enqueued[0].payload, JobPayload::MediaAnalyze(_)));
         assert_eq!(enqueued[0].correlation_id, Some(parent_correlation));
+        assert_eq!(enqueued[0].parent_job_id, Some(folder_lease.job.id));
 
         let analyze_lease = lease_for_enqueue_request(&enqueued[0]);
         assert_eq!(
@@ -4447,6 +4446,7 @@ mod tests {
         assert_eq!(enqueued.len(), 2);
         assert!(matches!(enqueued[1].payload, JobPayload::MetadataEnrich(_)));
         assert_eq!(enqueued[1].correlation_id, Some(parent_correlation));
+        assert_eq!(enqueued[1].parent_job_id, Some(analyze_lease.job.id));
 
         let metadata_lease = lease_for_enqueue_request(&enqueued[1]);
         assert_eq!(
@@ -4458,6 +4458,9 @@ mod tests {
         assert_eq!(enqueued.len(), 4);
         assert!(matches!(enqueued[2].payload, JobPayload::ImageFetch(_)));
         assert!(matches!(enqueued[3].payload, JobPayload::IndexUpsert(_)));
+        assert!(enqueued[2..].iter().all(
+            |request| request.parent_job_id == Some(metadata_lease.job.id)
+        ));
         assert!(
             enqueued[2..]
                 .iter()

@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scan_start_command_receipts\n                   (caller_id, command_id, library_id, mode, scan_id,\n                    disposition, admitted_status)\n               VALUES ($1, $2, $3, $4, $5, $6, $7)\n               RETURNING caller_id, command_id, library_id, mode, scan_id,\n                         disposition, admitted_status, admitted_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "caller_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "command_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "mode",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "scan_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "disposition",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "admitted_status",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 7,
+        "name": "admitted_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Varchar",
+        "Uuid",
+        "Varchar",
+        "Varchar"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4fbf45ea44a192e88a76a36f75f5b319573c54e311cd4992240be98c5a6fff11"
+}

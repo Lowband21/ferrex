@@ -307,11 +307,78 @@ impl ScanControlPlane {
 
         let durable = get_or_create.run;
         let disposition = get_or_create.disposition;
+        let run = self.seed_admitted_run(&durable, disposition).await?;
+
+        let snapshot = run.snapshot().await?;
+        Ok(ScanCommandAccepted {
+            scan_id: durable.scan_id,
+            correlation_id: durable.correlation_id,
+            status: snapshot.status,
+            mode: durable.mode,
+            idempotency_key: durable.run_key.clone(),
+            run_key: durable.run_key,
+            disposition,
+        })
+    }
+
+    /// Authenticated HTTP Start. Exact receipt replay is observation-only; it
+    /// never re-registers a terminal run or enters the runtime seed path.
+    pub async fn admit_start_command(
+        &self,
+        caller_id: Uuid,
+        library_id: LibraryId,
+        command_id: Uuid,
+        mode: ScanRunMode,
+    ) -> Result<ScanCommandAccepted, ScanControlError> {
+        let admitted = self.inner.unit_of_work.scan_runs.admit_start_command(
+            ferrex_core::domain::scan::orchestration::NewScanStartCommand {
+                caller_id, command_id, library_id, mode,
+            },
+        ).await.map_err(|error| match error {
+            ferrex_core::error::MediaError::Conflict(reason) => ScanControlError::CommandConflict(reason),
+            ferrex_core::error::MediaError::InvalidMedia(reason) => ScanControlError::InvalidCommand(reason),
+            ferrex_core::error::MediaError::NotFound(_) => ScanControlError::LibraryNotFound,
+            other => {
+                warn!(error = %other, "failed to persist scan command admission");
+                ScanControlError::internal("scan_admission_unavailable".into())
+            },
+        })?;
+        if !admitted.replayed && admitted.record.run.is_active() {
+            self.seed_admitted_run(
+                &admitted.record.run,
+                admitted.record.receipt.disposition,
+            )
+            .await?;
+        }
+        let receipt = admitted.record.admission();
+        Ok(ScanCommandAccepted {
+            scan_id: receipt.scan_id,
+            correlation_id: receipt.correlation_id,
+            status: receipt.status.into(),
+            mode: receipt.mode,
+            idempotency_key: receipt.idempotency_key,
+            run_key: receipt.run_key,
+            disposition: receipt.disposition,
+        })
+    }
+
+    async fn seed_admitted_run(
+        &self,
+        durable: &LibraryScanRun,
+        disposition: ScanStartDisposition,
+    ) -> Result<Arc<ScanRun>, ScanControlError> {
         let run = self
             .inner
             .progress
             .register_durable_run(durable.clone())
-            .await;
+            .await?;
+
+        // Admission can finish before runtime registration. A terminal row
+        // observed during registration must never be restarted by a delayed
+        // original request.
+        if run.lifecycle_status().await.is_terminal() {
+            return Ok(run);
+        }
 
         if disposition == ScanStartDisposition::Created {
             run.begin().await;
@@ -340,16 +407,7 @@ impl ScanControlPlane {
             return Err(ScanControlError::internal(err.to_string()));
         }
 
-        let snapshot = run.snapshot().await?;
-        Ok(ScanCommandAccepted {
-            scan_id: durable.scan_id,
-            correlation_id: durable.correlation_id,
-            status: snapshot.status,
-            mode: durable.mode,
-            idempotency_key: durable.run_key.clone(),
-            run_key: durable.run_key,
-            disposition,
-        })
+        Ok(run)
     }
 
     pub async fn rehydrate_active_runs(
@@ -624,6 +682,8 @@ struct ScanRunProgressTrackerInner {
     orchestrator: Arc<ScanOrchestrator>,
     active_by_scan_id: RwLock<HashMap<Uuid, Arc<ScanRun>>>,
     active_by_run_key: RwLock<HashMap<String, Arc<ScanRun>>>,
+    // Register, hand off, finalize and forget a library as one transition.
+    lifecycle_locks: Mutex<HashMap<LibraryId, Arc<Mutex<()>>>>,
     archive: ScanRunProgressArchive,
     catalog_events: CatalogEventProjection,
     aggregator: ScanRunAggregator,
@@ -754,6 +814,7 @@ impl ScanRunProgressTracker {
                 orchestrator,
                 active_by_scan_id: RwLock::new(HashMap::new()),
                 active_by_run_key: RwLock::new(HashMap::new()),
+                lifecycle_locks: Mutex::new(HashMap::new()),
                 archive: ScanRunProgressArchive::new(),
                 catalog_events,
                 aggregator,
@@ -789,9 +850,8 @@ impl ScanRunProgressTracker {
     async fn register_durable_run(
         &self,
         durable: LibraryScanRun,
-    ) -> Arc<ScanRun> {
-        let run = ScanRun::from_durable(Arc::clone(&self.inner), durable);
-        self.inner.register_run(run).await
+    ) -> Result<Arc<ScanRun>, ScanControlError> {
+        self.inner.register_run(durable).await
     }
 
     async fn rehydrate_active_runs(&self) -> Result<usize, ScanControlError> {
@@ -813,7 +873,10 @@ impl ScanRunProgressTracker {
                 continue;
             }
 
-            let run = self.register_durable_run(durable).await;
+            let run = self.register_durable_run(durable).await?;
+            if run.lifecycle_status().await.is_terminal() {
+                continue;
+            }
             run.seed_rehydrated_progress().await;
 
             // A paused row remains paused across restart. If it was paused
@@ -882,6 +945,8 @@ impl ScanRunProgressTracker {
     }
 
     async fn forget_library(&self, library_id: LibraryId) {
+        let lifecycle = self.inner.lifecycle_lock(library_id).await;
+        let _transition = lifecycle.lock().await;
         let removed_correlations = forget_active_library_runs(
             &self.inner.active_by_scan_id,
             &self.inner.active_by_run_key,
@@ -962,36 +1027,76 @@ impl ScanRunProgressTracker {
 }
 
 impl ScanRunProgressTrackerInner {
-    async fn register_run(&self, run: Arc<ScanRun>) -> Arc<ScanRun> {
+    async fn lifecycle_lock(&self, library_id: LibraryId) -> Arc<Mutex<()>> {
+        Arc::clone(
+            self.lifecycle_locks
+                .lock()
+                .await
+                .entry(library_id)
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    async fn register_run(
+        self: &Arc<Self>,
+        durable: LibraryScanRun,
+    ) -> Result<Arc<ScanRun>, ScanControlError> {
+        let lifecycle = self.lifecycle_lock(durable.library_id).await;
+        let _transition = lifecycle.lock().await;
+        // A delayed admission or startup snapshot can already be terminal.
+        // Re-read its exact identity before touching process-local ownership.
+        let durable = self
+            .unit_of_work
+            .scan_runs
+            .load_by_scan_id_for_library(durable.scan_id, durable.library_id)
+            .await
+            .map_err(|err| ScanControlError::internal(err.to_string()))?
+            .ok_or(ScanControlError::ScanNotFound)?;
+        let active = durable.is_active();
+        let run = ScanRun::from_durable(Arc::clone(self), durable);
+        if !active {
+            return Ok(run);
+        }
         let scan_id = run.scan_id();
         let run_key = run.run_key();
 
-        {
+        let predecessor = {
             let mut by_scan_id = self.active_by_scan_id.write().await;
             if let Some(existing) = by_scan_id.get(&scan_id).cloned() {
-                return existing;
+                return Ok(existing);
             }
 
             let mut by_run_key = self.active_by_run_key.write().await;
-            if let Some(existing) = by_run_key.get(&run_key).cloned() {
-                by_scan_id.insert(scan_id, Arc::clone(&existing));
-                return existing;
+            let predecessor = by_run_key.insert(run_key, Arc::clone(&run));
+            if let Some(previous) = &predecessor {
+                by_scan_id.remove(&previous.scan_id());
             }
-
             by_scan_id.insert(scan_id, Arc::clone(&run));
-            by_run_key.insert(run_key, Arc::clone(&run));
-        }
+            predecessor
+        };
 
         self.movie_batch_notifiers
             .on_run_started(
                 run.library_id(),
+                scan_id,
                 Arc::clone(&self.unit_of_work),
                 self.catalog_events.clone(),
             )
             .await;
 
         self.aggregator.register(Arc::clone(&run)).await;
-        run
+        // The durable active-run constraint permits a different scan in this
+        // slot only after its predecessor became terminal. Transfer resource
+        // ownership now; that predecessor's finalizer may still arrive later.
+        if let Some(previous) = predecessor {
+            self.movie_batch_notifiers
+                .on_run_finished(previous.library_id(), previous.scan_id())
+                .await;
+            self.aggregator
+                .drop(&previous.correlation_id(), previous.scan_id())
+                .await;
+        }
+        Ok(run)
     }
 
     async fn finalize_run(
@@ -1002,6 +1107,8 @@ impl ScanRunProgressTrackerInner {
         snapshot: ScanHistoryEntry,
         final_events: Vec<ScanBroadcastFrame>,
     ) {
+        let lifecycle = self.lifecycle_lock(snapshot.library_id).await;
+        let _transition = lifecycle.lock().await;
         self.archive
             .record_terminal(snapshot.clone(), final_events)
             .await;
@@ -1009,12 +1116,17 @@ impl ScanRunProgressTrackerInner {
             let mut by_scan_id = self.active_by_scan_id.write().await;
             by_scan_id.remove(&scan_id);
             let mut by_run_key = self.active_by_run_key.write().await;
-            by_run_key.remove(&run_key);
+            if by_run_key
+                .get(&run_key)
+                .is_some_and(|run| run.scan_id() == scan_id)
+            {
+                by_run_key.remove(&run_key);
+            }
         }
         self.movie_batch_notifiers
-            .on_run_finished(snapshot.library_id)
+            .on_run_finished(snapshot.library_id, scan_id)
             .await;
-        self.aggregator.drop(&correlation_id).await;
+        self.aggregator.drop(&correlation_id, scan_id).await;
 
         // Rebuild precomputed sort positions for the completed library scan
         if snapshot.status == ScanLifecycleStatus::Completed {
@@ -1063,6 +1175,10 @@ pub enum ScanLifecycleStatus {
 }
 
 impl ScanLifecycleStatus {
+    fn is_terminal(&self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Canceled)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             ScanLifecycleStatus::Pending => "pending",
@@ -1427,6 +1543,9 @@ impl ScanRun {
         self.rehydrate_from_cursors().await;
         let emitted = {
             let mut state = self.state.lock().await;
+            if state.is_terminal() {
+                return;
+            }
             state.status = ScanLifecycleStatus::Running;
             state.handle_state_event(ScanStateEvent::RunStarted, Utc::now());
             state.build_payload()
@@ -1787,6 +1906,14 @@ impl ScanRun {
         let state = self.state.lock().await;
         !state.is_terminal()
             && state.item_states.values().any(ScanItemState::is_active)
+    }
+
+    async fn needs_terminal_job_reconciliation(&self, job_id: JobId) -> bool {
+        let state = self.state.lock().await;
+        !state
+            .item_states
+            .values()
+            .any(|item| item.is_active() && item.last_job_id != Some(job_id))
     }
 
     async fn record_job_enqueued(
@@ -5706,7 +5833,6 @@ impl ScanRunAggregator {
         let correlation_id = run.correlation_id();
         let mut guard = self.inner.runs.write().await;
         guard.insert(correlation_id, run);
-        drop(guard);
         // Registration covers both new and restart-rehydrated runs. Require a
         // successful durable read before either path can terminalize; for a
         // new run the initial snapshot is simply empty.
@@ -5720,10 +5846,15 @@ impl ScanRunAggregator {
             .await;
     }
 
-    async fn drop(&self, correlation_id: &Uuid) {
+    async fn drop(&self, correlation_id: &Uuid, scan_id: Uuid) {
         let mut guard = self.inner.runs.write().await;
+        if !guard
+            .get(correlation_id)
+            .is_some_and(|run| run.scan_id() == scan_id)
+        {
+            return;
+        }
         guard.remove(correlation_id);
-        drop(guard);
         self.inner.reconciliation_gate.forget(*correlation_id).await;
         self.inner
             .durable_reconciliation_pacing
@@ -6210,6 +6341,30 @@ impl ScanRunAggregatorInner {
         }
 
         for run in runs {
+            let terminal_job_id = match &event.payload {
+                JobEventPayload::Completed { job_id, .. }
+                | JobEventPayload::DeadLettered { job_id, .. }
+                | JobEventPayload::Failed {
+                    job_id,
+                    retryable: false,
+                    ..
+                } => Some(*job_id),
+                _ => None,
+            };
+            if let Some(job_id) = terminal_job_id
+                && run.needs_terminal_job_reconciliation(job_id).await
+            {
+                // A shared worker can publish descendants under its original
+                // lease correlation. Before the last locally known job ends,
+                // require an exact post-event enrollment read so those durable
+                // descendants cannot be mistaken for an empty manual run.
+                self.reconciliation_gate
+                    .require_all([run.correlation_id()])
+                    .await;
+                self.durable_reconciliation_pacing
+                    .forget(run.correlation_id())
+                    .await;
+            }
             let terminalization_allowed = self
                 .reconciliation_gate
                 .allows_terminal(run.correlation_id())
@@ -6790,6 +6945,8 @@ pub enum ScanControlError {
     ScanNotFound,
     ScanNotRunning,
     ScanTerminal,
+    CommandConflict(String),
+    InvalidCommand(String),
     Internal(String),
 }
 
@@ -6802,6 +6959,8 @@ impl ScanControlError {
             ScanControlError::ScanNotFound => StatusCode::NOT_FOUND,
             ScanControlError::ScanNotRunning => StatusCode::CONFLICT,
             ScanControlError::ScanTerminal => StatusCode::GONE,
+            ScanControlError::CommandConflict(_) => StatusCode::CONFLICT,
+            ScanControlError::InvalidCommand(_) => StatusCode::BAD_REQUEST,
             ScanControlError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -6814,6 +6973,8 @@ impl ScanControlError {
             ScanControlError::ScanNotFound => "scan_not_found".into(),
             ScanControlError::ScanNotRunning => "scan_not_running".into(),
             ScanControlError::ScanTerminal => "scan_already_terminal".into(),
+            ScanControlError::CommandConflict(reason)
+            | ScanControlError::InvalidCommand(reason) => reason.clone(),
             ScanControlError::Internal(reason) => reason.clone(),
         }
     }
@@ -6830,6 +6991,10 @@ impl fmt::Display for ScanControlError {
 }
 
 impl std::error::Error for ScanControlError {}
+
+#[cfg(test)]
+#[path = "scan_run_handoff_tests.rs"]
+mod scan_run_handoff_tests;
 
 #[cfg(test)]
 mod durable_status_tests {

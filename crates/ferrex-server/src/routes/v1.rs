@@ -635,6 +635,22 @@ fn create_libraries_routes(state: AppState) -> Router<AppState> {
 fn create_scan_routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route(v1::libraries::scans::START, post(start_scan_handler))
+        .route(
+            v1::libraries::scans::RECOVERY_CAPABILITIES,
+            get(crate::handlers::scan::recovery::capabilities),
+        )
+        .route(
+            v1::libraries::scans::ACTIVE,
+            get(crate::handlers::scan::recovery::active_runs),
+        )
+        .route(
+            v1::libraries::scans::RUN_STATUS,
+            get(crate::handlers::scan::recovery::run_status),
+        )
+        .route(
+            v1::libraries::scans::START_COMMAND,
+            get(crate::handlers::scan::recovery::start_command),
+        )
         .route(v1::libraries::scans::PAUSE, post(pause_scan_handler))
         .route(v1::libraries::scans::RESUME, post(resume_scan_handler))
         .route(v1::libraries::scans::CANCEL, post(cancel_scan_handler))

@@ -123,7 +123,9 @@ pub use scan_cursor::{
 };
 pub use scan_run::{
     LibraryScanRun, LibraryScanRunGetOrCreate, LibraryScanRunProgressUpdate,
-    NewLibraryScanRun, PostgresScanRunRepository, ScanRunRepository,
+    NewLibraryScanRun, NewScanStartCommand, PostgresScanRunRepository,
+    ScanRunRepository, ScanStartCommandAdmission, ScanStartCommandReceipt,
+    ScanStartCommandRecord,
 };
 pub use scheduler::{
     ReadyCountEntry, SchedulingReservation, WeightedFairScheduler,

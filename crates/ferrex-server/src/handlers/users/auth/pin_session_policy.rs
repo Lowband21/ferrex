@@ -78,3 +78,24 @@ pub(super) fn permits(method: &Method, route: &str) -> bool {
         false
     }
 }
+
+#[cfg(test)]
+mod scan_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_and_replay_remain_password_only_administration() {
+        for path in [
+            v1::libraries::scans::RECOVERY_CAPABILITIES,
+            v1::libraries::scans::ACTIVE,
+            v1::libraries::scans::RUN_STATUS,
+            v1::libraries::scans::START_COMMAND,
+        ] {
+            assert!(
+                !permits(&Method::GET, path),
+                "PIN viewing session must not administer scans: {path}"
+            );
+        }
+        assert!(!permits(&Method::POST, v1::libraries::scans::START));
+    }
+}

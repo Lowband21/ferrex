@@ -52,6 +52,35 @@ pub struct ScanHttpError {
     message: String,
 }
 
+impl ScanHttpError {
+    pub(super) fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<MediaError> for ScanHttpError {
+    fn from(error: MediaError) -> Self {
+        match error {
+            MediaError::NotFound(_) => {
+                Self::new(StatusCode::NOT_FOUND, "library_not_found")
+            }
+            MediaError::Conflict(reason) => {
+                Self::new(StatusCode::CONFLICT, reason)
+            }
+            MediaError::InvalidMedia(reason) => {
+                Self::new(StatusCode::BAD_REQUEST, reason)
+            }
+            _ => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "scan_recovery_unavailable",
+            ),
+        }
+    }
+}
+
 impl From<ScanControlError> for ScanHttpError {
     fn from(error: ScanControlError) -> Self {
         let status = error.status_code();
@@ -128,9 +157,21 @@ pub struct TranscriptPurgeResponse {
 
 pub async fn start_scan_handler(
     State(state): State<AppState>,
+    Extension(user): Extension<ferrex_core::domain::users::user::User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(permissions): Extension<
+        ferrex_core::domain::users::rbac::UserPermissions,
+    >,
     Path(library_id): Path<Uuid>,
     Json(request): Json<StartScanRequest>,
 ) -> Result<impl IntoResponse, ScanHttpError> {
+    super::recovery::require_scan_library(
+        &state,
+        &corpus,
+        &permissions,
+        LibraryId(library_id),
+    )
+    .await?;
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -142,9 +183,10 @@ pub async fn start_scan_handler(
 
     let accepted = state
         .scan_control()
-        .start_library_scan(
+        .admit_start_command(
+            user.id,
             LibraryId(library_id),
-            request.correlation_id,
+            request.correlation_id.unwrap_or_else(Uuid::now_v7),
             request.effective_mode(),
         )
         .await?;

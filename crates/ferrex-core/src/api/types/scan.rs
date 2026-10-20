@@ -343,7 +343,7 @@ pub struct ScanCommandRequest {
 }
 
 /// Acknowledge scan command operations
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct ScanCommandAcceptedResponse {
     pub scan_id: Uuid,
     pub correlation_id: Uuid,
@@ -357,6 +357,67 @@ pub struct ScanCommandAcceptedResponse {
     pub run_key: String,
     #[serde(default)]
     pub disposition: ScanStartDisposition,
+}
+
+/// Per-library, authenticated durable scan recovery contract.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ScanRecoveryCapabilities {
+    pub version: u32,
+    pub durable_run_status: bool,
+    pub durable_start_commands: bool,
+    pub start_command_replay: bool,
+    pub library_active_runs: bool,
+}
+
+/// Authoritative persisted state, independent of progress/event cache retention.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ScanRunStatusDto {
+    pub scan_id: Uuid,
+    pub library_id: LibraryId,
+    pub mode: ScanRunMode,
+    pub correlation_id: Uuid,
+    pub status: ScanLifecycleStatus,
+    pub sequence: u64,
+    pub completed_items: u64,
+    pub total_items: u64,
+    pub retrying_items: u64,
+    pub dead_lettered_items: u64,
+    pub started_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub terminal_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+}
+
+/// A missing authorized row is unknown, not a fabricated terminal state.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ScanRunLookupResponse {
+    pub version: u32,
+    pub run: Option<ScanRunStatusDto>,
+}
+
+/// Current durable active rows of one authorized library, across all modes.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ScanActiveRunsResponse {
+    pub version: u32,
+    pub runs: Vec<ScanRunStatusDto>,
+}
+
+/// Original caller-private admission together with current library-owned state.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ScanStartCommandStatus {
+    pub command_id: Uuid,
+    pub library_id: LibraryId,
+    pub mode: ScanRunMode,
+    pub admission: ScanCommandAcceptedResponse,
+    pub run: ScanRunStatusDto,
+    pub admitted_at: DateTime<Utc>,
+}
+
+/// Historical commands with no recorded binding remain explicitly unknown.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ScanStartCommandLookupResponse {
+    pub version: u32,
+    pub command: Option<ScanStartCommandStatus>,
 }
 
 #[cfg(test)]

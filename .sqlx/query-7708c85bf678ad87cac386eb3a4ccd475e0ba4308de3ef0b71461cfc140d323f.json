@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT caller_id, command_id, library_id, mode, scan_id,\n                      disposition, admitted_status, admitted_at\n               FROM scan_start_command_receipts\n               WHERE caller_id = $1 AND command_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "caller_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "command_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "mode",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 4,
+        "name": "scan_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "disposition",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 6,
+        "name": "admitted_status",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 7,
+        "name": "admitted_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7708c85bf678ad87cac386eb3a4ccd475e0ba4308de3ef0b71461cfc140d323f"
+}

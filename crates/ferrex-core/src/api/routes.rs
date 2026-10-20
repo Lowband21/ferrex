@@ -314,6 +314,13 @@ pub mod v1 {
 
         pub mod scans {
             pub const START: &str = v1_path!("/libraries/{id}/scans:start");
+            pub const RECOVERY_CAPABILITIES: &str =
+                v1_path!("/libraries/{id}/scans:capabilities");
+            pub const ACTIVE: &str = v1_path!("/libraries/{id}/scans:active");
+            pub const RUN_STATUS: &str =
+                v1_path!("/libraries/{id}/scans/{scan_id}");
+            pub const START_COMMAND: &str =
+                v1_path!("/libraries/{id}/scan-commands/{command_id}");
             pub const PAUSE: &str = v1_path!("/libraries/{id}/scans:pause");
             pub const RESUME: &str = v1_path!("/libraries/{id}/scans:resume");
             pub const CANCEL: &str = v1_path!("/libraries/{id}/scans:cancel");

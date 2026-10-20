@@ -1,4 +1,8 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use ferrex_core::{
     application::unit_of_work::AppUnitOfWork,
@@ -10,6 +14,7 @@ use tokio::{
     time::{self, MissedTickBehavior},
 };
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use super::catalog_event_projection::CatalogEventProjection;
 
@@ -25,7 +30,7 @@ enum MovieBatchDrainStatus {
 
 #[derive(Debug)]
 struct LibraryNotifier {
-    active_runs: usize,
+    active_runs: HashSet<Uuid>,
     stop_tx: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
@@ -50,12 +55,13 @@ impl MovieBatchFinalizationNotifiers {
     pub async fn on_run_started(
         &self,
         library_id: LibraryId,
+        scan_id: Uuid,
         unit_of_work: Arc<AppUnitOfWork>,
         catalog_events: CatalogEventProjection,
     ) {
         let mut guard = self.libraries.lock().await;
         if let Some(notifier) = guard.get_mut(&library_id) {
-            notifier.active_runs += 1;
+            notifier.active_runs.insert(scan_id);
             return;
         }
 
@@ -73,21 +79,21 @@ impl MovieBatchFinalizationNotifiers {
         guard.insert(
             library_id,
             LibraryNotifier {
-                active_runs: 1,
+                active_runs: HashSet::from([scan_id]),
                 stop_tx,
                 task,
             },
         );
     }
 
-    pub async fn on_run_finished(&self, library_id: LibraryId) {
+    pub async fn on_run_finished(&self, library_id: LibraryId, scan_id: Uuid) {
         let mut guard = self.libraries.lock().await;
         let Some(mut notifier) = guard.remove(&library_id) else {
             return;
         };
 
-        notifier.active_runs = notifier.active_runs.saturating_sub(1);
-        if notifier.active_runs > 0 {
+        notifier.active_runs.remove(&scan_id);
+        if !notifier.active_runs.is_empty() {
             guard.insert(library_id, notifier);
             return;
         }
@@ -101,6 +107,19 @@ impl MovieBatchFinalizationNotifiers {
                 "movie batch finalization task failed during final drain"
             );
         }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn active_scan_ids(
+        &self,
+        library_id: LibraryId,
+    ) -> HashSet<Uuid> {
+        self.libraries
+            .lock()
+            .await
+            .get(&library_id)
+            .map(|notifier| notifier.active_runs.clone())
+            .unwrap_or_default()
     }
 
     /// Stop notifier work immediately when its library has been deleted.
@@ -259,6 +278,7 @@ mod tests {
     #[tokio::test]
     async fn run_finish_waits_for_notifier_final_drain() {
         let library_id = LibraryId::new();
+        let scan_id = Uuid::now_v7();
         let notifiers = MovieBatchFinalizationNotifiers::new();
         let drained = Arc::new(AtomicBool::new(false));
         let drained_by_task = Arc::clone(&drained);
@@ -273,13 +293,13 @@ mod tests {
         notifiers.libraries.lock().await.insert(
             library_id,
             LibraryNotifier {
-                active_runs: 1,
+                active_runs: HashSet::from([scan_id]),
                 stop_tx,
                 task,
             },
         );
 
-        notifiers.on_run_finished(library_id).await;
+        notifiers.on_run_finished(library_id, scan_id).await;
 
         assert!(drained.load(Ordering::SeqCst));
         assert!(!notifiers.libraries.lock().await.contains_key(&library_id));
