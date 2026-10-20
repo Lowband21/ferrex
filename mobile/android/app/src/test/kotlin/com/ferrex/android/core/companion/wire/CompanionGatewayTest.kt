@@ -1,6 +1,7 @@
 package com.ferrex.android.core.companion.wire
 
 import com.ferrex.android.core.companion.*
+import com.ferrex.android.ui.companion.PhoneTransferResult
 import java.time.Instant
 import java.time.Duration
 import java.util.UUID
@@ -228,11 +229,16 @@ class CompanionGatewayTest {
                 sourceExecutionId = wireId(50), destinationExecutionId = wireId(51), sourceQueueRevision = 3, destinationQueueRevision = 2)
             receipt.set(committed); assertTrue(gateway.checkStatus(operation.id))
             eventually { gateway.controller.state.value.operationJournal.single { it.operation.id == operation.id }.status == CompanionOperationStatus.Accepted }
+            assertNull(PhoneTransferResult.from(gateway.controller.state.value, actions.transferDraft.value))
             assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
             val done = committed.copy(sequence = 5, state = TransferState.DestinationStarted, observed = ObservedEffect.Started(transferred, null))
             receipt.set(done); destinationStarted.set(true); assertTrue(gateway.startUpdates(1000))
             eventually { firstFollowFailed.get() }
             assertEquals(CompanionOperationStatus.Observed, gateway.controller.state.value.operationJournal.single { it.operation.id == operation.id }.status)
+            val result = PhoneTransferResult.from(gateway.controller.state.value, actions.transferDraft.value)!!
+            assertEquals(operation.id, result.operationId)
+            assertEquals(choice.from.selection.target.label, result.source)
+            assertEquals(choice.to.selection.target.label, result.destination)
             assertEquals(sourceKey, gateway.controller.state.value.destination!!.key)
             val originalChoiceSequence = gateway.controller.state.value.selectionSequence
             eventually { gateway.controller.state.value.destination?.key == destinationKey }
@@ -241,6 +247,14 @@ class CompanionGatewayTest {
             assertEquals(1, mutations.size); assertTrue(followGets.get() >= 2)
             assertEquals(CompanionPlaybackStatus.Paused, gateway.controller.state.value.observation!!.status)
             assertNull(gateway.controller.state.value.observation!!.positionMillis)
+            assertTrue(actions.beginNewTransfer(result))
+            assertNull(actions.transferDraft.value.from); assertNull(actions.transferDraft.value.to)
+            assertEquals(operation.id, actions.transferDraft.value.afterOperationId)
+            assertNull(actions.transferChoice.value)
+            assertEquals(operation.id, gateway.controller.state.value.operation!!.operation.id)
+            assertEquals(destinationKey, gateway.controller.state.value.destination!!.key)
+            assertEquals(1, mutations.size)
+            assertFalse(actions.beginNewTransfer(result))
             assertTrue(gateway.refresh()) // The existing retained owner now reads the ACTUAL captured destination grant.
             assertEquals(destinationKey, gateway.controller.state.value.observation!!.receiver)
             assertEquals(2L, gateway.controller.state.value.observation!!.queueRevision)

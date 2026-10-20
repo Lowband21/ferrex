@@ -51,6 +51,8 @@ internal sealed interface ChannelMutationValue {
     data class LegacyArchive(val value: FiniteChannelDefinition) : ChannelMutationValue
 }
 internal interface ChannelTransport {
+    /** End idle connection reuse at a newly admitted directory visit; active calls keep their lifetime. */
+    fun beginDirectoryReadVisit() {}
     suspend fun capabilities(binding: ChannelBinding): ChannelResult<ChannelCapabilities>
     suspend fun standardDesktopCapabilities(binding: ChannelBinding): ChannelResult<StandardDesktopChannelsCapabilityV1?> =
         ChannelResult.Success(null)

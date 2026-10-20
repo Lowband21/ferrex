@@ -512,11 +512,12 @@ internal class ChannelController(
             session = retainedSessions[channelId], forecast = null, forecastFailure = null, preview = null, status = ChannelFeatureStatus.Loading, failure = null) }
         reload()
     }
-    fun reload(readJournal: Boolean = false) = synchronized(lock) {
+    fun reload(readJournal: Boolean = false, directoryVisit: Boolean = false) = synchronized(lock) {
         val s = admittedState(); val binding = s.binding ?: return@synchronized
         // The compatibility flag may request a failed restore retry; an admitted scope is not rescanned.
         if (readJournal || !s.recoveryRestored) restoreJournal(binding)
         readJob?.cancel(); readSerial++; val fence = Fence(binding, s.scene, readSerial)
+        if (directoryVisit && s.scene.surface == ChannelSurface.Directory) transport.beginDirectoryReadVisit()
         readJob = scope.launch {
             val capabilities = synchronized(lock) { if (accepts(fence)) mutableState.value.capabilities else null }
                 ?: when (val result = transport.capabilities(binding)) {

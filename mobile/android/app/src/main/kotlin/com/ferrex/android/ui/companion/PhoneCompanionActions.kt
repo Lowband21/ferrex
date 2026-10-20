@@ -15,7 +15,25 @@ data class PhonePlayChoice(val target: CompanionStartTarget, val destination: St
     internal val transferRecovery: CompanionTransferRecoveryFrame? = null, internal val playbackRecovery: CompanionPlaybackRecoveryFrame? = null)
 data class PhoneTransferChoice(val from: CompanionPairEndpoint, val to: CompanionPairEndpoint,
     val replacesPlayback: Boolean, internal val fence: CompanionReadFence)
-data class PhoneTransferDraft(val from: ReceiverKey? = null, val to: ReceiverKey? = null)
+data class PhoneTransferDraft(val from: ReceiverKey? = null, val to: ReceiverKey? = null,
+    /** Explicitly starts a new draft without clearing the completed operation or replaying it. */
+    val afterOperationId: String? = null)
+data class PhoneTransferResult(val operationId: String, val source: String, val destination: String, val title: String?) {
+    companion object {
+        fun from(state: CompanionState, draft: PhoneTransferDraft): PhoneTransferResult? {
+            val pending = state.operation ?: return null
+            val operation = pending.operation
+            val transfer = operation.command as? CompanionCommand.Transfer ?: return null
+            if (pending.status != CompanionOperationStatus.Observed || operation.authority != state.authority ||
+                operation.generation != state.generation || draft.afterOperationId == operation.id ||
+                pending.transferCompletion?.matches(operation, pending.serverSequence) != true) return null
+            val source = transfer.source ?: operation.selection
+            val observation = transfer.sourceObservation ?: operation.expectedObservation
+            val title = observation?.let { listOfNotNull(it.subtitle, it.title).filter(String::isNotBlank).joinToString(" · ").takeIf(String::isNotBlank) }
+            return PhoneTransferResult(operation.id, source.target.label, transfer.destination.target.label, title)
+        }
+    }
+}
 
 /** Retain beside the existing Gateway. Closing a sheet never forgets a dispatched intent. */
 class PhoneCompanionActions(private val gateway: CompanionGateway, private val nowMillis: () -> Long) {
@@ -167,6 +185,12 @@ class PhoneCompanionActions(private val gateway: CompanionGateway, private val n
         transferGeneration.incrementAndGet()
         mutableTransfer.value = null; mutablePreparing.value = false; mutableTransferProblem.value = null
         mutableDraft.value = draft
+    }
+    /** Presentation only: retain the completed intent and require a fresh pair review for another transfer. */
+    fun beginNewTransfer(result: PhoneTransferResult): Boolean {
+        if (PhoneTransferResult.from(gateway.controller.state.value, mutableDraft.value) != result) return false
+        setTransferDraft(PhoneTransferDraft(afterOperationId = result.operationId))
+        return true
     }
     fun confirmTransfer(replaceBusyDestination: Boolean): CompletableFuture<CompanionReceipt>? {
         val choice = transferChoice.value ?: return null

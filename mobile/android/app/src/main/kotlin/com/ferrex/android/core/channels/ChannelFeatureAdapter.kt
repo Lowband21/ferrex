@@ -365,7 +365,7 @@ internal class ChannelFeatureAdapter(
     /** Freshness is a read through the existing owner; it must not replace an editor or board. */
     fun refreshDirectory(fence: ChannelFeatureFence): Boolean = synchronized(lock) {
         if (!accepts(fence) || fence.scene.surface != ChannelSurface.Directory || form.value?.visible == true) return false
-        controller.reload()
+        controller.reload(directoryVisit = true)
         true
     }
     fun reload(fence: ChannelFeatureFence): Boolean = synchronized(lock) { if (!accepts(fence)) false else { controller.reload(); true } }

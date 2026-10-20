@@ -9,8 +9,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.decodeFromString
+import okhttp3.mockwebserver.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 private fun collectionSourceArtwork() = CollectionArtwork(poster_iid = CH_MEDIA, presentation = ArtworkPresentation(7,
     poster = ArtworkVariant(CH_OPERATION, "selected", ArtworkCrop(1000, 500, 8000, 9000), ArtworkImageSource("catalog", "backdrop")),
@@ -89,6 +93,78 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun foregroundDirectoryVisitRenewsIdleConnectionWithoutCancellingOrReplayingACommand() = runBlocking {
+        val server = MockWebServer()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val title = AtomicReference("Initially bound")
+        val commandEntered = CountDownLatch(1)
+        val commandRelease = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path?.substringBefore('?')
+                if (request.method == "POST" && path == "/api/v1/channel-mode/commands") {
+                    commandEntered.countDown()
+                    check(commandRelease.await(5, TimeUnit.SECONDS))
+                    return MockResponse().setResponseCode(503).setBody("""{"error":{"code":"channel_temporarily_unavailable"}}""")
+                }
+                return when (path) {
+                    "/api/v1/channels/capabilities" -> channelResponse(channelCapabilities())
+                    "/api/v1/channel-mode" -> channelResponse(ChannelModeResponse(ChannelMode(1, null, null, 1), emptyList()))
+                    "/api/v1/channels" -> {
+                        val currentTitle = title.get()
+                        val response = channelResponse(listOf<ChannelDocument>(ChannelDocument.Personal(personalDefinition().copy(title = currentTitle))))
+                        if (currentTitle == "Added while background") response else response.setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val live = OkHttpChannelTransport({ ChannelCredentials("fixture") { true } })
+            val rig = FeatureRig(scope) { live }
+            rig.active = channelBinding(server.url("/").toString())
+            suspend fun awaitTitle(expected: String) = withTimeout(5_000) {
+                val state = rig.controller.state.first { it.failure != null || it.definitions.singleOrNull()?.title == expected && it.recoveryRestored }
+                assertNull(state.failure)
+                assertEquals(expected, state.definitions.single().title)
+            }
+            rig.bind(); awaitTitle(title.get())
+            val visit = rig.adapter.directoryReadVisit()
+            title.set("Newly entered")
+            visit.bind(rig.active); visit.setForeground(true); awaitTitle(title.get())
+
+            visit.setForeground(false)
+            title.set("Added while background")
+            visit.setForeground(true); awaitTitle(title.get())
+
+            visit.setForeground(false)
+            val command = async(Dispatchers.IO) { live.mutate(rig.active, personalSkip()) }
+            assertTrue(commandEntered.await(5, TimeUnit.SECONDS))
+            title.set("Foreground with active command")
+            visit.setForeground(true); awaitTitle(title.get())
+            assertFalse(command.isCompleted)
+            commandRelease.countDown()
+            val uncertain = (withTimeout(5_000) { command.await() } as ChannelResult.Failure).error
+            assertEquals(ChannelDelivery.Uncertain, uncertain.delivery)
+            assertEquals(503, uncertain.httpStatus)
+            assertEquals("channel_temporarily_unavailable", uncertain.code)
+            assertEquals(CH_OPERATION, uncertain.operationId)
+
+            val requests = List(10) { server.takeRequest(2, TimeUnit.SECONDS)!! }
+            val modes = requests.filter { it.path?.substringBefore('?') == "/api/v1/channel-mode" }
+            val directories = requests.filter { it.path?.substringBefore('?') == "/api/v1/channels" }
+            assertEquals(listOf(1, 0, 0, 0), modes.map { it.sequenceNumber })
+            assertEquals(listOf(2, 1, 1, 1), directories.map { it.sequenceNumber })
+            assertTrue((modes + directories).all { it.method == "GET" })
+            val sentCommand = requests.single { it.method == "POST" }
+            assertEquals(2, sentCommand.sequenceNumber)
+            assertEquals(personalSkip().body, sentCommand.body.readUtf8())
+            assertEquals(10, server.requestCount)
+            visit.close()
+        } finally { commandRelease.countDown(); scope.cancel(); server.shutdown() }
+    }
+
     @Test fun directoryReadVisitFindsExternalAdditionsOncePerEntryAndForegroundWithLateBinding() = runTest {
         var title = "Before entry"
         var reads = 0

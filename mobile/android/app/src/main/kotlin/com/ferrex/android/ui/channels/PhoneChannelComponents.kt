@@ -109,6 +109,8 @@ internal fun ChannelStateNotice(model: ChannelFeatureReadModel, sending: Boolean
         failure?.code == "watch_state_initialization_required" -> "Viewing progress needs setup."
         failure?.code == "channel_definition_changed" -> "This channel changed."
         failure?.code == "channel_authentication_required" -> "Sign in to continue."
+        failure?.delivery == ChannelDelivery.ReadOnly && model.fence?.scene?.surface == ChannelSurface.Directory && model.authoring == null ->
+            if (model.directory?.items?.isNotEmpty() == true) "Couldn’t refresh channels." else "Couldn’t load channels."
         failure?.code == "channel_access_denied" -> "This channel is unavailable."
         else -> "Channel unavailable."
     }

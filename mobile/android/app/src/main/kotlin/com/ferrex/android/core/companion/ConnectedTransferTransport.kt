@@ -79,7 +79,15 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
             is CompanionHttpResult.Failure -> if (!readback && result.delivery in setOf(CompanionDelivery.NotDispatched, CompanionDelivery.Rejected))
                 CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
         }
-        complete(CompanionReceipt(operation.id, status, (result as? CompanionHttpResult.Success)?.value?.sequence))
+        val receipt = (result as? CompanionHttpResult.Success)?.value
+        val transfer = operation.command as? CompanionCommand.Transfer
+        val source = transfer?.source ?: operation.selection
+        val completion = if (receipt != null && transfer != null && receipt.operationId.value == operation.id &&
+            receipt.state == TransferState.DestinationStarted && receipt.ownershipCommitted && receipt.observed is ObservedEffect.Started &&
+            receipt.sourceIncarnation.value == source.target.key.incarnation &&
+            receipt.destinationIncarnation.value == transfer.destination.target.key.incarnation)
+            CompanionTransferCompletion(operation.id, receipt.sequence, source.target.key, transfer.destination.target.key) else null
+        complete(CompanionReceipt(operation.id, status, receipt?.sequence, completion))
         if (result is CompanionHttpResult.Success && result.value.state == TransferState.DestinationStarted && followsCurrent(operation)) {
             val pending = PendingFollow(operation, result.value)
             pendingFollow.set(pending)

@@ -135,11 +135,21 @@ data class CompanionOperation(
 )
 
 enum class CompanionOperationStatus { Sending, Accepted, Observed, Rejected, Unknown, Superseded }
+/** A validated DestinationStarted receipt with committed ownership, independent of later live playback. */
+@kotlin.ConsistentCopyVisibility
+data class CompanionTransferCompletion internal constructor(val operationId: String, val serverSequence: Long,
+    val source: ReceiverKey, val destination: ReceiverKey) {
+    internal fun matches(operation: CompanionOperation, sequence: Long?): Boolean {
+        val transfer = operation.command as? CompanionCommand.Transfer ?: return false
+        return operationId == operation.id && serverSequence > 0 && serverSequence == sequence &&
+            source == (transfer.source ?: operation.selection).target.key && destination == transfer.destination.target.key
+    }
+}
 data class CompanionReceipt(val operationId: String, val status: CompanionOperationStatus,
     /** Actual validated server receipt sequence; a transport failure has no sequence. */
-    val serverSequence: Long? = null)
+    val serverSequence: Long? = null, val transferCompletion: CompanionTransferCompletion? = null)
 data class CompanionPendingOperation(val operation: CompanionOperation, val status: CompanionOperationStatus,
-    val serverSequence: Long? = null)
+    val serverSequence: Long? = null, val transferCompletion: CompanionTransferCompletion? = null)
 
 data class CompanionState(
     val authority: CompanionAuthority? = null,

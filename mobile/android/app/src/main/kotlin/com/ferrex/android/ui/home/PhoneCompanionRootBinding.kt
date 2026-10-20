@@ -156,6 +156,11 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
                 onPrepare = { from, to -> if (sheetCurrent()) scope.launch { actions?.stageTransfer(from, to) } },
                 onConfirm = { choice, replace -> if (sheetCurrent()) actions?.confirmTransfer(choice, replace) },
                 onCheckStatus = ::check, onDismiss = ::dismissSheet,
+                onNewTransfer = { result ->
+                    // Completion may have followed the destination and retired this sheet's old choice fence.
+                    if (current() && sheet == renderedSheet && actions?.beginNewTransfer(result) == true)
+                        open(CompanionSheetKind.Transfer)
+                },
                 history = gatewayState.transferHistory, checkingHistory = checkingHistory, historyProblem = historyProblem,
                 onCheckHistory = {
                     if (sheetCurrent() && !checkingHistory) scope.launch {

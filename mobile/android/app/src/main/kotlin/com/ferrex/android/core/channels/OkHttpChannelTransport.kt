@@ -31,6 +31,11 @@ internal class OkHttpChannelTransport(
 ) : ChannelTransport {
     private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
+    override fun beginDirectoryReadVisit() {
+        // A socket retained across background/route absence may no longer work. Retire it before
+        // the one admitted read; evictAll leaves active reads and commands connected.
+        client.connectionPool.evictAll()
+    }
     override suspend fun capabilities(binding: ChannelBinding) = execute<ChannelCapabilities>(binding, "/api/v1/channels/capabilities")
     override suspend fun standardDesktopCapabilities(binding: ChannelBinding): ChannelResult<StandardDesktopChannelsCapabilityV1?> {
         val result = execute<JsonObject>(binding, "/api/v1/channels/standard-desktop/capabilities?version=1")

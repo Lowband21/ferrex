@@ -108,12 +108,13 @@ import java.util.Locale
     onPrepare: (ReceiverKey, ReceiverKey) -> Unit, onConfirm: (PhoneTransferChoice, Boolean) -> Unit,
     onCheckStatus: (String?) -> Unit, onDismiss: () -> Unit,
     history: List<CompanionTransferHistory> = emptyList(), checkingHistory: Boolean = false,
-    historyProblem: String? = null, onCheckHistory: () -> Unit = {}) {
+    historyProblem: String? = null, onCheckHistory: () -> Unit = {}, onNewTransfer: (PhoneTransferResult) -> Unit = {}) {
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
     CompanionSheet("Transfer playback", onDismiss) {
         val operation = state.operation?.takeIf { it.operation.command is CompanionCommand.Transfer }
         val transfer = operation?.operation?.command as? CompanionCommand.Transfer
         val pending = operation?.status in pendingStatuses
+        val result = PhoneTransferResult.from(state, draft)
         // These are retained service facts, not a new transfer or permission to replay one.
         if (history.isNotEmpty()) {
             Text("Recent transfers", color = T.Muted, fontSize = 13.sp)
@@ -154,6 +155,13 @@ import java.util.Locale
             source?.let { Text(listOfNotNull(it.subtitle, it.title).joinToString(" · "), fontSize = 20.sp); Text(it.positionMillis.phoneTime(), color = T.Muted) }
             Button({}, enabled = false, modifier = Modifier.fillMaxWidth()) { Text("Transfer to ${transfer.destination.target.label}") }
             CompanionOperationNotice(operation.status, operation.operation.id, onCheckStatus)
+        } else if (result != null) {
+            Text("Playback moved to ${result.destination}", color = T.Teal, fontSize = 20.sp)
+            result.title?.let { Text(it, fontSize = 20.sp) }
+            Text("From ${result.source}", color = T.Muted)
+            Button({ onNewTransfer(result) }, modifier = Modifier.fillMaxWidth()) {
+                Text("New transfer")
+            }
         } else if (choice != null) {
             Text("From ${choice.from.selection.target.label}", color = T.Teal)
             Text("To ${choice.to.selection.target.label}", color = T.Teal)
@@ -184,7 +192,8 @@ import java.util.Locale
                 Text(if (preparing) "Checking destinations" else "Review transfer")
             }
             problem?.let { Text(it, color = T.Muted) }
-            CompanionOperationNotice(operation?.status, operation?.operation?.id, onCheckStatus)
+            if (draft.afterOperationId != operation?.operation?.id)
+                CompanionOperationNotice(operation?.status, operation?.operation?.id, onCheckStatus)
         }
     }
 }

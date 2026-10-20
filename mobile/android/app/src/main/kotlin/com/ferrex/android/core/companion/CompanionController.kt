@@ -251,7 +251,11 @@ class CompanionController(
             if (sequence <= 0 || pending.serverSequence?.let { sequence < it || sequence == it && receipt.status != pending.status } == true)
                 return@synchronized
         }
-        record(pending.copy(status = receipt.status, serverSequence = receipt.serverSequence ?: pending.serverSequence),
+        val transferCompletion = receipt.transferCompletion?.takeIf {
+            receipt.status == CompanionOperationStatus.Observed && it.matches(operation, receipt.serverSequence)
+        }
+        record(pending.copy(status = receipt.status, serverSequence = receipt.serverSequence ?: pending.serverSequence,
+            transferCompletion = transferCompletion),
             currentOperation = s.operation?.operation == operation)
         if (s.operation?.operation == operation && receipt.status == CompanionOperationStatus.Unknown)
             mutable.value = state.value.copy(problem = "Outcome unknown. Check status before another command.")

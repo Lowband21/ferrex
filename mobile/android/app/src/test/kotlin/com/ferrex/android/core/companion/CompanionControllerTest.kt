@@ -280,6 +280,22 @@ class CompanionControllerTest {
         assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Pause, now))
     }
 
+    @Test fun completionFactRetainsReceiptWithoutFollowingAndRetiredCallbackCannotPublishIt() {
+        ready(); controller.request(CompanionCommand.Transfer(grant(iced)))
+        val (operation, callback) = submitted.single()
+        val completion = CompanionTransferCompletion(operation.id, 5, tv.key, iced.key)
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Accepted, 4, completion.copy(serverSequence = 4)))
+        assertNull(controller.state.value.operation?.transferCompletion)
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Observed, 5, completion))
+        assertEquals(completion, controller.state.value.operation?.transferCompletion)
+        assertEquals(tv.key, controller.state.value.destination?.key)
+        assertEquals(tv.key, controller.state.value.observation?.receiver)
+        controller.bindAuthority(authority.copy(loginGeneration = "replacement"))
+        val replaced = controller.state.value
+        callback(CompanionReceipt(operation.id, CompanionOperationStatus.Observed, 6, completion.copy(serverSequence = 6)))
+        assertEquals(replaced, controller.state.value)
+    }
+
     @Test fun transferFollowsReceiverOnlyOnConfirmedCompleteAndFencesLaterExplicitChoice() {
         ready(); controller.request(CompanionCommand.Transfer(grant(iced)))
         val id = submitted.single().first.id
