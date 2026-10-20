@@ -1,4 +1,4 @@
-//! Let the native pick-list menu own dismissal before page-level shortcuts.
+//! Let native menus own dismissal before page-level shortcuts.
 use std::borrow::Borrow;
 
 use iced::{
@@ -25,9 +25,18 @@ where
     V: Borrow<T> + 'a,
     Message: Clone + 'a,
 {
+    dismiss_native_menu_on_escape(id, pick_list)
+}
+
+/// Share the same child-first dismissal with native menus containing buttons,
+/// including their disabled states. Only the menu's transient tree is reset.
+pub fn dismiss_native_menu_on_escape<'a, Message: 'a>(
+    id: impl Into<Id>,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
     Element::new(Scope {
         id: id.into(),
-        content: pick_list.into(),
+        content: content.into(),
     })
 }
 

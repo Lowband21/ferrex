@@ -28,6 +28,7 @@ use iced::{
         button, column, container, pick_list, responsive, row, scrollable, text,
     },
 };
+use iced_aw::menu::{Item, Menu, MenuBar};
 use rkyv::option::ArchivedOption;
 
 #[derive(Clone, Copy)]
@@ -160,6 +161,96 @@ impl std::fmt::Display for ChannelChoice<'_> {
     }
 }
 
+struct FiniteControl {
+    title: &'static str,
+    message: ChannelsMessage,
+    enabled: bool,
+    contextual: bool,
+}
+
+impl FiniteControl {
+    fn new(
+        title: &'static str,
+        message: ChannelsMessage,
+        enabled: bool,
+        contextual: bool,
+    ) -> Self {
+        Self {
+            title,
+            message,
+            enabled,
+            contextual,
+        }
+    }
+}
+
+fn finite_control<'a>(
+    state: &'a State,
+    p: Palette,
+    control: &FiniteControl,
+) -> iced::widget::Button<'a, UiMessage> {
+    let button = action(
+        state,
+        p,
+        control.title,
+        control.message.clone(),
+        control.enabled,
+        control.contextual,
+    );
+    if control.contextual {
+        button.style(
+            ControlStyle::new(&state.domains.ui.state.size_provider)
+                .contextual()
+                .button(ControlRole::Primary, ControlState::default()),
+        )
+    } else {
+        button
+    }
+}
+
+fn finite_actions_menu<'a>(
+    state: &'a State,
+    p: Palette,
+    controls: &[FiniteControl],
+    identity: String,
+    width: f32,
+) -> Element<'a, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let trigger = button(
+        row![
+            label(state, "Actions", 14.0),
+            crate::common::ui_utils::icon_text_with_size(
+                lucide_icons::Icon::ChevronDown,
+                sizes.icon.sm,
+            ),
+        ]
+        .spacing(sizes.scale(4.0))
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 11])
+    .style(theme::Button::HeaderMenuSecondary.style());
+    // Menu items share the roomy controls' native buttons and enablement gates,
+    // including visible disabled states.
+    let items = controls
+        .iter()
+        .filter(|control| !control.contextual)
+        .map(|control| {
+            Item::new(finite_control(state, p, control).width(Length::Fill))
+        })
+        .collect();
+    let menu = MenuBar::new(vec![Item::with_menu(
+        trigger,
+        Menu::new(items).max_width(width).spacing(0.0).offset(0.0),
+    )])
+    .spacing(0.0)
+    .height(Length::Shrink)
+    .close_on_item_click(true)
+    .close_on_background_click(true);
+    crate::domains::ui::widgets::pick_list_scope::dismiss_native_menu_on_escape(
+        identity, menu,
+    )
+}
+
 /// Keep unsupported authoring stages in the existing editor. Review always
 /// prefers the immutable in-flight snapshot over a mutable draft or preview.
 pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
@@ -194,8 +285,8 @@ fn surface<'a>(
     let p = Palette::new(state);
     let sizes = &state.domains.ui.state.size_provider;
     let viewport = sizes.viewport(bounds.width, bounds.height);
-    let compact =
-        viewport.design_width < 720.0 || viewport.design_height < 360.0;
+    let short = viewport.design_height < 360.0;
+    let compact = viewport.design_width < 720.0 || short;
     let editable = !s.busy
         && s.commands.pending.is_none()
         && s.save_attempt.is_none()
@@ -619,7 +710,9 @@ fn surface<'a>(
         }
         let idle =
             !s.busy && s.commands.pending.is_none() && s.save_attempt.is_none();
-        let mut controls = row![].spacing(sizes.scale(8.0));
+        // One inventory owns message, order, enablement and contextual role in
+        // both the roomy controls and the short-height Actions menu.
+        let mut controls = Vec::new();
         if !d.archived && !d.preview.entries.is_empty() {
             let (title, message) = if s.mode.mode.active_channel_id.is_some()
                 && s.mode.mode.active_channel_id != s.selected
@@ -632,42 +725,29 @@ fn surface<'a>(
             } else {
                 ("Start channel", ChannelsMessage::Start)
             };
-            controls = controls.push(
-                action(state, p, title, message, idle, true).style(
-                    ControlStyle::new(sizes)
-                        .contextual()
-                        .button(ControlRole::Primary, ControlState::default()),
-                ),
-            );
+            controls.push(FiniteControl::new(title, message, idle, true));
             if s.mode.mode.active_channel_id == s.selected {
-                controls = controls
-                    .push(action(
-                        state,
-                        p,
-                        "Next item",
-                        ChannelsMessage::Next,
-                        idle && session.is_some_and(|v| {
-                            v.ticket.is_some()
-                                && v.status != ChannelSessionStatus::Exhausted
-                        }),
-                        false,
-                    ))
-                    .push(action(
-                        state,
-                        p,
-                        "Exit channels",
-                        ChannelsMessage::Exit,
-                        idle,
-                        false,
-                    ));
+                controls.push(FiniteControl::new(
+                    "Next item",
+                    ChannelsMessage::Next,
+                    idle && session.is_some_and(|v| {
+                        v.ticket.is_some()
+                            && v.status != ChannelSessionStatus::Exhausted
+                    }),
+                    false,
+                ));
+                controls.push(FiniteControl::new(
+                    "Exit channels",
+                    ChannelsMessage::Exit,
+                    idle,
+                    false,
+                ));
             }
             if session
                 .is_some_and(|v| v.lineup.definition_revision != d.revision)
                 && authoring::can_install_definition(s, d)
             {
-                controls = controls.push(action(
-                    state,
-                    p,
+                controls.push(FiniteControl::new(
                     "Start updated lineup",
                     ChannelsMessage::Start,
                     idle,
@@ -675,27 +755,20 @@ fn surface<'a>(
                 ));
             }
         }
-        controls = controls
-            .push(action(
-                state,
-                p,
-                "Edit program",
-                ChannelsMessage::Edit,
-                editable,
-                false,
-            ))
-            .push(action(
-                state,
-                p,
-                if d.archived { "Unarchive" } else { "Archive" },
-                ChannelsMessage::Archive,
-                editable,
-                false,
-            ));
+        controls.push(FiniteControl::new(
+            "Edit program",
+            ChannelsMessage::Edit,
+            editable,
+            false,
+        ));
+        controls.push(FiniteControl::new(
+            if d.archived { "Unarchive" } else { "Archive" },
+            ChannelsMessage::Archive,
+            editable,
+            false,
+        ));
         if session.is_some() && !d.archived {
-            controls = controls.push(action(
-                state,
-                p,
+            controls.push(FiniteControl::new(
                 "Edit upcoming",
                 ChannelsMessage::BeginTailEdit,
                 idle && upcoming_editable(s),
@@ -703,21 +776,43 @@ fn surface<'a>(
             ));
         }
         let position = session.map(|v| v.position_ms).unwrap_or(0);
-        let foot = column![
-            label(
-                state,
-                format!(
-                    "{} · {}:{:02}",
-                    status(d, session),
-                    position / 60_000,
-                    position / 1000 % 60
-                ),
-                16.0
-            ),
-            controls.wrap(),
-        ]
-        .spacing(sizes.scale(6.0));
-        footer = foot.into();
+        let clock = format!(
+            "{} · {}:{:02}",
+            status(d, session),
+            position / 60_000,
+            position / 1000 % 60,
+        );
+        footer = if short {
+            let mut bar =
+                row![].spacing(sizes.scale(8.0)).align_y(Alignment::Center);
+            if let Some(primary) =
+                controls.iter().find(|control| control.contextual)
+            {
+                bar = bar.push(finite_control(state, p, primary));
+            }
+            bar.push(label(state, clock, 16.0).width(Length::Fill))
+                .push(finite_actions_menu(
+                    state,
+                    p,
+                    &controls,
+                    format!(
+                        "finite-channel-actions:{}:{}:{}",
+                        s.epoch, d.id, d.revision
+                    ),
+                    bounds.width.min(sizes.scale(240.0)),
+                ))
+                .width(Length::Fill)
+                .into()
+        } else {
+            let controls = controls
+                .iter()
+                .fold(row![].spacing(sizes.scale(8.0)), |row, control| {
+                    row.push(finite_control(state, p, control))
+                });
+            column![label(state, clock, 16.0), controls.wrap()]
+                .spacing(sizes.scale(6.0))
+                .into()
+        };
     }
     // A tall title must compete for scroll space, never with essential actions.
     // This hierarchy stays the same at every size, retaining the body offset.
@@ -740,7 +835,11 @@ fn surface<'a>(
                 .width(Length::Fill),
         )
         .max_height(bounds.height * 0.75)
-        .padding([10, 16])
+        .padding(if short && !reviewing {
+            [sizes.scale(6.0), sizes.scale(12.0)]
+        } else {
+            [10.0, 16.0]
+        })
         .width(Length::Fill)
         .style(move |_| container::Style {
             border: Border {
