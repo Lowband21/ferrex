@@ -10,6 +10,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal const val CH_CHANNEL = "10000000-0000-0000-0000-000000000001"
 internal const val CH_DEVICE = "20000000-0000-0000-0000-000000000001"
@@ -40,6 +41,30 @@ internal fun homeSummaryFixture(ids: List<String> = listOf(CH_CHANNEL, CH_SOURCE
         preview_stale = true)).filter { it.channel_id in ids }, ids.filter { it != CH_CHANNEL })
 
 class ChannelTransportTest {
+    @Test fun authorityLostBeforeHeadersIsDistinctFromPeerDisconnectAndNeitherReadRetries() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = channelBinding(server.url("/").toString())
+            val checks = AtomicInteger()
+            val fenced = OkHttpChannelTransport({ ChannelCredentials("fenced") { checks.incrementAndGet() == 1 } })
+            val refused = (fenced.mode(binding, ChannelNegotiation(false, false)) as ChannelResult.Failure).error
+            assertEquals("channel_authority_changed", refused.code); assertNull(refused.httpStatus)
+            assertEquals(ChannelDelivery.ReadOnly, refused.delivery)
+            assertEquals(ChannelTransportFailure(ChannelTransportCause.AuthorityChanged, ChannelTransportRequest.Mode,
+                false, ChannelTransportConnection.New), refused.transport)
+            assertEquals(0, server.requestCount)
+
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            val live = OkHttpChannelTransport({ ChannelCredentials("current") { true } })
+            val lost = (live.list(binding, ChannelNegotiation(false, false)) as ChannelResult.Failure).error
+            assertEquals("channel_transport_unavailable", lost.code); assertNull(lost.httpStatus)
+            assertEquals(ChannelDelivery.ReadOnly, lost.delivery)
+            assertEquals(ChannelTransportFailure(ChannelTransportCause.PeerClosed, ChannelTransportRequest.Directory,
+                true, ChannelTransportConnection.New), lost.transport)
+            assertEquals(1, server.requestCount)
+            assertEquals("GET", server.takeRequest().method)
+        } finally { server.shutdown() }
+    }
     @Test fun homeReadsUseExactVersionedWireAndRefuseInvalidOrExecutableSummaryData() = runBlocking {
         val server = MockWebServer(); server.start()
         try {

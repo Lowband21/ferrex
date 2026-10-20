@@ -8,10 +8,20 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.io.EOFException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.InetSocketAddress
+import java.net.ProtocolException
+import java.net.Proxy
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 
 /** Dedicated client: no application authenticator, redirects, cache or implicit retry. */
@@ -102,15 +112,19 @@ internal class OkHttpChannelTransport(
         val credentials = try { binding.validate(); capture(binding)?.takeIf { it.bearer.isNotBlank() && it.stillCurrent() } }
             catch (_: Exception) { null } ?: return channelLocalFailure("channel_authority_changed", mutation)
         val dispatched = AtomicBoolean(false)
+        val connecting = AtomicBoolean(false)
+        val acquired = AtomicBoolean(false)
         return withContext(io) {
             try {
                 val origin = binding.origin.toHttpUrl()
                 val boundClient = client.newBuilder().eventListener(object : EventListener() {
+                    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) { connecting.set(true) }
+                    override fun connectionAcquired(call: Call, connection: Connection) { acquired.set(true) }
                     override fun requestHeadersStart(call: Call) { dispatched.set(true) }
                 }).addNetworkInterceptor { chain ->
                     val target = chain.request().url
                     if (!credentials.stillCurrent() || target.scheme != origin.scheme || target.host != origin.host || target.port != origin.port ||
-                        !target.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Channel authority changed")
+                        !target.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw ChannelAuthorityChanged()
                     chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
                 }.build()
                 val request = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
@@ -119,7 +133,12 @@ internal class OkHttpChannelTransport(
                 suspendCancellableCoroutine<ChannelResult<T>> { continuation ->
                     continuation.invokeOnCancellation { call.cancel() }
                     call.enqueue(object : Callback {
-                        override fun onFailure(call: Call, e: IOException) { continuation.resume(channelFailure(mutation, dispatched, "channel_transport_unavailable")) }
+                        override fun onFailure(call: Call, e: IOException) {
+                            val cause = channelTransportCause(e, call.isCanceled())
+                            continuation.resume(channelFailure(mutation, dispatched,
+                                if (cause == ChannelTransportCause.AuthorityChanged) "channel_authority_changed" else "channel_transport_unavailable",
+                                transport = channelTransportFailure(path, cause, dispatched, connecting, acquired)))
+                        }
                         override fun onResponse(call: Call, response: Response) {
                             val result: ChannelResult<T> = response.use { r ->
                                 try {
@@ -147,13 +166,39 @@ internal class OkHttpChannelTransport(
                     })
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { channelFailure(mutation, dispatched, "channel_transport_unavailable") }
+            catch (_: Exception) { channelFailure(mutation, dispatched, "channel_transport_unavailable",
+                transport = channelTransportFailure(path, ChannelTransportCause.RequestSetup, dispatched, connecting, acquired)) }
         }
     }
 }
-private fun channelFailure(mutation: ChannelMutation?, dispatched: AtomicBoolean, code: String?, status: Int? = null, rejected: Boolean = false) =
+private class ChannelAuthorityChanged : IOException()
+private fun channelTransportCause(error: IOException, cancelled: Boolean): ChannelTransportCause {
+    val causes = generateSequence(error as Throwable?) { it.cause }.take(4).toList()
+    return when {
+        causes.any { it is ChannelAuthorityChanged } -> ChannelTransportCause.AuthorityChanged
+        causes.any { it is SocketTimeoutException } -> ChannelTransportCause.Timeout
+        causes.any { it is InterruptedIOException } -> ChannelTransportCause.Interrupted
+        cancelled -> ChannelTransportCause.Cancelled
+        causes.any { it is UnknownHostException } -> ChannelTransportCause.NameResolution
+        causes.any { it is ConnectException } -> ChannelTransportCause.Connect
+        causes.any { it is EOFException } -> ChannelTransportCause.PeerClosed
+        causes.any { it is SSLException } -> ChannelTransportCause.Tls
+        causes.any { it is ProtocolException } -> ChannelTransportCause.Protocol
+        causes.any { it is SocketException } -> ChannelTransportCause.Socket
+        else -> ChannelTransportCause.Io
+    }
+}
+private fun channelTransportFailure(path: String, cause: ChannelTransportCause, dispatched: AtomicBoolean,
+    connecting: AtomicBoolean, acquired: AtomicBoolean) = ChannelTransportFailure(cause, when (path.substringBefore('?')) {
+        "/api/v1/channels/capabilities" -> ChannelTransportRequest.Capabilities
+        "/api/v1/channel-mode" -> ChannelTransportRequest.Mode
+        "/api/v1/channels" -> ChannelTransportRequest.Directory
+        else -> ChannelTransportRequest.Other
+    }, dispatched.get(), when { !acquired.get() -> ChannelTransportConnection.None; connecting.get() -> ChannelTransportConnection.New; else -> ChannelTransportConnection.Reused })
+private fun channelFailure(mutation: ChannelMutation?, dispatched: AtomicBoolean, code: String?, status: Int? = null, rejected: Boolean = false,
+    transport: ChannelTransportFailure? = null) =
     ChannelResult.Failure(ChannelFailure(code, status, if (mutation == null) ChannelDelivery.ReadOnly else if (rejected) ChannelDelivery.Rejected
-        else if (dispatched.get()) ChannelDelivery.Uncertain else ChannelDelivery.NotDispatched, mutation?.operationId))
+        else if (dispatched.get()) ChannelDelivery.Uncertain else ChannelDelivery.NotDispatched, mutation?.operationId, transport))
 private fun negotiated(path: String, negotiation: ChannelNegotiation) = path + if (negotiation.query.isEmpty()) "" else (if ('?' in path) "&" else "?") + negotiation.query
 private fun validId(value: String) = runCatching { channelUuid(value) }.isSuccess
 private inline fun <T, R> ChannelResult<T>.map(block: (T) -> R): ChannelResult<R> = when (this) {

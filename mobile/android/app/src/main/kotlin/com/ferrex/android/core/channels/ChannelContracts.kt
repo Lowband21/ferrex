@@ -17,7 +17,14 @@ internal data class ChannelBinding(val route: RouteRestoreBinding, val policyRev
 /** Ephemeral. Never journal, log or save bearer credentials in presentation state. */
 internal class ChannelCredentials(val bearer: String, val stillCurrent: () -> Boolean)
 internal enum class ChannelDelivery { NotDispatched, Rejected, Uncertain, ReadOnly }
-internal data class ChannelFailure(val code: String?, val httpStatus: Int?, val delivery: ChannelDelivery, val operationId: String? = null) {
+internal enum class ChannelTransportCause { AuthorityChanged, Cancelled, Timeout, Interrupted, NameResolution, Connect, PeerClosed, Socket, Tls, Protocol, Io, RequestSetup }
+internal enum class ChannelTransportRequest { Capabilities, Mode, Directory, Other }
+internal enum class ChannelTransportConnection { None, New, Reused }
+/** Ephemeral bounded discriminants only: never exception messages, addresses, credentials or response bodies. */
+internal data class ChannelTransportFailure(val cause: ChannelTransportCause, val request: ChannelTransportRequest,
+    val headersStarted: Boolean, val connection: ChannelTransportConnection)
+internal data class ChannelFailure(val code: String?, val httpStatus: Int?, val delivery: ChannelDelivery, val operationId: String? = null,
+    val transport: ChannelTransportFailure? = null) {
     val displayMessage get() = when (code) {
         "watch_state_initialization_required" -> "Watch state setup is required before using this channel. Reload after setup."
         "channel_personal_upgrade_required", "channel_source_upgrade_required", "channel_capability_unavailable" -> "This server does not support this channel action."
