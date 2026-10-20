@@ -127,8 +127,8 @@ internal fun HomeDestinationContent(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                item("home-status") {
-                    HomeHeader(state, connectionStatus, playbackNotice, density)
+                if (playbackNotice != null) item("home-status") {
+                    HomeHeader(playbackNotice, density)
                 }
                 if (phoneHomeShouldShowStatusNotices(connectionStatus.visible, freshness)) item("home-connection-recovery") {
                     HomeStatusBands(connectionStatus, freshness, density, onRetryConnection, onOpenAccountServer)
@@ -241,17 +241,11 @@ internal fun HomeStageStatusBand(
 
 @Composable
 internal fun HomeHeader(
-    state: SessionState.Authenticated,
-    connectionStatus: AuthenticatedConnectionUi,
-    playbackNotice: String?,
+    playbackNotice: String,
     density: FerrexStageDensityFamily,
 ) {
     Column(Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.HomeHeader), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Box(Modifier.size(6.dp).background(PhoneMediaColors.Accent, androidx.compose.foundation.shape.CircleShape))
-            Text(connectionStatus.title, style = MaterialTheme.typography.labelSmall, color = PhoneMediaColors.Secondary)
-        }
-        playbackNotice?.let { HomeStageStatusBand("Playback notice", it, density) }
+        HomeStageStatusBand("Playback notice", playbackNotice, density)
     }
 }
 

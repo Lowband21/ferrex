@@ -19,11 +19,13 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.core.appearance.LocalSelectedBackground
+import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.browse.PhoneShellDestination
 import com.ferrex.android.ui.components.BrowseIcon
 import com.ferrex.android.ui.search.phoneSearchNeedsCompactEditing
@@ -58,6 +60,7 @@ internal fun AuthenticatedPhoneShell(
     val scope = rememberCoroutineScope()
     val selectDestination by rememberUpdatedState(onDestinationSelected)
     val openNowPlaying by rememberUpdatedState(onOpenNowPlaying)
+    val connectionHealth = AuthConnectionHealth.entries.firstOrNull { it.name == connectionLabel }
     var more by remember { mutableStateOf(false) }
     fun select(destination: PhoneShellDestination) {
         more = false
@@ -100,8 +103,8 @@ internal fun AuthenticatedPhoneShell(
                         DrawerRow("Search", "search", selectedDestination == PhoneShellDestination.Search) { select(PhoneShellDestination.Search) }
                         DrawerRow("Account", "account", selectedDestination == PhoneShellDestination.AccountServer) { select(PhoneShellDestination.AccountServer) }
                         if (connectionLabel.isNotBlank()) Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(ModernBrowseTheme.Teal))
-                            Text(connectionLabel, color = ModernBrowseTheme.Muted, fontSize = 12.sp)
+                            Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(connectionHealth.connectionColor()))
+                            Text(connectionHealth?.connectionTitle() ?: connectionLabel, color = ModernBrowseTheme.Muted, fontSize = 12.sp)
                         }
                     }
                 }
@@ -149,6 +152,9 @@ internal fun AuthenticatedPhoneShell(
 
                                     }
                                 } else Text(if (nowPlayingSelected) "Now Playing" else inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                if (selectedDestination == PhoneShellDestination.Home && inspectionTitle == null && !nowPlayingSelected && connectionHealth != null) {
+                                    PhoneHomeConnectionIndicator(connectionHealth, enabled = !modalVisible) { select(PhoneShellDestination.AccountServer) }
+                                }
                                 ShellIconButton("search", "Search media") { select(PhoneShellDestination.Search) }
                                 Box {
                                     val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
@@ -184,6 +190,30 @@ internal fun AuthenticatedPhoneShell(
             }
         }
     }
+}
+
+@Composable
+internal fun PhoneHomeConnectionIndicator(health: AuthConnectionHealth, enabled: Boolean = true, onOpenAccount: () -> Unit) {
+    IconButton(onClick = onOpenAccount, enabled = enabled,
+        modifier = Modifier.size(48.dp).testTag("phone-header-connection").semantics {
+            contentDescription = "Connection status, open Account"
+            stateDescription = health.connectionTitle()
+        }) {
+        Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(health.connectionColor()))
+    }
+}
+
+private fun AuthConnectionHealth.connectionTitle(): String = when (this) {
+    AuthConnectionHealth.Online -> "Online"
+    AuthConnectionHealth.Offline -> "Offline"
+    AuthConnectionHealth.Probing -> "Reconnecting"
+}
+
+@Composable
+private fun AuthConnectionHealth?.connectionColor(): Color = when (this) {
+    AuthConnectionHealth.Online -> ModernBrowseTheme.Teal
+    AuthConnectionHealth.Offline -> MaterialTheme.colorScheme.error
+    AuthConnectionHealth.Probing, null -> ModernBrowseTheme.Muted
 }
 
 @Composable
