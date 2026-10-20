@@ -30,7 +30,7 @@ pub(super) fn plan_from_packet(
         serde_json::from_value(data["request"].clone()).unwrap();
     let mut filters = serde_json::to_value(&original.filters).unwrap();
     filters["genres_all"] = json!(original.filters.genres_all);
-    let plan = json!({
+    let mut plan = json!({
         "version":4,"explicit_filters":filters,"hard_filters":filters,
         "semantic_criteria":[{"id":"appeal","question":"Does available evidence support the requested dramatic appeal?",
             "scope":"the requested story and tone","positive_criteria":["character-focused dramatic appeal"],
@@ -45,7 +45,21 @@ pub(super) fn plan_from_packet(
         .response_schema
         .validate(&plan)
         .expect("Scripted plan must satisfy the supplied planning schema");
+    bind_intent_sources(&mut plan, &data);
     plan
+}
+
+// Controlled providers explicitly author the private coverage contract, after
+// validating their canonical plan fixture. This is not a production fallback.
+pub(super) fn bind_intent_sources(plan: &mut Value, packet: &Value) {
+    if let Some(sources) = packet["intent_sources"]["sources"].as_array() {
+        plan["logic"]["clause_mappings"][0]["source_refs"] = json!(
+            sources
+                .iter()
+                .map(|source| source["ref"].clone())
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[async_trait]

@@ -9,16 +9,29 @@ struct ExecutableIntent {
     semantic_steering: Vec<DiscoverySteering>,
 }
 
+/// The wire packet is unchanged. Only validated, authorized structured steps
+/// contribute to fresh planning obligations, including saved-policy discovery.
+#[derive(serde::Serialize)]
+#[serde(transparent)]
+pub(super) struct BoundIntent {
+    packet: Value,
+    #[serde(skip)]
+    pub(super) steering_count: usize,
+}
+
 pub(super) fn model_intent(
     request: &DiscoveryRequest,
     references: &[DiscoveryEvidence],
-) -> Result<Value> {
+) -> Result<BoundIntent> {
     let value = serde_json::from_str::<Value>(&request.prompt).ok();
     let Some(value) = value.filter(|value| {
         value.get("original_intent").is_some()
             && value.get("semantic_steering").is_some()
     }) else {
-        return Ok(Value::String(request.prompt.clone()));
+        return Ok(BoundIntent {
+            packet: Value::String(request.prompt.clone()),
+            steering_count: 0,
+        });
     };
     let intent: ExecutableIntent = serde_json::from_value(value)
         .map_err(|_| invalid("Invalid structured discovery intent"))?;
@@ -67,9 +80,10 @@ pub(super) fn model_intent(
             Ok(json!({"target":target,"instruction":step.instruction}))
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(
-        json!({"original_intent":intent.original_intent,"semantic_steering":steering}),
-    )
+    Ok(BoundIntent {
+        steering_count: steering.len(),
+        packet: json!({"original_intent":intent.original_intent,"semantic_steering":steering}),
+    })
 }
 
 /// Resolve explicit references before interpreting intent, including rules loaded

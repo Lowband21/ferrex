@@ -20,6 +20,10 @@ fn adventure_filter() -> QueryExpression {
         .unwrap()
 }
 
+fn movies_filter() -> QueryExpression {
+    compile_builder("eq('media_kind','movie')").unwrap()
+}
+
 // The validated capture combined this catalog filter with three semantic
 // criteria. Its global hard_filters remained the original explicit filters.
 // Only that public plan shape is reproduced here, using synthetic catalog data.
@@ -44,7 +48,7 @@ fn refinement_plan(request: &DiscoveryChatTurnRequest) -> Value {
                 "shared_targets":[],"obvious_gap_fields":[]}
         }))
         .collect();
-    json!({
+    let mut plan = json!({
         "version":4,"explicit_filters":filters,"hard_filters":filters,
         "semantic_criteria":criteria,"assumptions":[],
         "recognized_clauses":[],"conflicts":[],
@@ -60,12 +64,46 @@ fn refinement_plan(request: &DiscoveryChatTurnRequest) -> Value {
                 "filter_ids":["adv_movies"],
                 "criterion_ids":["lighthearted","clever","teamwork"]}],
             "classification_disposition":"mixed"}
-    })
+    });
+    typed_scripted_provider::bind_intent_sources(&mut plan, &packet);
+    plan
 }
 
 struct RefinementProvider {
     planning: AtomicUsize,
     selection: Arc<ScriptedProvider>,
+    coverage_mode: CoverageMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CoverageMode {
+    Covered,
+    RepairOmission,
+    NeverCover,
+}
+
+fn movie_only_plan(request: &DiscoveryChatTurnRequest) -> Value {
+    let mut plan = refinement_plan(request);
+    plan["semantic_criteria"] = json!([]);
+    plan["logic"] = json!({"result_limit":null,
+        "deterministic_filters":[{"id":"movies","expression":movies_filter()}],
+        "expression":{"op":"filter","id":"movies"},
+        "clause_mappings":[{"clause":"films","filter_ids":["movies"],"criterion_ids":[]}],
+        "classification_disposition":"deterministic"});
+    plan
+}
+
+fn last_draft_report(request: &DiscoveryChatTurnRequest) -> Value {
+    request
+        .messages
+        .iter()
+        .rev()
+        .filter(|message| message["role"] == "tool")
+        .filter_map(|message| {
+            serde_json::from_str::<Value>(message["content"].as_str()?).ok()
+        })
+        .find(|report| report["revision"].is_number())
+        .expect("A draft tool returned its revision")
 }
 
 impl RefinementProvider {
@@ -104,15 +142,21 @@ impl DiscoveryPipelineProvider for RefinementProvider {
         if request.stage != DiscoveryGenerationStage::Planning {
             return self.selection.chat(request, options).await;
         }
-        if self.planning.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Ok(Self::response(
-                None,
-                vec![DiscoveryToolCall {
-                    id: "adventure-preview".into(),
+        let turn = self.planning.fetch_add(1, Ordering::SeqCst);
+        if turn == 0 {
+            let mut previews = vec![DiscoveryToolCall {
+                id: "adventure-preview".into(),
+                name: "expression_preview".into(),
+                arguments: json!({"expression":adventure_filter()}),
+            }];
+            if self.coverage_mode != CoverageMode::Covered {
+                previews.push(DiscoveryToolCall {
+                    id: "movies-preview".into(),
                     name: "expression_preview".into(),
-                    arguments: json!({"expression":adventure_filter()}),
-                }],
-            ));
+                    arguments: json!({"expression":movies_filter()}),
+                });
+            }
+            return Ok(Self::response(None, previews));
         }
         assert!(
             request.messages.iter().any(|message| {
@@ -124,6 +168,42 @@ impl DiscoveryPipelineProvider for RefinementProvider {
             }),
             "The exact catalog predicate must bind to the authorized preview"
         );
+        if self.coverage_mode == CoverageMode::NeverCover
+            || (self.coverage_mode == CoverageMode::RepairOmission && turn == 1)
+        {
+            return Ok(Self::response(Some(movie_only_plan(&request)), vec![]));
+        }
+        if self.coverage_mode == CoverageMode::RepairOmission {
+            let (name, arguments) = match turn {
+                2 => ("read_plan", json!({"paths":[],"include_schema":true})),
+                3 => {
+                    let report = last_draft_report(&request);
+                    assert!(report["schema"]["properties"]["logic"]["properties"]["clause_mappings"]
+                        ["items"]["properties"]["source_refs"].is_object());
+                    let plan = refinement_plan(&request);
+                    (
+                        "edit_plan",
+                        json!({"revision":report["revision"],"edits":[
+                            {"path":"/semantic_criteria","json":plan["semantic_criteria"].to_string()},
+                            {"path":"/logic","json":plan["logic"].to_string()}
+                        ]}),
+                    )
+                }
+                4 => (
+                    "submit_plan",
+                    json!({"revision":last_draft_report(&request)["revision"]}),
+                ),
+                _ => panic!("Unexpected coverage repair turn {turn}"),
+            };
+            return Ok(Self::response(
+                None,
+                vec![DiscoveryToolCall {
+                    id: format!("coverage-{turn}"),
+                    name: name.into(),
+                    arguments,
+                }],
+            ));
+        }
         Ok(Self::response(Some(refinement_plan(&request)), vec![]))
     }
 
@@ -147,10 +227,18 @@ impl DiscoveryPipelineProvider for RefinementProvider {
 fn refinement_runtime(
     pool: &PgPool,
 ) -> (Arc<IntelligenceRunManager>, Arc<ScriptedProvider>) {
+    refinement_runtime_with_coverage(pool, CoverageMode::Covered)
+}
+
+fn refinement_runtime_with_coverage(
+    pool: &PgPool,
+    coverage_mode: CoverageMode,
+) -> (Arc<IntelligenceRunManager>, Arc<ScriptedProvider>) {
     let selection = ScriptedProvider::new(vec![Step::PickAll]);
     let provider = Arc::new(RefinementProvider {
         planning: AtomicUsize::new(0),
         selection: selection.clone(),
+        coverage_mode,
     });
     let runtime = Arc::new(
         IntelligenceRunManager::from_repositories(
@@ -280,6 +368,231 @@ async fn remaining_request(
         )
         .await
         .unwrap()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn semantic_refinement_repairs_omission_before_save_and_saved_rule_planning(
+    pool: PgPool,
+) {
+    let (f, parent) = reviewed_parent(&pool).await;
+    let kept = parent.choices[1].media_id;
+    let (effective, context) = remaining_request(&f, &parent).await;
+    let (runtime, selection) =
+        refinement_runtime_with_coverage(&pool, CoverageMode::RepairOmission);
+    let run = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    let run_id = run.run_id;
+    let child = runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(child.choices[1].media_id, kept);
+    assert_eq!(child.evaluation.as_ref().unwrap().classified_count, 2);
+    assert!(
+        child
+            .choices
+            .iter()
+            .filter(|choice| choice.media_id != kept)
+            .all(|choice| choice.selection_rationale.is_some())
+    );
+    assert_eq!(
+        serde_json::to_value(&child.request.filters).unwrap(),
+        serde_json::to_value(&f.request.filters).unwrap()
+    );
+    let plan = child.query_plan.as_ref().unwrap();
+    assert!(!serde_json::to_string(plan).unwrap().contains("source_refs"));
+    let events = runtime.run_events(ferrex_core::api::types::intelligence::IntelligenceRunEventsRequest {
+        run_id, after_sequence: None, limit: 256,
+    }, Some(f.owner)).await.unwrap().events;
+    assert!(
+        events
+            .iter()
+            .any(|event| event.payload["reason"] == "missing_semantics")
+    );
+    let accepted = events
+        .iter()
+        .find(|event| event.payload["intent_coverage_v1"].is_object())
+        .unwrap();
+    assert_eq!(accepted.payload["validation_repairs"], 1);
+    assert_eq!(accepted.payload["model_dispatches"], 5);
+    let receipt = &accepted.payload["intent_coverage_v1"];
+    assert_eq!(
+        receipt["query_plan_revision"],
+        ferrex_core::application::lab_selection::canonical_hash(plan).unwrap()
+    );
+    assert_eq!(receipt["bindings"][1]["source_ref"], "steering:0");
+    assert_eq!(
+        receipt["bindings"][1]["criterion_indices"],
+        json!([0, 1, 2])
+    );
+    assert!(
+        !selection
+            .classification_identities
+            .lock()
+            .unwrap()
+            .contains(&kept)
+    );
+    assert_eq!(
+        serde_json::to_value(
+            f.repository
+                .read(&f.corpus, parent.id)
+                .await
+                .unwrap()
+                .proposal
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&parent).unwrap()
+    );
+    let operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, child.id)
+        .await
+        .unwrap();
+    let saved = ferrex_core::database::repositories::live_collections::LiveCollectionRepository::new(pool.clone())
+        .create_from_proposal(&f.corpus,
+            ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest {
+                evidence_revision: Some(child.evaluation.as_ref().unwrap().revision.clone()),
+                request_id: Uuid::new_v4(), authority: operation.authority.clone(), proposal_id: child.id,
+                proposal_revision: operation.proposal_revision.clone().unwrap(), reviewed_media_ids: child.choices.iter().map(|choice| choice.media_id).collect(),
+                rule: operation.rule.clone(), title: "Coverage repair retained review".into(), automatic: false,
+                refresh_interval_minutes: 60, pinned_media_ids: vec![], excluded_media_ids: vec![],
+            }).await.unwrap();
+    assert!(saved.pinned.is_empty());
+    assert_eq!(
+        saved.members,
+        child
+            .choices
+            .iter()
+            .map(|choice| choice.media_id)
+            .collect::<Vec<_>>()
+    );
+
+    // Read the persisted policy and cross the plain discovery entry point used
+    // by fresh policy planning. No interactive refinement context is present.
+    let collections = ferrex_core::database::repositories::live_collections::LiveCollectionRepository::new(pool.clone());
+    let state = collections
+        .state(f.owner, saved.collection_id)
+        .await
+        .unwrap();
+    let mut fresh = match &state.policy {
+        ferrex_core::api::types::live_collections::LiveCollectionPolicyState::Configured { policy } => policy.discovery.clone(),
+        _ => panic!("Saved rule must remain readable as a configured policy"),
+    };
+    fresh.request_id = Uuid::new_v4();
+    let intent: Value = serde_json::from_str(&fresh.prompt).unwrap();
+    assert_eq!(intent["semantic_steering"].as_array().unwrap().len(), 1);
+    let (fresh_runtime, fresh_selection) =
+        refinement_runtime_with_coverage(&pool, CoverageMode::NeverCover);
+    let run = fresh_runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            fresh,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        fresh_runtime.execute_discovery(run).await,
+        Err(MediaError::DiscoveryFailed(DiscoveryFailure {
+            reason: Some(DiscoveryFailureReason::MissingSemantics),
+            stage: DiscoveryFailureStage::Planning,
+            ..
+        }))
+    ));
+    assert!(fresh_selection.typed_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        serde_json::to_value(
+            collections
+                .state(f.owner, saved.collection_id)
+                .await
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&state).unwrap()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn incomplete_semantic_refinement_exhausts_bounded_repair_without_touching_parent(
+    pool: PgPool,
+) {
+    let (f, parent) = reviewed_parent(&pool).await;
+    let parent_operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, parent.id)
+        .await
+        .unwrap();
+    let (effective, context) = remaining_request(&f, &parent).await;
+    let (runtime, selection) =
+        refinement_runtime_with_coverage(&pool, CoverageMode::NeverCover);
+    let run = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    let id = run.proposal_id;
+    let failure = match runtime.execute_discovery(run).await {
+        Err(MediaError::DiscoveryFailed(failure)) => failure,
+        other => panic!("Expected typed planning failure, received {other:?}"),
+    };
+    assert_eq!(failure.kind, DiscoveryFailureKind::ProviderOutput);
+    assert_eq!(failure.stage, DiscoveryFailureStage::Planning);
+    assert_eq!(
+        failure.reason,
+        Some(DiscoveryFailureReason::MissingSemantics)
+    );
+    assert_eq!(failure.details.validation_repairs, Some(2));
+    assert_eq!(failure.details.model_dispatches, Some(4));
+    assert!(
+        f.repository
+            .evaluated_window(id, 0, 1, DiscoveryConsideredSort::Title)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(selection.classifications.load(Ordering::SeqCst), 0);
+    assert!(selection.typed_calls.lock().unwrap().is_empty());
+    let unchanged = f
+        .repository
+        .operation_for_proposal(&f.corpus, parent.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        unchanged.proposal_revision,
+        parent_operation.proposal_revision
+    );
+    assert_eq!(
+        serde_json::to_value(unchanged.record.proposal.unwrap()).unwrap(),
+        serde_json::to_value(&parent).unwrap()
+    );
+    assert_eq!(
+        f.repository
+            .read(&f.corpus, id)
+            .await
+            .unwrap()
+            .failure
+            .unwrap()
+            .reason,
+        Some(DiscoveryFailureReason::MissingSemantics)
+    );
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

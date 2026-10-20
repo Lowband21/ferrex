@@ -19,11 +19,17 @@ const EDITABLE_SECTIONS: [&str; 4] =
 pub(super) struct Draft {
     revision: u64,
     value: Value,
+    schema: Value,
 }
 impl Draft {
-    pub fn new(filters: &Value, recognized_clauses: &Value) -> Self {
+    pub fn new(
+        filters: &Value,
+        recognized_clauses: &Value,
+        schema: Value,
+    ) -> Self {
         Self {
             revision: 0,
+            schema,
             value: json!({"version":4,"explicit_filters":filters,"hard_filters":filters,
             "semantic_criteria":[],"assumptions":[],"recognized_clauses":recognized_clauses,"conflicts":[],
             "logic":{"result_limit":null,"deterministic_filters":[],"expression":null,"clause_mappings":[],"classification_disposition":"deterministic"}}),
@@ -72,7 +78,7 @@ impl Draft {
             result["draft"] = self.value.clone();
         }
         if args["include_schema"].as_bool() == Some(true) {
-            result["schema"] = plan_schema();
+            result["schema"] = self.schema.clone();
         }
         if serde_json::to_vec(&result)
             .map_or(true, |bytes| bytes.len() > MAX_READ_BYTES)
@@ -276,7 +282,7 @@ pub(super) fn tools() -> Vec<DiscoveryReadOnlyTool> {
     vec![
         stage_tool(
             "read_plan",
-            "Inspect current server-owned plan draft/revision and the canonical submit schema. No filesystem access.",
+            "Inspect current server-owned plan draft/revision and its private authoring schema. No filesystem access.",
             json!({"type":"object","additionalProperties":false,"properties":{"include_schema":{"type":"boolean"},"paths":{"type":"array","maxItems":16,"items":{"type":"string","maxLength":256}}}}),
         ),
         stage_tool(

@@ -5,6 +5,11 @@ use crate::query::discovery_logic::DiscoveryLogicValidationError;
 #[path = "planner_schema.rs"]
 mod planner_schema;
 
+pub(super) struct ValidatedDraft {
+    pub plan: DiscoveryQueryPlan,
+    pub intent_coverage: Option<Value>,
+}
+
 pub(super) struct Rejection {
     pub reason: DiscoveryFailureReason,
     pub counts: DiscoveryFailureDetails,
@@ -72,7 +77,8 @@ pub(super) fn validate_draft(
     request: &DiscoveryRequest,
     accepted: &[QueryExpression],
     resolved: &std::collections::BTreeSet<(String, i64)>,
-) -> Result<std::result::Result<DiscoveryQueryPlan, Rejection>> {
+    coverage: &planner_coverage::Obligations,
+) -> Result<std::result::Result<ValidatedDraft, Rejection>> {
     validate_discovery_request(request)?;
     let value: Value = match content.and_then(|s| serde_json::from_str(s).ok())
     {
@@ -84,16 +90,17 @@ pub(super) fn validate_draft(
             )));
         }
     };
+    let schema = coverage.schema();
     if let Err(error) =
-        IntelligenceJsonSchema::new("ferrex_query_plan", plan_schema())
+        IntelligenceJsonSchema::new("ferrex_query_plan", schema.clone())
             .validate(&value)
     {
         let mut rejected =
             Rejection::new(DiscoveryFailureReason::PlanSchema, error);
-        rejected.feedback["schema"] =
-            planner_schema::feedback(&value, &plan_schema());
+        rejected.feedback["schema"] = planner_schema::feedback(&value, &schema);
         return Ok(Err(rejected));
     }
+    let (value, source_refs) = coverage.project(value);
     let draft: DiscoveryQueryPlan = match serde_json::from_value(value.clone())
     {
         Ok(plan) => plan,
@@ -206,10 +213,20 @@ pub(super) fn validate_draft(
             }
         }
     }
-    Ok(match rejection {
-        Some(rejected) => Err(rejected),
-        None => Ok(plan.expect("validated plan")),
-    })
+    if let Some(rejected) = rejection {
+        return Ok(Err(rejected));
+    }
+    let plan = plan.expect("validated plan");
+    let receipt = match coverage.validate(&plan, &source_refs) {
+        Ok(receipt) => receipt,
+        Err(rejected) => return Ok(Err(rejected)),
+    };
+    let intent_coverage =
+        receipt.map(|receipt| receipt.audit(&plan)).transpose()?;
+    Ok(Ok(ValidatedDraft {
+        plan,
+        intent_coverage,
+    }))
 }
 
 pub(super) fn tool_rejection(error: impl ToString) -> Value {
