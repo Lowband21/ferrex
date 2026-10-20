@@ -141,6 +141,222 @@ fn search_editor(entity: Entity) -> Editor {
         error: Some("Preserved mutation notice".into()),
     }
 }
+fn opened_artwork() -> (tempfile::TempDir, ArtworkState) {
+    let (root, mut art, identity, _) = pending(Uuid::new_v4(), Uuid::new_v4());
+    art.journal
+        .as_ref()
+        .unwrap()
+        .complete(identity.command.command_id)
+        .unwrap();
+    art.recovery = None;
+    art.editor = Some(search_editor(identity.entity));
+    (root, art)
+}
+
+#[test]
+fn clean_artwork_cannot_prepare_a_new_save_for_any_saved_origin() {
+    let (_root, mut art) = opened_artwork();
+    for origin in [
+        None,
+        Some(ArtworkOrigin::Automatic),
+        Some(ArtworkOrigin::Selected),
+        Some(ArtworkOrigin::Uploaded),
+    ] {
+        let saved = || {
+            origin.map(|origin| ArtworkVariant {
+                iid: Uuid::new_v4(),
+                origin,
+                crop: ArtworkCrop {
+                    x: 100,
+                    y: 200,
+                    width: 5000,
+                    height: 6000,
+                },
+                image_source: Some(ArtworkImageSource::AttachedBlob),
+            })
+        };
+        let base = ArtworkPresentation {
+            revision: 7,
+            poster: saved(),
+            backdrop: saved(),
+            thumbnail: saved(),
+        };
+        let editor = art.editor.as_mut().unwrap();
+        editor.base = base.clone();
+        editor.overrides = overrides(&base);
+        editor.variant = Variant::Thumbnail;
+        editor.search.query = "A local search is not an artwork edit".into();
+        assert!(!editor.can_save(), "untouched {origin:?}");
+        assert!(prepare_save(&mut art).is_none(), "untouched {origin:?}");
+        let editor = art.editor.as_ref().unwrap();
+        assert!(editor.command.is_none());
+        assert!(!editor.busy);
+        assert_eq!(editor.base, base);
+        assert_eq!(editor.overrides, overrides(&base));
+        assert!(art.journal.as_ref().unwrap().load().unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn artwork_selection_crop_and_reset_save_only_changed_intent() {
+    let (mut state, _, _) =
+        super::super::collections::hydration::tests::fixture(0).await;
+    let (root, mut art) = opened_artwork();
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    art.journal = Some(
+        journal::Journal::at(
+            root.path().join("current"),
+            journal::Scope::of(&authority).unwrap(),
+        )
+        .unwrap(),
+    );
+    art.authority = Some(authority);
+    let editor = art.editor.as_mut().unwrap();
+    editor.entity = Entity::Channel(Uuid::new_v4());
+    editor.return_entity = editor.entity;
+    editor.base.poster = Some(ArtworkVariant {
+        iid: Uuid::new_v4(),
+        origin: ArtworkOrigin::Automatic,
+        crop: ArtworkCrop::default(),
+        image_source: None,
+    });
+    editor.overrides = overrides(&editor.base);
+    let original = editor.overrides.clone();
+    let revision = editor.base.revision;
+    state.domains.ui.state.artwork = art;
+
+    // Pinning the same automatic image changes intent; returning to automatic
+    // removes that edit without creating a command.
+    drop(update(&mut state, Message::Current));
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .can_save()
+    );
+    drop(update(&mut state, Message::Automatic));
+    assert!(prepare_save(&mut state.domains.ui.state.artwork).is_none());
+
+    // Crop edits are meaningful, but choosing the exact saved image/crop again
+    // returns the whole editor to its original clean baseline.
+    drop(update(&mut state, Message::Variant(Variant::Backdrop)));
+    drop(update(&mut state, Message::Zoom(2.0)));
+    drop(update(&mut state, Message::Horizontal(0.2)));
+    drop(update(&mut state, Message::Vertical(0.3)));
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .can_save()
+    );
+    drop(update(&mut state, Message::Current));
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .overrides,
+        original
+    );
+    assert!(prepare_save(&mut state.domains.ui.state.artwork).is_none());
+
+    drop(update(&mut state, Message::Reset));
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .can_save()
+    );
+    let (identity, record) =
+        prepare_save(&mut state.domains.ui.state.artwork).unwrap();
+    assert_eq!(identity.command.expected_revision, revision);
+    assert_eq!(record.command, identity.command);
+    assert!(identity.command.poster.is_none());
+    assert!(identity.command.backdrop.is_none());
+    assert!(identity.command.thumbnail.is_none());
+}
+
+#[tokio::test]
+async fn clean_legacy_recovery_retries_its_original_command_and_revision() {
+    let (mut state, _, _) =
+        super::super::collections::hydration::tests::fixture(0).await;
+    let session = native_input::session(&mut state).await;
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    let scope = journal::Scope::of(&authority).unwrap();
+    let (root, mut art) = opened_artwork();
+    let journal =
+        journal::Journal::at(root.path().join("current"), scope.clone())
+            .unwrap();
+    let mut editor = art.editor.take().unwrap();
+    editor.base.poster = Some(ArtworkVariant {
+        iid: Uuid::new_v4(),
+        origin: ArtworkOrigin::Uploaded,
+        crop: ArtworkCrop::default(),
+        image_source: Some(ArtworkImageSource::AttachedBlob),
+    });
+    editor.overrides = overrides(&editor.base);
+    let original = UpdateArtworkRequest {
+        command_id: Uuid::new_v4(),
+        expected_revision: editor.base.revision,
+        poster: editor.overrides[0].clone(),
+        backdrop: editor.overrides[1].clone(),
+        thumbnail: editor.overrides[2].clone(),
+    };
+    let record = journal::Record::new(scope, &editor, original.clone());
+    journal.prepare(&record).unwrap();
+    art.authority = Some(authority);
+    art.session = Some(session);
+    art.journal = Some(journal.clone());
+    art.recovery = journal.load().unwrap();
+    state.domains.ui.state.artwork = art;
+
+    // Reopen through the real recovery reducer, including legacy clean saves.
+    drop(update(
+        &mut state,
+        Message::Open(editor.entity, editor.title),
+    ));
+    let recovered = state.domains.ui.state.artwork.editor.as_ref().unwrap();
+    assert!(
+        recovered.unknown && !recovered.has_changes() && recovered.can_save()
+    );
+    let (identity, retry_record) =
+        prepare_save(&mut state.domains.ui.state.artwork).unwrap();
+    assert_eq!(identity.command, original);
+    assert_eq!(retry_record, record);
+    drop(update(
+        &mut state,
+        Message::StorageFailed(identity, "Unconfirmed storage outcome".into()),
+    ));
+    let recovered = state.domains.ui.state.artwork.editor.as_ref().unwrap();
+    assert!(
+        recovered.unknown && !recovered.has_changes() && recovered.can_save()
+    );
+    let (retry, retry_record) =
+        prepare_save(&mut state.domains.ui.state.artwork).unwrap();
+    assert_eq!(retry.command, original);
+    journal.prepare(&retry_record).unwrap();
+    assert_eq!(journal.load().unwrap(), Some(record));
+}
+
 fn search_page(
     mut media: ferrex_model::Media,
     grant: &ContentAccessSnapshot,
@@ -233,6 +449,7 @@ async fn candidate_search_admits_unrelated_cold_cache_source_without_changing_ot
     assert_eq!(editor.search.choices[0].iid, poster);
     assert_eq!(editor.base, original_base);
     assert_eq!(editor.overrides[1], original_backdrop);
+    assert!(!editor.can_save());
     assert_eq!(editor.error.as_deref(), Some("Preserved mutation notice"));
     drop(update(&mut state, Message::Select(token)));
     let editor = state.domains.ui.state.artwork.editor.as_ref().unwrap();
@@ -241,6 +458,7 @@ async fn candidate_search_admits_unrelated_cold_cache_source_without_changing_ot
         ArtworkSelection::Existing { iid: poster }
     );
     assert_eq!(editor.overrides[1], original_backdrop);
+    assert!(editor.can_save());
     assert!(
         state
             .domains

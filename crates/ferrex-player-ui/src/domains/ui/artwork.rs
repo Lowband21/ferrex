@@ -111,6 +111,20 @@ pub struct Editor {
     conflict: bool,
     error: Option<String>,
 }
+impl Editor {
+    fn has_changes(&self) -> bool {
+        self.overrides != overrides(&self.base)
+    }
+
+    fn can_save(&self) -> bool {
+        !self.busy
+            && !self.conflict
+            && self.pending_upload.is_none()
+            // A retained command still needs confirmation even if its draft
+            // matches the saved intent (including older no-op commands).
+            && (self.command.is_some() || self.has_changes())
+    }
+}
 #[derive(Debug, Clone)]
 struct Staged {
     upload: ArtworkUpload,
@@ -924,10 +938,7 @@ fn prepare_save(
     art: &mut ArtworkState,
 ) -> Option<(SaveIdentity, journal::Record)> {
     let journal = art.journal.as_ref()?;
-    let e = art
-        .editor
-        .as_mut()
-        .filter(|e| !e.busy && !e.conflict && e.pending_upload.is_none())?;
+    let e = art.editor.as_mut().filter(|e| e.can_save())?;
     let request = e
         .command
         .get_or_insert_with(|| UpdateArtworkRequest {

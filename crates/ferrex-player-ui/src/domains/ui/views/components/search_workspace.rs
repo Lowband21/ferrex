@@ -629,7 +629,9 @@ fn workspace(
         }
     }
     let results = scrollable(body)
-        .id(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID)
+        .id(crate::domains::ui::search_surface::viewport::results_id(
+            state, detached,
+        ))
         .on_scroll(|viewport| {
             Message::Search(SearchMessage::ResultsScrolled(
                 viewport.absolute_offset().y,

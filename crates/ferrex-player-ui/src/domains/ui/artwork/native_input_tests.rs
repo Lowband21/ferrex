@@ -160,7 +160,7 @@ impl Frame {
 
 // A single read-only capabilities reply creates the same current session used
 // by production search admission. Catalog search uses the existing fake API.
-async fn session(state: &mut State) -> ArtworkSession {
+pub(super) async fn session(state: &mut State) -> ArtworkSession {
     use std::{
         io::{Read, Write},
         net::TcpListener,

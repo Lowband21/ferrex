@@ -20,6 +20,7 @@ pub(super) fn scope<'a>(
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
     navigation: bool,
+    viewport: Option<crate::domains::ui::search_surface::viewport::Identity>,
 ) -> Element<'a, DomainMessage> {
     Element::new(SearchInputScope {
         content,
@@ -31,6 +32,14 @@ pub(super) fn scope<'a>(
         card_keys,
         media_tab,
         navigation,
+        viewport,
+        results_id: viewport
+            .map(|identity| identity.results_id())
+            .unwrap_or_else(|| {
+                Id::from(
+                    crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
+                )
+            }),
     })
 }
 struct SearchInputScope<'a> {
@@ -43,6 +52,16 @@ struct SearchInputScope<'a> {
     card_keys: Vec<String>,
     media_tab: SearchMediaTab,
     navigation: bool,
+    viewport: Option<crate::domains::ui::search_surface::viewport::Identity>,
+    results_id: Id,
+}
+impl SearchInputScope<'_> {
+    fn bind(&self, message: DomainMessage) -> DomainMessage {
+        match self.viewport {
+            Some(identity) => identity.bind(message),
+            None => message,
+        }
+    }
 }
 #[derive(Default)]
 struct InputState {
@@ -70,6 +89,7 @@ struct ScrollRegion {
     translation: Vector,
 }
 struct MeasureResult {
+    scroll_id: Id,
     target: Id,
     row: Option<Rectangle>,
     targets: Vec<Id>,
@@ -139,11 +159,7 @@ impl Operation for MeasureResult {
         translation: Vector,
         _: &mut dyn operation::Scrollable,
     ) {
-        if id
-            == Some(&Id::from(
-                crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
-            ))
-        {
+        if id == Some(&self.scroll_id) {
             self.scroll = Some((bounds, content, translation));
         }
         self.pending_scroll = id.cloned().map(|id| ScrollRegion {
@@ -160,15 +176,9 @@ fn set_scroll(
     layout: Layout<'_>,
     renderer: &Renderer,
     offset: f32,
+    id: Id,
 ) {
-    set_scroll_id(
-        content,
-        tree,
-        layout,
-        renderer,
-        Id::from(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID),
-        offset,
-    );
+    set_scroll_id(content, tree, layout, renderer, id, offset);
 }
 fn set_scroll_id(
     content: &mut Element<'_, DomainMessage>,
@@ -237,6 +247,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 Layout::new(&node),
                 renderer,
                 self.scroll_offset,
+                self.results_id.clone(),
             );
             local.synchronized_offset = Some(self.scroll_offset);
         }
@@ -263,6 +274,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             .synchronized_cards
             .retain(|key, _| self.card_keys.contains(key));
         let mut measured = MeasureResult {
+            scroll_id: self.results_id.clone(),
             target: result_id(usize::MAX),
             row: None,
             targets: self
@@ -309,6 +321,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                             Layout::new(&node),
                             renderer,
                             offset,
+                            self.results_id.clone(),
                         );
                         local.synchronized_offset = Some(offset);
                         local.measured_offset = Some(offset);
@@ -354,6 +367,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 Layout::new(&node),
                 renderer,
                 offset,
+                self.results_id.clone(),
             );
             local.synchronized_offset = Some(offset);
             local.measured_offset = Some(offset);
@@ -367,6 +381,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
         {
             if let Some(selected) = self.selected {
                 let mut measure = MeasureResult {
+                    scroll_id: self.results_id.clone(),
                     target: result_id(selected),
                     row: None,
                     targets: Vec::new(),
@@ -412,10 +427,14 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                             region.id.clone(),
                             offset,
                         );
-                        if region.id == Id::from(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID) {
+                        if region.id == self.results_id {
                             local.synchronized_offset = Some(offset);
                             local.measured_offset = Some(offset);
-                        } else if let Some(key) = self.card_keys.iter().find(|key| region.id == Id::from((*key).clone())) {
+                        } else if let Some(key) = self
+                            .card_keys
+                            .iter()
+                            .find(|key| region.id == Id::from((*key).clone()))
+                        {
                             local.measured_cards.push((key.clone(), offset));
                         }
                         row.y -= offset;
@@ -476,15 +495,15 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
         let local = tree.state.downcast_mut::<InputState>();
         if let Some(offset) = local.measured_offset.take() {
             if (offset - self.scroll_offset).abs() > 0.5 {
-                shell.publish(DomainMessage::Search(crate::domains::search::messages::SearchMessage::ResultsScrolled(offset)));
+                shell.publish(self.bind(DomainMessage::Search(crate::domains::search::messages::SearchMessage::ResultsScrolled(offset))));
             }
         }
         for (key, offset) in local.measured_cards.drain(..) {
-            shell.publish(DomainMessage::Search(
+            shell.publish(self.bind(DomainMessage::Search(
                 crate::domains::search::SearchMessage::CardScrolled(
                     key, offset,
                 ),
-            ));
+            )));
         }
         match event {
             Event::InputMethod(
@@ -587,6 +606,8 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 }
             }
         }
+        let mut messages = Vec::new();
+        let mut child_shell = Shell::new(&mut messages);
         self.content.as_widget_mut().update(
             &mut tree.children[0],
             event,
@@ -594,9 +615,10 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             cursor,
             renderer,
             clipboard,
-            shell,
+            &mut child_shell,
             viewport,
         );
+        shell.merge(child_shell, |message| self.bind(message));
         if self.result_mode
             && matches!(
                 event,

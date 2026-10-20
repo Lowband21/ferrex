@@ -395,7 +395,7 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                         "Save artwork"
                     },
                     Message::Save,
-                    !e.busy && !e.conflict && e.pending_upload.is_none()
+                    e.can_save()
                 ),
                 action("Reset all to automatic", Message::Reset, editable),
                 action(

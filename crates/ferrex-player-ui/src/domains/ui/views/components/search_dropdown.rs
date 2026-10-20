@@ -55,7 +55,7 @@ pub(crate) fn desktop_scope<'a>(
     state: &'a State,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    scope_with_navigation(state, content, true)
+    scope_with_navigation(state, content, true, false)
 }
 
 /// Retain measured result/card scroll, native text selection and IME while the
@@ -64,21 +64,32 @@ pub(crate) fn scroll_only_scope<'a>(
     state: &'a State,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
-    scope_with_navigation(state, content, false)
+    scope_with_navigation(state, content, false, false)
 }
 fn scope_with_navigation<'a>(
     state: &'a State,
     content: Element<'a, Message>,
     navigation: bool,
+    detached: bool,
 ) -> Element<'a, Message> {
     let search = &state.domains.search.state;
+    let viewport = detached
+        .then(|| crate::domains::ui::search_surface::viewport::identity(state))
+        .flatten();
+    let (offset, cards) = viewport
+        .map(|identity| {
+            crate::domains::ui::search_surface::viewport::position(
+                state, identity,
+            )
+        })
+        .unwrap_or((search.window_scroll_offset, &search.card_scroll_offsets));
     super::search_input_scope::scope(
         content,
         search.escape_pending,
         search.visible_result_indices(),
-        search.window_scroll_offset,
+        offset,
         search.selected_index,
-        &search.card_scroll_offsets,
+        cards,
         search
             .results
             .iter()
@@ -95,11 +106,17 @@ fn scope_with_navigation<'a>(
             .collect(),
         search.media_tab,
         navigation,
+        viewport,
     )
 }
 
 pub fn view_search_window(state: &State) -> Element<'_, Message> {
-    desktop_scope(state, super::search_workspace::view(state, true))
+    scope_with_navigation(
+        state,
+        super::search_workspace::view(state, true),
+        true,
+        true,
+    )
 }
 
 fn view_tenfoot_search_overlay(state: &State) -> Element<'_, Message> {

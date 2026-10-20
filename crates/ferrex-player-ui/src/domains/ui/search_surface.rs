@@ -9,6 +9,7 @@ use crate::{
     },
     state::State,
 };
+pub(crate) mod viewport;
 
 #[derive(Debug)]
 pub(crate) struct SearchDetailReturn {
@@ -387,10 +388,14 @@ pub(crate) fn present_tenfoot(
 }
 
 pub fn pop_out(state: &mut State) -> DomainUpdateResult {
-    crate::domains::ui::windows::controller::open_search(state, None)
+    let opened =
+        crate::domains::ui::windows::controller::open_search(state, None);
+    viewport::opened(state);
+    opened
 }
 
 pub fn close(state: &mut State) -> DomainUpdateResult {
+    state.domains.ui.state.search_sessions.detached_viewport = None;
     state.domains.ui.state.search_sessions.detail_request = None;
     if matches!(
         state.domains.ui.state.view,

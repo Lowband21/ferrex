@@ -11,6 +11,165 @@ use ferrex_player_search::types::{SearchMediaTab, SearchResponse};
 use std::sync::Arc;
 use uuid::Uuid;
 
+fn detached_scroll(
+    state: &mut State,
+    identity: viewport::Identity,
+    message: crate::domains::search::SearchMessage,
+) {
+    let DomainMessage::Ui(
+        crate::domains::ui::messages::UiMessage::SearchSession(message),
+    ) = identity.bind(DomainMessage::Search(message))
+    else {
+        panic!("detached scroll must carry its native viewport identity")
+    };
+    drop(super::super::search_sessions::update(state, message));
+}
+
+#[tokio::test]
+async fn detached_viewport_reflow_and_card_scroll_preserve_the_parent_cursor() {
+    use crate::domains::search::SearchMessage;
+    let (mut s, _, _) = fixture().await;
+    s.domains.ui.state.view = super::super::types::ViewState::Search(
+        super::super::search_sessions::Route::Results(
+            s.domains.ui.state.search_sessions.active,
+        ),
+    );
+    let card = format!(
+        "search-reading:{}",
+        s.domains.search.state.results[0].group_id
+    );
+    s.domains
+        .search
+        .state
+        .card_scroll_offsets
+        .insert(card.clone(), 43.0);
+    let session = s.domains.ui.state.search_sessions.active;
+    let generation = s.domains.search.state.generation;
+    let query = s.domains.search.state.query.clone();
+    let selected = s.domains.search.state.selected_index;
+    let input_generation = s.focus.input_generation();
+    drop(pop_out(&mut s));
+    let detached = viewport::identity(&s).unwrap();
+    assert_ne!(
+        viewport::results_id(&s, false),
+        viewport::results_id(&s, true)
+    );
+    assert_eq!(viewport::position(&s, detached).0, 317.0);
+    assert_eq!(viewport::position(&s, detached).1[&card], 43.0);
+
+    // Independent measured reflow/scroll callbacks must not become a second
+    // writer of the parent's absolute position or its nested reading cursor.
+    detached_scroll(&mut s, detached, SearchMessage::ResultsScrolled(498.0));
+    detached_scroll(
+        &mut s,
+        detached,
+        SearchMessage::CardScrolled(card.clone(), 91.0),
+    );
+    assert_eq!(s.domains.search.state.window_scroll_offset, 317.0);
+    assert_eq!(s.domains.search.state.card_scroll_offsets[&card], 43.0);
+    drop(crate::domains::search::update::update(
+        &mut s,
+        SearchMessage::ResultsScrolled(341.0),
+    ));
+    assert_eq!(viewport::position(&s, detached).0, 498.0);
+    drop(pop_out(&mut s));
+    assert_eq!(viewport::identity(&s), Some(detached));
+    assert_eq!(viewport::position(&s, detached).0, 498.0);
+
+    // A suspended Detail/Save caller retains the detached tree's own cursor;
+    // generic parent scroll restoration addresses a different native widget.
+    s.domains.search.state.presentation = SearchPresentation::Hidden;
+    assert_eq!(
+        viewport::position(&s, viewport::identity(&s).unwrap()).0,
+        498.0
+    );
+    detached_scroll(&mut s, detached, SearchMessage::ResultsScrolled(999.0));
+    assert_eq!(viewport::position(&s, detached).0, 498.0);
+    s.domains.search.state.presentation = SearchPresentation::DetachedWindow;
+    drop(close(&mut s));
+    assert_eq!(
+        s.domains.search.state.presentation,
+        SearchPresentation::Page
+    );
+    assert_eq!(s.domains.search.state.window_scroll_offset, 341.0);
+    assert_eq!(s.domains.search.state.card_scroll_offsets[&card], 43.0);
+    assert_eq!(s.domains.search.state.tab_scroll_offsets, [19.0, 317.0]);
+    assert_eq!(s.domains.search.state.query, query);
+    assert_eq!(s.domains.search.state.media_tab, SearchMediaTab::Series);
+    assert_eq!(s.domains.search.state.selected_index, selected);
+    assert_eq!(s.domains.search.state.generation, generation);
+    assert_eq!(s.domains.ui.state.search_sessions.active, session);
+    assert_eq!(s.focus.input_generation(), input_generation);
+    assert!(
+        s.domains
+            .ui
+            .state
+            .search_sessions
+            .detached_viewport
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn detached_viewport_rejects_retired_windows_queries_tabs_and_sessions() {
+    use crate::domains::search::SearchMessage;
+    let (mut s, _, _) = fixture().await;
+    s.domains.ui.state.view = super::super::types::ViewState::Search(
+        super::super::search_sessions::Route::Results(
+            s.domains.ui.state.search_sessions.active,
+        ),
+    );
+    drop(pop_out(&mut s));
+    let retired = viewport::identity(&s).unwrap();
+    drop(close(&mut s));
+    drop(pop_out(&mut s));
+    let current = viewport::identity(&s).unwrap();
+    assert_ne!(retired, current);
+    detached_scroll(&mut s, retired, SearchMessage::ResultsScrolled(999.0));
+    assert_eq!(viewport::position(&s, current).0, 317.0);
+    detached_scroll(&mut s, current, SearchMessage::ResultsScrolled(498.0));
+    drop(crate::domains::search::update::update(
+        &mut s,
+        SearchMessage::UpdateQuery("new intention".into()),
+    ));
+    let new_query = viewport::identity(&s).unwrap();
+    detached_scroll(&mut s, current, SearchMessage::ResultsScrolled(999.0));
+    assert_eq!(
+        viewport::position(&s, new_query).0,
+        s.domains.search.state.window_scroll_offset
+    );
+    detached_scroll(&mut s, new_query, SearchMessage::ResultsScrolled(173.0));
+    drop(crate::domains::search::update::update(
+        &mut s,
+        SearchMessage::SetMediaTab(SearchMediaTab::Movies),
+    ));
+    let new_tab = viewport::identity(&s).unwrap();
+    detached_scroll(&mut s, new_query, SearchMessage::ResultsScrolled(999.0));
+    assert_eq!(
+        viewport::position(&s, new_tab).0,
+        s.domains.search.state.window_scroll_offset
+    );
+    detached_scroll(&mut s, new_tab, SearchMessage::ResultsScrolled(88.0));
+    drop(crate::domains::search::update::update(
+        &mut s,
+        SearchMessage::SetMediaTab(SearchMediaTab::Series),
+    ));
+    let previous_session = viewport::identity(&s).unwrap();
+    assert_eq!(viewport::position(&s, previous_session).0, 173.0);
+    s.domains.ui.state.search_sessions.active = Uuid::new_v4();
+    let new_session = viewport::identity(&s).unwrap();
+    detached_scroll(
+        &mut s,
+        previous_session,
+        SearchMessage::ResultsScrolled(999.0),
+    );
+    assert_eq!(
+        viewport::position(&s, new_session).0,
+        s.domains.search.state.window_scroll_offset
+    );
+    assert_eq!(s.domains.search.state.query, "new intention");
+}
+
 async fn state() -> State {
     use ferrex_player_auth::types::{AuthenticationFlow, AuthenticationMode};
     let mut s = State::new("http://127.0.0.1:9".into());

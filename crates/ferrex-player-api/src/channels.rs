@@ -686,6 +686,50 @@ impl std::fmt::Display for PersonalChannelError {
 }
 impl std::error::Error for PersonalChannelError {}
 
+// Collection negotiation preserves the finite definition/command DTOs. The
+// personal version is deliberately absent here: it selects tagged documents.
+fn finite_collection_path(path: &str) -> String {
+    format!("{path}?collection_source_version={COLLECTION_SOURCE_VERSION}")
+}
+
+fn finite_collection_supported(
+    capabilities: &ChannelCapabilities,
+) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        capabilities.schema_version == CHANNEL_SCHEMA_VERSION,
+        "This server uses an unsupported saved-lineup version"
+    );
+    match &capabilities.collection_source {
+        None => Ok(false),
+        Some(value) if value.supports_v1() => Ok(true),
+        Some(_) => anyhow::bail!(
+            "This server uses an unsupported collection channel version"
+        ),
+    }
+}
+
+fn finite_personal_mode_supported(
+    capabilities: &ChannelCapabilities,
+) -> anyhow::Result<bool> {
+    let collection = finite_collection_supported(capabilities)?;
+    match &capabilities.personal_channels {
+        None => Ok(false),
+        Some(value)
+            if collection
+                && value.version == PERSONAL_CHANNELS_VERSION
+                && value.definition_schema_version
+                    == PERSONAL_CHANNEL_SCHEMA_VERSION
+                && value.session_schema_version
+                    == PERSONAL_CHANNEL_SCHEMA_VERSION =>
+        {
+            Ok(true)
+        }
+        Some(_) => anyhow::bail!(
+            "This server uses an unsupported channel session version"
+        ),
+    }
+}
+
 impl ApiClient {
     pub async fn channel_capabilities(
         &self,
@@ -695,43 +739,117 @@ impl ApiClient {
     pub async fn list_channels(
         &self,
     ) -> anyhow::Result<Vec<ChannelDefinition>> {
-        self.get("/api/v1/channels").await
+        self.get(&finite_collection_path("/api/v1/channels")).await
     }
     pub async fn preview_channel(
         &self,
         request: &ChannelPreviewRequest,
     ) -> anyhow::Result<ChannelPreview> {
-        self.post("/api/v1/channels/preview", request).await
+        if let ChannelSource::Collection { collection_id } = &request.source {
+            self.post(
+                &finite_collection_path("/api/v1/channels/collection-preview"),
+                &CollectionChannelPreviewRequest {
+                    title: request.title.clone(),
+                    collection_id: *collection_id,
+                    policy: request.policy.clone(),
+                },
+            )
+            .await
+        } else {
+            self.post("/api/v1/channels/preview", request).await
+        }
     }
     pub async fn save_channel(
         &self,
         request: &SaveChannelRequest,
     ) -> anyhow::Result<ChannelDefinition> {
-        self.post("/api/v1/channels", request).await
+        self.post(&finite_collection_path("/api/v1/channels"), request)
+            .await
     }
     pub async fn update_channel(
         &self,
         id: uuid::Uuid,
         request: &UpdateChannelRequest,
     ) -> anyhow::Result<ChannelDefinition> {
-        self.put(&format!("/api/v1/channels/{id}"), request).await
+        self.put(
+            &finite_collection_path(&format!("/api/v1/channels/{id}")),
+            request,
+        )
+        .await
     }
     pub async fn archive_channel(
         &self,
         id: uuid::Uuid,
         request: &ArchiveChannelRequest,
     ) -> anyhow::Result<ChannelDefinition> {
-        self.post(&format!("/api/v1/channels/{id}/archive"), request)
-            .await
+        let capabilities = self.channel_capabilities().await?;
+        if !finite_collection_supported(&capabilities)? {
+            return self
+                .post(&format!("/api/v1/channels/{id}/archive"), request)
+                .await;
+        }
+        let receipt: CollectionChannelArchiveReceipt = self
+            .post(
+                &finite_collection_path(&format!(
+                    "/api/v1/channels/{id}/archive"
+                )),
+                request,
+            )
+            .await?;
+        anyhow::ensure!(
+            receipt.channel_id == id
+                && Some(receipt.revision)
+                    == request.expected_revision.checked_add(1)
+                && receipt.archived == request.archived,
+            "Archive acknowledgement does not match the requested channel revision"
+        );
+        // The qualified archive response is a receipt, not a definition. Read
+        // the authoritative definition after that single acknowledged write.
+        let definition: ChannelDefinition = self
+            .get(&finite_collection_path(&format!("/api/v1/channels/{id}")))
+            .await?;
+        anyhow::ensure!(
+            definition.id == receipt.channel_id
+                && definition.revision == receipt.revision
+                && definition.archived == receipt.archived,
+            "Archived channel readback does not match its acknowledgement"
+        );
+        Ok(definition)
     }
     pub async fn channel_mode(&self) -> anyhow::Result<ChannelModeResponse> {
+        let capabilities = self.channel_capabilities().await?;
+        if finite_personal_mode_supported(&capabilities)? {
+            let mode: NegotiatedChannelModeResponse = self
+                .get(&format!(
+                    "{}&personal_channels_version={PERSONAL_CHANNELS_VERSION}",
+                    finite_collection_path("/api/v1/channel-mode")
+                ))
+                .await?;
+            return Ok(ChannelModeResponse {
+                mode: mode.mode,
+                sessions: mode
+                    .sessions
+                    .into_iter()
+                    .filter_map(|session| match session {
+                        ChannelSessionDocument::Finite(session) => {
+                            Some(session)
+                        }
+                        ChannelSessionDocument::Personal(_) => None,
+                    })
+                    .collect(),
+            });
+        }
         self.get("/api/v1/channel-mode").await
     }
     pub async fn channel_command(
         &self,
         request: &ChannelCommandRequest,
     ) -> anyhow::Result<ChannelCommandResponse> {
-        self.post("/api/v1/channel-mode/commands", request).await
+        self.post(
+            &finite_collection_path("/api/v1/channel-mode/commands"),
+            request,
+        )
+        .await
     }
 }
 
@@ -774,6 +892,9 @@ impl ChannelCommandPort {
         self.directive.take()
     }
 }
+
+#[cfg(test)]
+mod finite_transport_tests;
 
 #[cfg(test)]
 mod tests {

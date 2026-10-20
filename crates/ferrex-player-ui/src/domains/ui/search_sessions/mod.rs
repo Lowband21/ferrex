@@ -92,6 +92,8 @@ pub struct Retained {
 }
 #[derive(Debug)]
 pub struct Sessions {
+    pub(crate) detached_viewport:
+        Option<super::search_surface::viewport::DetachedViewport>,
     pub(crate) sync: sync_binding::Binding,
     pub active: Uuid,
     pub legacy: bool,
@@ -131,6 +133,7 @@ struct HistoryReturn {
 impl Default for Sessions {
     fn default() -> Self {
         Self {
+            detached_viewport: None,
             sync: Default::default(),
             active: Uuid::nil(),
             legacy: true,
@@ -194,6 +197,10 @@ impl Focus {
 }
 #[derive(Clone, Debug)]
 pub enum Message {
+    Viewport {
+        identity: super::search_surface::viewport::Identity,
+        scroll: super::search_surface::viewport::Scroll,
+    },
     Sync(sync_binding::Message),
     Focus(Focus),
     Step(bool),
@@ -669,6 +676,10 @@ pub fn back(state: &mut State) -> DomainUpdateResult {
 }
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     match msg {
+        Message::Viewport { identity, scroll } => {
+            super::search_surface::viewport::update(state, identity, scroll);
+            DomainUpdateResult::task(Task::none())
+        }
         Message::Sync(msg) => {
             DomainUpdateResult::task(sync_binding::update(state, msg))
         }
