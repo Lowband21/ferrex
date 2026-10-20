@@ -42,7 +42,6 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable internal fun ArtworkEditor(owner: ArtworkController, state: ArtworkState, draft: ArtworkDraft) {
     val context = LocalContext.current
-    val ui = LocalArtworkUi.current
     var selected by rememberSaveable(draft.entity) { mutableStateOf(ArtworkSlot.Poster.name) }
     var pickingExisting by rememberSaveable(draft.entity) { mutableStateOf(false) }
     var query by rememberSaveable(draft.entity, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -58,6 +57,10 @@ import kotlin.math.roundToInt
     fun closePicker() {
         pickingExisting = false
         queryFocused = false
+        owner.clearCandidateSearch()
+    }
+    LaunchedEffect(pickingExisting, slot, draft.command.command_id, enabled) {
+        if (pickingExisting && enabled) owner.searchCandidates(slot, query.text) else owner.clearCandidateSearch()
     }
     fun close() {
         if (pickingExisting) { closePicker(); return }
@@ -120,17 +123,19 @@ import kotlin.math.roundToInt
                 val queryBringIntoView = remember { BringIntoViewRequester() }
                 val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
                 val configuration = LocalConfiguration.current
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().bringIntoViewRequester(queryBringIntoView).focusRequester(queryFocus)
+                OutlinedTextField(query, { query = it; owner.searchCandidates(slot, it.text) }, Modifier.fillMaxWidth().bringIntoViewRequester(queryBringIntoView).focusRequester(queryFocus)
                     // Disposal can report a transient focus loss during recreation.
                     .onFocusChanged { if (it.isFocused) queryFocused = true }, label = { Text("Find artwork") }, singleLine = true)
                 LaunchedEffect(queryFocused) { if (queryFocused) queryFocus.requestFocus() }
                 LaunchedEffect(queryFocused, imeBottom, configuration.screenWidthDp, configuration.screenHeightDp) {
                     if (queryFocused) queryBringIntoView.bringIntoView()
                 }
-                val choices = ui?.choices.orEmpty().filter { it.title.contains(query.text, ignoreCase = true) && (it.key.category == slot.category || slot == ArtworkSlot.Thumbnail) }.distinctBy { it.key.iid }.take(80)
+                val search = state.search
+                val currentSearch = search.commandId == draft.command.command_id && search.slot == slot && search.query == query.text.trim()
+                val choices = if (currentSearch) search.choices else emptyList()
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(choices, key = { it.key.iid }) { choice ->
-                        Surface(onClick = { owner.edit(slot, ArtworkOverride(ArtworkSource("existing", iid = choice.key.iid))); closePicker() }, enabled = enabled,
+                        Surface(onClick = { if (owner.selectCandidate(search.serial, choice)) closePicker() }, enabled = enabled && !search.loading,
                             color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
                             Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 ArtworkImage(ArtworkVariant(choice.key.iid, "selected"), slot, choice.title, Modifier.size(60.dp, 72.dp))
@@ -138,8 +143,15 @@ import kotlin.math.roundToInt
                             }
                         }
                     }
-                    if(choices.isEmpty()) item { Text("No matching artwork in the loaded library. Open a library to load more titles.") }
+                    if(choices.isEmpty()) item { Text(when {
+                        query.text.isBlank() -> "Search titles in your libraries."
+                        !currentSearch || search.loading -> "Searching artwork…"
+                        search.error != null -> search.error
+                        else -> "No matching artwork found. Try another title."
+                    }) }
                 }
+                if (currentSearch && search.error != null) TextButton({ owner.searchCandidates(slot, query.text, retry = true) }, enabled = enabled) { Text("Retry search") }
+                if (currentSearch && search.more) Text("More titles match. Refine your search.")
             }
             if(value != null) {
                 Text("Crop and position", style = MaterialTheme.typography.titleMedium)

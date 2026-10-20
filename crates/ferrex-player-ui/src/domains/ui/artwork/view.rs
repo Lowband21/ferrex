@@ -317,68 +317,37 @@ pub fn editor_view(state: &State) -> Option<Element<'_, UiMessage>> {
                 ));
             }
             if editable {
-                content = content
-                    .push(
-                        text("Choose existing artwork")
-                            .size(sizes.font.subtitle),
-                    )
-                    .push(
-                        text_input(
-                            "Find a title in this collection or channel",
-                            &e.query,
-                        )
-                        .on_input(|q| Message::Query(q).into())
-                        .size(sizes.font.body)
-                        .padding(10),
-                    );
-                let query = e.query.to_lowercase();
-                let mut choices = row![].spacing(12);
-                let mut has_choices = false;
-                for (title, iid) in e
-                    .candidates
-                    .iter()
-                    .filter(|(title, _)| title.to_lowercase().contains(&query))
-                    .take(30)
-                {
-                    has_choices = true;
-                    let card = column![
-                        artwork_image(
-                            Some(*iid),
-                            ArtworkCrop::default(),
-                            None,
-                            96.0 * scale,
-                            144.0 * scale
-                        ),
-                        text(title.clone())
-                            .size(sizes.font.caption)
-                            .width(96.0 * scale)
-                    ]
-                    .spacing(6);
-                    let event: UiMessage = Message::Select(*iid).into();
-                    choices = choices.push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-                        button(card).on_press(event.clone()).padding(6).style(theme::Button::MediaCard.style()),
-                        event,scale,iced::widget::Id::from(format!("artwork-candidate:{iid}"))));
+                content = content.push(text("Choose existing artwork").size(sizes.font.subtitle))
+                    .push(text_input("Search titles in your libraries", &e.search.query)
+                        .on_input(|q| Message::Query(q).into()).size(sizes.font.body).padding(10));
+                if base.is_some() {
+                    content = content.push(action("Use current image", Message::Current, true));
                 }
-                if has_choices {
-                    content = content.push(choices.wrap());
-                } else if e.error.is_none() {
-                    content = content.push(
-                        text(if e.query.is_empty() {
-                            "No existing artwork is available here. You can upload an image."
-                        } else {
-                            "No artwork matches your search. Clear the search or upload an image."
-                        })
-                        .size(sizes.font.body)
-                        .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                    );
-                    if !e.query.is_empty() {
-                        content = content.push(action(
-                            "Clear search",
-                            Message::Query(String::new()),
-                            true,
-                        ));
+                let mut choices = row![].spacing(12);
+                for choice in &e.search.choices {
+                    let card = column![
+                        artwork_image(Some(choice.iid), ArtworkCrop::default(), None, 96.0 * scale, 144.0 * scale),
+                        text(choice.title.clone()).size(sizes.font.caption).width(96.0 * scale)
+                    ].spacing(6);
+                    if let Some(request) = &e.search.request {
+                        let event: UiMessage = Message::Select(CandidateSelection { request: request.id, visit: e.visit, variant: e.variant, iid: choice.iid }).into();
+                        choices = choices.push(crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                            button(card).on_press(event.clone()).padding(6).style(theme::Button::MediaCard.style()),
+                            event, scale, iced::widget::Id::from(format!("artwork-candidate:{}:{}", request.id, choice.iid))));
                     }
                 }
+                if !e.search.choices.is_empty() { content = content.push(choices.wrap()); }
+                if e.search.loading {
+                    content = content.push(text("Searching artwork…").size(sizes.font.body));
+                } else if let Some(error) = &e.search.error {
+                    content = content.push(text(error.clone()).size(sizes.font.body))
+                        .push(action("Retry search", Message::RetrySearch, true));
+                } else if e.search.choices.is_empty() {
+                    content = content.push(text(if e.search.query.trim().is_empty() {
+                        "Search titles in your libraries."
+                    } else { "No matching artwork found. Try another title." }).size(sizes.font.body));
+                }
+                if e.search.more { content = content.push(text("More titles match. Refine your search.").size(sizes.font.caption)); }
             }
             if e.busy {
                 content = content.push(text("Working…").size(sizes.font.body));

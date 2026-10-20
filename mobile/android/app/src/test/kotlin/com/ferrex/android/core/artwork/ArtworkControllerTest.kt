@@ -6,6 +6,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
 import org.junit.Test
@@ -26,11 +27,80 @@ class ArtworkControllerTest {
         val requests = mutableListOf<ArtworkCommand>()
         val canceled = CompletableDeferred<String>()
         var beforeSave: () -> Unit = {}
+        val searches = mutableListOf<Pair<ArtworkSlot, String>>()
+        val searchReplies = mutableListOf<CompletableDeferred<ApiResult<ArtworkCandidatePage>>>()
+        override suspend fun candidates(authority: CollectionAuthority, slot: ArtworkSlot, query: String): ApiResult<ArtworkCandidatePage> {
+            searches += slot to query
+            return CompletableDeferred<ApiResult<ArtworkCandidatePage>>().also { searchReplies += it }.await()
+        }
         override suspend fun supported(authority: CollectionAuthority) = ApiResult.Success(supported)
         override suspend fun read(authority: CollectionAuthority, entity: ArtworkEntity) = ApiResult.Success(presentation)
         override suspend fun save(authority: CollectionAuthority, entity: ArtworkEntity, command: ArtworkCommand): ApiResult<ArtworkPresentation> { beforeSave(); requests += command; return result }
         override suspend fun upload(authority: CollectionAuthority, id: String, bytes: ByteArray, mime: String): ApiResult<ArtworkUpload> = error("unused")
         override suspend fun cancel(authority: CollectionAuthority, id: String): ApiResult<Unit> { canceled.complete(id); return ApiResult.Success(Unit) }
+    }
+    private fun choice(title: String = "Cold QA", category: com.ferrex.android.core.image.BrowseImageCategory = com.ferrex.android.core.image.BrowseImageCategory.Poster) = ArtworkChoice(
+        title, com.ferrex.android.core.image.ImageRequestKey(java.util.UUID.randomUUID().toString(), category),
+        com.ferrex.android.core.search.SearchMediaId(com.ferrex.android.core.search.SearchMediaType.Series, java.util.UUID.randomUUID().toString()), java.util.UUID.randomUUID().toString())
+
+    @Test fun candidateSearchFindsUnloadedSourceWithoutChangingDraftUntilSelection() = runTest {
+        val t = Transport(); val j = Journal()
+        val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+        owner.open(entity, "QA"); runCurrent()
+        val original = j.draft!!
+        val candidate = choice()
+        owner.searchCandidates(ArtworkSlot.Poster, "Cold QA"); advanceTimeBy(251); runCurrent()
+        assertEquals(listOf(ArtworkSlot.Poster to "Cold QA"), t.searches)
+        t.searchReplies.single().complete(ApiResult.Success(ArtworkCandidatePage(listOf(candidate)))); runCurrent()
+        assertEquals(original, j.draft)
+        val serial = owner.state.value.search.serial
+        assertFalse(owner.selectCandidate(serial, choice("Forged")))
+        assertTrue(owner.selectCandidate(serial, candidate))
+        assertEquals(candidate.key.iid, j.draft!!.command.poster!!.source.iid)
+        assertEquals(original.command.backdrop, j.draft!!.command.backdrop)
+        assertEquals(original.command.command_id, j.draft!!.command.command_id)
+        assertEquals(original.base, j.draft!!.base)
+        assertTrue(t.requests.isEmpty()); assertFalse(t.canceled.isCompleted)
+    }
+
+    @Test fun candidateSearchFencesABAQueriesSlotsEditorVisitsAndAuthorityLoss() = runTest {
+        val t = Transport(); val j = Journal(); var current = true
+        val owner = ArtworkController(authority, t, backgroundScope, j, { current }); runCurrent()
+        owner.open(entity, "QA"); runCurrent(); val original = j.draft!!
+        owner.searchCandidates(ArtworkSlot.Poster, "A"); advanceTimeBy(251); runCurrent()
+        val oldSerial = owner.state.value.search.serial
+        owner.searchCandidates(ArtworkSlot.Poster, "B"); advanceTimeBy(251); runCurrent()
+        owner.searchCandidates(ArtworkSlot.Poster, "A"); advanceTimeBy(251); runCurrent()
+        val old = choice("Old A"); val fresh = choice("New A")
+        t.searchReplies[0].complete(ApiResult.Success(ArtworkCandidatePage(listOf(old))))
+        t.searchReplies[1].complete(ApiResult.Success(ArtworkCandidatePage(listOf(old))))
+        t.searchReplies[2].complete(ApiResult.Success(ArtworkCandidatePage(listOf(fresh)))); runCurrent()
+        assertEquals(listOf(fresh), owner.state.value.search.choices)
+        assertFalse(owner.selectCandidate(oldSerial, old))
+        val activeSerial = owner.state.value.search.serial
+        owner.searchCandidates(ArtworkSlot.Backdrop, "A"); advanceTimeBy(251); runCurrent()
+        assertFalse(owner.selectCandidate(activeSerial, fresh))
+        assertTrue(owner.dismiss()); owner.open(entity, "QA"); runCurrent()
+        val replacement = j.draft!!; assertNotEquals(original.command.command_id, replacement.command.command_id)
+        t.searchReplies[3].complete(ApiResult.Success(ArtworkCandidatePage(listOf(fresh)))); runCurrent()
+        assertTrue(owner.state.value.search.choices.isEmpty()); assertEquals(replacement, j.draft)
+        owner.searchCandidates(ArtworkSlot.Poster, "A"); advanceTimeBy(251); runCurrent()
+        current = false
+        t.searchReplies[4].complete(ApiResult.Success(ArtworkCandidatePage(listOf(fresh)))); runCurrent()
+        assertTrue(owner.state.value.search.choices.isEmpty()); assertFalse(owner.state.value.search.loading)
+        assertEquals(replacement, j.draft); assertTrue(t.requests.isEmpty())
+    }
+
+    @Test fun candidateSearchCannotRewriteRecoveredUnknownCommand() = runTest {
+        val t = Transport(); val j = Journal()
+        val original = ArtworkDraft(entity, "QA", t.presentation, t.presentation.command(), pending = true)
+        j.draft = original
+        val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+        owner.searchCandidates(ArtworkSlot.Poster, "Cold QA"); advanceTimeBy(251); runCurrent()
+        assertFalse(owner.selectCandidate(0, choice()))
+        owner.clearCandidateSearch()
+        assertEquals(original, j.draft)
+        assertTrue(t.searches.isEmpty()); assertTrue(t.requests.isEmpty()); assertFalse(t.canceled.isCompleted)
     }
     @Test fun unchangedAndRevertedArtworkCloseWithoutDispatchOrDiscardedResources() = runTest {
         val t = Transport(); val j = Journal()

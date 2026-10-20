@@ -1476,13 +1476,7 @@ internal fun PhoneHomeScreen(
     }
     BackHandler(enabled = companionRoot.nowPlaying && !companionRoot.modalVisible) { companionRoot.back() }
 
-    val artworkChoices = remember(gridCards, collectionCards) {
-        (gridCards + collectionCards).take(500).flatMap { card ->
-            listOfNotNull(card.imageKey?.let { com.ferrex.android.core.artwork.ArtworkChoice(card.title, it) },
-                card.backdropKey?.let { com.ferrex.android.core.artwork.ArtworkChoice(card.title, it) })
-        }.distinctBy { it.key }
-    }
-    com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand, artworkChoices) {
+    com.ferrex.android.ui.artwork.ArtworkHost(artworkController, imageResolutions, imageLoader, artworkDemand) {
     Surface(
         modifier = Modifier
             .fillMaxSize()

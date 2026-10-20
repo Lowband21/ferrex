@@ -1,4 +1,5 @@
 //! Stable collection/channel presentation. Authoring never touches programming.
+mod candidates;
 mod files;
 mod journal;
 #[cfg(test)]
@@ -93,8 +94,7 @@ pub struct Editor {
     base: ArtworkPresentation,
     overrides: [Option<ArtworkOverride>; 3],
     variant: Variant,
-    candidates: Vec<(String, Uuid)>,
-    query: String,
+    search: candidates::Search,
     uploads: Vec<Staged>,
     pending_upload: Option<files::LocalImage>,
     command: Option<UpdateArtworkRequest>,
@@ -116,6 +116,13 @@ pub struct SaveIdentity {
     visit: Uuid,
     entity: Entity,
     command: UpdateArtworkRequest,
+}
+#[derive(Debug, Clone, Copy)]
+pub struct CandidateSelection {
+    request: Uuid,
+    visit: Uuid,
+    variant: Variant,
+    iid: Uuid,
 }
 impl ArtworkState {
     fn accepts_save(&self, identity: &SaveIdentity) -> bool {
@@ -157,7 +164,13 @@ pub enum Message {
     Opened(Uuid, Result<ArtworkPresentation, HistoryError>),
     Variant(Variant),
     Query(String),
-    Select(Uuid),
+    Select(CandidateSelection),
+    Current,
+    RetrySearch,
+    CandidatesLoaded(
+        candidates::Request,
+        Result<candidates::Page, candidates::Failure>,
+    ),
     Automatic,
     Reset,
     Zoom(f32),
@@ -402,7 +415,6 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             }
         }
         Message::Open(entity, title) => {
-            let candidates = candidates(state, entity);
             let art = &mut state.domains.ui.state.artwork;
             if art.session.is_some()
                 && art.journal.is_some()
@@ -412,7 +424,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                     art.editor = Some(Editor {
                         entity: pending.entity, return_entity: entity, title: pending.title, visit: Uuid::new_v4(),
                         base: pending.base, overrides: [pending.command.poster.clone(), pending.command.backdrop.clone(), pending.command.thumbnail.clone()],
-                        variant: Variant::Poster, candidates: vec![], query: String::new(),
+                        variant: Variant::Poster, search: candidates::Search::default(),
                         uploads: pending.uploads.into_iter().map(|upload| Staged { upload, preview: None }).collect(),
                         pending_upload: None, command: Some(pending.command), busy: false, unknown: true, conflict: false,
                         error: Some("A previous artwork save needs confirmation. Retry the original save before editing artwork.".into()),
@@ -428,8 +440,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
                         title,
                         visit: Uuid::new_v4(),
                         variant: Variant::Poster,
-                        candidates,
-                        query: String::new(),
+                        search: candidates::Search::default(),
                         uploads: vec![],
                         pending_upload: None,
                         command: None,
@@ -471,18 +482,67 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
             if let Some(e) = editable(state) {
                 e.variant = variant;
             }
+            work = search_task(state, None);
         }
         Message::Query(query) => {
-            if let Some(e) = editable(state) {
-                e.query = query;
+            work = search_task(state, Some(query));
+        }
+        Message::RetrySearch => work = search_task(state, None),
+        Message::CandidatesLoaded(request, result) => {
+            if request.authority.is_current(state) {
+                let art = &mut state.domains.ui.state.artwork;
+                let generation = art.generation;
+                if let Some(e) = art.editor.as_mut().filter(|e| {
+                    !e.busy
+                        && !e.unknown
+                        && !e.conflict
+                        && e.pending_upload.is_none()
+                        && generation == request.generation
+                        && e.visit == request.visit
+                        && e.entity == request.entity
+                        && e.variant == request.variant
+                        && e.search
+                            .request
+                            .as_ref()
+                            .is_some_and(|active| active.id == request.id)
+                }) {
+                    e.search.loading = false;
+                    e.search.abort = None;
+                    match result {
+                        Ok(page) => {
+                            e.search.choices = page.choices;
+                            e.search.more = page.more;
+                        }
+                        Err(error) => {
+                            e.search.error = Some(error.message().into());
+                            if matches!(error, candidates::Failure::NewPolicy) {
+                                if let Some(session) = crate::domains::library::startup::SessionScope::capture(state) {
+                                    work = Task::done(DomainMessage::Event(crate::common::messages::CrossDomainEvent::ContentAccessChecked { session, snapshot: None, unreachable: false }));
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-        Message::Select(iid) => {
+        Message::Select(token) => {
             if let Some(e) = editable(state) {
-                e.overrides[e.variant.index()] = Some(ArtworkOverride {
-                    source: ArtworkSelection::Existing { iid },
-                    crop: ArtworkCrop::default(),
-                });
+                if e.search.accepts(token, e.visit, e.variant) {
+                    e.overrides[e.variant.index()] = Some(ArtworkOverride {
+                        source: ArtworkSelection::Existing { iid: token.iid },
+                        crop: ArtworkCrop::default(),
+                    });
+                }
+            }
+        }
+        Message::Current => {
+            if let Some(e) = editable(state) {
+                if let Some(current) = variants(&e.base)[e.variant.index()] {
+                    e.overrides[e.variant.index()] = Some(ArtworkOverride {
+                        source: ArtworkSelection::Existing { iid: current.iid },
+                        crop: current.crop,
+                    });
+                }
             }
         }
         Message::Automatic => {
@@ -550,6 +610,7 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::PickFile => {
             if let Some(e) = editable(state) {
+                e.search.cancel();
                 e.busy = true;
                 let visit = e.visit;
                 work = task(async move {
@@ -676,6 +737,70 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
 fn editable(state: &mut State) -> Option<&mut Editor> {
     state.domains.ui.state.artwork.editor.as_mut().filter(|e| {
         !e.busy && !e.unknown && !e.conflict && e.pending_upload.is_none()
+    })
+}
+fn search_task(
+    state: &mut State,
+    input: Option<String>,
+) -> Task<DomainMessage> {
+    use futures::future::{AbortHandle, Abortable};
+    let art = &state.domains.ui.state.artwork;
+    if !art.session.as_ref().is_some_and(ArtworkSession::current) {
+        return Task::none();
+    }
+    let Some(authority) = ContentTaskAuthority::capture(state)
+        .filter(|a| a.is_current(state) && a.snapshot.is_some())
+    else {
+        return Task::none();
+    };
+    let generation = art.generation;
+    let api = state.api_service.clone();
+    let Some(e) = editable(state) else {
+        return Task::none();
+    };
+    e.search.cancel();
+    if let Some(input) = input {
+        e.search.query = input;
+    }
+    let query = e.search.query.trim().to_owned();
+    if query.is_empty() {
+        return Task::none();
+    }
+    if query.chars().count() > 256 {
+        e.search.error = Some("Use at most 256 characters.".into());
+        return Task::none();
+    }
+    let request = candidates::Request {
+        id: Uuid::new_v4(),
+        generation,
+        visit: e.visit,
+        entity: e.entity,
+        variant: e.variant,
+        authority,
+    };
+    let (abort, registration) = AbortHandle::new_pair();
+    e.search.request = Some(request.clone());
+    e.search.loading = true;
+    e.search.abort = Some(Arc::new(candidates::AbortOnDrop(abort)));
+    task(async move {
+        let result = Abortable::new(
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                let page = api
+                    .global_search(candidates::request(&query))
+                    .await
+                    .map_err(|_| candidates::Failure::Unavailable)?;
+                candidates::project(
+                    page,
+                    request.authority.snapshot.as_ref().unwrap(),
+                    request.variant,
+                )
+            },
+            registration,
+        )
+        .await
+        .unwrap_or(Err(candidates::Failure::Canceled));
+        Message::CandidatesLoaded(request, result)
     })
 }
 fn variants(p: &ArtworkPresentation) -> [Option<&ArtworkVariant>; 3] {
@@ -806,6 +931,7 @@ fn prepare_save(
         command: request.clone(),
     };
     let record = journal::Record::new(journal.scope(), e, request);
+    e.search.cancel();
     e.busy = true;
     Some((identity, record))
 }
@@ -856,6 +982,7 @@ fn close_task(art: &mut ArtworkState) -> Task<DomainMessage> {
         e.uploads.iter().map(|s| s.upload.upload_id).collect();
     uploads.extend(e.pending_upload.as_ref().map(|f| f.id));
     let visit = e.visit;
+    e.search.cancel();
     e.busy = true;
     task(async move {
         let cleanup = async {
@@ -876,121 +1003,4 @@ fn close_task(art: &mut ArtworkState) -> Task<DomainMessage> {
                 });
         Message::Closed(visit, result)
     })
-}
-fn candidates(state: &State, entity: Entity) -> Vec<(String, Uuid)> {
-    use super::views::library_surface::card_summaries;
-    use ferrex_model::{MediaID, SeriesID};
-    use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
-    let expected_library = match entity {
-        Entity::Collection(id) => {
-            super::collections::member_media::expected_library(
-                state,
-                ferrex_core::api::types::collections::CollectionId(id),
-            )
-        }
-        Entity::Channel(_) => None,
-    };
-    let mut media = vec![];
-    if let Entity::Collection(id) = entity {
-        if let Some(tab) = super::collections::collections_tab(state) {
-            if let Some(published) = tab
-                .workspaces
-                .get(&ferrex_core::api::types::collections::CollectionId(id))
-                .and_then(|workspace| workspace.published())
-            {
-                media.extend(
-                    published
-                        .members
-                        .iter()
-                        .map(|m| (m.title.clone(), m.media_id)),
-                );
-            }
-        }
-    } else if let Entity::Channel(id) = entity {
-        if let Some(board) =
-            state.domains.ui.state.channels.personal.boards.get(&id)
-        {
-            for source in &board.sources {
-                if let Some(media_id) = source_media(source) {
-                    media.push((source.title.clone(), media_id));
-                }
-            }
-        }
-        if let Some(def) = state
-            .domains
-            .ui
-            .state
-            .channels
-            .definitions
-            .iter()
-            .find(|d| d.id == id)
-        {
-            media.extend(
-                def.preview
-                    .entries
-                    .iter()
-                    .map(|e| (e.title.clone(), e.source_media_id)),
-            );
-        }
-    }
-    let mut result = vec![];
-    let mut seen = HashSet::new();
-    if let Some(p) = state.domains.ui.state.artwork.presentations.get(&entity) {
-        for v in variants(p).into_iter().flatten() {
-            if seen.insert(v.iid) {
-                result.push(("Current artwork".into(), v.iid));
-            }
-        }
-    }
-    for (title, media) in media {
-        let media = if matches!(media, MediaID::Episode(_)) {
-            ContentTaskAuthority::capture(state)
-                .filter(|authority| authority.is_current(state))
-                .and_then(|authority| authority.snapshot)
-                .and_then(|grant| {
-                    state
-                        .domains
-                        .ui
-                        .state
-                        .repo_accessor
-                        .qualified_media(
-                            &grant,
-                            None,
-                            &[QualifiedMediaQuery {
-                                media_id: media,
-                                expected_library,
-                            }],
-                        )
-                        .ok()?
-                        .records
-                        .pop()
-                        .flatten()
-                })
-                .and_then(|record| match record.media {
-                    QualifiedMedia::Episode(episode) => Some(MediaID::Series(
-                        SeriesID(episode.get().series_id.0),
-                    )),
-                    _ => None,
-                })
-                .unwrap_or(media)
-        } else {
-            media
-        };
-        // The visible collection card can be ready without a full archive.
-        // Reuse its admitted summary and qualified archive fallback.
-        let iid = card_summaries::lookup(state, media, expected_library)
-            .and_then(|card| card.summary)
-            .and_then(|summary| summary.poster_iid);
-        if let Some(iid) = iid {
-            if seen.insert(iid) {
-                result.push((title, iid));
-            }
-        }
-    }
-    result
-}
-fn source_media(
-    source: &super::channels::authoring::personal::model::DraftSource,
-) -> Option<ferrex_model::MediaID> {
-    source.target.media_id()
 }

@@ -16,6 +16,8 @@ class ArtworkController(val authority: CollectionAuthority, private val transpor
     private val reads = mutableSetOf<ArtworkEntity>()
     private var closed = false
     private var storageBlocked = false
+    private var candidateJob: Job? = null
+    private var candidateSerial = 0L
     private fun admitted() = !closed && !storageBlocked && current()
     init {
         try { mutable.value = mutable.value.copy(draft = journal.load(), message = null) }
@@ -29,7 +31,48 @@ class ArtworkController(val authority: CollectionAuthority, private val transpor
             else -> if(admitted()) mutable.value = mutable.value.copy(supported = false)
         } }
     }
-    fun close() { closed = true }
+    fun close() { closed = true; clearCandidateSearch() }
+    fun clearCandidateSearch() {
+        candidateJob?.cancel(); candidateJob = null
+        mutable.value = mutable.value.copy(search = ArtworkCandidateSearch(serial = ++candidateSerial))
+    }
+    private fun canSearch() = admitted() && state.value.supported && !state.value.busy &&
+        state.value.draft?.let { !it.pending && !it.conflict } == true
+
+    fun searchCandidates(slot: ArtworkSlot, text: String, retry: Boolean = false) {
+        val d = state.value.draft
+        if (!canSearch() || d == null) { clearCandidateSearch(); return }
+        val query = text.trim()
+        val previous = state.value.search
+        if (!retry && previous.commandId == d.command.command_id && previous.slot == slot && previous.query == query) return
+        clearCandidateSearch()
+        val serial = candidateSerial
+        val tooLong = query.codePointCount(0, query.length) > ArtworkSearchLimits.QUERY
+        mutable.value = mutable.value.copy(search = ArtworkCandidateSearch(serial, d.command.command_id, slot, query,
+            loading = query.isNotEmpty() && !tooLong, error = if (tooLong) "Use at most 256 characters." else null))
+        if (query.isEmpty() || tooLong) return
+        candidateJob = scope.launch {
+            delay(ArtworkSearchLimits.DEBOUNCE_MS)
+            val result = transport.candidates(authority, slot, query)
+            currentCoroutineContext().ensureActive()
+            if (!canSearch()) { if (state.value.search.serial == serial) clearCandidateSearch(); return@launch }
+            val active = state.value.search
+            if (active.serial != serial || state.value.draft?.command?.command_id != d.command.command_id) return@launch
+            mutable.value = mutable.value.copy(search = when (result) {
+                is ApiResult.Success -> active.copy(loading = false, choices = result.data.choices.take(ArtworkSearchLimits.CHOICES), more = result.data.more)
+                else -> active.copy(loading = false, error = "Artwork search could not be completed. Try again.")
+            })
+        }
+    }
+    fun selectCandidate(serial: Long, choice: ArtworkChoice): Boolean {
+        val s = state.value.search
+        val d = state.value.draft ?: return false
+        if (!canSearch() || s.loading || s.serial != serial || s.commandId != d.command.command_id ||
+            s.slot == null || choice !in s.choices || (s.slot != ArtworkSlot.Thumbnail && choice.key.category != s.slot.category)) return false
+        val value = ArtworkOverride(ArtworkSource("existing", iid = choice.key.iid))
+        edit(s.slot, value)
+        return state.value.draft?.command?.variant(s.slot) == value
+    }
     fun refresh(entity: ArtworkEntity) {
         if (!admitted() || !state.value.supported || !reads.add(entity)) return
         scope.launch { try { when(val r = transport.read(authority, entity)) {
@@ -109,6 +152,7 @@ class ArtworkController(val authority: CollectionAuthority, private val transpor
         if(!state.value.supported) { message("Artwork editing is unavailable. Check the connection and server version."); return }
         // Do not silently commit with a selected upload still unresolved.
         if(d.stages.any { it.uploaded == null }) { message("Retry or discard the unfinished upload before saving."); return }
+        clearCandidateSearch()
         if(!d.pending && !setDraft(d.copy(pending = true))) return
         dispatch()
     }
@@ -144,6 +188,7 @@ class ArtworkController(val authority: CollectionAuthority, private val transpor
     fun dismiss(): Boolean {
         val d = state.value.draft ?: return true
         if(!admitted() || state.value.busy || d.pending) { message("Wait for the current operation, or retry the unconfirmed save before leaving."); return false }
+        clearCandidateSearch()
         if(!setDraft(null)) return false
         cleanup(d.stages); mutable.value = mutable.value.copy(message = null); return true
     }

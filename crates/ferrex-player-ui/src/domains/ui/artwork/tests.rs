@@ -69,8 +69,7 @@ fn pending(
                 None,
             ],
             variant: Variant::Poster,
-            candidates: vec![],
-            query: String::new(),
+            search: candidates::Search::default(),
             uploads: vec![Staged {
                 upload,
                 preview: None,
@@ -100,6 +99,345 @@ fn acknowledged(record: &journal::Record) -> ArtworkPresentation {
         backdrop: None,
         thumbnail: None,
     }
+}
+
+fn search_editor(entity: Entity) -> Editor {
+    let base = ArtworkPresentation {
+        revision: 3,
+        backdrop: Some(ArtworkVariant {
+            iid: Uuid::new_v4(),
+            origin: ArtworkOrigin::Selected,
+            crop: ArtworkCrop {
+                x: 100,
+                y: 200,
+                width: 5000,
+                height: 6000,
+            },
+        }),
+        ..Default::default()
+    };
+    Editor {
+        entity,
+        return_entity: entity,
+        title: "QA".into(),
+        visit: Uuid::new_v4(),
+        overrides: overrides(&base),
+        base,
+        variant: Variant::Poster,
+        search: candidates::Search::default(),
+        uploads: vec![],
+        pending_upload: None,
+        command: None,
+        busy: false,
+        unknown: false,
+        conflict: false,
+        error: Some("Preserved mutation notice".into()),
+    }
+}
+fn search_page(
+    mut media: ferrex_model::Media,
+    grant: &ContentAccessSnapshot,
+    poster: Uuid,
+) -> ferrex_core::api::types::search::GlobalSearchResponse {
+    use ferrex_core::{api::types::search::*, player_prelude::MediaOps};
+    if let ferrex_model::Media::Movie(movie) = &mut media {
+        movie.id = ferrex_model::MovieID(Uuid::new_v4());
+        movie.details.primary_poster_iid = Some(poster);
+    }
+    let id = media.media_id();
+    GlobalSearchResponse {
+        groups: vec![GlobalSearchGroup {
+            id: format!("{id:?}"),
+            card: GlobalSearchCard {
+                id: format!("{id:?}"),
+                media_id: id,
+                library_id: grant.permitted_library_ids[0],
+                title: "Unrelated authorized QA title".into(),
+                subtitle: None,
+                year: None,
+                poster_iid: Some(poster),
+                poster_path: Some("ignored-public-path".into()),
+                media,
+            },
+            primary_match: None,
+            episodes: vec![],
+            total_matching_episodes: 0,
+        }],
+        total_groups: 1,
+        next_cursor: None,
+        policy_revision: grant.policy_revision,
+        group_type: None,
+    }
+}
+
+#[tokio::test]
+async fn candidate_search_admits_unrelated_cold_cache_source_without_changing_other_crops_or_members()
+ {
+    use ferrex_core::player_prelude::MediaOps;
+    let (mut state, collection, media) =
+        super::super::collections::hydration::tests::fixture(1).await;
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    let grant = authority.snapshot.as_ref().unwrap();
+    let poster = Uuid::new_v4();
+    let response = search_page(media[0].clone(), grant, poster);
+    let unrelated = response.groups[0].card.media_id;
+    assert_ne!(unrelated, media[0].media_id());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&unrelated)
+            .is_err()
+    );
+    let page = candidates::project(response, grant, Variant::Poster).unwrap();
+    let mut editor = search_editor(Entity::Collection(collection.0));
+    let original_base = editor.base.clone();
+    let original_backdrop = editor.overrides[1].clone();
+    let generation = Uuid::new_v4();
+    let request = candidates::Request {
+        id: Uuid::new_v4(),
+        generation,
+        visit: editor.visit,
+        entity: editor.entity,
+        variant: editor.variant,
+        authority: authority.clone(),
+    };
+    let token = CandidateSelection {
+        request: request.id,
+        visit: editor.visit,
+        variant: Variant::Poster,
+        iid: poster,
+    };
+    editor.search.request = Some(request.clone());
+    editor.search.loading = true;
+    state.domains.ui.state.artwork = ArtworkState {
+        authority: Some(authority),
+        generation,
+        editor: Some(editor),
+        ..Default::default()
+    };
+    drop(update(
+        &mut state,
+        Message::CandidatesLoaded(request, Ok(page)),
+    ));
+    let editor = state.domains.ui.state.artwork.editor.as_ref().unwrap();
+    assert_eq!(editor.search.choices[0].iid, poster);
+    assert_eq!(editor.base, original_base);
+    assert_eq!(editor.overrides[1], original_backdrop);
+    assert_eq!(editor.error.as_deref(), Some("Preserved mutation notice"));
+    drop(update(&mut state, Message::Select(token)));
+    let editor = state.domains.ui.state.artwork.editor.as_ref().unwrap();
+    assert_eq!(
+        editor.overrides[0].as_ref().unwrap().source,
+        ArtworkSelection::Existing { iid: poster }
+    );
+    assert_eq!(editor.overrides[1], original_backdrop);
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&unrelated)
+            .is_err()
+    );
+    let members = super::super::collections::collections_tab(&state)
+        .unwrap()
+        .workspaces[&collection]
+        .published()
+        .unwrap();
+    assert_eq!(members.members.len(), 1);
+    assert_eq!(members.members[0].media_id, media[0].media_id());
+}
+
+#[tokio::test]
+async fn candidate_search_refuses_retired_requests_foreign_libraries_and_policy_changes()
+ {
+    let (mut state, collection, media) =
+        super::super::collections::hydration::tests::fixture(1).await;
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    let grant = authority.snapshot.as_ref().unwrap();
+    let poster = Uuid::new_v4();
+    let valid = search_page(media[0].clone(), grant, poster);
+    let mut foreign = valid.clone();
+    foreign.groups[0].card.library_id = ferrex_model::LibraryId(Uuid::new_v4());
+    assert!(candidates::project(foreign, grant, Variant::Poster).is_err());
+    let mut newer = valid.clone();
+    newer.policy_revision += 1;
+    assert!(matches!(
+        candidates::project(newer, grant, Variant::Poster),
+        Err(candidates::Failure::NewPolicy)
+    ));
+    let mut editor = search_editor(Entity::Collection(collection.0));
+    let generation = Uuid::new_v4();
+    let old = candidates::Request {
+        id: Uuid::new_v4(),
+        generation,
+        visit: editor.visit,
+        entity: editor.entity,
+        variant: editor.variant,
+        authority: authority.clone(),
+    };
+    let mut fresh = old.clone();
+    fresh.id = Uuid::new_v4();
+    editor.search.request = Some(fresh.clone());
+    editor.search.loading = true;
+    let original = editor.overrides.clone();
+    state.domains.ui.state.artwork = ArtworkState {
+        authority: Some(authority.clone()),
+        generation,
+        editor: Some(editor),
+        ..Default::default()
+    };
+    drop(update(
+        &mut state,
+        Message::CandidatesLoaded(
+            old.clone(),
+            candidates::project(valid.clone(), grant, Variant::Poster),
+        ),
+    ));
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .search
+            .choices
+            .is_empty()
+    );
+    drop(update(
+        &mut state,
+        Message::Select(CandidateSelection {
+            request: old.id,
+            visit: old.visit,
+            variant: old.variant,
+            iid: poster,
+        }),
+    ));
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .overrides,
+        original
+    );
+    // Even a valid page for the newest request cannot cross a real grant change.
+    state.content_access.as_mut().unwrap().policy_revision += 1;
+    drop(update(
+        &mut state,
+        Message::CandidatesLoaded(
+            fresh,
+            candidates::project(valid, grant, Variant::Poster),
+        ),
+    ));
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .search
+            .choices
+            .is_empty()
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .artwork
+            .editor
+            .as_ref()
+            .unwrap()
+            .overrides,
+        original
+    );
+}
+
+#[tokio::test]
+async fn candidate_search_cannot_rewrite_unknown_command_or_recovery_journal() {
+    let (mut state, _, media) =
+        super::super::collections::hydration::tests::fixture(1).await;
+    state.server_url = "http://qa.invalid".into();
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    let grant = authority.snapshot.as_ref().unwrap();
+    let (_root, mut art, identity, original) =
+        pending(grant.account_id, grant.server_id);
+    art.authority = Some(authority.clone());
+    let editor = art.editor.as_mut().unwrap();
+    let poster = Uuid::new_v4();
+    let request = candidates::Request {
+        id: Uuid::new_v4(),
+        generation: art.generation,
+        visit: editor.visit,
+        entity: editor.entity,
+        variant: editor.variant,
+        authority: authority.clone(),
+    };
+    let token = CandidateSelection {
+        request: request.id,
+        visit: editor.visit,
+        variant: editor.variant,
+        iid: poster,
+    };
+    editor.search.request = Some(request.clone());
+    editor.search.choices.push(candidates::Choice {
+        title: "Search result".into(),
+        iid: poster,
+    });
+    assert!(editor.search.accepts(token, editor.visit, editor.variant));
+    assert!(art.accepts_save(&identity));
+    state.domains.ui.state.artwork = art;
+    // A valid current source cannot edit or replace the exact unconfirmed save.
+    let page = candidates::project(
+        search_page(media[0].clone(), grant, poster),
+        grant,
+        Variant::Poster,
+    )
+    .unwrap();
+    drop(update(
+        &mut state,
+        Message::CandidatesLoaded(request, Ok(page)),
+    ));
+    drop(update(&mut state, Message::Select(token)));
+    drop(update(
+        &mut state,
+        Message::Query("Replacement source".into()),
+    ));
+    let art = &state.domains.ui.state.artwork;
+    assert!(art.accepts_save(&identity));
+    assert_eq!(
+        art.editor.as_ref().unwrap().command.as_ref(),
+        Some(&original.command)
+    );
+    assert_eq!(
+        art.journal
+            .as_ref()
+            .unwrap()
+            .load()
+            .unwrap()
+            .unwrap()
+            .command,
+        original.command
+    );
+    assert_eq!(
+        art.editor.as_ref().unwrap().overrides[0],
+        original.command.poster
+    );
 }
 
 #[test]
@@ -237,105 +575,4 @@ fn retirement_sync_failure_republishes_and_retries_the_original_command() {
     assert!(journal.load().unwrap().is_none());
     assert!(art.recovery.is_none());
     assert!(art.editor.as_ref().unwrap().command.is_none());
-}
-
-#[tokio::test]
-async fn existing_artwork_uses_admitted_card_without_archive_and_refuses_stale_authority()
- {
-    use crate::domains::ui::{
-        library_ui::LibraryUiMessage,
-        views::library_surface::card_summaries as cards,
-    };
-    use ferrex_core::{
-        api::types::{
-            catalog_indices::AllLibraryIndexStamp,
-            home_rows::{HomeRowKey, HomeRowMember},
-            media_cards::MediaCardSummary,
-        },
-        player_prelude::MediaOps,
-    };
-    use ferrex_player_api::testing::stubs::api::{
-        HomeRowFixture, HomeRowsFixture, TestApiService,
-    };
-    use futures::StreamExt;
-
-    async fn card_output(task: Task<DomainMessage>) -> cards::Message {
-        let mut stream =
-            iced_runtime::task::into_stream(task).expect("card request");
-        while let Some(action) = stream.next().await {
-            if let iced_runtime::Action::Output(DomainMessage::Ui(
-                UiMessage::Library(LibraryUiMessage::CardSummaries(message)),
-            )) = action
-            {
-                return message;
-            }
-        }
-        panic!("card request completed without response");
-    }
-
-    let (mut state, collection, media) =
-        super::super::collections::hydration::tests::fixture(1).await;
-    let member = media[0].media_id();
-    let grant = state.content_access.clone().unwrap();
-    let poster = Uuid::new_v4();
-    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    api.set_home_rows_fixture(HomeRowsFixture {
-        stamp: AllLibraryIndexStamp {
-            account_id: grant.account_id,
-            server_id: grant.server_id,
-            policy_revision: grant.policy_revision,
-            corpus_revision: grant.corpus_revision,
-            catalog_sequence: 7,
-            watch_sequence: 8,
-        },
-        rows: vec![HomeRowFixture {
-            key: HomeRowKey::RecentlyAddedMovies,
-            query: None,
-            members: vec![HomeRowMember {
-                media_id: member,
-                library_id: grant.permitted_library_ids[0],
-                summary: Some(MediaCardSummary {
-                    title: "Saved title 0".into(),
-                    year: Some(2026),
-                    synopsis: None,
-                    poster_iid: Some(poster),
-                    backdrop_iid: None,
-                    theme_color: None,
-                    available_seasons: None,
-                    number_of_seasons: None,
-                }),
-                watch: None,
-                playback: None,
-            }],
-        }],
-    });
-    state.api_service = api;
-    let message = card_output(cards::reconcile(&mut state)).await;
-    drop(cards::update(&mut state, message));
-    let message = card_output(cards::ensure(&mut state, vec![member])).await;
-    drop(cards::update(&mut state, message));
-
-    assert!(
-        state
-            .domains
-            .ui
-            .state
-            .repo_accessor
-            .get_movie_yoke(&member)
-            .is_err()
-    );
-    assert_eq!(
-        cards::lookup(&state, member, Some(grant.permitted_library_ids[0]))
-            .and_then(|card| card.summary)
-            .and_then(|summary| summary.poster_iid),
-        Some(poster),
-        "the same admitted summary already renders the collection poster"
-    );
-    assert_eq!(
-        candidates(&state, Entity::Collection(collection.0)),
-        vec![("Saved title 0".into(), poster)]
-    );
-
-    state.content_access.as_mut().unwrap().policy_revision += 1;
-    assert!(candidates(&state, Entity::Collection(collection.0)).is_empty());
 }

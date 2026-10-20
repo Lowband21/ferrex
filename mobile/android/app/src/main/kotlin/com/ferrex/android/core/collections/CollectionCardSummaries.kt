@@ -6,6 +6,10 @@ import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.home.HomeJsonBounds
 import com.ferrex.android.core.image.*
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -15,6 +19,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /** Presentation only: never a canonical reference, executable detail, or membership change. */
 @Serializable
@@ -64,20 +70,37 @@ internal class CollectionCardSummaryReader(
             ?: return@withContext ApiResult.HttpError(403, "Content access changed")
         fun current() = credentials()?.authority == authority && ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)?.cacheKey == grant.cacheKey &&
             ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch
-        fun read(path: String, body: String?, maximum: Int): String {
+        suspend fun read(path: String, body: String?, maximum: Int): String {
             check(current())
+            currentCoroutineContext().ensureActive()
             val builder = Request.Builder().url(authority.serverUrl.trimEnd('/') + path)
                 .header("Authorization", "Bearer ${captured.accessToken}").header("Accept", "application/json")
             if (body == null) builder.get() else builder.post(body.toRequestBody("application/json".toMediaType()))
-            return client.newCall(builder.build()).execute().use { response ->
-                if (!response.isSuccessful) throw CardReadFailure(response.code)
-                val source = requireNotNull(response.body).source()
-                source.request(maximum.toLong() + 1)
-                require(source.buffer.size <= maximum)
-                val text = source.readUtf8()
-                HomeJsonBounds.check(text, maxArray = 50)
-                check(current())
-                text
+            return suspendCancellableCoroutine { continuation ->
+                val call = client.newCall(builder.build())
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: java.io.IOException) {
+                        if (continuation.isActive) continuation.resumeWithException(e)
+                    }
+                    override fun onResponse(call: Call, response: Response) {
+                        try {
+                            val text = response.use {
+                                if (!it.isSuccessful) throw CardReadFailure(it.code)
+                                val source = requireNotNull(it.body).source()
+                                source.request(maximum.toLong() + 1)
+                                require(source.buffer.size <= maximum)
+                                val value = source.readUtf8()
+                                HomeJsonBounds.check(value, maxArray = 50)
+                                check(current())
+                                value
+                            }
+                            if (continuation.isActive) continuation.resume(text)
+                        } catch (e: Exception) {
+                            if (continuation.isActive) continuation.resumeWithException(e)
+                        }
+                    }
+                })
             }
         }
         try {
@@ -105,7 +128,8 @@ internal class CollectionCardSummaryReader(
                 }
             }
             if (current()) ApiResult.Success(response.items) else ApiResult.HttpError(401, "Session changed")
-        } catch (e: CardReadFailure) { ApiResult.HttpError(e.status, "Card summary request failed") }
+        } catch (e: CancellationException) { throw e }
+        catch (e: CardReadFailure) { ApiResult.HttpError(e.status, "Card summary request failed") }
         catch (e: java.io.IOException) { ApiResult.NetworkError("Card summaries could not be loaded. Retry the collection.") }
         catch (e: IllegalArgumentException) { ApiResult.ParseError("Card summary response did not match the current request") }
         catch (e: IllegalStateException) { ApiResult.ParseError("Card summary authority changed") }

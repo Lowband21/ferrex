@@ -38,12 +38,25 @@ private fun ArtworkVariant?.override(): ArtworkOverride? = this?.takeIf { it.ori
 internal fun ArtworkDraft.requiresDiscardConfirmation(): Boolean = conflict || stages.isNotEmpty() ||
     ArtworkSlot.entries.any { command.variant(it) != base.variant(it).override() }
 data class ArtworkState(val supported: Boolean = false, val presentations: Map<ArtworkEntity, ArtworkPresentation> = emptyMap(),
-    val draft: ArtworkDraft? = null, val busy: Boolean = false, val message: String? = null)
+    val draft: ArtworkDraft? = null, val busy: Boolean = false, val message: String? = null,
+    val search: ArtworkCandidateSearch = ArtworkCandidateSearch())
 /** A queued close uses this command's latest edits, never a replacement editor's draft. */
 internal fun ArtworkState.currentDraftForClose(rendered: ArtworkDraft): ArtworkDraft? = draft?.takeIf {
     it.entity == rendered.entity && it.command.command_id == rendered.command.command_id
 }
-data class ArtworkChoice(val title: String, val key: ImageRequestKey)
+/** Read-only search state never enters the command/recovery journal. */
+data class ArtworkChoice(val title: String, val key: ImageRequestKey, val mediaId: com.ferrex.android.core.search.SearchMediaId,
+    val libraryId: String)
+data class ArtworkCandidatePage(val choices: List<ArtworkChoice>, val more: Boolean = false)
+data class ArtworkCandidateSearch(val serial: Long = 0, val commandId: String? = null, val slot: ArtworkSlot? = null,
+    val query: String = "", val loading: Boolean = false, val choices: List<ArtworkChoice> = emptyList(),
+    val more: Boolean = false, val error: String? = null)
+internal object ArtworkSearchLimits {
+    const val GROUPS = 20
+    const val CHOICES = 80
+    const val QUERY = 256
+    const val DEBOUNCE_MS = 250L
+}
 
 object ArtworkSourceSerializer : kotlinx.serialization.KSerializer<ArtworkSource> {
     override val descriptor = kotlinx.serialization.descriptors.buildClassSerialDescriptor("ArtworkSource")

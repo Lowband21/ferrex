@@ -57,13 +57,13 @@ internal class ArtworkViewModel : ViewModel() {
     return owner.bind(LocalContext.current.applicationContext, authority, transport, current, changed)
 }
 internal class ArtworkUi(val controller: ArtworkController?, val resolutions: Map<ImageRequestKey, ImageResolution>, val loader: ImageLoader?,
-    val demand: MutableMap<ImageRequestKey, Int>, val choices: List<ArtworkChoice>)
+    val demand: MutableMap<ImageRequestKey, Int>)
 internal val LocalArtworkUi = staticCompositionLocalOf<ArtworkUi?> { null }
 
 /** Visible images join the existing manifest scheduler. No direct IID/public-CDN or additional loader. */
 @Composable internal fun ArtworkHost(controller: ArtworkController?, resolutions: Map<ImageRequestKey, ImageResolution>, loader: ImageLoader?,
-    demand: MutableMap<ImageRequestKey, Int>, choices: List<ArtworkChoice>, content: @Composable () -> Unit) {
-    val ui = remember(controller, resolutions, loader, choices) { ArtworkUi(controller, resolutions, loader, demand, choices) }
+    demand: MutableMap<ImageRequestKey, Int>, content: @Composable () -> Unit) {
+    val ui = remember(controller, resolutions, loader) { ArtworkUi(controller, resolutions, loader, demand) }
     CompositionLocalProvider(LocalArtworkUi provides ui) {
         content()
         controller?.let { owner ->
