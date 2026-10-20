@@ -1,5 +1,8 @@
 //! Collection browsing over the feature's retained projection and occurrence
 //! actions. Complex edits use the same-app typed Desktop editor handoff.
+mod layout;
+pub(crate) use layout::{layout_ready, revealed, title_measured};
+
 use super::{
     browse,
     components::{
@@ -112,12 +115,33 @@ fn menu(id: CollectionId, member: &CollectionMember) -> Option<MenuActions> {
     })
 }
 pub fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
-    browse::geometry(state, mode, width)
+    let mut geometry = browse::geometry(state, mode, width);
+    if layout::constrained(state) {
+        let scale = state.domains.ui.state.size_provider.scale;
+        geometry.columns = 1;
+        geometry.card_width =
+            (width - 2.0 * browse::inset(state, width)).max(1.0);
+        geometry.card_height = (96.0 * scale)
+            .min((components::content_height(state) - 8.0 * scale).max(1.0))
+            + 60.0 * scale;
+        geometry.row_height = geometry.card_height + geometry.gap;
+    }
+    geometry
 }
 fn directory_geometry(state: &State, width: f32) -> SurfaceGeometry {
     let scale = state.domains.ui.state.size_provider.scale;
     let mut geometry = browse::geometry(state, ViewMode::Wide, width);
-    geometry.card_height = 290.0 * scale;
+    if layout::constrained(state) {
+        geometry.columns = 1;
+        geometry.card_width =
+            (width - 2.0 * browse::inset(state, width)).max(1.0);
+        // Stable across header/content focus, so the virtual occurrence does
+        // not change rows when its control pane yields the short body.
+        geometry.card_height = (290.0 * scale)
+            .min((components::content_height(state) - 16.0).max(1.0));
+    } else {
+        geometry.card_height = 290.0 * scale;
+    }
     geometry.row_height = geometry.card_height + geometry.gap;
     geometry
 }
@@ -128,6 +152,9 @@ fn directory_heading_height(state: &State) -> f32 {
         .max(sizes.scale_font(34.0) + sizes.scale(32.0))
 }
 pub fn directory_content_top(state: &State) -> f32 {
+    if layout::constrained(state) {
+        return layout::directory_toolbar_height(state);
+    }
     let scale = state.domains.ui.state.size_provider.scale;
     directory_heading_height(state)
         + 10.0 * scale
@@ -146,6 +173,9 @@ fn title_height(state: &State) -> f32 {
         .max(sizes.scale_font(34.0) + sizes.scale(20.0))
 }
 pub fn content_top(state: &State, id: CollectionId) -> f32 {
+    if layout::constrained(state) {
+        return layout::toolbar_height(state, id);
+    }
     let scale = state.domains.ui.state.size_provider.scale;
     let workspace = collections::collections_tab(state)
         .and_then(|tab| tab.workspaces.get(&id));
@@ -182,6 +212,9 @@ pub fn viewport_height(state: &State, surface: SurfaceId) -> f32 {
             let items = collections::collections_tab(state)
                 .and_then(|tab| tab.item_states.get(&id));
             let bottom = items.map_or(0.0, |items| {
+                if layout::constrained(state) {
+                    return 0.0;
+                }
                 if matches!(
                     items.load_state,
                     CollectionItemsLoadState::Error(_)
@@ -211,13 +244,19 @@ fn directory_card<'a>(
         UiShellMessage::ViewCollection(summary.identity.id).into();
     let presentation =
         crate::domains::ui::views::collections::collection_summary_row(summary);
+    let compact = layout::constrained(state);
+    let art_height = if compact {
+        (72.0 * scale).min((geometry.card_height - 16.0 * scale).max(1.0))
+    } else {
+        192.0 * scale
+    };
     let image: Element<'a, UiMessage> = image_for(summary.identity.id.0)
         .iid(summary.artwork.poster_iid)
         .skip_request(summary.artwork.poster_iid.is_none())
         .request_size(ImageSize::Poster(
             state.domains.settings.display.library_poster_quality,
         ))
-        .display_size(128.0 * scale, 192.0 * scale)
+        .display_size(art_height * 2.0 / 3.0, art_height)
         .tight_bounds()
         .radius(4.0 * scale)
         .priority(Priority::Visible)
@@ -226,41 +265,61 @@ fn directory_card<'a>(
         .hover_scale_enabled(false)
         .on_click(message.clone())
         .into();
-    let copy = column![
-        container(
-            label(summary.title.clone(), 28.0 * scale)
-                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-        )
-        .height(74.0 * scale)
-        .clip(true),
-        label(presentation.item_count, 22.0 * scale).color(components::MUTED),
-        container(
-            label(
-                summary.description.clone().unwrap_or_default(),
-                22.0 * scale
+    let copy = if compact {
+        // The card remains the existing Open action. Full title reading is in
+        // its detail; description and duplicate CTA do not displace identity.
+        column![
+            container(
+                label(summary.title.clone(), 28.0 * scale)
+                    .line_height(1.2)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                    .width(Length::Fill)
             )
-            .color(components::MUTED)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-        )
-        .height(76.0 * scale)
-        .clip(true),
-        action(
-            "Open collection",
-            format!("collection-open-button-{}", summary.identity.id),
-            message.clone(),
-            false,
-            nav::focused(state, &key),
-            scale
-        ),
-    ]
-    .spacing(8.0 * scale)
-    .width(Length::Fill);
+            .height(
+                (56.0 * 1.2 * scale)
+                    .min((geometry.card_height - 16.0 * scale).max(1.0))
+            )
+            .clip(true)
+        ]
+        .width(Length::Fill)
+    } else {
+        column![
+            container(
+                label(summary.title.clone(), 28.0 * scale)
+                    .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            )
+            .height(74.0 * scale)
+            .clip(true),
+            label(presentation.item_count, 22.0 * scale)
+                .color(components::MUTED),
+            container(
+                label(
+                    summary.description.clone().unwrap_or_default(),
+                    22.0 * scale
+                )
+                .color(components::MUTED)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+            )
+            .height(76.0 * scale)
+            .clip(true),
+            action(
+                "Open collection",
+                format!("collection-open-button-{}", summary.identity.id),
+                message.clone(),
+                false,
+                nav::focused(state, &key),
+                scale
+            ),
+        ]
+        .spacing(8.0 * scale)
+        .width(Length::Fill)
+    };
     let body: Element<'a, UiMessage> = container(
         row![image, copy]
             .spacing(18.0 * scale)
             .align_y(iced::Alignment::Center),
     )
-    .padding(16.0 * scale)
+    .padding(if compact { 4.0 * scale } else { 16.0 * scale })
     .width((geometry.card_width - 8.0 * scale).max(1.0))
     .height((geometry.card_height - 8.0 * scale).max(1.0))
     .style(|_| container::Style {
@@ -280,7 +339,10 @@ fn directory_card<'a>(
     )
 }
 pub fn view(state: &State) -> Element<'_, UiMessage> {
-    super::components::input_scope::content(state, directory(state))
+    super::components::input_scope::content(
+        state,
+        layout::observe(state, directory(state)),
+    )
 }
 
 fn directory(state: &State) -> Element<'_, UiMessage> {
@@ -288,26 +350,36 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
     let tab = collections::collections_tab(state);
     let summaries = tab.map(|t| t.summaries.as_slice()).unwrap_or(&[]);
     let refresh_key = nav::key("collections-controls", "refresh", "activate");
-    let heading = row![
-        label("Collections", 34.0 * scale),
-        Space::new().width(Length::Fill),
-        action(
-            "Refresh",
-            nav::widget_id(&refresh_key),
-            M::Refresh.into(),
-            false,
-            nav::focused(state, &refresh_key),
-            scale
-        )
-    ]
+    let compact = layout::constrained(state);
+    let refresh = action(
+        "Refresh",
+        nav::widget_id(&refresh_key),
+        M::Refresh.into(),
+        false,
+        nav::focused(state, &refresh_key),
+        scale,
+    );
+    let heading = if compact {
+        row![Space::new().width(Length::Fill), refresh]
+    } else {
+        row![
+            label("Collections", 34.0 * scale),
+            Space::new().width(Length::Fill),
+            refresh
+        ]
+    }
     .align_y(iced::Alignment::Center);
     let mut content = column![
         container(heading)
             .padding([
-                16.0 * scale,
+                if compact { 4.0 * scale } else { 16.0 * scale },
                 browse::inset(state, state.window_size.width)
             ])
-            .height(directory_heading_height(state))
+            .height(if compact {
+                64.0 * scale
+            } else {
+                directory_heading_height(state)
+            })
     ]
     .spacing(10.0 * scale);
     if let Some(CollectionsLoadState::Error(error)) = tab.map(|t| &t.load_state)
@@ -397,6 +469,29 @@ fn directory(state: &State) -> Element<'_, UiMessage> {
         })
         .into()
     };
+    if compact {
+        if summaries.is_empty() {
+            return scrollable(content.push(body))
+                .id(layout::DIRECTORY_TOOLBAR)
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .into();
+        }
+        let height = layout::directory_toolbar_height(state);
+        return column![
+            container(
+                scrollable(content)
+                    .id(layout::DIRECTORY_TOOLBAR)
+                    .height(Length::Fill)
+            )
+            .height(height)
+            .clip(true),
+            body
+        ]
+        .height(Length::Fill)
+        .width(Length::Fill)
+        .into();
+    }
     content
         .push(body)
         .height(Length::Fill)
@@ -556,11 +651,72 @@ fn member_card<'a>(
                     state.domains.ui.state.tenfoot_library.selected_menu,
                 ),
                 context_menu: menu(id, member).is_some(),
-                native_caption: mode == ViewMode::Posters,
+                native_caption: mode == ViewMode::Posters
+                    && !layout::constrained(state),
             },
             menu(id, member).is_some(),
         )
     };
+    if layout::constrained(state) && actionable(member) {
+        let primary_height = (96.0 * scale)
+            .min((components::content_height(state) - 8.0 * scale).max(1.0));
+        let inner_height = (primary_height - 16.0 * scale).max(1.0);
+        let art_height =
+            (72.0 * scale).min((inner_height - 8.0 * scale).max(1.0));
+        let primary = container(
+            row![
+                make_poster(art_height * 2.0 / 3.0, art_height),
+                container(
+                    label(member.title.clone(), 22.0 * scale)
+                        .line_height(1.2)
+                        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                        .width(Length::Fill)
+                )
+                .height(52.8 * scale)
+                .clip(true)
+                .width(Length::Fill)
+            ]
+            .spacing(12.0 * scale)
+            .align_y(iced::Alignment::Center),
+        )
+        .padding(4.0 * scale)
+        .height(inner_height)
+        .width(Length::Fill);
+        let primary = keyboard_action_with_id(
+            frame(
+                mouse_area(primary).on_press(details.clone()).into(),
+                nav::focused(state, &primary_key),
+                scale,
+            ),
+            details.clone(),
+            scale,
+            nav::widget_id(&primary_key),
+        );
+        let secondary: Element<'a, UiMessage> = menu(id, member).map_or_else(
+            || Space::new().height(56.0 * scale).into(),
+            |menu| {
+                container(action(
+                    "Title actions",
+                    nav::widget_id(&menu_key),
+                    UiMessage::PosterMenu(PosterMenuMessage::Open(menu.poster)),
+                    false,
+                    nav::focused(state, &menu_key),
+                    scale,
+                ))
+                .padding([4.0 * scale, 0.0])
+                .height(56.0 * scale)
+                .into()
+            },
+        );
+        return column![
+            container(primary).padding([4.0 * scale, 0.0]),
+            secondary
+        ]
+        .spacing(4.0 * scale)
+        .width(geometry.card_width)
+        .height(geometry.card_height)
+        .into();
+    }
     let actions: Element<'a, UiMessage> = if let Some(menu) = menu(id, member) {
         row![
             action(
@@ -672,7 +828,11 @@ fn member_card<'a>(
     }
 }
 pub fn detail(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
-    super::components::input_scope::content(state, detail_content(state, id))
+    super::components::input_scope::content_with_keyboard(
+        state,
+        layout::observe(state, detail_content(state, id)),
+        layout::reading(state, id).is_none(),
+    )
 }
 
 fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
@@ -697,7 +857,7 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
                         None
                     }
                 });
-        return container(
+        let content = container(
             column![
                 label(
                     error
@@ -732,8 +892,16 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
             ]
             .spacing(20.0 * scale),
         )
-        .padding(32.0 * scale)
-        .into();
+        .padding(32.0 * scale);
+        return if layout::constrained(state) {
+            scrollable(content)
+                .id(layout::DETAIL_TOOLBAR)
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .into()
+        } else {
+            content.into()
+        };
     };
     let controls = row(toolbar_actions(state, id).into_iter().map(
         |(key, title, message, selected)| {
@@ -752,39 +920,80 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
         },
     ))
     .spacing(8.0 * scale);
-    let mut body = column![
+    let compact = layout::constrained(state);
+    let title: Element<'_, UiMessage> = if compact {
+        layout::title(state, id, definition.summary.title.clone())
+    } else {
         container(label(
             definition.summary.title.clone(),
-            state.domains.ui.state.size_provider.scale_font(34.0)
+            state.domains.ui.state.size_provider.scale_font(34.0),
         ))
         .padding([10.0 * scale, browse::inset(state, state.window_size.width)])
         .height(title_height(state))
-        .clip(true),
+        .clip(true)
+        .into()
+    };
+    let mut heading = column![title].spacing(10.0 * scale);
+    if compact {
+        heading = heading.push(container(label(
+            crate::domains::ui::views::collections::collection_summary_row(&definition.summary).item_count,
+            22.0 * scale).color(components::MUTED))
+            .padding([0.0,browse::inset(state,state.window_size.width)]));
+    }
+    heading = heading.push(
         scrollable(controls)
-            .id("tenfoot-collection-controls")
+            .id(layout::ACTIONS)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::default()
                     .width(4.0 * scale)
-                    .scroller_width(4.0 * scale)
+                    .scroller_width(4.0 * scale),
             ))
-            .height(64.0 * scale)
-    ]
-    .spacing(10.0 * scale);
+            .height(64.0 * scale),
+    );
     let workspace = tab.and_then(|t| t.workspaces.get(&id));
     if let Some(error) = workspace.and_then(|w| w.error.as_ref()) {
-        body = body.push(
+        heading = heading.push(
             container(label(error.clone(), 22.0 * scale))
                 .height(52.0 * scale)
                 .clip(true),
         );
     }
     if let Some(context) = workspace.and_then(|w| w.context_text()) {
-        body = body.push(
+        heading = heading.push(
             container(label(context, 22.0 * scale).color(components::MUTED))
                 .height(52.0 * scale)
                 .clip(true),
         );
     }
+    if compact {
+        heading = heading.push(page_controls(
+            state,
+            id,
+            tab.and_then(|t| t.item_states.get(&id)),
+        ));
+    }
+    let toolbar_height = layout::toolbar_height(state, id);
+    let toolbar: Element<'_, UiMessage> = if compact {
+        container(
+            scrollable(heading)
+                .id(layout::DETAIL_TOOLBAR)
+                .height(Length::Fill)
+                .width(Length::Fill),
+        )
+        .height(toolbar_height)
+        .clip(true)
+        .into()
+    } else {
+        heading.into()
+    };
+    if compact && toolbar_height > 0.0 {
+        return container(toolbar)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .into();
+    }
+    let mut body =
+        column![toolbar].spacing(if compact { 0.0 } else { 10.0 * scale });
     let input = workspace.and_then(|w| w.library_input());
     let mode = library_surface::retained(state)
         .preferences
@@ -852,34 +1061,48 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
             .into()
         };
     body = body.push(grid);
-    if let Some(items) = tab.and_then(|t| t.item_states.get(&id)) {
+    if !compact {
+        body = body.push(page_controls(
+            state,
+            id,
+            tab.and_then(|t| t.item_states.get(&id)),
+        ));
+    }
+    body.width(Length::Fill).height(Length::Fill).into()
+}
+fn page_controls<'a>(
+    state: &'a State,
+    id: CollectionId,
+    items: Option<&'a CollectionItemsState>,
+) -> Element<'a, UiMessage> {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let mut body = column![].spacing(10.0 * scale);
+    if let Some(items) = items {
         if let CollectionItemsLoadState::Error(error) = &items.load_state {
-            body = body.push(
-                row![
-                    label(error.clone(), 22.0 * scale),
-                    action(
-                        "Retry items",
-                        nav::widget_id(&nav::key(
-                            "collection-pages",
-                            id.to_string(),
-                            "retry"
-                        )),
-                        retry_items(id, items),
-                        false,
-                        nav::focused(
-                            state,
-                            &nav::key(
-                                "collection-pages",
-                                id.to_string(),
-                                "retry"
-                            )
-                        ),
-                        scale
-                    )
-                ]
-                .spacing(16.0 * scale)
-                .height(52.0 * scale),
+            let key = nav::key("collection-pages", id.to_string(), "retry");
+            let retry = action(
+                "Retry items",
+                nav::widget_id(&key),
+                retry_items(id, items),
+                false,
+                nav::focused(state, &key),
+                scale,
             );
+            let error: Element<'_, UiMessage> = if layout::constrained(state) {
+                column![
+                    label(error.clone(), 22.0 * scale).width(Length::Fill),
+                    retry
+                ]
+                .spacing(8.0 * scale)
+                .width(Length::Fill)
+                .into()
+            } else {
+                row![label(error.clone(), 22.0 * scale), retry]
+                    .spacing(16.0 * scale)
+                    .height(52.0 * scale)
+                    .into()
+            };
+            body = body.push(error);
         }
         if has_more_action(items) {
             let key = nav::key("collection-pages", id.to_string(), "more");
@@ -902,8 +1125,9 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
             );
         }
     }
-    body.width(Length::Fill).height(Length::Fill).into()
+    body.width(Length::Fill).into()
 }
+
 pub fn scene(state: &State) -> Scene {
     let scale = state.domains.ui.state.size_provider.scale;
     let tab = collections::collections_tab(state);
@@ -948,7 +1172,7 @@ pub fn scene(state: &State) -> Scene {
                 modal_close: None,
             };
         }
-        let mut targets = Vec::new();
+        let mut targets = layout::title_targets(state, id);
         let mut x = 0.0;
         for (key, title, message, _) in toolbar_actions(state, id) {
             let width =
@@ -957,13 +1181,20 @@ pub fn scene(state: &State) -> Scene {
                 key,
                 FocusRect::new(
                     x,
-                    title_height(state) + 10.0 * scale,
+                    if layout::constrained(state) {
+                        0.0
+                    } else {
+                        title_height(state) + 10.0 * scale
+                    },
                     width,
                     56.0 * scale,
                 ),
                 message,
             );
-            target.reveal = Some(("tenfoot-collection-controls", true, x));
+            if layout::constrained(state) {
+                target.parent =
+                    Some(layout::parent(state, id, &target.node.id.action));
+            }
             targets.push(target);
             x += width + 8.0 * scale;
         }
@@ -987,7 +1218,12 @@ pub fn scene(state: &State) -> Scene {
                     member_key(id, member, "details"),
                     FocusRect::new(
                         x,
-                        content_top(state, id) + 8.0 + top,
+                        if layout::constrained(state) {
+                            74.0 * scale
+                        } else {
+                            content_top(state, id)
+                        } + 8.0
+                            + top,
                         geometry.card_width,
                         (geometry.card_height - 64.0 * scale).max(1.0),
                     ),
@@ -1009,8 +1245,11 @@ pub fn scene(state: &State) -> Scene {
                     target.parent = Some(member_key(id, member, "details"));
                     target.node.rect = FocusRect::new(
                         x,
-                        content_top(state, id)
-                            + 8.0
+                        if layout::constrained(state) {
+                            74.0 * scale
+                        } else {
+                            content_top(state, id)
+                        } + 8.0
                             + top
                             + geometry.card_height
                             - 56.0 * scale,
@@ -1021,7 +1260,7 @@ pub fn scene(state: &State) -> Scene {
                         PosterMenuMessage::Open(poster_key(id, member)),
                     );
                     targets.push(target.clone());
-                    if mode == ViewMode::Wide {
+                    if mode == ViewMode::Wide && !layout::constrained(state) {
                         targets.last_mut().unwrap().horizontal_ends = Some((
                             false,
                             index % geometry.columns + 1 == geometry.columns
@@ -1044,8 +1283,11 @@ pub fn scene(state: &State) -> Scene {
                     nav::key("collection-pages", id.to_string(), "more"),
                     FocusRect::new(
                         0.0,
-                        content_top(state, id)
-                            + 8.0
+                        if layout::constrained(state) {
+                            74.0 * scale
+                        } else {
+                            content_top(state, id)
+                        } + 8.0
                             + input.rows.len().div_ceil(geometry.columns)
                                 as f32
                                 * geometry.row_height,
@@ -1070,8 +1312,11 @@ pub fn scene(state: &State) -> Scene {
                 nav::key("collection-pages", id.to_string(), "retry"),
                 FocusRect::new(
                     0.0,
-                    content_top(state, id)
-                        + 8.0
+                    if layout::constrained(state) {
+                        74.0 * scale
+                    } else {
+                        content_top(state, id)
+                    } + 8.0
                         + count.div_ceil(geometry.columns) as f32
                             * geometry.row_height,
                     260.0 * scale,
@@ -1117,7 +1362,12 @@ pub fn scene(state: &State) -> Scene {
                 FocusRect::new(
                     (index % geometry.columns) as f32
                         * (geometry.card_width + geometry.gap),
-                    directory_content_top(state) + 8.0 + top,
+                    (if layout::constrained(state) {
+                        74.0 * scale
+                    } else {
+                        directory_content_top(state)
+                    }) + 8.0
+                        + top,
                     geometry.card_width,
                     geometry.card_height,
                 ),

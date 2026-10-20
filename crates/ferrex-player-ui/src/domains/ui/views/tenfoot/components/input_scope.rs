@@ -11,9 +11,20 @@ pub fn content<'a, Message: 'a>(
     state: &crate::state::State,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {
+    content_with_keyboard(state, content, true)
+}
+
+/// A logical read-only stop may own keys while retaining the native child
+/// tree, just as the shared header does. Ignored keys reach its logical owner.
+pub fn content_with_keyboard<'a, Message: 'a>(
+    state: &crate::state::State,
+    content: Element<'a, Message>,
+    native_keyboard: bool,
+) -> Element<'a, Message> {
     Element::new(Content {
         content,
-        active: state.domains.ui.state.tenfoot_shell.header_focus.is_none(),
+        active: native_keyboard
+            && state.domains.ui.state.tenfoot_shell.header_focus.is_none(),
     })
 }
 

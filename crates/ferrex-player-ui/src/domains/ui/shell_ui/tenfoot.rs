@@ -155,6 +155,22 @@ pub enum Message {
         scroll: Id,
         measurement: crate::common::input_focus::RevealMeasurement,
     },
+    CollectionsLayoutReady {
+        key: crate::common::focus::SemanticFocusKey,
+        witness: tenfoot::components::measure::LayoutWitness,
+    },
+    CollectionsTitleMeasured {
+        key: String,
+        height: f32,
+        witness: tenfoot::components::measure::LayoutWitness,
+    },
+    CollectionsRevealed {
+        key: crate::common::focus::SemanticFocusKey,
+        witness: tenfoot::components::measure::LayoutWitness,
+        scroll: Id,
+        horizontal: bool,
+        measurement: crate::common::input_focus::RevealMeasurement,
+    },
     PosterMenuLayoutReady {
         poster: crate::infra::shader_widgets::poster::PosterInstanceKey,
         button: crate::domains::ui::menu::MenuButton,
@@ -734,9 +750,10 @@ pub fn enter_editor(
                 .set_active_tab(crate::domains::ui::tabs::TabId::Collections);
             state.domains.ui.state.view =
                 ViewState::CollectionDetail { collection_id: id };
-            collections::update_collections_ui(state, collections::CollectionsMessage::Workspace {
-                collection_id: id, command: collections::commands::CollectionWorkspaceCommand::BeginEdit,
-            })
+            collections::update_collections_ui(
+                state,
+                collections::CollectionsMessage::LoadEditSnapshot(id),
+            )
         }
         EditorTarget::Channel(id) if finite_available(state, id) => {
             enter_finite(state, id)
@@ -1243,6 +1260,34 @@ pub fn update(state: &mut State, message: Message) -> DomainUpdateResult {
         }
         Message::BrowseLayoutReady { key, witness } => {
             return tenfoot::browse::layout_ready(state, key, witness);
+        }
+        Message::CollectionsLayoutReady { key, witness } => {
+            return tenfoot::collections::layout_ready(state, key, witness);
+        }
+        Message::CollectionsTitleMeasured {
+            key,
+            height,
+            witness,
+        } => {
+            return tenfoot::collections::title_measured(
+                state, key, height, witness,
+            );
+        }
+        Message::CollectionsRevealed {
+            key,
+            witness,
+            scroll,
+            horizontal,
+            measurement,
+        } => {
+            return tenfoot::collections::revealed(
+                state,
+                key,
+                witness,
+                scroll,
+                horizontal,
+                measurement,
+            );
         }
         Message::PosterMenuLayoutReady {
             poster,

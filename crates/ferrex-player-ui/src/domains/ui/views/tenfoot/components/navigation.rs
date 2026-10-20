@@ -29,6 +29,8 @@ use iced::{
 pub struct State {
     pub focus: SemanticFocusState,
     pub selected_menu: MenuButton,
+    /// One native title-height receipt; semantic focus remains the only owner.
+    pub collection_title_measure: Option<(String, f32)>,
     modal_scene: Option<String>,
 }
 impl Default for State {
@@ -36,6 +38,7 @@ impl Default for State {
         Self {
             focus: SemanticFocusState::default(),
             selected_menu: MenuButton::Play,
+            collection_title_measure: None,
             modal_scene: None,
         }
     }
@@ -158,6 +161,24 @@ fn register(
     modal: bool,
 ) {
     let nav = &mut state.domains.ui.state.tenfoot_library;
+    // Compact collection cards put Play in the existing title menu. Preserve
+    // the occurrence before generic ordinal fallback can choose a sibling.
+    let replacement = nav.focus.focused().and_then(|key| {
+        if !modal
+            && key.region.starts_with("collection:")
+            && key.action == "play"
+            && !targets.iter().any(|target| target.node.id == *key)
+        {
+            let mut details = key.clone();
+            details.action = "details".into();
+            targets
+                .iter()
+                .any(|target| target.node.id == details)
+                .then_some(details)
+        } else {
+            None
+        }
+    });
     if modal {
         if nav.modal_scene.as_deref() != Some(&scene.id) {
             if nav.focus.modal_open() {
@@ -181,6 +202,9 @@ fn register(
             scene.id.clone(),
             targets.iter().map(|t| t.node.clone()).collect(),
         );
+    }
+    if let Some(key) = replacement {
+        nav.focus.focus(key);
     }
 }
 fn follow(
