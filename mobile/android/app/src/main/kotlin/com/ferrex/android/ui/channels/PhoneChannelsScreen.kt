@@ -234,7 +234,8 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                         personal?.sources?.find { it.source.source_id == id }?.source?.let { selected ->
                             navigate { it.copy(sourceEditor = id, originalSettings = ChannelSourceSettings(selected.collection_processing, selected.progress_policy, selected.independent_start, selected.caught_up)) }
                         }
-                    }, onBack = ::back, onSave = { feature.saveCurrent(authoring.form.key) }, onPreview = { feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery)
+                    }, onBack = ::back, onCancel = { feature.hideEditor(authoring.form.key, discard = true) },
+                    onSave = { feature.saveCurrent(authoring.form.key) }, onPreview = { feature.previewCurrent(authoring.form.key) }, artwork = artwork, recovery = recovery)
                 model.board != null -> boardStates.SaveableStateProvider("${binding.hashCode()}:${model.board!!.board.channelId}") {
                     PhoneChannelTurnBoard(model.board!!, rememberLazyListState(), ::back, { fence?.let(feature::editSelected) },
                         { fence?.let(onPlay) }, { fence?.let(onNextTurn) }, { feature.controller.refreshForecast() }, artwork, recovery,

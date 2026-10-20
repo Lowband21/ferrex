@@ -114,6 +114,8 @@ class ChannelSourceCatalogTest {
         rig.prepare = { _, _ -> release.await(); ChannelResult.Success(rig.state) }
         val pending = async { rig.reader.read(old, rig.query) }
         runCurrent()
+        // Re-verifying the same grant preserves its epoch; revoke it to replace this visit.
+        ContentAccessAuthority.revoke()
         val next = verifiedTestScope(old.origin, old.route.identity.accountId, listOf(rig.library.id))
         assertEquals(rig.scope.directoryName, next.directoryName)
         assertNotEquals(rig.scope.authorizationEpoch, next.authorizationEpoch)

@@ -8,6 +8,13 @@ data class BrowseMediaPresentation(
     val synopsis: String? = null,
 )
 
+/** Keep previews within 200 code points, including an ellipsis when text is omitted locally. */
+internal fun String.boundedSynopsis(): String? {
+    val source = trim().takeIf(String::isNotEmpty) ?: return null
+    if (source.codePointCount(0, source.length) < 200) return source
+    return source.substring(0, source.offsetByCodePoints(0, 199)).trimEnd() + "…"
+}
+
 /** A Collections preference; never reused as the Browse/library view preference. */
 enum class CollectionViewMode { Wide, Posters }
 

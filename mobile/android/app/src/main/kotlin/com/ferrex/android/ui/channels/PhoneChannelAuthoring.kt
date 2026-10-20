@@ -22,7 +22,7 @@ import com.ferrex.android.core.library.LibraryInfo
 internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: Boolean, list: LazyListState,
     libraries: List<LibraryInfo>, labels: (CollectionMediaId) -> String?, seriesTitle: (CollectionMediaId) -> String?, sourceLabel: (PersonalSource) -> String?,
     onEdit: (ChannelFormEdit) -> Unit, onPick: () -> Unit, onSource: (String) -> Unit,
-    onBack: () -> Unit, onSave: () -> Unit, onPreview: () -> Unit, artwork: PhoneChannelArtwork,
+    onBack: () -> Unit, onCancel: () -> Unit, onSave: () -> Unit, onPreview: () -> Unit, artwork: PhoneChannelArtwork,
     recovery: @Composable () -> Unit, modifier: Modifier = Modifier) {
     val form = model.form
     val turnLengthControls = model is ChannelAuthoringReadModel.Personal &&
@@ -165,7 +165,7 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                 }.take(1).forEach {
                     Text(when (it.code) { "channel_source_required" -> "Add a source."; "channel_library_unavailable" -> "Choose a library."; "channel_media_required" -> "Add a title."; else -> "Choose supported settings." }, color = MaterialTheme.colorScheme.error)
                 }
-                ChannelAuthoringActions(if (form.editingChannelId == null) "Save channel" else "Save changes", model.canSave, onBack, onSave)
+                ChannelAuthoringActions(if (form.editingChannelId == null) "Save channel" else "Save changes", model.canSave, onCancel, onSave)
             }
         }
     }

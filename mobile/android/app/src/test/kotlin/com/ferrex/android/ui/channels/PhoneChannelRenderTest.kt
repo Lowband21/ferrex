@@ -152,14 +152,16 @@ private fun CaptureScene(scene: String, longTitles: Boolean) {
         "sources" -> PhoneChannelAuthoring(ChannelAuthoringReadModel.Personal(form, emptyList(), listOf(
             ChannelAuthoringSourceRow(source, "Favorite sitcoms", null, ChannelStartingPointState.RequiresChoice, emptyList()),
             ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())), choices, null, true, false),
-            true, rememberLazyListState(), emptyList(), { null }, { null }, { null }, {}, {}, {}, {}, {}, {}, artwork, {})
+            true, rememberLazyListState(), emptyList(), { null }, { null }, { null },
+            onEdit = {}, onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = {}, onPreview = {}, artwork = artwork, recovery = {})
         "turn-count", "turn-duration", "turn-count-error" -> {
             val proposed = ChannelAuthoringReadModel.Personal(form, if (invalidTurn) listOf(ChannelFormIssue("episodes", "channel_turn_count_required")) else emptyList(), listOf(
                 ChannelAuthoringSourceRow(source, "Favorite sitcoms", null, ChannelStartingPointState.Retained, emptyList()),
                 ChannelAuthoringSourceRow(second, "The Good Place", null, ChannelStartingPointState.NotApplicable, emptyList())),
                 choices.copy(turnLengthKinds = listOf("one_item", "episode_count", "approximate_time"), maxTurnItems = 50),
                 if (invalidTurn) null else previewResult(binding, (form.draft as ChannelAuthoringDraft.Personal).request), !invalidTurn, !invalidTurn)
-            PhoneChannelAuthoring(proposed, true, rememberLazyListState(), emptyList(), { null }, { null }, { null }, {}, {}, {}, {}, {}, {}, artwork, {})
+            PhoneChannelAuthoring(proposed, true, rememberLazyListState(), emptyList(), { null }, { null }, { null },
+                onEdit = {}, onPick = {}, onSource = {}, onBack = {}, onCancel = {}, onSave = {}, onPreview = {}, artwork = artwork, recovery = {})
         }
         else -> PhoneChannelSourceEditor(if (longTitles) "Favorite sitcoms for long evenings and weekend mornings" else "Favorite sitcoms", "Collection source", choices,
             ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Independent, null, CaughtUp.Wait), false, true, false,

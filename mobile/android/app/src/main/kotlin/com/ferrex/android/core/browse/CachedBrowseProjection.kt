@@ -77,8 +77,3 @@ object BrowseViewportDemand {
     fun imageKeys(cards: List<LibraryMediaCard>): Set<ImageRequestKey> =
         cards.flatMap { listOfNotNull(it.imageKey, it.backdropKey) }.toSet()
 }
-
-private fun String.boundedSynopsis(): String? {
-    val source = trim().takeIf(String::isNotEmpty) ?: return null
-    return source.substring(0, source.offsetByCodePoints(0, minOf(200, source.codePointCount(0, source.length))))
-}

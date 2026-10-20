@@ -37,7 +37,7 @@ data class CollectionCardSummary(
             facts.poster_iid?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, null, null,
             backdropKey = facts.backdrop_iid?.let { ImageRequestKey(it, BrowseImageCategory.Backdrop, backdropSize) })
     }
-    fun presentation() = summary?.let { BrowseMediaPresentation(year = it.year?.toString(), synopsis = it.synopsis) }
+    fun presentation() = summary?.let { BrowseMediaPresentation(year = it.year?.toString(), synopsis = it.synopsis?.boundedSynopsis()) }
 }
 
 @Serializable
