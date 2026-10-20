@@ -240,6 +240,11 @@ internal class ChannelFeatureAdapter(
             }
         }; true
     }
+    fun cancelSourceRead(expected: ChannelPickerKey): Boolean = synchronized(lock) {
+        if (picker.value.key != expected || !picker.value.loading) return false
+        sourceJob?.cancel(); sourceJob = null; pickerGeneration++
+        picker.value = ChannelSourcePickerState(); true
+    }
     fun addPickedSource(formKey: ChannelFormKey, pickerKey: ChannelPickerKey, optionKey: String, settings: ChannelSourceSettings): Boolean = synchronized(lock) {
         if (picker.value.key != pickerKey || pickerKey.binding != formKey.binding) return false
         val option = picker.value.page?.takeIf { it.binding == formKey.binding }?.items?.find { it.key == optionKey } ?: return false

@@ -24,6 +24,10 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
     onSource: (ChannelAuthoringSourceSelection) -> Unit, onLibrary: (String) -> Unit, artwork: PhoneChannelArtwork,
     modifier: Modifier = Modifier) {
     val regular by feature.sourcePicker.collectAsState(); val manual by feature.manualMediaPicker.collectAsState()
+    val latestSourceKey by rememberUpdatedState(regular.key)
+    DisposableEffect(feature, fence.binding, model.form.key.generation) {
+        onDispose { if (mode != "manual") latestSourceKey?.let(feature::cancelSourceRead) }
+    }
     val text = pickerState.text
     val catalog = pickerState.catalog
     val library = pickerState.library
@@ -61,7 +65,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                 }
                 if (!useCollections) {
                     candidates.forEach { info ->
-                        FilterChip(info.id == library, { onPickerState { it.copy(library = info.id, seriesId = null, seriesName = null, offset = 0, text = "") }; onLibrary(info.id) }, label = { Text(info.name) })
+                        FilterChip(info.id == library, { onPickerState { it.copy(library = info.id, seriesId = null, seriesName = null, offset = 0, text = "") }; if (mode == "manual") onLibrary(info.id) }, label = { Text(info.name) })
                     }
                     if (chosen == null) Text("Choose a library.", color = ChannelPhoneColors.Muted)
                     if (seriesId != null) TextButton({ onPickerState { it.copy(seriesId = null, seriesName = null, text = "", offset = 0) } }) { Text("All series") }

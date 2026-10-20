@@ -24,6 +24,8 @@ import com.ferrex.android.core.contentaccess.*
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.diagnostics.DiagnosticLog
 import com.ferrex.android.core.library.LibraryRepository
+import com.ferrex.android.core.library.LibraryRepositoryState
+import com.ferrex.android.core.library.LibraryKind
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.receiver.ReceiverExecutionFileStore
 import com.ferrex.android.core.playback.receiver.ReceiverEndpointIdentity
@@ -340,6 +342,19 @@ internal class AndroidConnectedPlaybackRoot(
         return ProgrammeMetadataDemand(binding, visit, ids)
     }
 
+    private suspend fun prepareChannelSourceSeries(binding: ChannelBinding, libraryId: String): ChannelResult<LibraryRepositoryState> {
+        if (!current(binding)) return channelLocalFailure("channel_authority_changed")
+        val state = library.state.value
+        val cache = state.scope
+        if (cache == null || !ContentAccessAuthority.isCurrent(cache) ||
+            !LibraryIndexBinding(binding.route, binding.policyRevision, binding.corpusRevision).matchesCache(cache))
+            return channelLocalFailure("channel_source_cache_unavailable")
+        val info = state.libraries.firstOrNull { it.id == libraryId && it.kind == LibraryKind.Series && it.id in binding.route.permittedLibraries }
+            ?: return channelLocalFailure("channel_source_library_unavailable")
+        val loaded = library.syncSeriesLibrary(cache, info, state.libraries)
+        return if (current(binding)) ChannelResult.Success(loaded) else channelLocalFailure("channel_authority_changed")
+    }
+
     private fun channelIdentity(binding: ChannelBinding, media: CollectionMediaId, series: CanonicalSeriesKey?): ChannelMediaIdentity? {
         if (!current(binding)) return null
         val state = library.state.value
@@ -514,7 +529,7 @@ internal class AndroidConnectedPlaybackRoot(
                     current(requested.binding) && route(requested) != null
             })
         channelFeature = ChannelFeatureAdapter(channels,
-            ReadOnlyChannelSources(collections, { library.state.value }, ::current),
+            ReadOnlyChannelSources(collections, { library.state.value }, ::current, prepareSeries = ::prepareChannelSourceSeries),
             object : ChannelRuntimeFeaturePort {
                 override val changes: Flow<*> = merge(channelRuntime.changes.map { Unit },
                     companion.state.map { Unit }, channelLaunchRefusalMutable.map { Unit },

@@ -611,6 +611,30 @@ class ChannelFeatureAdapterTest {
         assertEquals(session, (controller.admittedState().session as ChannelSessionDocument.Personal).session)
         assertTrue(playback.isEmpty()); assertTrue(store.records.isEmpty()); assertNull(feature.snapshot().authoring)
     }
+    @Test fun cancelingAnOwnedSourceReadRejectsItsLateReplyWithoutCancelingTheReplacementOrCompletedSelection() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        assertTrue(rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
+        val release = CompletableDeferred<Unit>()
+        rig.sources.answer = { binding, query ->
+            if (query.text == "old") withContext(NonCancellable) { release.await() }
+            ChannelResult.Success(ChannelSourcePage(binding, query, listOf(ChannelSourceOption(query.text,
+                PersonalSource.Series(CollectionMediaId("series", CH_MEDIA)), query.text)), 1, null, ChannelSourceCoverage.CachedOnly))
+        }
+        val query = ChannelSourceQuery(ChannelSourceCatalogKind.Series, rig.active.route.permittedLibraries.first(), text = "old")
+        assertTrue(rig.adapter.loadSources(rig.fence(), query)); runCurrent()
+        val old = rig.adapter.sourcePicker.value.key!!
+        assertTrue(rig.adapter.sourcePicker.value.loading)
+        assertTrue(rig.adapter.cancelSourceRead(old)); assertNull(rig.adapter.sourcePicker.value.key)
+        assertTrue(rig.adapter.loadSources(rig.fence(), query.copy(text = "new"))); runCurrent()
+        val replacement = rig.adapter.sourcePicker.value.key!!
+        assertFalse(rig.adapter.cancelSourceRead(old))
+        assertFalse(rig.adapter.cancelSourceRead(replacement)) // Completed options must still enroll normally.
+        release.complete(Unit); runCurrent()
+        assertEquals(replacement, rig.adapter.sourcePicker.value.key)
+        assertEquals("new", rig.adapter.sourcePicker.value.page!!.items.single().title)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
     @Test fun stalePickerRepliesAndCallbacksCannotEnrollIntoAChangedScope() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)); val form = rig.key()
