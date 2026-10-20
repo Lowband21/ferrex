@@ -11,6 +11,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.semantics.contentDescription
@@ -26,6 +29,7 @@ import com.ferrex.android.ui.components.FerrexActionRole
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewport: IntSize, compactEditing: Boolean) {
+    val latestPresentation by rememberUpdatedState(presentation)
     val review = presentation.state.review ?: return
     val record = review.record
     val actions = presentation.actions
@@ -119,30 +123,65 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
                                 testTag = "phone-discovery-refinement-cancel")
                         }
                     } else {
-                        var input by rememberSaveable(review.visitId, draft.proposalId, draft.target.toString(), stateSaver = TextFieldValue.Saver) {
-                            mutableStateOf(TextFieldValue(draft.instruction, TextRange(draft.instruction.length)))
-                        }
+                        // Reuse Search's saveable editing metadata within this exact refinement visit.
+                        // Text and scope edits keep the same owner; review/caller changes retire it.
+                        val identity = listOf("discovery-refinement", presentation.queryIdentity, review.visitId,
+                            draft.proposalId, draft.proposalRevision, draft.target)
+                        val input = rememberPhoneSearchQueryInput(identity, draft.instruction, current = current@{
+                            val latest = latestPresentation
+                            val active = latest.state.review ?: return@current false
+                            val currentRecord = active.record ?: return@current false
+                            val currentDraft = currentRecord.draft ?: return@current false
+                            latest.queryCurrent() && latest.state.mode == PhoneSearchMode.Discovery &&
+                                active.visitId == review.visitId && active.phase == DiscoveryReviewPhase.Ready &&
+                                !active.pending && !latest.proposalSave.busy && !currentDraft.reviewing &&
+                                currentRecord.query == latest.state.query.trim() && currentRecord.filters == latest.state.hardFilters &&
+                                currentDraft.proposalId == draft.proposalId && currentDraft.proposalRevision == draft.proposalRevision &&
+                                currentDraft.target == draft.target && currentRecord.current?.record?.proposalId == draft.proposalId &&
+                                currentRecord.current?.proposalRevision == draft.proposalRevision
+                        })
                         val bringIntoView = remember { BringIntoViewRequester() }
+                        val requester = remember { FocusRequester() }
+                        val widget = remember(input) { input.beginWidget() }
                         val pinnable = LocalPinnableContainer.current
-                        var focused by remember { mutableStateOf(false) }
-                        val windowFocused = LocalWindowInfo.current.isWindowFocused
+                        val windowInfo = LocalWindowInfo.current
+                        val windowFocused = windowInfo.isWindowFocused
                         val imeVisible = WindowInsets.isImeVisible
+                        val keyboard = LocalSoftwareKeyboardController.current
+                        val focused = input.hasFocus(widget)
+                        DisposableEffect(input, widget, windowInfo) { onDispose { input.endWidget(widget, windowInfo.isWindowFocused) } }
+                        LaunchedEffect(input, widget, windowInfo, windowFocused, canEdit) {
+                            if (!canEdit || !windowFocused || !input.shouldRestore(widget)) return@LaunchedEffect
+                            withFrameNanos { }
+                            if (!windowInfo.isWindowFocused || !input.shouldRestore(widget)) return@LaunchedEffect
+                            requester.requestFocus()
+                            withFrameNanos { }
+                            if (windowInfo.isWindowFocused && input.hasFocus(widget) && input.shouldRestore(widget)) {
+                                if (input.imeWanted) keyboard?.show() else keyboard?.hide()
+                                input.finishRestore(widget)
+                            }
+                        }
                         // Keep this same native editor/caret while its lazy item moves out of the
                         // resized viewport; release the item as soon as editing loses focus.
                         DisposableEffect(pinnable, focused) {
                             val pin = if (focused) pinnable?.pin() else null
                             onDispose { pin?.release() }
                         }
-                        LaunchedEffect(focused, windowFocused, imeVisible, viewport, compactEditing) {
-                            if (focused && windowFocused) {
+                        LaunchedEffect(input, widget, focused, windowFocused, imeVisible, input.restorePending, viewport, compactEditing) {
+                            input.keyboardChanged(widget, imeVisible, windowInfo.isWindowFocused)
+                            if (focused && windowInfo.isWindowFocused && !input.restorePending) {
                                 withFrameNanos { }
-                                bringIntoView.bringIntoView()
+                                if (windowInfo.isWindowFocused && input.hasFocus(widget)) bringIntoView.bringIntoView()
                             }
                         }
                         val invalid = draft.instruction.isNotBlank() && review.draftError != null
-                        OutlinedTextField(input, { value -> if (value.text.toByteArray().size <= 8192) { input = value; actions.onRefinementText(value.text) } },
+                        OutlinedTextField(input.value, { value -> if (value.text.toByteArray().size <= 8192 && input.change(widget, value)) actions.onRefinementText(value.text) },
                             Modifier.fillMaxWidth().testTag("phone-discovery-refinement-text")
-                                .bringIntoViewRequester(bringIntoView).onFocusChanged { focused = it.isFocused }
+                                .bringIntoViewRequester(bringIntoView).focusRequester(requester).onFocusChanged {
+                                    // An actual handoff after focus arrives wins over pending restoration.
+                                    if (!it.isFocused && windowInfo.isWindowFocused && input.hasFocus(widget)) input.retire()
+                                    else input.focusChanged(widget, it.isFocused, windowInfo.isWindowFocused)
+                                }
                                 .semantics { if (compactEditing) contentDescription = "What should change?" },
                             label = if (compactEditing) null else ({ Text("What should change?") }),
                             placeholder = if (compactEditing) ({ Text("What should change?") }) else null,
@@ -159,9 +198,9 @@ internal fun PhoneDiscoveryReview(presentation: PhoneSearchPresentation, viewpor
                                 label = { Text("Selection (${record.selected.size})") }, enabled = canEdit)
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FerrexActionButton("Review", actions.onReviewRefinement, enabled = canEdit && !review.busy && review.draftError == null,
+                            FerrexActionButton("Review", { input.retire(); focus.clearFocus(); actions.onReviewRefinement() }, enabled = canEdit && !review.busy && review.draftError == null,
                                 testTag = "phone-discovery-refinement-review")
-                            FerrexActionButton("Cancel", actions.onCancelRefinement, enabled = canEdit, role = FerrexActionRole.Secondary,
+                            FerrexActionButton("Cancel", { input.retire(); focus.clearFocus(); actions.onCancelRefinement() }, enabled = canEdit, role = FerrexActionRole.Secondary,
                                 testTag = "phone-discovery-refinement-cancel")
                         }
                     }

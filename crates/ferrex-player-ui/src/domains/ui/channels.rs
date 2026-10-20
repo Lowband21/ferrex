@@ -1898,6 +1898,8 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     .on_press(ChannelsMessage::PersonalDirectory.into()),
                 view,
             ]
+            .width(Length::Fill)
+            .height(Length::Fill)
             .into();
         }
         return view;

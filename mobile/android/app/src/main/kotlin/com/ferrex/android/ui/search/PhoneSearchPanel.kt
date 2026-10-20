@@ -2,6 +2,8 @@ package com.ferrex.android.ui.search
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,16 +11,21 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.layout.onSizeChanged
@@ -97,6 +104,8 @@ internal fun PhoneSearchPanel(
         presentation.actions.onOpenRow(key)
     })
     val rendered = presentation.copy(actions = actions)
+    var scanDetailsOpen by rememberSaveable(state.identityKey, state.generation,
+        state.review?.visitId, state.review?.record?.current?.requestId) { mutableStateOf(false) }
     if (considered) {
         PhoneDiscoveryConsideredPanel(rendered, modifier, density)
         return
@@ -191,10 +200,31 @@ internal fun PhoneSearchPanel(
                     }
                 }
                 val outcome = state.outcome as? MediaSearchOutcome.Results
-                outcome?.discoveryCoverage?.let { item(key = "search:notice:coverage", contentType = "notice") { SearchCopy("Discovery: $it", density) } }
-                outcome?.discoveryRequirements?.let { item(key = "search:notice:requirements", contentType = "notice") { SearchCopy(it, density) } }
+                outcome?.discoveryCoverage?.let { suppliedCoverage ->
+                    item(key = "search:notice:coverage", contentType = "notice") {
+                        val coverage = state.review?.record?.current?.record?.proposal?.coverage
+                        Column {
+                            val partial = coverage?.complete == false || outcome.discoveryNotices.any { it.startsWith("Partial coverage:") }
+                            val summary = coverage?.let {
+                                listOfNotNull(if (partial) "Partial coverage" else null, "${it.candidateWorks} considered").joinToString(" · ")
+                            } ?: suppliedCoverage
+                            TheaterPlateText(summary, TheaterPlateTypographyRole.RailSubtitle,
+                                densityRole = density.toSearchTypographyDensity())
+                            TextButton({ scanDetailsOpen = true }, modifier = Modifier.testTag("phone-discovery-scan-sources")
+                                .semantics { contentDescription = "Show full scan counts, coverage limits and model sources" }) {
+                                Text("Scan and sources")
+                            }
+                        }
+                    }
+                }
+                outcome?.discoveryRequirements?.let { item(key = "search:notice:requirements", contentType = "notice") { SearchCopy(it, density, maxLines = Int.MAX_VALUE) } }
                 outcome?.discoveryNotices?.forEachIndexed { index, notice ->
-                    item(key = "search:notice:discovery:$index:$notice", contentType = "notice") { SearchCopy(notice, density) }
+                    // Keep every existing semantic anchor, including folded diagnostic items.
+                    item(key = "search:notice:discovery:$index:$notice", contentType = "notice") {
+                        if (outcome.discoveryCoverage == null || !notice.isFoldableDiscoveryDiagnostic()) {
+                            SearchCopy(notice, density, maxLines = Int.MAX_VALUE)
+                        }
+                    }
                 }
                 outcome?.discoveryExplanationNotice?.let { item(key = "search:notice:explanation", contentType = "notice") { SearchCopy(it, density) } }
                 if (outcome?.staleCache == true) item(key = "search:notice:stale", contentType = "notice") {
@@ -231,6 +261,14 @@ internal fun PhoneSearchPanel(
                 }
                 }
                 trailingContent()
+            }
+            if (scanDetailsOpen) (state.outcome as? MediaSearchOutcome.Results)?.let { outcome ->
+                DiscoveryDisclosure("Scan and sources", { scanDetailsOpen = false }) {
+                    outcome.discoveryCoverage?.let { DiscoveryDetailText("Scan coverage", it, density) }
+                    outcome.discoveryRequirements?.let { DiscoveryDetailText("Hard requirements", it, density) }
+                    outcome.discoveryNotices.forEach { DiscoveryDetailCopy(it, density) }
+                    outcome.discoveryExplanationNotice?.let { DiscoveryDetailCopy(it, density) }
+                }
             }
         }
     }
@@ -290,12 +328,43 @@ internal fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchP
     val artwork = rememberPhoneSearchRowArtwork(presentation.artwork, entry)
     val typographyDensity = density.toSearchTypographyDensity()
     val reviewed = presentation.state.mode == PhoneSearchMode.Discovery && presentation.state.review?.record?.current != null
+    val discovery = presentation.state.mode == PhoneSearchMode.Discovery
+    val candidateStatus = presentation.state.review?.consideredOpen == true
+    val rationale = admittedRationale(entry, presentation)
+    var detailsOpen by rememberSaveable(presentation.state.identityKey, presentation.state.generation,
+        presentation.state.review?.visitId, presentation.state.review?.record?.current?.requestId, entry.key) { mutableStateOf(false) }
     val open = Modifier
         .clickable(role = Role.Button, onClickLabel = "$actionLabel ${row.title}") {
             presentation.actions.onOpenRow(entry.key)
         }.testTag(FerrexQaTags.Phone.searchResult(entry.key))
     PhoneSearchResultMaterial(artwork, Modifier.fillMaxWidth().then(if (reviewed) Modifier else open)) {
         Column {
+        if (discovery) BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val fullWidthExplanation = maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.3f
+            val posterWidth = when {
+                maxWidth < 320.dp -> 88.dp
+                maxWidth >= 600.dp -> 112.dp
+                else -> 96.dp
+            }
+            Column(Modifier.padding(FerrexDesignTokens.Space.Sm)) {
+                Row(Modifier.fillMaxWidth().then(if (reviewed) open else Modifier),
+                    horizontalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    PhoneSearchResultArtwork(artwork, row.title, Modifier.width(posterWidth))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
+                        TheaterPlateText(row.title, TheaterPlateTypographyRole.RailTitle,
+                            densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        TheaterPlateText(row.subtitle, TheaterPlateTypographyRole.RailSubtitle,
+                            densityRole = typographyDensity, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (!fullWidthExplanation) DiscoveryInterpretation(entry.interpretation, rationale, density, candidateStatus)
+                    }
+                    Text(if (actionLabel == "Add") "+" else "›", color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 4.dp))
+                }
+                if (fullWidthExplanation) DiscoveryInterpretation(entry.interpretation, rationale, density, candidateStatus)
+            }
+        } else {
         Row(Modifier.fillMaxWidth().then(if (reviewed) open else Modifier).padding(FerrexDesignTokens.Space.Sm),
             horizontalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
             verticalAlignment = Alignment.CenterVertically,
@@ -313,9 +382,95 @@ internal fun ResolvedSearchRow(entry: PhoneSearchRow, presentation: PhoneSearchP
             Text(if (actionLabel == "Add") "+" else "›", color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(horizontal = 8.dp))
         }
+        }
+        rationale?.caveat?.takeIf { it.isNotBlank() }?.let {
+            TheaterPlateText("Model caveat: $it", TheaterPlateTypographyRole.RailSubtitle,
+                modifier = Modifier.padding(horizontal = FerrexDesignTokens.Space.Sm),
+                densityRole = typographyDensity, maxLines = Int.MAX_VALUE)
+        }
         if (reviewed) PhoneDiscoveryRowActions(entry, presentation)
+        if (discovery) TextButton({ detailsOpen = true }, modifier = Modifier.padding(horizontal = 4.dp)
+            .testTag("phone-discovery-explanation:${entry.key}")
+            .semantics { contentDescription = if (candidateStatus) "Facts and candidate status for ${row.title}" else "Facts and model explanation for ${row.title}" }) {
+            Text("Facts and explanation")
+        }
         }
     }
+    if (detailsOpen) DiscoveryDisclosure(row.title, { detailsOpen = false }) {
+        DiscoveryDetailText("Catalog facts", row.discoveryFacts.takeIf { it.isNotEmpty() }?.joinToString("\n")
+            ?: "No catalog facts supplied.", density)
+        DiscoveryDetailText(if (candidateStatus) "Candidate status" else "Model interpretation", rationale?.text ?: entry.interpretation
+            ?: "No supported model explanation is available for this title.", density)
+        DiscoveryDetailText("Explanation basis", rationale?.basis?.takeIf { it.isNotEmpty() }?.joinToString("\n") {
+            when (it) {
+                "model_knowledge" -> "Model knowledge"
+                "catalog_evidence" -> "Catalog evidence"
+                else -> it
+            }
+        } ?: "Separate source details are unavailable for this explanation.", density)
+        rationale?.caveat?.takeIf { it.isNotBlank() }?.let { DiscoveryDetailText("Model caveat", it, density) }
+    }
+}
+
+/** Never split an unsupported, stale or unstructured interpretation into apparent catalog facts. */
+private fun admittedRationale(entry: PhoneSearchRow, presentation: PhoneSearchPresentation): DiscoverySelectionRationale? {
+    val interpretation = entry.interpretation?.takeIf { it.isNotBlank() } ?: return null
+    val row = entry.row as? SearchResultRow.Resolved ?: return null
+    val outcome = presentation.state.outcome as? MediaSearchOutcome.Results ?: return null
+    if (!outcome.discoveryCurrentExplanationSupported || outcome.interpretationFor(row) != interpretation) return null
+    val proposal = presentation.state.review?.record?.current?.record?.proposal?.takeIf { it.supportsCurrentExplanation } ?: return null
+    return proposal.choices.firstOrNull { it.mediaId == row.sourceId }?.selectionRationale
+        ?.takeIf { it.displayText() == interpretation }
+}
+
+@Composable
+private fun DiscoveryInterpretation(interpretation: String?, rationale: DiscoverySelectionRationale?, density: FerrexStageDensityFamily, candidateStatus: Boolean) {
+    if (rationale != null) {
+        TheaterPlateText("Model: ${rationale.text}", TheaterPlateTypographyRole.RailSubtitle,
+            densityRole = density.toSearchTypographyDensity(), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if ("model_knowledge" in rationale.basis) TheaterPlateText("Includes model knowledge", TheaterPlateTypographyRole.RailSubtitle,
+            densityRole = density.toSearchTypographyDensity())
+    } else interpretation?.let {
+        // Legacy copy has no separately admitted caveat. Keep all of it visible.
+        TheaterPlateText(if (candidateStatus || it.startsWith("Model interpretation:")) it else "Model interpretation: $it",
+            TheaterPlateTypographyRole.RailSubtitle, densityRole = density.toSearchTypographyDensity(), maxLines = Int.MAX_VALUE)
+    }
+}
+
+// Notice transport has no severity field. Fold only these exact diagnostic formats;
+// unknown copy and warnings stay visible, including final-model failure and pick shortfall.
+private val discoveryScanDiagnostic = Regex("""\d+ works scanned; \d+ passed hard filters; \d+ persisted candidates, \d+ classified and \d+ inspected by the final model\. Unresolved candidates remain available under Also considered""")
+private val discoveryBacklogDiagnostic = Regex("""Partial coverage: \d+ eligible candidates await evaluation; \d+ identities await catalog membership\. This operation admits at most \d+ new candidates within the explicit evaluation allowance""")
+private const val discoveryModelDiagnostic = "Recommendations and caveats are model-authored. Jev estimates are uncalibrated advice; stored alternatives remain available under Also considered"
+
+private fun String.isFoldableDiscoveryDiagnostic(): Boolean = discoveryScanDiagnostic.matches(this) ||
+    discoveryBacklogDiagnostic.matches(this) || this == discoveryModelDiagnostic
+
+@Composable
+private fun DiscoveryDisclosure(title: String, onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.heightIn(max = (LocalConfiguration.current.screenHeightDp * .55f).dp)
+                .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Close") } },
+    )
+}
+
+@Composable
+private fun DiscoveryDetailText(label: String, copy: String, density: FerrexStageDensityFamily) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        TheaterPlateText(label, TheaterPlateTypographyRole.RailTitle, densityRole = density.toSearchTypographyDensity())
+        DiscoveryDetailCopy(copy, density)
+    }
+}
+
+@Composable
+private fun DiscoveryDetailCopy(copy: String, density: FerrexStageDensityFamily) {
+    TheaterPlateText(copy, TheaterPlateTypographyRole.RailSubtitle, densityRole = density.toSearchTypographyDensity(), maxLines = Int.MAX_VALUE)
 }
 
 @Composable
@@ -492,7 +647,7 @@ private fun SearchStatusCard(
 }
 
 @Composable
-private fun SearchCopy(message: String, density: FerrexStageDensityFamily, error: Boolean = false) {
+private fun SearchCopy(message: String, density: FerrexStageDensityFamily, error: Boolean = false, maxLines: Int = 3) {
     TheaterPlateText(
         text = message,
         role = TheaterPlateTypographyRole.StatusCopy,
@@ -501,7 +656,7 @@ private fun SearchCopy(message: String, density: FerrexStageDensityFamily, error
             .semantics { contentDescription = message },
         densityRole = density.toSearchTypographyDensity(),
         color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 3,
+        maxLines = maxLines,
     )
 }
 

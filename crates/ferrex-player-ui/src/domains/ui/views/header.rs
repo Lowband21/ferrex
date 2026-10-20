@@ -96,161 +96,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
         | ViewState::Channels
         | ViewState::Search(_)
         | ViewState::CollectionDetail { .. } => {
-            // New header layout: Left (Home, Back if history exists, Library tabs), Center (Search), Right (Controls)
-            let mut left_section_items = vec![];
-
-            // Back button (only if navigation history exists)
-            if !state.domains.ui.state.navigation_history.is_empty() {
-                left_section_items.push(
-                    button(
-                        container(icon_text_with_size(Icon::ChevronLeft, 16.0))
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill),
-                    )
-                    .on_press(UiShellMessage::NavigateBack.into())
-                    .style(theme::Button::HeaderIcon.style())
-                    .width(Length::Fixed(HEIGHT))
-                    .height(HEIGHT)
-                    .into(),
-                );
-            }
-
-            // Library tabs
-            left_section_items.push(
-                container(create_library_tabs(state))
-                    .align_y(iced::alignment::Vertical::Center)
-                    .into(),
-            );
-
-            let left_section =
-                row(left_section_items).align_y(iced::Alignment::Center);
-
-            // Center section left empty to keep layout balanced
-            let center_section =
-                container(Space::new().width(Length::Shrink).height(height))
-                    .width(Length::Shrink)
-                    .height(height)
-                    .align_x(iced::alignment::Horizontal::Center)
-                    .align_y(iced::alignment::Vertical::Center);
-
-            // Right section - Controls
-            let search_button = search_shortcut_button();
-
-            let mut right_section = row![
-                search_button,
-                button(
-                    container(icon_text_with_size(
-                        if fullscreen_active(state) {
-                            Icon::Minimize
-                        } else {
-                            Icon::Maximize
-                        },
-                        16.0,
-                    ))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::ToggleFullscreen.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT),
-            ]
-            .align_y(iced::Alignment::Center);
-
-            if !state.domains.library.state.active_scans.is_empty() {
-                let active_count =
-                    state.domains.library.state.active_scans.len();
-                right_section = right_section.push(
-                    container(
-                        row![
-                            icon_text_with_size(Icon::FileScan, 16.0),
-                            text(format!(" {}", active_count))
-                                .size(fonts.caption)
-                                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                        ]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .padding([0, 12])
-                    .style(theme::Container::HeaderAccent.style()),
-                );
-            }
-
-            // right_section = right_section.push({
-            //     let element: Element<UiMessage> = if state
-            //         .permission_checker()
-            //         .can_view_admin_dashboard()
-            //     {
-            //         button(
-            //             container(icon_text_with_size(Icon::Settings, 16.0))
-            //                 .center_x(Length::Fill)
-            //                 .center_y(Length::Fill),
-            //         )
-            //         .on_press(SettingsUiMessage::ShowLibraryManagement.into())
-            //         .style(theme::Button::HeaderIcon.style())
-            //         .width(Length::Fixed(height))
-            //         .height(height)
-            //         .into()
-            //     } else {
-            //         Space::new().width(height).into()
-            //     };
-            //     element
-            // });
-
-            right_section = right_section.push(
-                button(
-                    container(
-                        row![
-                            icon_text_with_size(Icon::User, 16.0),
-                            text("Account")
-                                .font(iced::Font::with_name("Inter"))
-                                .size(fonts.caption)
-                        ]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Center),
-                    )
-                    .center_y(Length::Fill),
-                )
-                .on_press(SettingsUiMessage::ShowSettings.into())
-                .style(theme::Button::HeaderIcon.style())
-                .padding([0, 12])
-                .height(HEIGHT),
-            );
-            right_section =
-                right_section.push(interface_mode_toggle_button(state));
-
-            // Stack layout to achieve proper center alignment
-            Stack::new()
-                .push(
-                    // Base layer: centered search
-                    container(center_section)
-                        .width(Length::Fill)
-                        .height(height)
-                        .align_x(iced::alignment::Horizontal::Center)
-                        .align_y(iced::alignment::Vertical::Center),
-                )
-                .push(
-                    // Top layer: left and right sections
-                    row![
-                        container(left_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                        Space::new().width(Length::Fill),
-                        container(right_section)
-                            .padding([0, 0])
-                            .align_y(iced::alignment::Vertical::Center),
-                    ]
-                    .width(Length::Fill)
-                    .height(height)
-                    .align_y(if height == HEIGHT {
-                        iced::Alignment::Start
-                    } else {
-                        iced::Alignment::Center
-                    }),
-                )
-                .width(Length::Fill)
-                .height(height)
-                .into()
+            desktop_primary_header(state, height)
         }
         ViewState::MovieDetail { .. }
         | ViewState::SeriesDetail { .. }
@@ -916,6 +762,243 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .into()
 }
 
+// Both primary presentations dispatch the same destination and shell messages.
+// No compact-route or selected-tab state is retained alongside the shell owner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PrimaryDestination {
+    label: &'static str,
+    destination: Destination,
+}
+
+impl std::fmt::Display for PrimaryDestination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
+}
+
+fn primary_destinations(
+    state: &State,
+) -> [(&'static str, Option<Destination>); 4] {
+    [
+        ("Home", Some(Destination::Home)),
+        (
+            "Browse",
+            crate::domains::ui::shell_ui::destinations::browse_destination(
+                state,
+            ),
+        ),
+        ("Collections", Some(Destination::Collections)),
+        ("Channels", Some(Destination::Channels)),
+    ]
+}
+
+fn destination_selected(
+    active: Option<Destination>,
+    label: &str,
+    destination: Option<Destination>,
+) -> bool {
+    (destination.is_some() && active == destination)
+        || (label == "Browse"
+            && matches!(
+                active,
+                Some(Destination::Browse(_) | Destination::BrowseAll)
+            ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrimaryTool {
+    Search,
+    Fullscreen(bool),
+    Account,
+    TvMode,
+}
+
+impl std::fmt::Display for PrimaryTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Search => "Search · Ctrl+F",
+            Self::Fullscreen(true) => "Leave fullscreen",
+            Self::Fullscreen(false) => "Enter fullscreen",
+            Self::Account => "Account",
+            Self::TvMode => "TV mode",
+        })
+    }
+}
+
+fn compact_primary_navigation<'a>(state: &'a State) -> Element<'a, UiMessage> {
+    let active = crate::domains::ui::shell_ui::destinations::active(state);
+    let choices: Vec<_> = primary_destinations(state)
+        .into_iter()
+        .filter_map(|(label, destination)| {
+            destination
+                .map(|destination| PrimaryDestination { label, destination })
+        })
+        .collect();
+    let selected = choices.iter().copied().find(|choice| {
+        destination_selected(active, choice.label, Some(choice.destination))
+    });
+    crate::domains::ui::widgets::pick_list_scope::dismiss_on_escape(
+        "primary-destination-selector",
+        iced::widget::pick_list(choices, selected, |choice| {
+            UiShellMessage::SelectDestination(choice.destination).into()
+        })
+        .placeholder(
+            if matches!(state.domains.ui.state.view, ViewState::Search(_)) {
+                "Search"
+            } else {
+                "Navigate"
+            },
+        )
+        .text_size(state.domains.ui.state.size_provider.font.body)
+        .padding([8, 12]),
+    )
+}
+
+fn compact_primary_tools<'a>(state: &'a State) -> Element<'a, UiMessage> {
+    crate::domains::ui::widgets::pick_list_scope::dismiss_on_escape(
+        "primary-tool-selector",
+        iced::widget::pick_list(
+            [
+                PrimaryTool::Search,
+                PrimaryTool::Fullscreen(fullscreen_active(state)),
+                PrimaryTool::Account,
+                PrimaryTool::TvMode,
+            ],
+            None::<PrimaryTool>,
+            |tool| match tool {
+                PrimaryTool::Search => UiShellMessage::OpenSearchOverlay.into(),
+                PrimaryTool::Fullscreen(_) => {
+                    UiShellMessage::ToggleFullscreen.into()
+                }
+                PrimaryTool::Account => SettingsUiMessage::ShowSettings.into(),
+                PrimaryTool::TvMode => {
+                    UiShellMessage::ToggleInterfaceMode.into()
+                }
+            },
+        )
+        .placeholder("Tools")
+        .text_size(state.domains.ui.state.size_provider.font.caption)
+        .padding([8, 12]),
+    )
+}
+
+fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
+    let count = state.domains.library.state.active_scans.len();
+    (count != 0).then(|| {
+        tooltip(
+            container(
+                row![
+                    icon_text_with_size(Icon::FileScan, 16.0),
+                    text(format!(" {count}"))
+                        .size(state.domains.ui.state.size_provider.font.caption)
+                        .color(theme::MediaServerTheme::TEXT_PRIMARY),
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center),
+            )
+            .padding([0, 12])
+            .style(theme::Container::HeaderAccent.style()),
+            text(format!("{count} scans in progress")),
+            tooltip::Position::Bottom,
+        )
+        .into()
+    })
+}
+
+fn desktop_primary_header<'a>(
+    state: &'a State,
+    height: f32,
+) -> Element<'a, UiMessage> {
+    iced::widget::responsive(move |bounds| {
+        let sizes = &state.domains.ui.state.size_provider;
+        let compact =
+            sizes.viewport(bounds.width, bounds.height).design_width < 820.0;
+        let mut navigation = row![].align_y(iced::Alignment::Center);
+        if !state.domains.ui.state.navigation_history.is_empty() {
+            navigation = navigation.push(tooltip(
+                shell_icon_button(
+                    Icon::ChevronLeft,
+                    UiShellMessage::NavigateBack,
+                ),
+                "Back",
+                tooltip::Position::Bottom,
+            ));
+        }
+        if compact {
+            // Native menus keep full destination/tool labels available in a
+            // single row. Very narrow or large-text clients can scroll this
+            // row horizontally instead of losing controls or gaining rows.
+            navigation = navigation
+                .push(compact_primary_navigation(state))
+                .push(compact_primary_tools(state));
+            if let Some(scans) = primary_scan_indicator(state) {
+                navigation = navigation.push(scans);
+            }
+            return iced::widget::scrollable(
+                navigation.spacing(sizes.scale(8.0)),
+            )
+            .horizontal()
+            .width(Length::Fill)
+            .height(height)
+            .id("desktop-primary-navigation")
+            .into();
+        }
+        navigation = navigation.push(create_library_tabs(state));
+        let mut controls = row![
+            search_shortcut_button(),
+            tooltip(
+                fullscreen_toggle_button(state),
+                if fullscreen_active(state) {
+                    "Leave fullscreen"
+                } else {
+                    "Enter fullscreen"
+                },
+                tooltip::Position::Bottom
+            ),
+        ]
+        .align_y(iced::Alignment::Center);
+        if let Some(scans) = primary_scan_indicator(state) {
+            controls = controls.push(scans);
+        }
+        controls = controls
+            .push(
+                button(
+                    container(
+                        row![
+                            icon_text_with_size(Icon::User, 16.0),
+                            text("Account")
+                                .font(iced::Font::with_name("Inter"))
+                                .size(sizes.font.caption),
+                        ]
+                        .spacing(6)
+                        .align_y(iced::Alignment::Center),
+                    )
+                    .center_y(Length::Fill),
+                )
+                .on_press(SettingsUiMessage::ShowSettings.into())
+                .style(theme::Button::HeaderIcon.style())
+                .padding([0, 12])
+                .height(HEIGHT),
+            )
+            .push(tooltip(
+                interface_mode_toggle_button(state),
+                "TV mode",
+                tooltip::Position::Bottom,
+            ));
+        row![navigation, Space::new().width(Length::Fill), controls]
+            .width(Length::Fill)
+            .height(height)
+            .align_y(if height == HEIGHT {
+                iced::Alignment::Start
+            } else {
+                iced::Alignment::Center
+            })
+            .into()
+    })
+    .height(height)
+    .into()
+}
+
 fn search_shortcut_button<'a>() -> Element<'a, UiMessage> {
     tooltip(
         shell_icon_button(Icon::Search, UiShellMessage::OpenSearchOverlay),
@@ -975,35 +1058,26 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     };
     let active = crate::domains::ui::shell_ui::destinations::active(state);
     let sizes = &state.domains.ui.state.size_provider;
-    let browse =
-        crate::domains::ui::shell_ui::destinations::browse_destination(state);
-    let items = [
-        ("Home", Some(Destination::Home)),
-        ("Browse", browse),
-        ("Collections", Some(Destination::Collections)),
-        ("Channels", Some(Destination::Channels)),
-    ];
-    row(items.into_iter().map(|(label, destination)| {
-        let selected = (destination.is_some() && active == destination)
-            || (label == "Browse"
-                && matches!(
-                    active,
-                    Some(Destination::Browse(_) | Destination::BrowseAll)
-                ));
-        ControlStyle::quiet_navigation(
-            label,
-            format!("primary-{label}"),
-            destination.map(|destination| {
-                UiMessage::from(UiShellMessage::SelectDestination(destination))
-            }),
-            ControlState {
-                selected,
-                focused: false,
-            },
-            sizes,
-            crate::infra::theme::accent::accent(),
-        )
-    }))
+    row(primary_destinations(state)
+        .into_iter()
+        .map(|(label, destination)| {
+            let selected = destination_selected(active, label, destination);
+            ControlStyle::quiet_navigation(
+                label,
+                format!("primary-{label}"),
+                destination.map(|destination| {
+                    UiMessage::from(UiShellMessage::SelectDestination(
+                        destination,
+                    ))
+                }),
+                ControlState {
+                    selected,
+                    focused: false,
+                },
+                sizes,
+                crate::infra::theme::accent::accent(),
+            )
+        }))
     .align_y(iced::Alignment::Center)
     .into()
 }

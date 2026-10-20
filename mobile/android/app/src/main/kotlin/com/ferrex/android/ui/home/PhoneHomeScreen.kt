@@ -789,10 +789,13 @@ internal fun PhoneHomeScreen(
         if (collectionCardBinding != null && collectionState.inspection?.loading == false && selectedDetailRoute == null && activePlaybackContract == null)
             collectionCardController?.load(collectionCardBinding, summaryDemand)
     }
-    fun collectionCard(member: CollectionMember) = cachedBrowse.cardForMember(member)
-        ?: collectionSummaries[member.mediaId]?.card(browseBackdropSize)
-    fun cardPresentation(card: LibraryMediaCard) = cachedBrowse.presentation(card)
-        ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() ?: browseSummaryState.cards[it]?.presentation() ?: collectionLibrary.query.summaries.cards[it]?.presentation() }
+    fun collectionCard(member: CollectionMember) = cachedBrowse.cardForMember(member, collectionSummaries)
+    fun cardPresentation(card: LibraryMediaCard): com.ferrex.android.core.browse.BrowseMediaPresentation? {
+        val media = runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()
+        if (media != null && media in collectionSummaries) return cachedBrowse.presentation(card, collectionSummaries)
+        return cachedBrowse.presentation(card)
+            ?: media?.let { browseSummaryState.cards[it]?.presentation() ?: collectionLibrary.query.summaries.cards[it]?.presentation() }
+    }
     val collectionViewRows = remember(collectionViewBase, collectionEditDisplay, collectionViewDemand, cachedBrowse, collectionSummaries,
         browseBackdropSize, browseSummaryState.cards, collectionLibrary.query.summaries.cards) {
         collectionViewBase?.items.orEmpty().map { item ->

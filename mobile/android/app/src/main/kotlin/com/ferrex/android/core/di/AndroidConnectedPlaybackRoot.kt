@@ -355,6 +355,8 @@ internal class AndroidConnectedPlaybackRoot(
                 (series == null || (series.provider == "tmdb" && series.series_id == detail.detail.tmdbSeriesId)))
                 ChannelMediaIdentity(detail.parentSeries?.title, detail.detail.seasonNumber, detail.detail.episodeNumber,
                     detail.parentSeries?.images?.poster?.iid ?: detail.detail.images.poster?.iid) else null
+            is DetailLoadResult.Series -> if (series == null && detail.detail.series.libraryId in binding.route.permittedLibraries)
+                ChannelMediaIdentity(detail.detail.series.title, null, null, detail.detail.series.images.poster?.iid) else null
             else -> null
         }
     }
@@ -516,7 +518,8 @@ internal class AndroidConnectedPlaybackRoot(
             object : ChannelRuntimeFeaturePort {
                 override val changes: Flow<*> = merge(channelRuntime.changes.map { Unit },
                     companion.state.map { Unit }, channelLaunchRefusalMutable.map { Unit },
-                    localReceiverMutable.map { Unit }, programmeMetadata.revisions.map { Unit }, this@AndroidConnectedPlaybackRoot.changes)
+                    localReceiverMutable.map { Unit }, programmeMetadata.revisions.map { Unit }, library.state.map { Unit },
+                    this@AndroidConnectedPlaybackRoot.changes)
                 override fun readState(): ChannelRuntimeReadState {
                     check(Looper.myLooper() == Looper.getMainLooper())
                     val actual = channelRuntime.readState()

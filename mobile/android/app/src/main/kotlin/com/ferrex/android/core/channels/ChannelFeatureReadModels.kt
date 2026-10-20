@@ -147,6 +147,7 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                 val capability = capabilities?.personal_channels?.takeIf { capabilities.personalSupported }
                 val sources = draft.request.draft.sources.map { source ->
                     val name = sourceNames.firstOrNull { option -> option.reference == source.source }
+                    val identity = (source.source as? PersonalSource.Series)?.let { resolver.resolve(binding, it.media_id, null) }
                     val initialization = preview?.initialization.orEmpty().filter { entry -> entry.source_id == source.source_id }
                     val start = when {
                         source.progress_policy == ProgressPolicy.Ordinary -> ChannelStartingPointState.NotApplicable
@@ -155,7 +156,8 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                         source.independent_start != null -> ChannelStartingPointState.Selected
                         else -> ChannelStartingPointState.Unresolved
                     }
-                    ChannelAuthoringSourceRow(source, name?.title, name?.posterId, start, initialization)
+                    ChannelAuthoringSourceRow(source, identity?.seriesTitle ?: name?.title,
+                        identity?.posterId ?: name?.posterId, start, initialization)
                 }
                 ChannelAuthoringReadModel.Personal(it, issues, sources, ChannelAuthoringChoices(capability?.source_orders.orEmpty(), capability?.turn_lengths.orEmpty(),
                     capability?.collection_processing.orEmpty(), capability?.progress_policies.orEmpty(), capability?.independent_start.orEmpty(), capability?.caught_up.orEmpty(), capability?.max_turn_items ?: 0),

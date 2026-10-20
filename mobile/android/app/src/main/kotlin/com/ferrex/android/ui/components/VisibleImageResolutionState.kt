@@ -40,7 +40,8 @@ fun rememberVisibleImageResolutionState(
         onDispose { controller?.close() }
     }
 
-    LaunchedEffect(controller, scope.directoryName, distinctKeys) {
+    // A renewed session can retain its disk namespace while changing admission epoch.
+    LaunchedEffect(controller, scope, distinctKeys) {
         controller?.setVisibleImages(scope, distinctKeys)
     }
 

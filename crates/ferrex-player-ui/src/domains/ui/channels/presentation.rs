@@ -3,9 +3,9 @@
 #[path = "finite_tenfoot.rs"]
 mod finite_tenfoot;
 use super::{
-    ChannelDefinition, ChannelEntry, ChannelSession, ChannelSessionStatus,
-    ChannelsMessage, MediaID, State, UiMessage, authoring, duration,
-    selected_session, text_probe, upcoming_editable,
+    ChannelDefinition, ChannelEntry, ChannelPreview, ChannelSession,
+    ChannelSessionStatus, ChannelsMessage, MediaID, State, UiMessage,
+    authoring, duration, selected_session, text_probe, upcoming_editable,
 };
 use crate::{
     domains::ui::{
@@ -23,8 +23,10 @@ pub use finite_tenfoot::{
     finite_tenfoot_preferred_focus, finite_tenfoot_view,
 };
 use iced::{
-    Alignment, Border, Color, Element, Font, Length, Theme,
-    widget::{button, column, container, row, scrollable, text},
+    Alignment, Border, Color, Element, Font, Length, Size, Theme,
+    widget::{
+        button, column, container, pick_list, responsive, row, scrollable, text,
+    },
 };
 use rkyv::option::ArchivedOption;
 
@@ -146,6 +148,18 @@ fn status(
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ChannelChoice<'a> {
+    id: uuid::Uuid,
+    title: &'a str,
+}
+
+impl std::fmt::Display for ChannelChoice<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.title)
+    }
+}
+
 /// Keep unsupported authoring stages in the existing editor. Review always
 /// prefers the immutable in-flight snapshot over a mutable draft or preview.
 pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
@@ -163,8 +177,25 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     if !reviewing && (s.draft.is_some() || definition.is_none()) {
         return None;
     }
+    Some(
+        responsive(move |bounds| surface(state, preview, definition, bounds))
+            .into(),
+    )
+}
+
+fn surface<'a>(
+    state: &'a State,
+    preview: Option<&'a ChannelPreview>,
+    definition: Option<&'a ChannelDefinition>,
+    bounds: Size,
+) -> Element<'a, UiMessage> {
+    let s = &state.domains.ui.state.channels;
+    let reviewing = s.draft.is_some() && preview.is_some();
     let p = Palette::new(state);
     let sizes = &state.domains.ui.state.size_provider;
+    let viewport = sizes.viewport(bounds.width, bounds.height);
+    let compact =
+        viewport.design_width < 720.0 || viewport.design_height < 360.0;
     let editable = !s.busy
         && s.commands.pending.is_none()
         && s.save_attempt.is_none()
@@ -222,14 +253,14 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
             }),
         );
     }
-    if let Some(library) = state
+    let library = state
         .domains
         .library
         .state
         .libraries
         .iter()
-        .find(|l| l.enabled)
-    {
+        .find(|l| l.enabled);
+    if let Some(library) = library {
         rail = rail.push(
             action(
                 state,
@@ -242,11 +273,77 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
             .width(Length::Fill),
         );
     }
+    // Keep both navigation trees in place during reflow, including the rail's
+    // scroll state. Compact navigation shares the same selected ID/messages.
     let rail = container(scrollable(rail).height(Length::Fill))
-        .padding(sizes.scale(12.0))
-        .width(sizes.scale(200.0))
+        .padding(if compact { 0.0 } else { sizes.scale(12.0) })
+        .width(if compact { 0.0 } else { sizes.scale(200.0) })
         .height(Length::Fill)
+        .clip(true)
         .style(move |_| p.panel(p.rail));
+    let choices: Vec<_> = s
+        .definitions
+        .iter()
+        .map(|d| ChannelChoice {
+            id: d.id,
+            title: &d.preview.request.title,
+        })
+        .collect();
+    let selected = choices
+        .iter()
+        .find(|choice| !reviewing && Some(choice.id) == s.selected)
+        .cloned();
+    let placeholder = if reviewing {
+        "Review program"
+    } else {
+        "Channels"
+    };
+    let selector: Element<'_, UiMessage> = if editable {
+        crate::domains::ui::widgets::pick_list_scope::dismiss_on_escape(
+            if compact {
+                "finite-channel-selector"
+            } else {
+                "finite-channel-selector-hidden"
+            },
+            pick_list(choices, selected, |choice| {
+                ChannelsMessage::Select(choice.id).into()
+            })
+            .placeholder(placeholder)
+            .text_size(sizes.scale_font(15.0))
+            .padding(10)
+            .width(Length::Fill),
+        )
+    } else {
+        button(label(
+            state,
+            selected.as_ref().map_or(placeholder, |choice| choice.title),
+            15.0,
+        ))
+        .padding(10)
+        .width(Length::Fill)
+        .style(theme::Button::Disabled.style())
+        .into()
+    };
+    let mut navigation = row![selector].spacing(sizes.scale(8.0));
+    if let Some(library) = library {
+        navigation = navigation.push(action(
+            state,
+            p,
+            "New channel",
+            ChannelsMessage::New(library.id),
+            editable,
+            false,
+        ));
+    }
+    let selector = container(navigation)
+        .padding(if compact { sizes.scale(12.0) } else { 0.0 })
+        .height(if compact {
+            Length::Shrink
+        } else {
+            Length::Fixed(0.0)
+        })
+        .width(Length::Fill)
+        .clip(true);
     let (title, subtitle) = if reviewing {
         let preview = preview.unwrap();
         (
@@ -294,8 +391,26 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
     let mut content = column![].spacing(sizes.scale(8.0));
     if let Some(d) = definition.filter(|_| !reviewing) {
         use crate::domains::ui::artwork::{self, Entity, Variant};
-        content = content.push(row![artwork::entity_image(state,Entity::Channel(d.id),Variant::Poster,None,sizes.scale(80.0),sizes.scale(120.0)),
-            artwork::entry(state,Entity::Channel(d.id),&d.preview.request.title,editable)].spacing(12).align_y(Alignment::Center));
+        content = content.push(
+            row![
+                artwork::entity_image(
+                    state,
+                    Entity::Channel(d.id),
+                    Variant::Poster,
+                    None,
+                    sizes.scale(80.0),
+                    sizes.scale(120.0)
+                ),
+                artwork::entry(
+                    state,
+                    Entity::Channel(d.id),
+                    &d.preview.request.title,
+                    editable
+                )
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        );
     }
     for attempt in &s.unresolved_saves {
         content = content.push(
@@ -604,31 +719,45 @@ pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
         .spacing(sizes.scale(6.0));
         footer = foot.into();
     }
-    let details = column![
+    // A tall title must compete for scroll space, never with essential actions.
+    // This hierarchy stays the same at every size, retaining the body offset.
+    let body = column![
+        selector,
         container(header).padding([12, 16]),
-        scrollable(container(content).padding([0, 16]).width(Length::Fill))
+        container(content).padding([0, 16]).width(Length::Fill),
+    ]
+    .width(Length::Fill);
+    let details = column![
+        scrollable(body)
+            .id("finite-channel-body")
             .height(Length::Fill),
-        container(footer)
-            .padding([10, 16])
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                border: Border {
-                    color: p.line,
-                    width: 1.0,
-                    ..Default::default()
-                },
-                ..p.panel(p.rail)
-            })
+        // Recovery copy or additional controls can exceed a short viewport.
+        // Bound their actual scroll region while reserving body space; there
+        // is no inferred footer height or minimum supported window size.
+        container(
+            scrollable(footer)
+                .id("finite-channel-controls")
+                .width(Length::Fill),
+        )
+        .max_height(bounds.height * 0.75)
+        .padding([10, 16])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            border: Border {
+                color: p.line,
+                width: 1.0,
+                ..Default::default()
+            },
+            ..p.panel(p.rail)
+        })
     ]
     .width(Length::Fill)
     .height(Length::Fill);
-    Some(
-        container(row![rail, details].height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| p.panel(p.background))
-            .into(),
-    )
+    container(row![rail, details].height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_| p.panel(p.background))
+        .into()
 }
 
 fn entry_row<'a>(

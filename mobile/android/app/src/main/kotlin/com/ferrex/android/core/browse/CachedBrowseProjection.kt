@@ -1,6 +1,8 @@
 package com.ferrex.android.core.browse
 
 import com.ferrex.android.core.collections.CollectionMember
+import com.ferrex.android.core.collections.CollectionCardSummary
+import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.LibraryRepositoryState
 
@@ -11,11 +13,20 @@ class CachedBrowseProjection(private val state: LibraryRepositoryState?, private
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry?>?) = size > 256
     }
 
-    fun cardForMember(member: CollectionMember): LibraryMediaCard? =
-        resolve(BrowseMediaType.fromApi(member.mediaId.kind), member.mediaId.id, null)?.card
+    /** Callers supply current authority-fenced summaries, including explicit unavailable results. */
+    fun cardForMember(member: CollectionMember, summaries: Map<CollectionMediaId, CollectionCardSummary> = emptyMap()): LibraryMediaCard? {
+        val summary = summaries[member.mediaId]
+        return if (summary != null) summary.card(backdropSize)
+        else resolve(BrowseMediaType.fromApi(member.mediaId.kind), member.mediaId.id, null)?.card
+    }
 
-    fun presentation(card: LibraryMediaCard): BrowseMediaPresentation? =
-        resolve(card.route.mediaType, card.route.mediaId, card.route.libraryId)?.presentation
+    fun presentation(card: LibraryMediaCard, summaries: Map<CollectionMediaId, CollectionCardSummary> = emptyMap()): BrowseMediaPresentation? {
+        val summary = if (summaries.isEmpty()) null else runCatching {
+            CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId)
+        }.getOrNull()?.let(summaries::get)
+        return if (summary != null) summary.takeIf { it.library_id == card.route.libraryId }?.presentation()
+        else resolve(card.route.mediaType, card.route.mediaId, card.route.libraryId)?.presentation
+    }
 
     private fun resolve(type: BrowseMediaType, id: String, libraryId: String?): Entry? {
         val key = "${type.routeValue}:$libraryId:$id"

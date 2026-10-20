@@ -62,6 +62,7 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
     val store = MemoryChannelStore()
     val runtime = FeatureRuntime()
     val sources = FeatureSources()
+    var identityResolver = ChannelMediaIdentityResolver { _, _, _ -> null }
     val events = mutableListOf<ChannelSavedEvent>()
     var active = channelBinding()
     lateinit var adapter: ChannelFeatureAdapter
@@ -72,7 +73,8 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
     })
     init {
         transport.previewAnswer = { ChannelResult.Success(featurePreview(active, it)) }
-        adapter = ChannelFeatureAdapter(controller, sources, runtime, { _, _, _ -> null }, scope, { 100 })
+        adapter = ChannelFeatureAdapter(controller, sources, runtime,
+            { binding, media, series -> identityResolver.resolve(binding, media, series) }, scope, { 100 })
         scope.launch { adapter.savedEvents.collect { events += it } }
     }
     fun bind() { controller.bind(active) }
@@ -82,6 +84,32 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun existingSeriesSourceUsesAdmittedMetadataWithoutOpeningThePickerOrEditingTheForm() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        rig.controller.open(CH_CHANNEL); runCurrent()
+        assertTrue(rig.adapter.editSelected(rig.fence()))
+        val before = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        val media = (before.sources.single().source.source as PersonalSource.Series).media_id
+        assertNull(before.sources.single().posterId)
+        val admitted = rig.active
+        rig.identityResolver = ChannelMediaIdentityResolver { binding, requested, series ->
+            if (binding == admitted && requested == media && series == null)
+                ChannelMediaIdentity("12 Monkeys", null, null, CH_OPERATION) else null
+        }
+        val after = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        assertSame(before.form, after.form)
+        assertEquals(before.sources.single().source, after.sources.single().source)
+        assertEquals("12 Monkeys", after.sources.single().title)
+        assertEquals(CH_OPERATION, after.sources.single().posterId)
+        assertEquals(0, rig.sources.calls)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        assertNull(rig.adapter.snapshot().authoring)
+        assertNull(rig.adapter.retainedForm())
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
     @Test fun nestedSourceSettingsStayWithTheFormWhileCatalogAdmissionAndAuthorityRemainLive() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         assertTrue(rig.new(emptyPersonalDraft(SourceOrder.Ordered, TurnLength.OneItem)))
