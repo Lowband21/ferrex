@@ -17,6 +17,16 @@ internal val artworkJson = Json { ignoreUnknownKeys = true; encodeDefaults = tru
     fun variant(slot: ArtworkSlot) = when (slot) { ArtworkSlot.Poster -> poster; ArtworkSlot.Backdrop -> backdrop; ArtworkSlot.Thumbnail -> thumbnail }
     fun command(): ArtworkCommand = ArtworkCommand(expected_revision = revision, poster = poster.override(), backdrop = backdrop.override(), thumbnail = thumbnail.override())
 }
+/** The display frame may inherit a poster; its manifest key still belongs to that source slot. */
+data class ArtworkImageSource(val variant: ArtworkVariant, val sourceSlot: ArtworkSlot) {
+    val key: ImageRequestKey get() = variant.imageKey(sourceSlot)
+}
+fun ArtworkPresentation.imageSource(target: ArtworkSlot): ArtworkImageSource? =
+    variant(target)?.let { ArtworkImageSource(it, target) }
+        ?: poster?.let { ArtworkImageSource(it, ArtworkSlot.Poster) }
+/** A known chooser key is provenance for this exact IID, never permission to replace it. */
+fun ArtworkVariant.imageKey(target: ArtworkSlot, knownSource: ImageRequestKey? = null): ImageRequestKey =
+    knownSource?.takeIf { it.iid == iid } ?: ImageRequestKey(iid, target.category)
 private fun ArtworkVariant?.override(): ArtworkOverride? = this?.takeIf { it.origin != "automatic" }?.let { ArtworkOverride(ArtworkSource("existing", iid = it.iid), it.crop) }
 @Serializable enum class ArtworkSlot(val label: String, val category: BrowseImageCategory) {
     Poster("Poster", BrowseImageCategory.Poster), Backdrop("Backdrop", BrowseImageCategory.Backdrop), Thumbnail("Thumbnail", BrowseImageCategory.Episode)

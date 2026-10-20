@@ -27,6 +27,6 @@ internal fun rememberTvArtworkController(authority: CollectionAuthority?, transp
 @Composable
 internal fun TvArtworkReadHost(controller: ArtworkController?, resolutions: Map<ImageRequestKey, ImageResolution>,
     loader: ImageLoader?, demand: MutableMap<ImageRequestKey, Int>, content: @Composable () -> Unit) {
-    val ui = remember(controller, resolutions, loader, demand) { ArtworkUi(controller, resolutions, loader, demand, emptyList()) }
+    val ui = remember(controller, resolutions, loader, demand) { ArtworkUi(controller, resolutions, loader, demand) }
     CompositionLocalProvider(LocalArtworkUi provides ui, content = content)
 }

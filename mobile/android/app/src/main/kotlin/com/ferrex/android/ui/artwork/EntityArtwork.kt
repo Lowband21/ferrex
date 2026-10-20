@@ -35,13 +35,15 @@ import kotlin.math.roundToInt
         onDispose { lifecycle.removeObserver(observer) }
     }
     val presentation = state?.presentations?.get(entity) ?: fallback
-    ArtworkImage(presentation?.variant(slot) ?: presentation?.poster, slot, title, modifier)
+    val source = presentation?.imageSource(slot)
+    ArtworkImage(source?.variant, source?.sourceSlot ?: slot, title, modifier, compactStatus = true)
 }
 
-@Composable internal fun ArtworkImage(variant: ArtworkVariant?, slot: ArtworkSlot, title: String, modifier: Modifier = Modifier, localPath: String? = null) {
+@Composable internal fun ArtworkImage(variant: ArtworkVariant?, slot: ArtworkSlot, title: String, modifier: Modifier = Modifier, localPath: String? = null,
+    compactStatus: Boolean = false, sourceKey: ImageRequestKey? = null) {
     val ui = LocalArtworkUi.current
     val context = LocalContext.current
-    val key = variant?.let { ImageRequestKey(it.iid, slot.category) }
+    val key = variant?.imageKey(slot, sourceKey)
     DisposableEffect(ui?.demand, key, localPath) {
         if(key != null && localPath == null && ui != null) ui.demand[key] = (ui.demand[key] ?: 0) + 1
         onDispose { if(key != null && ui != null) { val count = (ui.demand[key] ?: 1) - 1; if(count <= 0) ui.demand.remove(key) else ui.demand[key] = count } }
@@ -59,7 +61,8 @@ import kotlin.math.roundToInt
             AsyncImage(model = request,
                 imageLoader = ui.loader, contentDescription = title, modifier = Modifier.fillMaxSize(),
                 contentScale = remember(crop) { ArtworkCropScale(crop) }, alignment = remember(crop) { ArtworkCropAlignment(crop) })
-        } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = slot.category)
+        } else if(ui?.loader != null && resolution != null) FerrexAsyncImage(resolution, ui.loader, title, Modifier.fillMaxSize(), category = key?.category ?: slot.category,
+            placeholderRole = if (compactStatus) com.ferrex.android.ui.components.MediaArtPlaceholderRole.CompactStatus else com.ferrex.android.ui.components.MediaArtPlaceholderRole.Default)
         else Text("No artwork", style = MaterialTheme.typography.labelSmall, color = com.ferrex.android.ui.theme.ModernBrowseTheme.Muted)
     }
 }

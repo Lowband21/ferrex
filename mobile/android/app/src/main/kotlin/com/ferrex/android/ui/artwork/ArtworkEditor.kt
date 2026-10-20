@@ -16,6 +16,8 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -34,6 +36,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.ferrex.android.core.artwork.*
+import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.image.BrowseImageCategory
+import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.mediaart.MediaArtDisplaySize
 import kotlinx.coroutines.*
 import java.io.File
@@ -49,6 +54,16 @@ import kotlin.math.roundToInt
     val queryFocus = remember { FocusRequester() }
     var pendingPickerSlot by rememberSaveable(draft.entity) { mutableStateOf<String?>(null) }
     var confirmDiscard by rememberSaveable(draft.entity) { mutableStateOf(false) }
+    // Exact chooser provenance for this editor command; never a catalog/category resolver.
+    val previewSources = rememberSaveable(owner.authority, draft.command.command_id, saver = listSaver<SnapshotStateMap<ArtworkSlot, ImageRequestKey>, String>(
+        save = { sources -> sources.entries.flatMap { (slot, key) -> listOf(slot.name, key.iid, key.category.name, key.backdropSize?.name.orEmpty()) } },
+        restore = { saved -> mutableStateMapOf<ArtworkSlot, ImageRequestKey>().apply {
+            if (saved.size % 4 == 0) saved.chunked(4).forEach { row ->
+                runCatching { ArtworkSlot.valueOf(row[0]) to ImageRequestKey(row[1], BrowseImageCategory.valueOf(row[2]),
+                    row[3].takeIf { it.isNotEmpty() }?.let(BackdropImageSize::valueOf)) }.getOrNull()?.let { (slot, key) -> put(slot, key) }
+            }
+        } }
+    )) { mutableStateMapOf<ArtworkSlot, ImageRequestKey>() }
     val slot = ArtworkSlot.valueOf(selected)
     val enabled = state.supported && !state.busy && !draft.pending && !draft.conflict
     val value = draft.command.variant(slot)
@@ -108,7 +123,7 @@ import kotlin.math.roundToInt
             Box(Modifier.fillMaxWidth().heightIn(max = previewHeight), contentAlignment = Alignment.Center) {
                 ArtworkImage(shown, slot, "${slot.label} preview",
                     Modifier.aspectRatio(MediaArtDisplaySize.forCategory(slot.category).aspectRatio, matchHeightConstraintsFirst = true),
-                    stage?.path)
+                    stage?.path, sourceKey = previewSources[slot]?.takeIf { value?.source?.kind == "existing" && it.iid == shown?.iid })
             }
             Text(if(value == null) "Automatic after Save" else if(value.source.kind == "upload") "Uploaded image" else "Selected image", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -135,10 +150,10 @@ import kotlin.math.roundToInt
                 val choices = if (currentSearch) search.choices else emptyList()
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(choices, key = { it.key.iid }) { choice ->
-                        Surface(onClick = { if (owner.selectCandidate(search.serial, choice)) closePicker() }, enabled = enabled && !search.loading,
+                        Surface(onClick = { if (owner.selectCandidate(search.serial, choice)) { previewSources[slot] = choice.key; closePicker() } }, enabled = enabled && !search.loading,
                             color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
                             Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ArtworkImage(ArtworkVariant(choice.key.iid, "selected"), slot, choice.title, Modifier.size(60.dp, 72.dp))
+                                ArtworkImage(ArtworkVariant(choice.key.iid, "selected"), slot, choice.title, Modifier.size(60.dp, 72.dp), sourceKey = choice.key)
                                 Text(choice.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             }
                         }

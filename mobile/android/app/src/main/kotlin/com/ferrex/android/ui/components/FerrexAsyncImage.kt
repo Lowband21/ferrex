@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,7 +58,7 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 typealias FerrexImageFallback = MediaArtFallback
 
 /** Explicit presentation only; pending, failed, denied and queued requests keep their normal states. */
-enum class MediaArtPlaceholderRole { Default, CompactMissingPoster }
+enum class MediaArtPlaceholderRole { Default, CompactMissingPoster, CompactStatus }
 
 @Composable
 fun FerrexAsyncImage(
@@ -152,7 +153,8 @@ fun FerrexMediaArt(
             displayToken = displayToken,
         )
         is MediaArtVisualState.Placeholder -> if (!showPlaceholderText) Box(modifier = baseModifier) else if (compactMissing) FerrexCompactMissingPoster(baseModifier) else {
-            ImageStatePlaceholder(label = visualState.label, badges = visualState.screenshotLabels, modifier = baseModifier)
+            ImageStatePlaceholder(label = visualState.label, badges = visualState.screenshotLabels, modifier = baseModifier,
+                compactStatus = placeholderRole == MediaArtPlaceholderRole.CompactStatus)
         }
     }
 }
@@ -324,9 +326,21 @@ private fun ImageStatePlaceholder(
     label: String,
     badges: List<String>,
     modifier: Modifier,
+    compactStatus: Boolean = false,
 ) {
     if (badges.singleOrNull() == "Missing artwork") {
         FerrexMissingArtPlaceholder(label, modifier)
+        return
+    }
+    if (compactStatus) {
+        // A small entity cover has one status line. Keep the complete failure/retry detail accessible.
+        Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant).semantics(mergeDescendants = true) {
+            stateDescription = label
+        }, contentAlignment = Alignment.Center) {
+            Text(badges.firstOrNull() ?: label, modifier = Modifier.padding(FerrexDesignTokens.Space.Xs),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
         return
     }
     Column(
