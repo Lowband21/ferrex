@@ -298,7 +298,8 @@ private fun MediaArtBadges(badges: List<String>) {
 /** One measured label for missing art, including short Search slots at native large text sizes. */
 @Composable
 internal fun FerrexMissingArtPlaceholder(label: String, modifier: Modifier = Modifier, contentDescription: String? = null) {
-    FerrexCompactArtPlaceholder(label, modifier, contentDescription, compactLabel = "No\nart", stateLabel = "Missing artwork")
+    FerrexCompactArtPlaceholder(label, modifier, contentDescription, compactLabel = "No\nart", stateLabel = "Missing artwork",
+        maxLines = 2, wholeWordsOnly = true)
 }
 
 /** Fit status text to the actual art slot without changing font scale or the underlying image state. */
@@ -309,6 +310,8 @@ internal fun FerrexCompactArtPlaceholder(
     contentDescription: String? = null,
     compactLabel: String? = null,
     stateLabel: String? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    wholeWordsOnly: Boolean = false,
 ) {
     val measurer = rememberTextMeasurer()
     val style = MaterialTheme.typography.bodySmall
@@ -321,7 +324,10 @@ internal fun FerrexCompactArtPlaceholder(
     ) {
         val textConstraints = constraints.copy(minWidth = 0, minHeight = 0)
         val visibleLabel = listOfNotNull(label, compactLabel).firstOrNull {
-            !measurer.measure(it, style, constraints = textConstraints).hasVisualOverflow
+            !measurer.measure(it, style, constraints = textConstraints, maxLines = maxLines).hasVisualOverflow &&
+                (!wholeWordsOnly || it.split(' ', '\n', '\t', '\r').filter(String::isNotEmpty).all { word ->
+                    measurer.measure(word, style, softWrap = false, maxLines = 1).size.width <= textConstraints.maxWidth
+                })
         } ?: "—"
         Text(
             text = visibleLabel,
@@ -329,6 +335,7 @@ internal fun FerrexCompactArtPlaceholder(
             style = style,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
+            maxLines = maxLines,
         )
     }
 }
