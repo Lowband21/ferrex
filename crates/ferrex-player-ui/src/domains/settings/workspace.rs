@@ -736,11 +736,32 @@ fn update_inner(state: &mut State, msg: Message, root_entry: bool) -> DomainUpda
             w.busy = true;
             w.generation = next_request();
             let g = w.generation;
+            let auth = state.domains.auth.state.auth_service.clone();
             return DomainUpdateResult::task(Task::perform(
-                mutate(
-                    session, route, draft, action, password, current,
-                    can_roles, broad,
-                ),
+                async move {
+                    let current_device = if matches!(
+                        &action,
+                        Action::RevokeDevice(..)
+                    ) {
+                        auth.current_device_session_id().await.map_err(|_| {
+                            "Could not identify this device. Reopen Devices before trying again.".to_owned()
+                        })?
+                    } else {
+                        None
+                    };
+                    mutate(
+                        session,
+                        route,
+                        draft,
+                        action,
+                        password,
+                        current,
+                        can_roles,
+                        broad,
+                        current_device,
+                    )
+                    .await
+                },
                 move |r| message(Message::Finished(g, r)),
             ));
         }
@@ -933,6 +954,7 @@ async fn mutate(
     current: String,
     roles: bool,
     broad: bool,
+    current_device: Option<Uuid>,
 ) -> Result<Outcome, String> {
     let password_changed = !password.is_empty();
     let mut target = route.clone();
@@ -1130,6 +1152,20 @@ async fn mutate(
                 _ => return Err("This page has no pending changes.".into()),
             },
         };
+    if write.is_ok()
+        && matches!(&action, Action::RevokeDevice(id, _) if Some(*id) == current_device)
+    {
+        // This acknowledgement ends the originating device's bearer. A saved-state
+        // read through that bearer must not turn success into an uncertain write.
+        return Ok(Outcome {
+            loaded: Loaded::default(),
+            notice: "This device's access has ended. Sign in with your password to continue.".into(),
+            route: target,
+            conflict: false,
+            sign_in: Some(SignInReason::ServerRevoked(None)),
+            verified: false,
+        });
+    }
     if sign_in {
         let mut session_revoked = write.is_ok();
         if let Err(error) = &write {
@@ -1358,6 +1394,18 @@ mod tests {
         responses: Vec<(u16, Value)>,
         truncate: bool,
     ) -> (AdminSession, std::thread::JoinHandle<Vec<String>>) {
+        fixture_responses(
+            responses
+                .into_iter()
+                .map(|(status, body)| (status, body, truncate))
+                .collect(),
+        )
+        .await
+    }
+
+    async fn fixture_responses(
+        responses: Vec<(u16, Value, bool)>,
+    ) -> (AdminSession, std::thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = ferrex_player_api::ApiClient::new(format!(
             "http://{}",
@@ -1365,7 +1413,7 @@ mod tests {
         ));
         let thread = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for (status, body) in responses {
+            for (status, body, truncate) in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut bytes = [0u8; 8192];
                 let n = socket.read(&mut bytes).unwrap();
@@ -1415,6 +1463,7 @@ mod tests {
             "wrong-secret".into(),
             false,
             false,
+            None,
         )
         .await;
         assert!(
@@ -1448,6 +1497,7 @@ mod tests {
                 "current-secret".into(),
                 false,
                 false,
+                None,
             )
             .await
             .unwrap();
@@ -1484,6 +1534,7 @@ mod tests {
             String::new(),
             false,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1496,6 +1547,179 @@ mod tests {
                 "GET /api/v1/users/sessions HTTP/1.1".into(),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn device_revoke_acked_current_device_retires_without_readback() {
+        for trust in [false, true] {
+            let device = Uuid::new_v4();
+            let (session, server) =
+                fixture(vec![(200, json!({"status":"success","data":null}))])
+                    .await;
+            let out = mutate(
+                session,
+                Route::Devices,
+                Draft::default(),
+                Action::RevokeDevice(device, trust),
+                String::new(),
+                String::new(),
+                false,
+                false,
+                Some(device),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                out.sign_in,
+                Some(SignInReason::ServerRevoked(None))
+            ));
+            assert!(out.notice.contains("Sign in with your password"));
+            assert!(!out.notice.contains("unconfirmed"));
+            assert!(out.loaded.data.is_null() && out.loaded.trusted.is_empty());
+            assert!(!out.verified);
+            let path = if trust { "revoke-trust" } else { "revoke" };
+            assert_eq!(
+                server.join().unwrap(),
+                vec![format!("POST /api/v1/auth/device/{path} HTTP/1.1")]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn device_revoke_other_device_keeps_canonical_verification() {
+        for trust in [false, true] {
+            let device = Uuid::new_v4();
+            let (session, server) = fixture(vec![
+                (200, json!({"status":"success","data":null})),
+                (200, json!({"status":"success","data":[{"id":device,"status":"revoked"}]})),
+                (200, json!({"status":"success","data":[]})),
+            ]).await;
+            let out = mutate(
+                session,
+                Route::Devices,
+                Draft::default(),
+                Action::RevokeDevice(device, trust),
+                String::new(),
+                String::new(),
+                false,
+                false,
+                Some(Uuid::new_v4()),
+            )
+            .await
+            .unwrap();
+            assert!(out.sign_in.is_none() && out.verified);
+            assert_eq!(out.notice, "Saved and verified.");
+            let path = if trust { "revoke-trust" } else { "revoke" };
+            assert_eq!(
+                server.join().unwrap(),
+                vec![
+                    format!("POST /api/v1/auth/device/{path} HTTP/1.1"),
+                    "GET /api/v1/auth/device/list HTTP/1.1".into(),
+                    "GET /api/v1/auth/device/trusted HTTP/1.1".into(),
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn device_revoke_uncertain_current_device_preserves_reconciliation() {
+        for readback_unauthorized in [false, true] {
+            let device = Uuid::new_v4();
+            let mut responses =
+                vec![(200, json!({"status":"success","data":null}), true)];
+            if readback_unauthorized {
+                responses.push((401, json!({"error":"Session ended"}), false));
+            } else {
+                responses.extend([
+                    (200, json!({"status":"success","data":[{"id":device,"status":"trusted"}]}), false),
+                    (200, json!({"status":"success","data":[{"device_id":device,"is_current":true}]}), false),
+                ]);
+            }
+            let (session, server) = fixture_responses(responses).await;
+            let draft = Draft {
+                fields: BTreeMap::from([(
+                    "note".into(),
+                    "Keep my draft".into(),
+                )]),
+                ..Default::default()
+            };
+            let result = mutate(
+                session,
+                Route::Devices,
+                draft.clone(),
+                Action::RevokeDevice(device, true),
+                String::new(),
+                String::new(),
+                false,
+                false,
+                Some(device),
+            )
+            .await;
+            if readback_unauthorized {
+                assert!(
+                    matches!(result, Err(error) if error.contains("unconfirmed"))
+                );
+            } else {
+                let out = result.unwrap();
+                assert!(out.sign_in.is_none() && !out.verified);
+                assert!(out.notice.contains("draft is retained"));
+                let mut workspace = Workspace {
+                    route: Route::Devices,
+                    drafts: BTreeMap::from([(Route::Devices, draft)]),
+                    ..Default::default()
+                };
+                seed(&mut workspace, &out.loaded);
+                assert_eq!(workspace.draft().text("note"), "Keep my draft");
+            }
+            let requests = server.join().unwrap();
+            assert_eq!(
+                requests.iter().filter(|r| r.starts_with("POST ")).count(),
+                1
+            );
+            assert_eq!(
+                requests[0],
+                "POST /api/v1/auth/device/revoke-trust HTTP/1.1"
+            );
+            assert_eq!(requests[1], "GET /api/v1/auth/device/list HTTP/1.1");
+            assert_eq!(
+                requests.len(),
+                if readback_unauthorized { 2 } else { 3 }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn device_revoke_rejection_or_failed_envelope_is_not_an_ack() {
+        for status in [401, 500, 200] {
+            let device = Uuid::new_v4();
+            let (session, server) = fixture(vec![
+                (status, json!({"status":"error","error":"not acknowledged"})),
+                (401, json!({"error":"Sign in required"})),
+            ])
+            .await;
+            assert!(
+                mutate(
+                    session,
+                    Route::Devices,
+                    Draft::default(),
+                    Action::RevokeDevice(device, true),
+                    String::new(),
+                    String::new(),
+                    false,
+                    false,
+                    Some(device),
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(
+                server.join().unwrap(),
+                vec![
+                    "POST /api/v1/auth/device/revoke-trust HTTP/1.1",
+                    "GET /api/v1/auth/device/list HTTP/1.1",
+                ]
+            );
+        }
     }
 
     #[tokio::test]
@@ -1518,7 +1742,8 @@ mod tests {
                 "new-secret".into(),
                 "wrong-secret".into(),
                 false,
-                false
+                false,
+                None,
             )
             .await
             .is_err()
@@ -1555,6 +1780,7 @@ mod tests {
             String::new(),
             false,
             true,
+            None,
         )
         .await
         .unwrap();
