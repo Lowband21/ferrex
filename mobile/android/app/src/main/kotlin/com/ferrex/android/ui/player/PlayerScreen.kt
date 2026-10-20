@@ -10,7 +10,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
-import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -41,7 +40,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -797,7 +795,6 @@ private fun PlayerContent(
 ) {
     val exoPlayer = session.player ?: return
     var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
-    var builtInControlsVisible by remember { mutableStateOf(true) }
     val audioTrackWarning by session.audioWarning.collectAsState()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -824,7 +821,7 @@ private fun PlayerContent(
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
+                (if (chrome == PlayerChrome.Phone) PhonePlayerView(ctx) else PlayerView(ctx)).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     if (attachment?.let(session::attached) == true) player = exoPlayer
@@ -832,17 +829,23 @@ private fun PlayerContent(
                     controllerAutoShow = true
                     controllerShowTimeoutMs = 3_000
                     setShowSubtitleButton(true)
-                    setControllerVisibilityListener(
-                        PlayerView.ControllerVisibilityListener { visibility ->
-                            builtInControlsVisible = visibility == View.VISIBLE
-                        },
-                    )
                 }
             },
             update = { view ->
                 if (attachment?.let(session::attached) == true) view.player = exoPlayer
                 view.useController = chrome == PlayerChrome.Phone
                 view.resizeMode = aspectRatioMode.resizeMode
+                (view as? PhonePlayerView)?.updateActions(
+                    onOpenNowPlaying = onOpenNowPlaying,
+                    showsOrientationLock = windowPolicy.showsOrientationLockControl,
+                    orientationLocked = phoneOrientationLocked,
+                    onToggleOrientation = { onPhoneOrientationLockChange(!phoneOrientationLocked) },
+                    displayMode = aspectRatioMode.label,
+                    onCycleDisplayMode = {
+                        val modes = AspectRatioMode.entries
+                        aspectRatioMode = modes[(aspectRatioMode.ordinal + 1) % modes.size]
+                    },
+                )
             },
             onRelease = { view ->
                 view.player = null
@@ -885,64 +888,6 @@ private fun PlayerContent(
             }
         }
 
-        if (chrome == PlayerChrome.Phone && builtInControlsVisible) {
-            FlowRow(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .fillMaxWidth()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                onOpenNowPlaying?.let { open ->
-                    PhonePlayerOverlayButton(
-                        label = "Now Playing",
-                        contentDescription = "Open Now Playing controls",
-                        onClick = open,
-                    )
-                }
-                if (windowPolicy.showsOrientationLockControl) {
-                    PhonePlayerOverlayButton(
-                        label = if (phoneOrientationLocked) "Orientation: Locked landscape" else "Orientation: Unlocked",
-                        contentDescription = if (phoneOrientationLocked) {
-                            "Unlock player orientation. Playback stays open while rotating."
-                        } else {
-                            "Lock player orientation to landscape. Playback stays open."
-                        },
-                        onClick = { onPhoneOrientationLockChange(!phoneOrientationLocked) },
-                    )
-                }
-                PhonePlayerOverlayButton(
-                    label = "Display: ${aspectRatioMode.label}",
-                    contentDescription = "Change video display mode. Current mode is ${aspectRatioMode.label}.",
-                    onClick = {
-                        val modes = AspectRatioMode.entries
-                        aspectRatioMode = modes[(aspectRatioMode.ordinal + 1) % modes.size]
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PhonePlayerOverlayButton(
-    label: String,
-    contentDescription: String,
-    onClick: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.heightIn(min = 48.dp).semantics { this.contentDescription = contentDescription },
-        onClick = onClick,
-        shape = RoundedCornerShape(4.dp),
-        color = Color.Black.copy(alpha = 0.6f),
-        contentColor = Color.White,
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.labelMedium,
-        )
     }
 }
 

@@ -39,6 +39,7 @@ internal class PhoneCollectionLibraryBinding(
     val onResolvePending: () -> Unit,
     val artwork: PhoneCollectionArtworkEntry? = null,
     val memberSelection: PhoneCollectionMemberSelection? = null,
+    val collectionId: String? = null,
 )
 
 /** Retained authoring data is not an invitation to open artwork outside its originating inspection. */
@@ -91,7 +92,7 @@ internal fun rememberPhoneCollectionLibrary(
 ): PhoneCollectionLibraryBinding {
     val empty = remember { mutableStateOf(CollectionAuthoringState()) }
     val observed by controller?.state?.collectAsState() ?: empty
-    val state = observed.takeIf { authoringAvailable && it.binding == binding } ?: CollectionAuthoringState()
+    val state = (observed.takeIf { authoringAvailable && it.binding == binding } ?: CollectionAuthoringState()).forCollection(collectionId)
     val definition = state.definition?.takeIf { it.collection_id == collectionId }
     val projection = remember(definition, binding) {
         if (definition == null || binding == null) null else definition.libraryView(binding)
@@ -220,5 +221,6 @@ internal fun rememberPhoneCollectionLibrary(
         artwork = phoneCollectionArtworkEntry(binding, collectionId, state, { controller?.state?.value },
             { authorityCurrent() && !saving }, viewCurrent),
         memberSelection = memberSelection,
+        collectionId = collectionId,
     )
 }

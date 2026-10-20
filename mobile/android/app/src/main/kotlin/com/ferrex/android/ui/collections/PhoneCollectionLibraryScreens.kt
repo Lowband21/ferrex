@@ -39,10 +39,13 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
                 openIfCurrent = entry::open)
         }
         when {
-            state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
             state.pending != null -> {
                 Text(if (state.storageBlocked) state.message ?: "Recovery storage needs inspection"
-                    else if (state.busy) "Saving…" else "Save result unknown", style = MaterialTheme.typography.bodyMedium)
+                    else when {
+                        state.pending.command.collection == feature.collectionId && feature.collectionId != null -> "Save result unknown"
+                        state.pending.command.collection != null -> "Another collection's Save result is unknown"
+                        else -> "A collection Save result is unknown"
+                    }, style = MaterialTheme.typography.bodyMedium)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(enabled = !state.busy && !state.storageBlocked, onClick = feature.onCheckSavedResult) { Text("Check saved result") }
                     if (state.pendingProtocol == CollectionAuthoringProtocol.ProposalCreation)
@@ -51,6 +54,7 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
                         TextButton(enabled = !state.busy, onClick = feature.onResolvePending) { Text("Resolve saved result") }
                 }
             }
+            state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth(), color = com.ferrex.android.ui.theme.ModernBrowseTheme.Teal)
             state.draftNeedsReload -> {
                 Text("Collection changed; reload and review", style = MaterialTheme.typography.bodyMedium)
                 TextButton(enabled = !state.busy, onClick = feature.onReload) { Text("Reload") }
@@ -68,6 +72,7 @@ internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBindin
                 TextButton(onClick = feature.onEditMembers, modifier = Modifier.heightIn(min = 48.dp)) { Text("Edit members") }
             }
         }
+        state.readNotice?.let { Text(it.message, style = MaterialTheme.typography.bodySmall) }
         feature.querySaveMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         feature.projectionMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (!state.storageBlocked) state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

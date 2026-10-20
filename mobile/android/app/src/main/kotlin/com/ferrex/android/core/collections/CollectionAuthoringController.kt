@@ -19,6 +19,8 @@ internal sealed interface CollectionAuthoringDraft {
         override val title get() = plan.title
     }
 }
+internal data class CollectionAuthoringReadNotice(val collectionId: String, val message: String)
+
 internal data class CollectionAuthoringState(
     val binding: CollectionAuthoringBinding? = null, val generation: Long = 0,
     val busy: Boolean = false, val capabilities: CollectionAuthoringCapabilities? = null,
@@ -27,6 +29,7 @@ internal data class CollectionAuthoringState(
     val pending: CollectionAuthoringRecord? = null, val lastReceipt: CollectionAuthoringReceipt? = null,
     val lastProposalResult: CollectionProposalSaveResult? = null,
     val storageBlocked: Boolean = false, val message: String? = null,
+    val messageCollectionId: String? = null, val readNotice: CollectionAuthoringReadNotice? = null,
 ) {
     val titleError get() = draft?.title?.let(::collectionTitleError)
     val canSave get() = binding != null && draft != null && titleError == null && !busy && !storageBlocked && pending == null && !draftNeedsReload
@@ -88,12 +91,16 @@ internal class CollectionAuthoringController(
         val origin = proposalOrigin?.takeIf { it.binding == binding && it.generation == generation && it.requestId == receipt.request_id }
         return CollectionProposalSaveResult(receipt, binding, generation, origin?.visitId)
     }
-    private fun action(expectedDraft: String? = null, work: suspend (CollectionAuthoringBinding, Long) -> Unit): Job? {
+    private fun action(expectedDraft: String? = null, readCollectionId: String? = null, messageCollectionId: String? = null, work: suspend (CollectionAuthoringBinding, Long) -> Unit): Job? {
         val captured = synchronized(lock) {
             val s = mutable.value
             val binding = s.binding ?: return null
             if (closed || s.busy || s.storageBlocked || !transport.isCurrent(binding) || (expectedDraft != null && (s.draft?.id != expectedDraft || s.draftNeedsReload || s.titleError != null))) return null
-            mutable.value = s.copy(busy = true, message = null)
+            mutable.value = if (readCollectionId != null) s.copy(busy = true, readNotice = null,
+                message = s.message.takeIf { s.pending != null },
+                messageCollectionId = s.messageCollectionId.takeIf { s.pending != null })
+            else s.copy(busy = true, message = null,
+                messageCollectionId = s.pending?.command?.collection ?: messageCollectionId ?: s.draft?.takeIf { it.id == expectedDraft }?.collectionId())
             binding to s.generation
         }
         return scope.launch(dispatcher) {
@@ -102,7 +109,12 @@ internal class CollectionAuthoringController(
                 try {
                     if (current(binding, generation)) work(binding, generation)
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { publish(binding, generation) { it.copy(message = "Collection operation needs review; no automatic retry") } }
+                catch (_: Exception) { publish(binding, generation) {
+                    if (readCollectionId != null) it.copy(readNotice = CollectionAuthoringReadNotice(readCollectionId,
+                        "Collection editing could not be loaded"))
+                    else it.copy(message = if (it.pending != null) "Save outcome unknown; original operation retained"
+                        else "Collection changes could not be prepared")
+                } }
                 finally { publish(binding, generation) { it.copy(busy = false) } }
             }
         }
@@ -115,7 +127,7 @@ internal class CollectionAuthoringController(
         return capabilities
     }
     /** Caller supplies the exact admitted shared Browse result again if filters/order change. */
-    fun beginBrowse(capture: CollectionBrowseCapture, title: String, base: CollectionAuthoringDefinitionState? = null) = action { binding, generation ->
+    fun beginBrowse(capture: CollectionBrowseCapture, title: String, base: CollectionAuthoringDefinitionState? = null) = action(messageCollectionId = base?.collection_id) { binding, generation ->
         require(capture.binding == binding)
         if (base != null) {
             val current = synchronized(lock) { mutable.value }
@@ -134,10 +146,16 @@ internal class CollectionAuthoringController(
             priorDraft = if (it.draftNeedsReload) it.draft else it.priorDraft, draftNeedsReload = false) }
     }
     /** Open is read-only. A Browse query is handed to the shared Library view; no Save is inferred. */
-    fun open(collectionId: String) = action { binding, generation ->
+    fun open(collectionId: String) = action(readCollectionId = collectionId) { binding, generation ->
         authoringUuid(collectionId)
         val supported = capabilities(binding, generation)
-        val definition = (transport.definition(binding, collectionId) as? CollectionAuthoringReply.Success)?.value
+        val reply = transport.definition(binding, collectionId)
+        if (reply == CollectionAuthoringReply.Unsupported) {
+            publish(binding, generation) { it.copy(readNotice = CollectionAuthoringReadNotice(collectionId,
+                "Editing is unavailable for this collection")) }
+            return@action
+        }
+        val definition = (reply as? CollectionAuthoringReply.Success)?.value
             ?: error("Collection definition unavailable")
         require(definition.schema_version == 1 && definition.collection_id == collectionId && definition.authority == binding.observationAuthority)
         val kind = definition.definition["kind"]?.jsonPrimitive?.content
@@ -150,7 +168,8 @@ internal class CollectionAuthoringController(
         } else null
         publish(binding, generation) { it.copy(definition = definition, draft = plan,
             priorDraft = if (it.draftNeedsReload) it.draft else it.priorDraft, draftNeedsReload = false,
-            message = if (plan == null && kind != "browse_query") "This collection's definition is preserved; editing is unavailable" else null) }
+            readNotice = if (plan == null && kind != "browse_query") CollectionAuthoringReadNotice(collectionId,
+                "This collection's definition is preserved; editing is unavailable") else null) }
     }
     fun dismiss(expectedDraft: String) = synchronized(lock) {
         val s = mutable.value
@@ -342,4 +361,19 @@ internal class CollectionAuthoringController(
                 else -> "Collection changed; reload and review before saving again"
             }) }
     }
+}
+
+internal fun CollectionAuthoringDraft.collectionId(): String? = when (this) {
+    is CollectionAuthoringDraft.Browse -> base?.collection_id
+    is CollectionAuthoringDraft.Members -> plan.snapshot.state.collection_id
+}
+
+/** Presentation scope only. Pending recovery remains account-wide and continues to fence all writes. */
+internal fun CollectionAuthoringState.forCollection(collectionId: String?): CollectionAuthoringState {
+    val definition = definition?.takeIf { it.collection_id == collectionId }
+    val draft = draft?.takeIf { it.collectionId() == collectionId && collectionId != null }
+    return copy(definition = definition, draft = draft,
+        draftNeedsReload = draftNeedsReload && (definition != null || draft != null),
+        message = message.takeIf { storageBlocked || pending != null || collectionId != null && messageCollectionId == collectionId },
+        readNotice = readNotice?.takeIf { it.collectionId == collectionId })
 }

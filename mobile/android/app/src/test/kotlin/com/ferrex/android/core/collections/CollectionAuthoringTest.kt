@@ -327,6 +327,117 @@ class CollectionAuthoringTest {
             assertEquals(1, server.requestCount)
         }
     }
+    @Test fun ownerOnlyAuthoring404IsEditingUnavailableWithoutRecoveryOrWrites() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(404))
+            val transport = OkHttpCollectionAuthoringTransport(OkHttpClient()) { CollectionAuthoringCredentials("fixture-bearer") { true } }
+            assertEquals(CollectionAuthoringReply.Unsupported,
+                transport.definition(binding(server.url("/").toString().trimEnd('/')), uuid(20)))
+            assertEquals("/api/v1/collections/${uuid(20)}/authoring", server.takeRequest().path)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun readOnlyCollectionKeepsBrowsingSeparateFromPrivateEditing() = runTest {
+        val transport = FixtureTransport().apply { definitionUnsupported = true }
+        val journal = FixtureJournal()
+        val controller = CollectionAuthoringController(transport, journal, this, StandardTestDispatcher(testScheduler))
+        controller.bind(binding()); advanceUntilIdle(); controller.open(uuid(20)); advanceUntilIdle()
+        val current = controller.state.value.forCollection(uuid(20))
+        assertEquals("Editing is unavailable for this collection", current.readNotice?.message)
+        assertNull(current.message)
+        assertNull(current.pending)
+        assertFalse(current.storageBlocked)
+        assertTrue(journal.records.isEmpty())
+        assertEquals(0, transport.submissions)
+        assertEquals(0, transport.recoveryReads)
+    }
+
+    @Test fun failedReadBelongsOnlyToItsCollectionAndIsNotAnUncertainSave() = runTest {
+        val transport = FixtureTransport().apply { failDefinition = true }
+        val journal = FixtureJournal()
+        val controller = CollectionAuthoringController(transport, journal, this, StandardTestDispatcher(testScheduler))
+        controller.bind(binding()); advanceUntilIdle()
+        controller.open(uuid(20)); advanceUntilIdle()
+        val failed = controller.state.value
+        assertNull(failed.message)
+        assertNull(failed.pending)
+        assertEquals(uuid(20), failed.readNotice?.collectionId)
+        assertNotNull(failed.forCollection(uuid(20)).readNotice)
+        assertNull(failed.forCollection(uuid(21)).readNotice)
+        assertEquals(0, transport.submissions)
+        assertTrue(journal.records.isEmpty())
+        transport.failDefinition = false
+        controller.open(uuid(21)); advanceUntilIdle()
+        assertNull(controller.state.value.readNotice)
+        assertEquals(uuid(21), controller.state.value.definition?.collection_id)
+        assertNotNull(controller.state.value.forCollection(uuid(21)).draft)
+        assertNull(controller.state.value.forCollection(uuid(20)).draft)
+    }
+
+    @Test fun openingAnotherCollectionPreservesExactUnknownWriteAndItsAccountWideFence() = runTest {
+        val transport = FixtureTransport().apply { loseAcknowledgement = true }
+        val journal = FixtureJournal()
+        val controller = CollectionAuthoringController(transport, journal, this, StandardTestDispatcher(testScheduler))
+        controller.bind(binding()); advanceUntilIdle(); controller.open(uuid(20)); advanceUntilIdle()
+        controller.save(requireNotNull(controller.state.value.draft).id); advanceUntilIdle()
+        val original = requireNotNull(controller.state.value.pending)
+        val unknownMessage = controller.state.value.message
+        controller.open(uuid(21)); advanceUntilIdle()
+        val normal = controller.state.value.forCollection(uuid(21))
+        assertSame(original, normal.pending)
+        assertEquals(original, journal.records[binding().scope])
+        assertEquals(unknownMessage, normal.message)
+        assertEquals(uuid(20), normal.messageCollectionId)
+        assertEquals(uuid(21), normal.definition?.collection_id)
+        assertFalse(normal.canSave)
+        assertEquals(1, transport.submissions)
+        assertEquals(0, transport.resolutions)
+        assertEquals(0, transport.recoveryReads)
+        controller.save(requireNotNull(normal.draft).id); advanceUntilIdle()
+        assertSame(original, controller.state.value.pending)
+        assertEquals(original, journal.records[binding().scope])
+        assertEquals(1, transport.submissions)
+    }
+
+    @Test fun successfulOpenRetiresAnEarlierPreparationFailureWhenNoSaveIsPending() = runTest {
+        val transport = FixtureTransport().apply { failDefinition = true }
+        val controller = CollectionAuthoringController(transport, FixtureJournal(), this, StandardTestDispatcher(testScheduler))
+        controller.bind(binding()); advanceUntilIdle()
+        // An unadmitted base fails before minting any command, rather than creating an unknown Save.
+        controller.beginBrowse(capture(), "Night", snapshot().state); advanceUntilIdle()
+        assertEquals("Collection changes could not be prepared", controller.state.value.message)
+        assertNull(controller.state.value.pending)
+        transport.failDefinition = false
+        controller.open(uuid(20)); advanceUntilIdle()
+        assertNull(controller.state.value.message)
+        assertNull(controller.state.value.readNotice)
+        assertEquals(0, transport.submissions)
+    }
+
+    @Test fun oldReadFailureCannotPublishAfterActorRebinding() = runTest {
+        val wait = CompletableDeferred<Unit>()
+        val transport = FixtureTransport().apply { definitionWait = wait; failDefinition = true }
+        val controller = CollectionAuthoringController(transport, FixtureJournal(), this, StandardTestDispatcher(testScheduler))
+        controller.bind(binding()); advanceUntilIdle(); controller.open(uuid(20)); runCurrent()
+        val next = binding("http://other-server:7777")
+        controller.bind(next)
+        wait.complete(Unit); advanceUntilIdle()
+        assertEquals(next, controller.state.value.binding)
+        assertNull(controller.state.value.readNotice)
+        assertNull(controller.state.value.message)
+        assertNull(controller.state.value.definition)
+        assertFalse(controller.state.value.busy)
+    }
+
+    @Test fun presentationScopesPreparationMessagesButKeepsStorageFailureVisible() {
+        val state = CollectionAuthoringState(message = "Collection changes could not be prepared", messageCollectionId = uuid(20))
+        assertNotNull(state.forCollection(uuid(20)).message)
+        assertNull(state.forCollection(uuid(21)).message)
+        assertNull(state.forCollection(null).message)
+        assertNotNull(state.copy(storageBlocked = true).forCollection(uuid(21)).message)
+    }
+
     private class FixtureJournal : CollectionAuthoringJournal {
         val records = mutableMapOf<CollectionAuthoringScope, CollectionAuthoringRecord>()
         var failWrites = false
@@ -339,19 +450,29 @@ class CollectionAuthoringTest {
         var saved: CollectionAuthoringReceipt? = null
         var terminalSupported = false; var rejectOutcome = false
         var previewWait: CompletableDeferred<Unit>? = null
+        var definitionWait: CompletableDeferred<Unit>? = null
+        var failDefinition = false
+        var definitionUnsupported = false
+        var recoveryReads = 0
         override fun isCurrent(binding: CollectionAuthoringBinding) = true
         override suspend fun capabilities(binding: CollectionAuthoringBinding) = CollectionAuthoringReply.Success(capabilities().copy(terminal_operation_resolution_v1 = terminalSupported))
         override suspend fun preview(binding: CollectionAuthoringBinding, input: JsonObject): CollectionAuthoringReply<CollectionBrowsePreview> {
             previewWait?.await(); return CollectionAuthoringReply.Success(preview(capture()))
         }
-        override suspend fun definition(binding: CollectionAuthoringBinding, collectionId: String) = CollectionAuthoringReply.Success(snapshot().state)
-        override suspend fun members(binding: CollectionAuthoringBinding, collectionId: String) = CollectionAuthoringReply.Success(snapshot())
+        override suspend fun definition(binding: CollectionAuthoringBinding, collectionId: String): CollectionAuthoringReply<CollectionAuthoringDefinitionState> {
+            definitionWait?.await()
+            if (definitionUnsupported) return CollectionAuthoringReply.Unsupported
+            if (failDefinition) return CollectionAuthoringReply.Failure("HTTP 403")
+            return CollectionAuthoringReply.Success(snapshot().state.copy(collection_id = collectionId))
+        }
+        override suspend fun members(binding: CollectionAuthoringBinding, collectionId: String) =
+            CollectionAuthoringReply.Success(snapshot().let { it.copy(state = it.state.copy(collection_id = collectionId)) })
         override suspend fun submit(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringReceipt> {
             submissions++; saved = receipt(command)
             return if (loseAcknowledgement) CollectionAuthoringReply.Failure("Lost acknowledgement") else CollectionAuthoringReply.Success(saved!!)
         }
         override suspend fun receipt(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringReceipt> =
-            if (hideReceipt || saved == null) CollectionAuthoringReply.Failure("No receipt yet") else CollectionAuthoringReply.Success(saved!!)
+            run { recoveryReads++; if (hideReceipt || saved == null) CollectionAuthoringReply.Failure("No receipt yet") else CollectionAuthoringReply.Success(saved!!) }
         override suspend fun outcome(binding: CollectionAuthoringBinding, command: CollectionAuthoringCommand): CollectionAuthoringReply<CollectionAuthoringOperationResult> =
             if (rejectOutcome) CollectionAuthoringReply.Success(CollectionAuthoringOperationResult(1, binding.scope.account, binding.scope.server,
                 buildJsonObject { put("kind", "rejected"); putJsonObject("rejection") { put("operation_id", command.operation)

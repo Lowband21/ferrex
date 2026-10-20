@@ -48,7 +48,8 @@ internal class OkHttpCollectionAuthoringTransport(
         binding, "/api/v1/collections/browse-preview", "POST", buildJsonObject { put("schema_version", 1); put("input", input) }.toString())
     override suspend fun definition(binding: CollectionAuthoringBinding, collectionId: String): CollectionAuthoringReply<CollectionAuthoringDefinitionState> {
         authoringUuid(collectionId)
-        return execute(binding, "/api/v1/collections/$collectionId/authoring")
+        // A visible system/provider collection need not expose private owner-only authoring.
+        return execute(binding, "/api/v1/collections/$collectionId/authoring", unavailableIsUnsupported = true)
     }
     override suspend fun members(binding: CollectionAuthoringBinding, collectionId: String): CollectionAuthoringReply<CollectionEditableSnapshot> {
         authoringUuid(collectionId)
@@ -93,7 +94,7 @@ internal class OkHttpCollectionAuthoringTransport(
     }
     private suspend inline fun <reified T> execute(
         binding: CollectionAuthoringBinding, path: String, method: String = "GET", body: String? = null,
-        capability: Boolean = false, maximum: Int = 1024 * 1024,
+        capability: Boolean = false, maximum: Int = 1024 * 1024, unavailableIsUnsupported: Boolean = false,
     ): CollectionAuthoringReply<T> {
         val credentials = capture(binding)?.takeIf { it.stillCurrent() }
             ?: return CollectionAuthoringReply.Failure("Collection authority changed")
@@ -113,7 +114,7 @@ internal class OkHttpCollectionAuthoringTransport(
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) { continuation.resume(CollectionAuthoringReply.Failure("Collection request unavailable")) }
                     override fun onResponse(call: Call, response: Response) {
-                        continuation.resume(response.use { parse<T>(it, credentials, capability, maximum) })
+                        continuation.resume(response.use { parse<T>(it, credentials, capability, maximum, unavailableIsUnsupported) })
                     }
                 })
             }
@@ -121,10 +122,11 @@ internal class OkHttpCollectionAuthoringTransport(
         catch (_: Exception) { CollectionAuthoringReply.Failure("Collection response was not understood") }
     }
     private inline fun <reified T> parse(
-        response: Response, credentials: CollectionAuthoringCredentials, capability: Boolean, maximum: Int,
+        response: Response, credentials: CollectionAuthoringCredentials, capability: Boolean, maximum: Int, unavailableIsUnsupported: Boolean,
     ): CollectionAuthoringReply<T> {
         if (!credentials.stillCurrent()) return CollectionAuthoringReply.Failure("Collection authority changed")
-        if (capability && response.code in setOf(404, 501)) return CollectionAuthoringReply.Unsupported
+        if ((capability && response.code in setOf(404, 501)) || (unavailableIsUnsupported && response.code == 404))
+            return CollectionAuthoringReply.Unsupported
         if (!response.isSuccessful) return CollectionAuthoringReply.Failure("Collection request returned HTTP ${response.code}")
         return try {
             val body = requireNotNull(response.body); require(body.contentLength() <= maximum)

@@ -1612,7 +1612,7 @@ internal fun PhoneHomeScreen(
                         collectionLibrary.view != null -> com.ferrex.android.ui.collections.PhoneCollectionQueryLibrary(
                             collectionLibrary, contentPadding, homeConnectionUi, movieLibraries, seriesLibraries, imageResolutions, imageLoader, scope,
                             collectionQueryGrid, repositoryState?.takeIf { it.selectedLibraryId == collectionLibrary.library?.id }?.freshness ?: LibraryFreshness.Empty,
-                            collectionMode, ::changeCollectionQueryLayout, ::cardPresentation,
+                            collectionMode, { next -> if (next != collectionMode) changeCollectionQueryLayout(next) }, ::cardPresentation,
                             onDetails = { openBrowseCard(it, false, true) }, onPlay = { openBrowseCard(it, true, true) },
                             onRefresh = { coroutineScope.launch {
                                 if (!collectionViewCurrent()) return@launch
@@ -1623,7 +1623,7 @@ internal fun PhoneHomeScreen(
                             onClearSelected = { collectionLibrary.library?.id?.let { libraryRepository?.clearSelectedCache(scope, it) } },
                             onChangeServer = onChangeServer, onResetConnection = onResetConnection, onOpenDiagnostics = onOpenDiagnostics)
                         collectionMemberEditingApproved && collectionLibrary.membersEditing && collectionAuthoringController != null -> com.ferrex.android.ui.collections.PhoneCollectionMemberEditLibrary(
-                            collectionLibrary, collectionAuthoringController, collectionEditGrid, collectionMode, ::changeCollectionLayout,
+                            collectionLibrary, collectionAuthoringController, collectionEditGrid, collectionMode, { next -> if (next != collectionMode) changeCollectionLayout(next) },
                             onAdd = { shell?.retainedSearch?.cancelDiscovery(); approvedAuthoring.startAdd() }, onRename = approvedAuthoring.renameMembers,
                             stagedFor = { approvedAuthoring.stagedTitles[it] },
                             cardFor = { item -> collectionEditDisplay.memberFor(item)?.let(::collectionCard) },
@@ -1646,7 +1646,7 @@ internal fun PhoneHomeScreen(
                                         old.capabilities?.let { controls.adoptCollectionCapabilities(binding.index, display, controls.state.value.generation, it) }
                                     }
                                 }
-                            }), collectionViewRows, contentPadding, collectionViewGrid, collectionMode, ::changeCollectionViewLayout,
+                            }), collectionViewRows, contentPadding, collectionViewGrid, collectionMode, { next -> if (next != collectionMode) changeCollectionViewLayout(next) },
                             imageResolutions, imageLoader, scope, ::openCollectionViewEditor,
                             onDetails = { item -> currentCollectionViewMember(item)?.let { member -> resolveCollectionMember(member, false) { currentCollectionViewMember(item) == member } } },
                             onPlay = { item -> currentCollectionViewMember(item)?.let { member -> resolveCollectionMember(member, true) { currentCollectionViewMember(item) == member } } },
@@ -1656,7 +1656,7 @@ internal fun PhoneHomeScreen(
                         scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
                         cardForMember = ::collectionCard, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                         modifier = Modifier.padding(contentPadding), layout = collectionMode,
-                        onLayout = ::changeCollectionLayout,
+                        onLayout = { next -> if (next != collectionMode) changeCollectionLayout(next) },
                         metadataLoading = collectionCardState.loading, metadataError = collectionCardState.error,
                         presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope,
                         contextContent = { com.ferrex.android.ui.collections.PhoneCollectionLibraryContext(collectionLibrary) })
@@ -1789,7 +1789,7 @@ internal fun PhoneHomeScreen(
                             scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
                             cardForMember = ::collectionCard, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                             modifier = Modifier.padding(contentPadding), layout = collectionMode,
-                            onLayout = ::changeCollectionLayout,
+                            onLayout = { next -> if (next != collectionMode) changeCollectionLayout(next) },
                             metadataLoading = collectionCardState.loading, metadataError = collectionCardState.error,
                         presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope,
                         contextContent = { com.ferrex.android.ui.collections.PhoneCollectionLibraryContext(collectionLibrary)
