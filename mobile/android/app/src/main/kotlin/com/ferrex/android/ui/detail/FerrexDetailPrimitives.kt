@@ -446,17 +446,22 @@ object DetailPrimitivePresenter {
     }
 
     fun slabs(page: DetailPageModel, mode: DetailSurfaceInteractionMode): List<DetailSlabPresentation> = buildList {
+        page.emptyState?.let {
+            add(emptySlab(page.stableKey, it, page.recovery.actions, mode))
+            return@buildList
+        }
         page.watchState?.let { watch ->
             add(
                 watchSlab(
                     pageKey = page.stableKey,
                     watch = watch,
-                    recoveryActions = page.recovery.actions.takeIf { watch.needsRecoveryActions() }.orEmpty(),
+                    recoveryActions = page.recovery.actions.takeIf {
+                        watch.needsRecoveryActions() && page.actions.none { it.kind == DetailPageActionKind.RetryWatch }
+                    }.orEmpty(),
                     mode = mode,
                 ),
             )
         }
-        page.emptyState?.let { add(emptySlab(page.stableKey, it, page.recovery.actions, mode)) }
         page.recovery.freshness?.let { add(freshnessSlab(page.stableKey, it, page.recovery.actions, mode)) }
         addAll(imageSlabs(page, mode))
     }
@@ -637,7 +642,9 @@ object DetailPrimitivePresenter {
 
     private fun imageSlabs(page: DetailPageModel, mode: DetailSurfaceInteractionMode): List<DetailSlabPresentation> =
         page.imageStatusSummaries().map { summary ->
-            val actions = page.recovery.actions.visibleForDetailMode(mode).map { action(page.stableKey, it, mode) }
+            val actions = if (summary.showRecoveryActions) {
+                page.recovery.actions.visibleForDetailMode(mode).map { action(page.stableKey, it, mode) }
+            } else emptyList()
             DetailSlabPresentation(
                 testTag = FerrexQaTags.namespaced(mode.targetKey, "theater-plate", "status", page.stableKey, "image", summary.key),
                 title = summary.title,
@@ -654,6 +661,7 @@ private data class DetailImageStatusSummary(
     val title: String,
     val message: String,
     val tone: FerrexStageSurfaceTone,
+    val showRecoveryActions: Boolean = true,
 )
 
 private fun stageDescription(
@@ -760,12 +768,17 @@ private fun DetailPageModel.imageStatusSummaries(): List<DetailImageStatusSummar
     val stale = media.filter { it.imageState.staleOffline }
     return buildList {
         if (missing.isNotEmpty()) {
+            // A denied manifest image can also resolve to NoArt. Only the absence of
+            // an image request on a loaded title is an ordinary artwork placeholder.
+            val placeholder = emptyState == null && missing.all { it.requestKey == null }
             add(
                 DetailImageStatusSummary(
                     key = "missing-artwork",
-                    title = "Missing artwork",
-                    message = "Missing artwork for ${missing.mediaLabels()}. Labeled placeholders stay mounted; retry cache sync or clear the selected cache to refresh image metadata.",
-                    tone = FerrexStageSurfaceTone.StaleOffline,
+                    title = if (placeholder) "No artwork" else "Missing artwork",
+                    message = if (placeholder) "No artwork is available for this title."
+                        else "Missing artwork for ${missing.mediaLabels()}. Labeled placeholders stay mounted; retry cache sync or clear the selected cache to refresh image metadata.",
+                    tone = if (placeholder) FerrexStageSurfaceTone.Neutral else FerrexStageSurfaceTone.StaleOffline,
+                    showRecoveryActions = !placeholder,
                 ),
             )
         }

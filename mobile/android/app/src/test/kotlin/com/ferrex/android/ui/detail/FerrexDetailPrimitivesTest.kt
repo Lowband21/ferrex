@@ -1,6 +1,8 @@
 package com.ferrex.android.ui.detail
 
 import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.browse.BrowseSourceSurface
+import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.detail.DetailActionRole
 import com.ferrex.android.core.detail.DetailArtRole
 import com.ferrex.android.core.detail.DetailEmptyState
@@ -10,11 +12,13 @@ import com.ferrex.android.core.detail.DetailFreshnessNotice
 import com.ferrex.android.core.detail.DetailHero
 import com.ferrex.android.core.detail.DetailImagePrefetchPlan
 import com.ferrex.android.core.detail.DetailImageState
+import com.ferrex.android.core.detail.DetailLoadResult
 import com.ferrex.android.core.detail.DetailMetadataItem
 import com.ferrex.android.core.detail.DetailPageAction
 import com.ferrex.android.core.detail.DetailPageActionKind
 import com.ferrex.android.core.detail.DetailPageArt
 import com.ferrex.android.core.detail.DetailPageKind
+import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.DetailPageModel
 import com.ferrex.android.core.detail.DetailRail
 import com.ferrex.android.core.detail.DetailRailActivationPolicy
@@ -28,6 +32,7 @@ import com.ferrex.android.core.detail.DetailWatchState
 import com.ferrex.android.core.detail.DetailWatchStateKind
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.mediaart.MediaArtFitPolicy
 import com.ferrex.android.core.mediaart.MediaArtGrounding
 import com.ferrex.android.core.mediaart.MediaArtObject
@@ -236,7 +241,7 @@ class FerrexDetailPrimitivesTest {
                 state = DetailWatchStateKind.Unknown,
                 progress = 0f,
                 pendingMutation = false,
-                message = "Watch state refresh failed: offline. Retry watch state keeps playback actions visible.",
+                message = "Watch progress unavailable.",
             ),
             actions = listOf(
                 DetailPageAction(
@@ -251,39 +256,79 @@ class FerrexDetailPrimitivesTest {
                     role = DetailActionRole.Retry,
                 ),
             ),
-        )
+            recovery = DetailRecoveryState(null, fullRecoveryActions()),
+        ).copy(hero = DetailHero(noArt("No artwork", "No image request exists"), null))
 
-        val presentation = DetailPrimitivePresenter.stage(page, DetailSurfaceInteractionMode.PhoneTouch)
-
-        assertTrue(presentation.slabs.single { it.title == "Movie watch state" }.message.contains("offline"))
-        assertTrue(presentation.actionShelf.actions.any { it.label == "Play" })
-        assertTrue(presentation.actionShelf.actions.any { it.label == "Retry watch state" })
+        for (mode in listOf(DetailSurfaceInteractionMode.PhoneTouch, DetailSurfaceInteractionMode.TvDpad)) {
+            val presentation = DetailPrimitivePresenter.stage(page, mode)
+            assertTrue(presentation.slabs.single { it.title == "Movie watch state" }.actions.isEmpty())
+            assertTrue(presentation.slabs.flatMap { it.actions }.isEmpty()) // No reset shelf moves to NoArt.
+            assertEquals(listOf("Play", "Retry watch state"), presentation.actionShelf.actions.map { it.label })
+            assertTrue(presentation.actionShelf.actions.all { it.enabled })
+        }
     }
 
     @Test
-    fun statusAndRecoverySlabsPreserveFallbackStatesAndRecoveryActions() {
+    fun loadedOfflineCacheKeepsItsConnectionRecoveryActions() {
         val page = page(
-            emptyState = DetailEmptyState("No detail cached", "Retry cache sync to recover."),
             recovery = DetailRecoveryState(
                 freshness = DetailFreshnessNotice(
                     kind = DetailFreshnessKind.StaleOffline,
                     title = "Offline cache",
                     message = "Showing stale library data.",
                 ),
-                actions = listOf(
-                    DetailPageAction(DetailPageActionKind.RetryCache, "Retry cache sync", DetailActionRole.Retry),
-                    DetailPageAction(DetailPageActionKind.Diagnostics, "Diagnostics / Export diagnostics", DetailActionRole.Diagnostics),
-                ),
+                actions = fullRecoveryActions(),
             ),
         )
 
         val slabs = DetailPrimitivePresenter.stage(page, DetailSurfaceInteractionMode.TvDpad).slabs
 
-        assertEquals(2, slabs.size)
-        assertTrue(slabs[0].contentDescription.contains("Retry cache sync to recover."))
-        assertTrue(slabs[1].contentDescription.contains("Showing stale library data."))
-        assertEquals(2, slabs[1].actions.size)
-        assertTrue(slabs[1].actions.any { it.label == "Diagnostics / Export diagnostics" })
+        assertEquals(1, slabs.size)
+        assertTrue(slabs.single().contentDescription.contains("Showing stale library data."))
+        assertTrue(slabs.single().actions.any { it.label == "Change server" })
+        assertTrue(slabs.single().actions.any { it.label == "Reset connection" })
+        assertTrue(slabs.single().actions.any { it.label == "Diagnostics / Export diagnostics" })
+    }
+
+    @Test
+    fun missingDetailHasOneContextualPanelInPhoneAndTv() {
+        val route = MediaRouteArgs(BrowseMediaType.Movie, "missing", "selected-library", BrowseSourceSurface.LibraryGrid)
+        val page = DetailPageMapper.toPage(
+            DetailLoadResult.Missing(route, "Details unavailable", "Movie not found in the selected cache.", route.libraryId),
+            libraryFreshness = LibraryFreshness.Empty,
+        )
+        for (mode in listOf(DetailSurfaceInteractionMode.PhoneTouch, DetailSurfaceInteractionMode.TvDpad)) {
+            val stage = DetailPrimitivePresenter.stage(page, mode)
+            val slab = stage.slabs.single()
+            assertEquals("Details unavailable", slab.title)
+            assertEquals(if (mode == DetailSurfaceInteractionMode.PhoneTouch) listOf("Retry details") else listOf("Back", "Retry details"),
+                slab.actions.map { it.label })
+            assertTrue(stage.actionShelf.actions.isEmpty())
+            assertFalse(slab.message.contains("cache"))
+        }
+    }
+
+    @Test
+    fun loadedNoArtIsPassiveWhileDeniedImageRequestsKeepRecovery() {
+        val loaded = page(recovery = DetailRecoveryState(null, fullRecoveryActions()))
+            .copy(hero = DetailHero(noArt("No artwork", "No image request exists"), null))
+        val denied = loaded.copy(hero = DetailHero(art(DetailArtRole.Poster, BrowseImageCategory.Poster,
+            "Denied poster", DetailImageState.NoArt("denied", "Image access denied"), MediaArtGrounding.CardObject), null))
+
+        for (mode in listOf(DetailSurfaceInteractionMode.PhoneTouch, DetailSurfaceInteractionMode.TvDpad)) {
+            val placeholder = DetailPrimitivePresenter.stage(loaded, mode).slabs.single()
+            assertTrue(placeholder.actions.isEmpty())
+            assertEquals(com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone.Neutral, placeholder.tone)
+            assertFalse(placeholder.message.contains("clear"))
+
+            val protectedImage = DetailPrimitivePresenter.stage(denied, mode).slabs.single()
+            assertEquals(com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone.StaleOffline, protectedImage.tone)
+            assertTrue(protectedImage.actions.any { it.label == "Retry cache sync" })
+            assertTrue(protectedImage.actions.any { it.label == "Change server" })
+            assertTrue(protectedImage.actions.any { it.label == "Diagnostics / Export diagnostics" })
+            assertTrue(denied.hero.background.imageState is DetailImageState.NoArt)
+            assertTrue(denied.hero.background.requestKey != null)
+        }
     }
 
     @Test

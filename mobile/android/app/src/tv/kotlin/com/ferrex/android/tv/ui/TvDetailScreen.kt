@@ -517,7 +517,10 @@ private fun TvDetailHero(page: DetailPageModel, presentation: DetailStagePresent
                 page.overview?.takeIf { it.isNotBlank() }?.let { Text(it, color = ModernBrowseTheme.Muted, fontSize = 14.sp, lineHeight = 21.sp) }
                 page.facts.filter { it.value.isNotBlank() && it.label !in setOf("Target file", "TMDB", "TMDB series", "Episode key") }.joinToString(" · ") { "${it.label}: ${it.value}" }
                     .takeIf { it.isNotBlank() }?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
-                page.watchState?.let { watch -> TvCompactText(watch.message, TvCompactTextRole.Metadata) }
+                page.watchState?.takeUnless { it.state in setOf(
+                    com.ferrex.android.core.detail.DetailWatchStateKind.Unknown,
+                    com.ferrex.android.core.detail.DetailWatchStateKind.Unavailable,
+                ) }?.let { watch -> TvCompactText(watch.message, TvCompactTextRole.Metadata) }
             }
         }
     }

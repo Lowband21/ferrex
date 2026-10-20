@@ -34,26 +34,29 @@ class TvDetailFocusLifetimeTest {
             imagePrefetch = DetailImagePrefetchPlan(emptySet(), 12, 24))
     }
 
-    @Test fun removedDuplicateRecoveryShelfCannotOwnReturnFocus() {
-        val route = MediaRouteArgs(BrowseMediaType.Movie, "missing", "library", BrowseSourceSurface.LibraryGrid)
-        val missing = DetailPageMapper.toPage(
-            DetailLoadResult.Missing(route, "Unavailable movie", "The detail is not cached.", "library"),
-            libraryFreshness = com.ferrex.android.core.library.LibraryFreshness.Empty,
+    @Test fun removedWatchRecoveryShelfCannotOwnReturnFocus() {
+        val loaded = page().copy(
+            watchState = DetailWatchState("movie", "Movie watch state", DetailWatchStateKind.Unknown, 0f, false, "Watch progress unavailable."),
+            actions = listOf(
+                DetailPageAction(DetailPageActionKind.Play, "Play", DetailActionRole.Primary),
+                DetailPageAction(DetailPageActionKind.RetryWatch, "Retry watch state", DetailActionRole.Retry),
+            ),
+            recovery = DetailRecoveryState(null, listOf(
+                DetailPageAction(DetailPageActionKind.Back, "Back", DetailActionRole.Back),
+                DetailPageAction(DetailPageActionKind.RetryCache, "Retry cache sync", DetailActionRole.Retry),
+            )),
         )
-        val presentation = DetailPrimitivePresenter.stage(missing, DetailSurfaceInteractionMode.TvDpad)
-        val shelves = presentation.slabs.filter { it.actions.isNotEmpty() }
-        assertTrue(shelves.size > 1) // Missing-detail, cache and artwork notices can share recovery actions.
-        val retained = TvFocusRestorer("detail:missing-visit")
-        val duplicate = TvDetailFocusPolicy.recoverySurface(shelves.last().testTag)
-        retained.record(duplicate, shelves.last().actions.first().key)
+        val presentation = DetailPrimitivePresenter.stage(loaded, DetailSurfaceInteractionMode.TvDpad)
+        val watch = presentation.slabs.single()
+        assertTrue(watch.actions.isEmpty())
+        val retained = TvFocusRestorer("detail:original-visit")
+        retained.record(TvDetailFocusPolicy.recoverySurface(watch.testTag), "retry-cache")
         assertEquals(TvDetailFocusPolicy.SURFACE_BACK,
-            tvDetailPreferredSurface(missing, presentation, retained.restorationState.lastTarget(retained.screen)?.surface, false))
+            tvDetailPreferredSurface(loaded, presentation, retained.restorationState.lastTarget(retained.screen)?.surface, false))
 
-        val available = TvDetailFocusPolicy.recoverySurface(shelves.first().testTag)
-        retained.record(available, shelves.first().actions.first().key)
-        assertEquals(available,
-            tvDetailPreferredSurface(missing, presentation, retained.restorationState.lastTarget(retained.screen)?.surface, false))
-        assertEquals(shelves.first().actions, tvDetailVisibleSlabs(missing, presentation).flatMap { it.actions })
+        retained.record(TvDetailFocusPolicy.SURFACE_ACTIONS, presentation.actionShelf.actions.first().key)
+        assertEquals(TvDetailFocusPolicy.SURFACE_ACTIONS,
+            tvDetailPreferredSurface(loaded, presentation, retained.restorationState.lastTarget(retained.screen)?.surface, false))
     }
 
     /** Production selection and shared effect through actual disposal/remount; no synthetic Back request. */

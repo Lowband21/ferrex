@@ -66,10 +66,14 @@ class DetailPageModelsTest {
         )
 
         assertEquals(DetailWatchStateKind.Unknown, page.watchState?.state)
-        assertTrue(page.watchState!!.message.contains("offline"))
-        assertTrue(page.watchState!!.message.contains("playback actions visible"))
-        assertTrue(page.actions.any { it.kind == DetailPageActionKind.Play && it.playbackContract != null })
-        assertTrue(page.actions.any { it.kind == DetailPageActionKind.RetryWatch })
+        assertEquals("Watch progress unavailable.", page.watchState!!.message)
+        assertFalse(page.metadata.any { it.kind == DetailMetadataKind.WatchState })
+        val play = page.actions.single { it.kind == DetailPageActionKind.Play }
+        assertTrue(play.enabled)
+        assertEquals(movie.id, play.playbackContract?.logicalMediaId)
+        assertEquals("movie-file", play.playbackContract?.targetMediaId)
+        assertTrue(play.playbackContract?.startOver == true)
+        assertTrue(page.actions.single { it.kind == DetailPageActionKind.RetryWatch }.enabled)
     }
 
     @Test
@@ -158,7 +162,7 @@ class DetailPageModelsTest {
     }
 
     @Test
-    fun missingDetailPageKeepsStatusCopyAndFullRecoveryActions() {
+    fun missingDetailPageKeepsItsRouteAndConnectionFactsWithOnlyTargetedRetry() {
         val missing = DetailLoadResult.Missing(
             route = route(BrowseMediaType.Season, "missing-season", "library"),
             title = "Season not cached",
@@ -172,15 +176,13 @@ class DetailPageModelsTest {
 
         assertEquals(DetailPageKind.MissingDetail, page.kind)
         assertEquals("Season not cached", page.emptyState?.title)
+        assertNull(page.overview)
+        assertEquals(missing.route, page.route)
         assertTrue(page.hero.background.imageState is DetailImageState.NoArt)
-        assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.Back })
-        assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.RetryCache })
-        assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.ClearSelectedCache })
-        assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.ClearAllCache })
-        assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.ChangeServer })
-        assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.ResetConnection })
-        assertTrue(page.recovery.actions.any { it.kind == DetailPageActionKind.Diagnostics })
+        assertEquals(listOf(DetailPageActionKind.Back, DetailPageActionKind.RetryCache), page.recovery.actions.map { it.kind })
+        assertEquals("Retry details", page.recovery.actions.single { it.kind == DetailPageActionKind.RetryCache }.label)
         assertEquals(DetailFreshnessKind.StaleOffline, page.recovery.freshness?.kind)
+        assertTrue(requireNotNull(page.recovery.freshness).message.contains("server unreachable"))
     }
 
     @Test
@@ -305,7 +307,6 @@ class DetailPageModelsTest {
 
         val unknown = DetailPageMapper.toPage(result, WatchRepositoryState(lastError = "offline"))
         assertEquals(DetailWatchStateKind.Unknown, unknown.watchState?.state)
-        assertTrue(requireNotNull(unknown.watchState).message.contains("offline"))
         assertFalse(unknown.metadata.any { it.kind == DetailMetadataKind.WatchState })
         assertTrue(unknown.actions.any { it.kind == DetailPageActionKind.RetryWatch })
     }

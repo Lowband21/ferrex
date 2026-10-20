@@ -712,13 +712,14 @@ object DetailPageMapper {
         prefetchPolicy: DetailImagePrefetchPolicy,
     ): DetailPageModel {
         val noArt = noArt("No detail artwork", "Detail artwork is unavailable because the detail record is missing.")
+        val recovery = recoveryState(result.route, libraryFreshness)
         return page(
             stableKey = "missing:${result.route.stableKey}",
             kind = DetailPageKind.MissingDetail,
             route = result.route,
             title = result.title,
             subtitle = result.route.mediaType.displayName,
-            overview = result.message,
+            overview = null,
             hero = DetailHero(background = noArt, foreground = null),
             metadata = listOf(
                 DetailMetadataItem(result.route.mediaType.displayName),
@@ -727,9 +728,13 @@ object DetailPageMapper {
             facts = emptyList(),
             watchState = null,
             actions = emptyList(),
-            recovery = recoveryState(result.route, libraryFreshness),
+            recovery = recovery.copy(
+                actions = recovery.actions.filter {
+                    it.kind in setOf(DetailPageActionKind.Back, DetailPageActionKind.RetryCache)
+                }.map { if (it.kind == DetailPageActionKind.RetryCache) it.copy(label = "Retry details") else it },
+            ),
             rails = emptyList(),
-            emptyState = DetailEmptyState(result.title, result.message),
+            emptyState = DetailEmptyState(result.title, "This item is unavailable. Retry details or go back."),
             prefetchPolicy = prefetchPolicy,
         )
     }
@@ -1716,10 +1721,8 @@ object DetailPageMapper {
         )
     }
 
-    private fun watchRefreshMessage(lastError: String?, fallback: String): String = lastError
-        ?.takeIf { it.isNotBlank() }
-        ?.let { "Watch state refresh failed: $it. Retry watch state keeps playback actions visible." }
-        ?: fallback
+    private fun watchRefreshMessage(lastError: String?, fallback: String): String =
+        if (lastError.isNullOrBlank()) fallback else "Watch progress unavailable."
 
     private fun mediaWatchMetadata(progress: WatchMediaProgress): DetailMetadataItem = when {
         progress.isCompleted -> DetailMetadataItem("Watched", DetailTone.Success, DetailMetadataKind.WatchState)
