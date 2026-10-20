@@ -305,12 +305,26 @@ fn finite_control_message<'a>(
     if control.enabled
         && let Some(scene) = review_scene(state)
     {
-        crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
-            button,
-            message,
-            state.domains.ui.state.size_provider.scale,
-            format!("{scene}:{}", control.title),
-        )
+        use crate::domains::ui::widgets::keyboard_action::{
+            keyboard_action_with_id, keyboard_action_with_id_and_focus_ring,
+        };
+        let scale = state.domains.ui.state.size_provider.scale;
+        let id = format!("{scene}:{}", control.title);
+        if control.primary {
+            let linear = p.accent.into_linear();
+            let luminance =
+                0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+            let color = if luminance > 0.179 {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
+            keyboard_action_with_id_and_focus_ring(
+                button, message, scale, id, color,
+            )
+        } else {
+            keyboard_action_with_id(button, message, scale, id)
+        }
     } else {
         button.into()
     }

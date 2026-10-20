@@ -234,6 +234,7 @@ fn board_contents<'a>(
         ]
         .spacing(c.scale(20.0))
         .align_y(Alignment::Center)
+        .wrap()
     ]
     .spacing(c.scale(20.0));
     current = current.push(

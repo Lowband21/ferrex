@@ -1,4 +1,6 @@
 //! Sign-in presentation. Credentials and validation stay in the auth owner.
+mod native_focus;
+
 use crate::{
     common::{
         editable_input::{self, EditOutcome, QueryEdit},
@@ -1157,8 +1159,8 @@ fn access_view(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             field.id(&state.domains.auth.state.auth_flow),
         );
         let has_focus = focused == Some(field.key());
-        let input = iced::widget::mouse_area(input)
-            .on_press(message(Message::FocusField(field)));
+        let input =
+            native_focus::observe(input, message(Message::FocusField(field)));
         let control = container(
             row![
                 input,

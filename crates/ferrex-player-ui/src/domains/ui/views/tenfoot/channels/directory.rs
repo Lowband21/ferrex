@@ -9,7 +9,7 @@ use crate::{
 };
 use iced::{
     Alignment, Element, Length,
-    widget::{column, container, row, scrollable},
+    widget::{column, container, responsive, row, scrollable},
 };
 
 pub(super) fn view<'a>(
@@ -17,6 +17,16 @@ pub(super) fn view<'a>(
     c: PresentationContext<'a>,
     editor: impl Fn(EditorTarget) -> Option<DomainMessage> + Copy + 'a,
 ) -> Element<'a, DomainMessage> {
+    responsive(move |bounds| contents(state, c, editor, bounds.width)).into()
+}
+
+fn contents<'a>(
+    state: &'a PersonalState,
+    c: PresentationContext<'a>,
+    editor: impl Fn(EditorTarget) -> Option<DomainMessage> + Copy + 'a,
+    viewport_width: f32,
+) -> Element<'a, DomainMessage> {
+    let narrow = viewport_width < c.scale(720.0);
     let mut content = column![row![
         c.label("Channels", 40.0),
         controls::domain_action(c, crate::domains::ui::channels::authoring::personal::focus_id(&crate::domains::ui::channels::authoring::personal::model::FocusKey::NewChannel), "New channel in Desktop mode", editor(EditorTarget::NewPersonalChannel), false),
@@ -92,31 +102,39 @@ pub(super) fn view<'a>(
                 card = card.push(c.muted("No sources · Channel kept", 22.0));
             }
         }
-        content = content.push(
-            container(
-                row![
-                    artwork::entity_image(
-                        c.root,
-                        Entity::Channel(channel.id),
-                        Variant::Poster,
-                        None,
-                        c.scale(80.0),
-                        c.scale(120.0),
-                    )
-                    .map(DomainMessage::Ui),
-                    card.width(Length::Fill),
-                ]
+        let poster = artwork::entity_image(
+            c.root,
+            Entity::Channel(channel.id),
+            Variant::Poster,
+            None,
+            c.scale(80.0),
+            c.scale(120.0),
+        )
+        .map(DomainMessage::Ui);
+        let card = card.width(Length::Fill);
+        // Preserve the action's full native text width at large UI scales.
+        // Its stable focus ID and read-only channel opener remain unchanged.
+        let body: Element<'a, DomainMessage> = if narrow {
+            column![poster, card].spacing(c.scale(22.0)).into()
+        } else {
+            row![poster, card]
                 .spacing(c.scale(22.0))
-                .align_y(Alignment::Center),
-            )
-            .padding(c.scale(22.0))
-            .width(Length::Fill)
-            .style(move |_| c.palette.panel(c.palette.panel)),
+                .align_y(Alignment::Center)
+                .into()
+        };
+        content = content.push(
+            container(body)
+                .padding(c.scale(22.0))
+                .width(Length::Fill)
+                .style(move |_| c.palette.panel(c.palette.panel)),
         );
     }
     content = content.push(controls::errors(state, c));
+    // Keep decorative vertical gutters in the scroll content so large UI
+    // scales retain the full viewport for the selected native action.
+    let content = container(content)
+        .padding([c.scale(32.0), c.scale(if narrow { 16.0 } else { 32.0 })]);
     container(scrollable(content).id("tenfoot-channels-directory"))
-        .padding(c.scale(32.0))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| c.palette.panel(c.palette.background))

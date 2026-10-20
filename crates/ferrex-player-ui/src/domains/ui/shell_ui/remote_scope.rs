@@ -119,6 +119,17 @@ fn scope_widget<'a>(
             None
         },
         search,
+        reveal_on_layout: search
+            || (state.interface_mode.is_tenfoot()
+                && !state.domains.search.state.presentation.is_open()
+                && matches!(
+                state.domains.ui.state.view,
+                crate::domains::ui::types::ViewState::Channels
+            ) && !state.domains.ui.state.channels.personal_finite
+                && matches!(
+                    state.domains.ui.state.channels.personal.presentation.route,
+                    crate::domains::ui::channels::authoring::personal::model::Route::Directory
+                )),
         epoch: state.domains.ui.state.tenfoot_shell.controller_epoch.0,
         session: search
             .then_some(state.domains.ui.state.search_sessions.active),
@@ -337,6 +348,9 @@ struct RemoteScope<'a> {
         std::collections::HashMap<Id, super::search_keyboard::Token>,
     active_owner: Option<Id>,
     search: bool,
+    // Directory reflow must reveal its retained opener just as Search does.
+    // Other channel boards, admin and settings retain their existing behavior.
+    reveal_on_layout: bool,
     session: Option<uuid::Uuid>,
     modal: bool,
     back: DomainMessage,
@@ -1238,7 +1252,7 @@ impl Widget<DomainMessage, Theme, Renderer> for RemoteScope<'_> {
         let selected = local.focus.focused().cloned();
         if let Some(id) = selected.clone() {
             self.focus(tree, Layout::new(&node), renderer, id.clone());
-            if self.search
+            if self.reveal_on_layout
                 && (entering_or_resized || previous != selected)
                 && let Some(target) =
                     measured.nodes.iter().find(|target| target.id == id)

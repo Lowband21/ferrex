@@ -7,7 +7,7 @@ pub fn keyboard_action<'a, Message: Clone + 'a + 'static>(
     message: Message,
     scale: f32,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, None)
+    keyboard_action_inner(content, message, scale, None, None)
 }
 
 /// The existing action/focus paint with a stable native focus target.
@@ -17,18 +17,35 @@ pub fn keyboard_action_with_id<'a, Message: Clone + 'a + 'static>(
     scale: f32,
     id: impl Into<iced::advanced::widget::Id>,
 ) -> iced::Element<'a, Message> {
-    keyboard_action_inner(content, message, scale, Some(id.into()))
+    keyboard_action_inner(content, message, scale, Some(id.into()), None)
+}
+
+/// Opt-in inset focus ring for a filled primary action whose fill already uses
+/// the focus accent. Other actions retain their existing accent edge.
+pub fn keyboard_action_with_id_and_focus_ring<
+    'a,
+    Message: Clone + 'a + 'static,
+>(
+    content: impl Into<iced::Element<'a, Message>>,
+    message: Message,
+    scale: f32,
+    id: impl Into<iced::advanced::widget::Id>,
+    color: iced::Color,
+) -> iced::Element<'a, Message> {
+    keyboard_action_inner(content, message, scale, Some(id.into()), Some(color))
 }
 fn keyboard_action_inner<'a, Message: Clone + 'a + 'static>(
     content: impl Into<iced::Element<'a, Message>>,
     message: Message,
     scale: f32,
     id: Option<iced::advanced::widget::Id>,
+    focus_ring: Option<iced::Color>,
 ) -> iced::Element<'a, Message> {
     iced::Element::new(KeyboardAction {
         id,
         content: content.into(),
         message,
+        focus_ring,
         scale: if scale.is_finite() && scale > 0.0 {
             scale
         } else {
@@ -41,6 +58,7 @@ struct KeyboardAction<'a, Message> {
     content: iced::Element<'a, Message>,
     message: Message,
     scale: f32,
+    focus_ring: Option<iced::Color>,
 }
 /// Read-only admission snapshot for the existing measured native dispatcher.
 /// The widget retains the actual enabled action supplied by its owner.
@@ -225,9 +243,17 @@ impl<Message: Clone + 'static>
             use iced::advanced::Renderer;
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
-                    bounds: layout.bounds(),
+                    bounds: if self.focus_ring.is_some() {
+                        // The owner button retains fixed native padding even
+                        // when its label scales. Keep the inset off the text.
+                        layout.bounds().shrink(1.0)
+                    } else {
+                        layout.bounds()
+                    },
                     border: iced::Border {
-                        color: crate::infra::theme::accent::accent(),
+                        color: self.focus_ring.unwrap_or_else(
+                            crate::infra::theme::accent::accent,
+                        ),
                         width: 2.0 * self.scale,
                         radius: (2.0 * self.scale).into(),
                     },

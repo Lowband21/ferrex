@@ -478,6 +478,32 @@ impl Frame {
         }
     }
 
+    fn scroll_access_pointer_target(&mut self, id: Id) {
+        let measured = self.measurement();
+        let node = measured.nodes.iter().find(|node| node.id == id).unwrap();
+        let scroll = self
+            .state
+            .domains
+            .ui
+            .state
+            .tenfoot_shell
+            .access
+            .scrollable_id
+            .clone();
+        let region = node
+            .regions
+            .iter()
+            .find(|region| region.id.as_ref() == Some(&scroll))
+            .unwrap();
+        // Scroll to the actual editor before clicking it, without changing
+        // focus or repairing the keyboard's previous field binding.
+        let y = (node.bounds.y - region.content.y).max(0.0).floor();
+        self.operate(Box::new(operation::scrollable::scroll_to::<()>(
+            scroll,
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y }.into(),
+        )));
+    }
+
     async fn layout_tick(&mut self) {
         let mut messages = Vec::new();
         {
@@ -1521,12 +1547,14 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
             assert!(matches!(&frame.state.domains.auth.state.auth_flow,
                 AuthenticationFlow::PreAuthLogin { username, .. } if username == "u2"));
             let old_visit = access::keyboard_visit(&frame.state).unwrap();
-            let task = access::update(
-                &mut frame.state,
-                access::Message::FocusField(access::Field::Credential),
-            )
-            .task;
-            frame.drain(task).await;
+            frame.scroll_access_pointer_target(
+                crate::common::focus::ids::auth_pre_auth_password(),
+            );
+            frame
+                .click_input_control(
+                    crate::common::focus::ids::auth_pre_auth_password(),
+                )
+                .await;
             frame.layout_tick().await;
             frame.assert_focused_input_visible();
             assert_eq!(
@@ -1545,12 +1573,54 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
                 )
                 .task,
             );
-            let task = access::update(
-                &mut frame.state,
-                access::Message::FocusField(field),
+            // The native input captures this press. The keyboard must follow
+            // its real focus before any hardware edit can repair the binding.
+            frame.scroll_access_pointer_target(
+                crate::common::focus::ids::auth_pre_auth_username(),
+            );
+            frame
+                .click_input_control(
+                    crate::common::focus::ids::auth_pre_auth_username(),
+                )
+                .await;
+            frame.layout_tick().await;
+            frame.assert_focused_input_visible();
+            assert_eq!(
+                frame.state.domains.ui.state.tenfoot_shell.access.keyboard,
+                Some(access::Field::Username)
+            );
+            let measured = frame.measurement();
+            let q = input_focus::reveal_id(
+                &crate::common::focus::SemanticFocusKey::new(
+                    "keyboard-row:1",
+                    "q",
+                    "key",
+                ),
+            );
+            let key = measured.containers.get(&q).unwrap();
+            let position = clipped_bounds(
+                key.bounds,
+                &key.regions,
+                Rectangle::with_size(frame.size),
             )
-            .task;
-            frame.drain(task).await;
+            .expect("current virtual q is visible")
+            .center();
+            for event in iced_test::simulator::click() {
+                frame
+                    .raw_input(event, mouse::Cursor::Available(position))
+                    .await;
+            }
+            assert!(matches!(&frame.state.domains.auth.state.auth_flow,
+                AuthenticationFlow::PreAuthLogin { username, password, .. }
+                    if username.ends_with('q') && username.len() == 3
+                        && password.is_empty()));
+            // Pointer keys can release native caret focus. Deliberately return
+            // to the editor before continuing the existing caret/resize checks.
+            frame
+                .click_input_control(
+                    crate::common::focus::ids::auth_pre_auth_username(),
+                )
+                .await;
             frame.layout_tick().await;
             frame.assert_focused_input_visible();
         }
@@ -1630,7 +1700,7 @@ async fn d6_couch_access_keyboard_keeps_edited_field_visible_through_keys_and_fi
             assert!(access::server_editing(&frame.state));
         } else {
             assert!(
-                matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::PreAuthLogin { username, .. } if username == "u2")
+                matches!(&frame.state.domains.auth.state.auth_flow, AuthenticationFlow::PreAuthLogin { username, password, .. } if username == "u2q" && password.is_empty())
             );
         }
     }
@@ -2401,6 +2471,47 @@ async fn channel_directory_native_opener_survives_sources_cancel_couch_back_and_
         "settled native Back restores the actual personal opener"
     );
     frame.assert_native_action_visible(&opener);
+    // The same retained opener must remain fully readable and reachable after
+    // the real short/large-scale layout and a board round trip at that size.
+    for (size, scale) in [
+        (Size::new(960.0, 540.0), 3.0),
+        (Size::new(1440.0, 900.0), 1.0),
+    ] {
+        frame.size = size;
+        frame.state.window_size = size;
+        frame.state.domains.settings.preferences.user_scale =
+            ferrex_core::player_prelude::UserScale::Custom(scale);
+        frame.state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::new().with_user_scale(scale));
+        frame.layout_tick().await;
+        frame.assert_native_action_visible(&opener);
+        frame.controller(SpatialAction::Activate).await;
+        assert_eq!(
+            frame
+                .state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .presentation
+                .route,
+            Route::Board(personal_id)
+        );
+        frame.controller(SpatialAction::Back).await;
+        frame.layout_tick().await;
+        let p = &frame.state.domains.ui.state.channels.personal;
+        assert_eq!(p.presentation.route, Route::Directory);
+        assert_eq!(p.presentation.focus, Some(FocusKey::Channel(personal_id)));
+        frame.assert_native_action_visible(&opener);
+        assert!(
+            frame
+                .measurement()
+                .nodes
+                .iter()
+                .any(|node| { node.id == opener && node.focused })
+        );
+    }
     let p = &mut frame.state.domains.ui.state.channels.personal;
     assert!(
         p.draft.is_none()
