@@ -1,6 +1,7 @@
 package com.ferrex.android.core.channels
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.artwork.*
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.companion.CompanionStartTarget
 import com.ferrex.android.core.library.LibraryRepositoryState
@@ -10,6 +11,10 @@ import kotlinx.coroutines.test.*
 import kotlinx.serialization.decodeFromString
 import org.junit.Assert.*
 import org.junit.Test
+
+private fun collectionSourceArtwork() = CollectionArtwork(poster_iid = CH_MEDIA, presentation = ArtworkPresentation(7,
+    poster = ArtworkVariant(CH_OPERATION, "selected", ArtworkCrop(1000, 500, 8000, 9000), ArtworkImageSource("catalog", "backdrop")),
+    backdrop = ArtworkVariant(CH_VIEWING, "uploaded", image_source = ArtworkImageSource("attached_blob"))))
 
 private fun featurePreview(binding: ChannelBinding, request: PersonalPreviewRequest, disposition: InitializationDisposition = InitializationDisposition.Initialize) =
     previewResult(binding, request).copy(
@@ -84,6 +89,29 @@ private class FeatureRig(val scope: CoroutineScope, transportPort: (FakeChannelT
 }
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChannelFeatureAdapterTest {
+    @Test fun collectionSourceArtworkKeepsEntityPresentationWithoutChangingTheRetainedFormOrCrossingAuthority() = runTest {
+        val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
+        val source = personalDraft().sources.single().copy(source = PersonalSource.Collection(CH_SOURCE))
+        val draft = ChannelAuthoringDraft.Personal(PersonalPreviewRequest(draft = personalDraft().copy(sources = listOf(source))))
+        assertTrue(rig.new(draft))
+        val before = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        val artwork = collectionSourceArtwork()
+        rig.sources.answer = { binding, query -> ChannelResult.Success(ChannelSourcePage(binding, query,
+            listOf(ChannelSourceOption("collection:$CH_SOURCE", source.source, "Collection", collectionRevision = 3,
+                collectionArtwork = artwork)), 1, null, ChannelSourceCoverage.CompleteDirectory)) }
+        assertTrue(rig.adapter.loadSources(rig.fence(), ChannelSourceQuery(ChannelSourceCatalogKind.Collections))); runCurrent()
+        val after = rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal
+        assertSame(before.form, after.form)
+        assertEquals(source, after.sources.single().source)
+        assertSame(artwork, after.sources.single().collectionArtwork)
+        assertNull(after.sources.single().posterId)
+        rig.active = channelBinding(login = "replacement"); rig.bind(); runCurrent()
+        assertNull(rig.adapter.snapshot().authoring)
+        assertTrue(rig.new(draft))
+        assertNull((rig.adapter.snapshot().authoring as ChannelAuthoringReadModel.Personal).sources.single().collectionArtwork)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+    }
+
     @Test fun existingSeriesSourceUsesAdmittedMetadataWithoutOpeningThePickerOrEditingTheForm() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         rig.controller.open(CH_CHANNEL); runCurrent()
@@ -439,6 +467,56 @@ class ChannelFeatureAdapterTest {
         assertTrue(rig.adapter.snapshot().authoring!!.canSave)
         assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
     }
+    @Test fun editedRetainedFormReentersItsAdmittedChannelFromDirectoryBeforePreviewWithoutReplacingDraftOrPendingSave() = runTest {
+        var listed = true
+        val rig = FeatureRig(backgroundScope) { delegate -> object : ChannelTransport by delegate {
+            override suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation) = ChannelResult.Success(
+                listOf(ChannelDocument.Personal(personalDefinition().copy(id = if (listed) CH_CHANNEL else CH_VIEWING))))
+        } }
+        rig.bind(); runCurrent(); rig.controller.open(CH_CHANNEL); runCurrent()
+        val session = rig.controller.admittedState().session
+        assertTrue(rig.adapter.editSelected(rig.fence()))
+        val original = rig.key()
+        assertTrue(rig.adapter.edit(original, ChannelFormEdit.SourceOrderEdit(SourceOrder.Ordered)))
+        assertTrue(rig.adapter.editNavigation(rig.key()) { it.copy(pickerViewport = ChannelAuthoringViewport(2, 17)) })
+        val edited = rig.adapter.snapshot().authoring!!.form
+        assertTrue(rig.adapter.hideEditor(edited.key)); runCurrent()
+        rig.controller.showDirectory(); runCurrent()
+        assertNull(rig.controller.admittedState().selected)
+        assertFalse(rig.adapter.resumeAuthoring(rig.fence(), original))
+        assertNull(rig.controller.admittedState().selected)
+        val requests = mutableListOf<PersonalPreviewRequest>()
+        rig.transport.previewAnswer = { requests += it; ChannelResult.Success(featurePreview(rig.active, it)) }
+        assertTrue(rig.adapter.resumeAuthoring(rig.fence(), edited.key))
+        assertEquals(CH_CHANNEL, rig.controller.admittedState().selected!!.id)
+        val resumed = rig.adapter.snapshot().authoring!!
+        assertEquals(edited.key, resumed.form.key); assertEquals(edited.draft, resumed.form.draft)
+        assertEquals(edited.navigation, resumed.form.navigation); assertEquals(edited.turnLengthInput, resumed.form.turnLengthInput)
+        assertTrue(resumed.canPreview); assertTrue(rig.adapter.previewCurrent(edited.key)); runCurrent()
+        assertEquals((edited.draft as ChannelAuthoringDraft.Personal).request, requests.single())
+        assertTrue(rig.adapter.snapshot().authoring!!.canSave)
+        assertEquals(session, rig.controller.admittedState().session)
+        assertTrue(rig.transport.mutations.isEmpty()); assertTrue(rig.store.records.isEmpty())
+
+        assertTrue(rig.adapter.hideEditor(edited.key)); runCurrent()
+        listed = false; rig.controller.showDirectory(); runCurrent()
+        assertFalse(rig.adapter.resumeAuthoring(rig.fence(), edited.key))
+        assertNull(rig.adapter.snapshot().authoring); assertNull(rig.controller.admittedState().selected)
+        assertEquals(edited.draft, rig.adapter.retainedForm()!!.draft)
+        listed = true; rig.controller.reload(); runCurrent()
+        assertTrue(rig.adapter.resumeAuthoring(rig.fence(), edited.key))
+        assertTrue(rig.adapter.previewCurrent(edited.key)); runCurrent()
+        rig.transport.answer = { ChannelResult.Failure(ChannelFailure("channel_transport_unavailable", null, ChannelDelivery.Uncertain, it.operationId)) }
+        assertTrue(rig.adapter.saveCurrent(edited.key)); runCurrent()
+        val pending = rig.controller.admittedState().pending!!
+        val records = rig.store.records.toMap()
+        assertTrue(rig.adapter.hideEditor(edited.key)); rig.controller.showDirectory(); runCurrent()
+        assertFalse(rig.adapter.resumeAuthoring(rig.fence(), edited.key))
+        assertEquals(pending, rig.controller.admittedState().pending)
+        assertEquals(records, rig.store.records); assertEquals(1, rig.transport.mutations.size)
+        assertNull(rig.adapter.snapshot().authoring); assertNull(rig.controller.admittedState().selected)
+    }
+
     @Test fun hiddenIncompleteDraftResumesExactlyAndCannotCrossReplacementAuthority() = runTest {
         val rig = FeatureRig(backgroundScope); rig.bind(); runCurrent()
         assertTrue(rig.new(emptyPersonalDraft(SourceOrder.ShuffledRounds, TurnLength.OneItem)))
@@ -764,10 +842,11 @@ class ChannelFeatureAdapterTest {
     @Test fun collectionReaderReusesTheRealDirectoryAndFencesLateAuthorityWithoutMutations() = runTest {
         val binding = channelBinding(); var current = true; var calls = 0; var captured: CollectionAuthority? = null
         var gate: CompletableDeferred<Unit>? = null
+        val artwork = collectionSourceArtwork()
         val transport = object : CollectionTransport {
             override suspend fun directory(authority: CollectionAuthority): ApiResult<List<CollectionSummary>> {
                 calls++; captured = authority; gate?.await()
-                return ApiResult.Success(listOf(CollectionSummary(CollectionIdentity(CH_SOURCE), "A", "manual", CollectionOwner("user", CH_CHANNEL), CollectionVersion(1)),
+                return ApiResult.Success(listOf(CollectionSummary(CollectionIdentity(CH_SOURCE), "A", "manual", CollectionOwner("user", CH_CHANNEL), CollectionVersion(1), artwork),
                     CollectionSummary(CollectionIdentity(CH_CHANNEL), "B", "dynamic", CollectionOwner("user", CH_CHANNEL), CollectionVersion(2))))
             }
             override suspend fun destinations(authority: CollectionAuthority) = directory(authority)
@@ -779,6 +858,11 @@ class ChannelFeatureAdapterTest {
         val query = ChannelSourceQuery(ChannelSourceCatalogKind.Collections, limit = 1)
         val first = reader.read(binding, query) as ChannelResult.Success
         assertEquals(ChannelSourceCoverage.CompleteDirectory, first.value.coverage); assertEquals(2, first.value.matchingCount); assertEquals(1, first.value.nextOffset)
+        assertSame(artwork, first.value.items.single().collectionArtwork)
+        assertNull(first.value.items.single().posterId)
+        assertEquals(7L, first.value.items.single().collectionArtwork!!.presentationOrLegacy().revision)
+        assertEquals(com.ferrex.android.core.image.BrowseImageCategory.Backdrop,
+            first.value.items.single().collectionArtwork!!.presentationOrLegacy().imageSource(ArtworkSlot.Poster)!!.key!!.category)
         assertEquals(binding.route.grantKey, captured!!.contentAccessKey); assertEquals(binding.route.epoch, captured!!.contentAccessEpoch)
         val next = reader.read(binding, query.copy(text = "B")) as ChannelResult.Success
         assertEquals("B", next.value.items.single().title); assertEquals(1, calls)

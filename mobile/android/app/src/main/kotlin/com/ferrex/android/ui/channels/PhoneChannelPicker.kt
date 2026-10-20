@@ -11,8 +11,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
-import com.ferrex.android.core.image.BrowseImageCategory
-import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.*
 import kotlinx.coroutines.delay
 
@@ -85,7 +83,7 @@ internal fun PhoneChannelPicker(feature: ChannelFeatureAdapter, model: ChannelAu
                 if (mode == "collection") { if (feature.addPickedSource(model.form.key, key, option.key, ChannelSourceSettings(CollectionProcessing.AfterTurn, ProgressPolicy.Ordinary, null, CaughtUp.Wait))) onBack() }
                 else onSource(ChannelAuthoringSourceSelection(key, option))
             }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                artwork(option.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, option.title, Modifier.width(48.dp).aspectRatio(2f / 3f))
+                PhoneChannelSourceArtwork(option.reference, option.collectionArtwork, option.posterId, option.title, Modifier.width(48.dp).aspectRatio(2f / 3f), artwork)
                 Text(option.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Text("›", color = ChannelPhoneColors.Accent)
             }

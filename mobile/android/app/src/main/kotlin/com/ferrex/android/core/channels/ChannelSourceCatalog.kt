@@ -19,7 +19,8 @@ internal data class ChannelSourceQuery(val kind: ChannelSourceCatalogKind, val l
     }
 }
 internal data class ChannelSourceOption(val key: String, val reference: PersonalSource, val title: String,
-    val libraryId: String? = null, val collectionRevision: Long? = null, val posterId: String? = null)
+    val libraryId: String? = null, val collectionRevision: Long? = null, val posterId: String? = null,
+    val collectionArtwork: CollectionArtwork? = null)
 internal data class ChannelSourcePage(val binding: ChannelBinding, val query: ChannelSourceQuery, val items: List<ChannelSourceOption>,
     val matchingCount: Int, val nextOffset: Int?, val coverage: ChannelSourceCoverage)
 internal interface ChannelSourceReader {
@@ -70,7 +71,7 @@ internal class ReadOnlyChannelSources(
                                         result.data.map { collection ->
                                             channelUuid(collection.identity.id); require(collection.version.revision >= 0 && collection.title.isNotBlank())
                                             ChannelSourceOption("collection:${collection.identity.id}", PersonalSource.Collection(collection.identity.id), collection.title,
-                                                collectionRevision = collection.version.revision)
+                                                collectionRevision = collection.version.revision, collectionArtwork = collection.artwork)
                                         }
                                     } catch (_: Exception) { return@withLock readFailure("channel_source_response_invalid") }
                                     collectionBinding = binding; collectionOptions = value; value

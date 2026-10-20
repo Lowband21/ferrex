@@ -92,6 +92,10 @@ internal class ChannelFeatureAdapter(
         val active = form.value ?: return false; val state = controller.admittedState()
         if (!accepts(fence) || active.key != expected || active.visible || state.binding != expected.binding ||
             !state.recoveryRestored || state.pending != null || state.sending || saveCapture != null) return false
+        active.editingChannelId?.let { id ->
+            if (state.definitions.none { it.id == id }) return false
+            if (state.selected?.id != id) controller.open(id)
+        }
         form.value = active.copy(visible = true, stagedScene = null, stagedDraftRevision = null, stagedFormRevision = null); true
     }
     private fun resetManualPicker() { manualJob?.cancel(); manualPicker.value = ChannelManualPickerState() }

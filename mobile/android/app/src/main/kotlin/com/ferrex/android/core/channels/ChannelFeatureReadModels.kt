@@ -1,6 +1,7 @@
 package com.ferrex.android.core.channels
 
 import com.ferrex.android.core.companion.CompanionStartTarget
+import com.ferrex.android.core.collections.CollectionArtwork
 
 internal enum class ChannelProgramKind { Finite, Personal }
 internal data class ChannelFeatureFence(val binding: ChannelBinding, val scene: ChannelScene)
@@ -88,7 +89,8 @@ internal class ChannelDisplayedRemotePlay private constructor(val key: ChannelRe
 }
 internal enum class ChannelStartingPointState { NotApplicable, Unresolved, RequiresChoice, Selected, Retained }
 internal data class ChannelAuthoringSourceRow(val source: ChannelSourceEntry, val title: String?, val posterId: String?,
-    val startingPointState: ChannelStartingPointState, val initialization: List<CursorInitialization>)
+    val startingPointState: ChannelStartingPointState, val initialization: List<CursorInitialization>,
+    val collectionArtwork: CollectionArtwork? = null)
 internal data class ChannelAuthoringChoices(val sourceOrders: List<SourceOrder>, val turnLengthKinds: List<String>,
     val processing: List<CollectionProcessing>, val progress: List<ProgressPolicy>, val startingPoints: List<IndependentStart>, val caughtUp: List<CaughtUp>,
     val maxTurnItems: Int = 0) {
@@ -138,7 +140,8 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
     val admittedForm = form?.takeIf { it.visible && it.key.binding == binding }
     val authoring = admittedForm?.let {
         val issues = channelAuthoringIssues(state, it)
-        val canPreview = issues.isEmpty() && state.recoveryRestored && state.pending == null && !state.sending && it.saveOperationId == null
+        val canPreview = issues.isEmpty() && state.recoveryRestored && state.pending == null && !state.sending && it.saveOperationId == null &&
+            (it.editingChannelId == null || state.selected?.id == it.editingChannelId)
         val previewMatches = it.stagedFormRevision == it.key.revision && it.stagedScene == state.scene && it.stagedDraftRevision == state.draftRevision && state.draft == it.draft
         val fresh = previewMatches && (state.preview?.expiresAt ?: 0) > now
         when (val draft = it.draft) {
@@ -157,7 +160,7 @@ internal fun channelFeatureReadModel(state: ChannelFeatureState, form: ChannelAu
                         else -> ChannelStartingPointState.Unresolved
                     }
                     ChannelAuthoringSourceRow(source, identity?.seriesTitle ?: name?.title,
-                        identity?.posterId ?: name?.posterId, start, initialization)
+                        identity?.posterId ?: name?.posterId, start, initialization, name?.collectionArtwork)
                 }
                 ChannelAuthoringReadModel.Personal(it, issues, sources, ChannelAuthoringChoices(capability?.source_orders.orEmpty(), capability?.turn_lengths.orEmpty(),
                     capability?.collection_processing.orEmpty(), capability?.progress_policies.orEmpty(), capability?.independent_start.orEmpty(), capability?.caught_up.orEmpty(), capability?.max_turn_items ?: 0),

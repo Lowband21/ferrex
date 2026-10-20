@@ -14,9 +14,21 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.ferrex.android.core.channels.*
 import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.collections.CollectionArtwork
+import com.ferrex.android.core.collections.presentationOrLegacy
+import com.ferrex.android.core.artwork.ArtworkEntity
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.LibraryInfo
+import com.ferrex.android.ui.artwork.EntityArtwork
+
+@Composable
+internal fun PhoneChannelSourceArtwork(source: PersonalSource, collectionArtwork: CollectionArtwork?, posterId: String?,
+    title: String?, modifier: Modifier, mediaArtwork: PhoneChannelArtwork) {
+    if (source is PersonalSource.Collection) EntityArtwork(ArtworkEntity("collection", source.collection_id), title ?: "Collection",
+        modifier, fallback = collectionArtwork?.presentationOrLegacy())
+    else mediaArtwork(posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, title, modifier)
+}
 
 @Composable
 internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: Boolean, list: LazyListState,
@@ -64,12 +76,13 @@ internal fun PhoneChannelAuthoring(model: ChannelAuthoringReadModel, editable: B
                 }
                 items(model.sources, key = { it.source.source_id }) { row ->
                     val source = row.source
+                    val title = row.title ?: sourceLabel(source.source) ?: if (source.source is PersonalSource.Collection) "Collection" else "Series"
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth().clickable(enabled = editable) { onSource(source.source_id) }, verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            artwork(row.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }, row.title, Modifier.width(56.dp).aspectRatio(2f / 3f))
+                            PhoneChannelSourceArtwork(source.source, row.collectionArtwork, row.posterId, title, Modifier.width(56.dp).aspectRatio(2f / 3f), artwork)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(row.title ?: sourceLabel(source.source) ?: if (source.source is PersonalSource.Collection) "Collection" else "Series", style = MaterialTheme.typography.titleMedium)
+                                Text(title, style = MaterialTheme.typography.titleMedium)
                                 Text((if (source.source is PersonalSource.Collection) "Collection" else "Series") + " · " + source.progress_policy.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
                                 if (source.source is PersonalSource.Collection) Text(source.collection_processing.phoneLabel(), color = ChannelPhoneColors.Muted, style = MaterialTheme.typography.bodySmall)
                                 if (row.startingPointState in setOf(ChannelStartingPointState.RequiresChoice, ChannelStartingPointState.Unresolved)) Text("Choose a starting point.", color = MaterialTheme.colorScheme.error)

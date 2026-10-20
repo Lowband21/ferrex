@@ -274,7 +274,7 @@ internal fun PhoneChannelsScreen(feature: ChannelFeatureAdapter, libraryState: L
                                     com.ferrex.android.ui.artwork.EntityArtwork(com.ferrex.android.core.artwork.ArtworkEntity("channel", item.id), item.title, Modifier.size(112.dp, 76.dp))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(item.title, style = MaterialTheme.typography.titleMedium)
-                                        Text(if (item.kind == ChannelProgramKind.Personal) "Personal channel · ${item.sourceCount} sources" else "Saved lineup · ${item.savedItemCount} items", color = ChannelPhoneColors.Muted)
+                                        Text(if (item.kind == ChannelProgramKind.Personal) "Personal channel · ${item.sourceCount} ${if (item.sourceCount == 1) "source" else "sources"}" else "Saved lineup · ${item.savedItemCount} items", color = ChannelPhoneColors.Muted)
                                     }
                                 }
                             }
