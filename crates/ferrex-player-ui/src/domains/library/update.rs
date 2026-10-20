@@ -171,7 +171,10 @@ pub fn update_library(
         LibraryMessage::LibraryCreated(result) => {
             let task =
                 super::update_handlers::library_management::handle_library_created(state, result);
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
+            DomainUpdateResult::task(Task::batch([
+                task.map(DomainMessage::Library),
+                crate::domains::settings::workspace::finish_library_form(state),
+            ]))
         }
 
         LibraryMessage::UpdateLibrary(library) => {
@@ -186,7 +189,10 @@ pub fn update_library(
         LibraryMessage::LibraryUpdated(result) => {
             let task =
                 super::update_handlers::library_management::handle_library_updated(state, result);
-            DomainUpdateResult::task(task.map(DomainMessage::Library))
+            DomainUpdateResult::task(Task::batch([
+                task.map(DomainMessage::Library),
+                crate::domains::settings::workspace::finish_library_form(state),
+            ]))
         }
 
         LibraryMessage::DeleteLibrary(library_id) => {
@@ -624,16 +630,22 @@ pub fn update_library(
             DomainUpdateResult::task(Task::batch(vec![
                 task.map(DomainMessage::Library),
                 focus_task,
+                crate::domains::settings::workspace::begin_library_form(state),
             ]))
         }
 
         LibraryMessage::HideLibraryForm => {
             let task = super::update_handlers::library_management::handle_hide_library_form(state);
             let clear_task =
-                Task::done(DomainMessage::Focus(FocusMessage::Clear));
+                if state.domains.library.state.library_form_data.is_none() {
+                    Task::done(DomainMessage::Focus(FocusMessage::Clear))
+                } else {
+                    Task::none()
+                };
             DomainUpdateResult::task(Task::batch(vec![
                 task.map(DomainMessage::Library),
                 clear_task,
+                crate::domains::settings::workspace::finish_library_form(state),
             ]))
         }
 

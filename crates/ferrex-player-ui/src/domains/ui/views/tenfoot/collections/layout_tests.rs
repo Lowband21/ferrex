@@ -84,6 +84,16 @@ fn leaf(state: &State) -> Element<'_, UiMessage> {
 }
 
 async fn renderer() -> iced::Renderer {
+    iced::advanced::graphics::text::font_system()
+        .write()
+        .unwrap()
+        .load_font(
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../design/assets/fonts/Inter.ttf"
+            ))
+            .into(),
+        );
     <iced::Renderer as Headless>::new(
         iced::Font::with_name("Inter"),
         iced::Pixels(16.0),
@@ -224,6 +234,32 @@ fn fully_visible(bounds: Rectangle, visible: Option<Rectangle>) {
         (visible.width - bounds.width).abs() < 1.1
             && (visible.height - bounds.height).abs() < 1.1,
         "focused target is clipped: native={bounds:?}, visible={visible:?}"
+    );
+}
+
+fn action_frame_inside_viewport(
+    ui: &mut UserInterface<'_, UiMessage, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+    key: &SemanticFocusKey,
+    title: &str,
+) {
+    let action = find(ui, renderer, Id::from(nav::widget_id(key))).unwrap();
+    fully_visible(action.bounds(), action.visible_bounds());
+    let label = find(ui, renderer, title).unwrap();
+    fully_visible(label.bounds(), label.visible_bounds());
+    let pane = find(ui, renderer, Id::new(ACTIONS))
+        .unwrap()
+        .visible_bounds()
+        .expect("action strip must be visible inside the outer toolbar");
+    // Selector bounds are in unscrolled content coordinates; visible_bounds
+    // carries the native translation into the actual clipped viewport.
+    let bounds = action.visible_bounds().unwrap();
+    assert!(
+        bounds.x > pane.x
+            && bounds.y > pane.y
+            && bounds.x + bounds.width < pane.x + pane.width
+            && bounds.y + bounds.height < pane.y + pane.height,
+        "focused action frame must clear every clip edge: {title}: action={bounds:?}, pane={pane:?}"
     );
 }
 
@@ -393,12 +429,45 @@ async fn d6_collections_native_long_title_actions_reflow_and_return_keep_identit
             cache,
             &mut renderer,
         );
-        let action =
-            find(&mut ui, &renderer, Id::from(nav::widget_id(&edit))).unwrap();
-        fully_visible(action.bounds(), action.visible_bounds());
-        let label = find(&mut ui, &renderer, "Edit in Desktop mode").unwrap();
-        fully_visible(label.bounds(), label.visible_bounds());
+        action_frame_inside_viewport(
+            &mut ui,
+            &renderer,
+            &edit,
+            "Edit in Desktop mode",
+        );
         cache = ui.into_cache();
+    }
+    // Exercise both reveal edges through actual directional movement, without
+    // activating an edit, sort or presentation action. Tight label bounds alone
+    // previously passed while the painted focus frame hit the native clip edge.
+    let actions = toolbar_actions(&state, id);
+    for (direction, indices) in [
+        (
+            SpatialDirection::Left,
+            (0..actions.len() - 1).rev().collect::<Vec<_>>(),
+        ),
+        (
+            SpatialDirection::Right,
+            (1..actions.len()).collect::<Vec<_>>(),
+        ),
+    ] {
+        for index in indices {
+            let task = input(&mut state, SpatialAction::Move(direction)).task;
+            cache = settle(&mut state, &mut renderer, cache, task).await;
+            let (key, title, _, _) = &actions[index];
+            assert_eq!(
+                state.domains.ui.state.tenfoot_library.focus.focused(),
+                Some(key)
+            );
+            let mut ui = UserInterface::build(
+                leaf(&state),
+                iced::Size::new(960.0, components::content_height(&state)),
+                cache,
+                &mut renderer,
+            );
+            action_frame_inside_viewport(&mut ui, &renderer, key, title);
+            cache = ui.into_cache();
+        }
     }
     let last = pages(&state, id) - 1;
     for page in (0..=last).rev() {

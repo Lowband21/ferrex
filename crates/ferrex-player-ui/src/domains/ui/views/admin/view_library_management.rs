@@ -197,12 +197,17 @@ pub fn view_library_management(state: &State) -> Element<'_, UiMessage> {
         content = content.push(libraries_list);
     }
 
-    scrollable(container(content).width(Length::Fill))
-        .id(crate::domains::settings::workspace::LIBRARY_MANAGEMENT_SCROLL_ID)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(theme::Scrollable::style())
-        .into()
+    crate::domains::settings::workspace::track_viewport(
+        state,
+        crate::domains::settings::workspace::Location::Section(
+            crate::domains::settings::SettingsSection::Libraries,
+        ),
+        scrollable(container(content).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(theme::Scrollable::style()),
+    )
+    .into()
 }
 
 fn create_library_card<'a>(

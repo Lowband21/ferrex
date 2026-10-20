@@ -15,6 +15,13 @@ mod tests;
 pub(super) const DIRECTORY_TOOLBAR: &str = "tenfoot-collections-toolbar";
 pub(super) const DETAIL_TOOLBAR: &str = "tenfoot-collection-toolbar";
 pub(super) const ACTIONS: &str = "tenfoot-collection-controls";
+pub(super) const ACTION_PADDING: f32 = 4.0;
+
+pub(super) fn action_width(title: &str, scale: f32) -> f32 {
+    ((title.chars().count() as f32 * 12.0 + 36.0).max(96.0)
+        + 2.0 * ACTION_PADDING)
+        * scale
+}
 
 pub(super) fn constrained(state: &State) -> bool {
     let scale = state.domains.ui.state.size_provider.scale;
@@ -154,7 +161,7 @@ pub(super) fn title_targets(state: &State, id: CollectionId) -> Vec<Target> {
     let mut x = 0.0;
     let mut width = 96.0 * scale;
     for (key, title, _, _) in super::toolbar_actions(state, id) {
-        width = (title.chars().count() as f32 * 12.0 + 36.0).max(96.0) * scale;
+        width = action_width(&title, scale);
         if key.action == opener {
             break;
         }
@@ -336,7 +343,13 @@ pub(crate) fn layout_ready(
     if state.domains.ui.state.tenfoot_library.focus.focused() != Some(&key) {
         return DomainUpdateResult::task(prepare);
     }
-    let target = if key.region == "collection-title" {
+    let padded_control = key.region == "collection-controls"
+        && matches!(
+            super::super::route(state),
+            Some(super::super::Route::Collection(id))
+                if definition_title(state, id).is_some()
+        );
+    let target = if key.region == "collection-title" || padded_control {
         input_focus::reveal_id(&key)
     } else {
         Id::from(nav::widget_id(&key))

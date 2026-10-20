@@ -64,36 +64,54 @@ pub const LIBRARY_MANAGEMENT_SCROLL_ID: &str = "library-management-content";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
     Section(SettingsSection),
-    Account { section: SettingsSection, route: Route },
+    Account {
+        section: SettingsSection,
+        route: Route,
+    },
+    LibraryForm(ferrex_model::LibraryId),
 }
 impl Location {
     pub fn new(section: SettingsSection, route: &Route) -> Self {
         match section {
-            SettingsSection::Profile | SettingsSection::Users
-            | SettingsSection::Devices | SettingsSection::Server =>
-                Self::Account { section, route: route.clone() },
+            SettingsSection::Profile
+            | SettingsSection::Users
+            | SettingsSection::Devices
+            | SettingsSection::Server => Self::Account {
+                section,
+                route: route.clone(),
+            },
             _ => Self::Section(section),
         }
     }
     pub fn section(&self) -> SettingsSection {
         match self {
             Self::Section(section) | Self::Account { section, .. } => *section,
+            Self::LibraryForm(_) => SettingsSection::Libraries,
         }
     }
     pub fn scroll_id(&self) -> Option<iced::widget::Id> {
         match self {
+            Self::LibraryForm(id) => {
+                Some(iced::widget::Id::from(format!("library-form-{id:?}")))
+            }
+            Self::Section(SettingsSection::Libraries) => {
+                Some(iced::widget::Id::from(LIBRARY_MANAGEMENT_SCROLL_ID))
+            }
             Self::Account { section, route } => Some(iced::widget::Id::from(
                 format!("settings-{section:?}-{route:?}"),
             )),
-            Self::Section(section @ (SettingsSection::Playback | SettingsSection::Security)) =>
-                Some(iced::widget::Id::from(format!("settings-{section:?}"))),
+            Self::Section(
+                section @ (SettingsSection::Playback
+                | SettingsSection::Security),
+            ) => Some(iced::widget::Id::from(format!("settings-{section:?}"))),
             _ => None,
         }
     }
     fn scroll_to(&self, offset: f32) -> Task<DomainMessage> {
         self.scroll_id().map_or_else(Task::none, |id| {
             iced::widget::operation::scroll_to(
-                id, iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
+                id,
+                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
             )
         })
     }
@@ -299,7 +317,46 @@ pub fn enter(state: &mut State, route: Route) -> DomainUpdateResult {
     update_with_entry(state, Message::Open(route), true)
 }
 pub fn location(state: &State) -> Location {
-    Location::new(state.domains.settings.current_section, &state.domains.settings.workspace.route)
+    if state.domains.settings.current_section == SettingsSection::Libraries
+        && let Some(form) = &state.domains.library.state.library_form_data
+    {
+        return Location::LibraryForm(form.id);
+    }
+    Location::new(
+        state.domains.settings.current_section,
+        &state.domains.settings.workspace.route,
+    )
+}
+
+/// All settings scroll owners publish observations through the same scope fence.
+pub fn track_viewport<'a>(
+    state: &State,
+    location: Location,
+    body: iced::widget::Scrollable<'a, crate::domains::ui::messages::UiMessage>,
+) -> iced::widget::Scrollable<'a, crate::domains::ui::messages::UiMessage> {
+    let Some(id) = location.scroll_id() else {
+        return body;
+    };
+    let body = body.id(id);
+    if let Some(viewport) = state
+        .domains
+        .settings
+        .workspace
+        .viewport
+        .as_ref()
+        .filter(|viewport| viewport.scope.location == location)
+    {
+        let scope = viewport.scope.clone();
+        body.on_scroll(move |viewport| {
+            SettingsUiMessage::Workspace(Message::Scrolled(
+                scope.clone(),
+                viewport.absolute_offset().y,
+            ))
+            .into()
+        })
+    } else {
+        body
+    }
 }
 fn bind_workspace_identity(state: &mut State) {
     let account = state.domains.auth.state.user_permissions.as_ref().map(|p| p.user_id);
@@ -333,11 +390,67 @@ fn begin_viewport(state: &mut State, offset: f32) -> Task<DomainMessage> {
     });
     location.scroll_to(offset)
 }
+
+/// The library model is already open; checkpoint its preceding measured list.
+pub fn begin_library_form(state: &mut State) -> Task<DomainMessage> {
+    if !matches!(location(state), Location::LibraryForm(_)) {
+        return Task::none();
+    }
+    bind_workspace_identity(state);
+    let w = &mut state.domains.settings.workspace;
+    if !w
+        .viewport
+        .as_ref()
+        .is_some_and(|v| matches!(v.scope.location, Location::LibraryForm(_)))
+    {
+        let caller = Location::Section(SettingsSection::Libraries);
+        let offset = w
+            .viewport
+            .as_ref()
+            .filter(|v| v.scope.location == caller)
+            .map_or(0.0, |v| v.offset);
+        w.stack.push(ReturnPoint {
+            location: caller,
+            offset,
+        });
+    }
+    begin_viewport(state, 0.0)
+}
+
+/// Cancel, local Back and successful close all return through this checkpoint.
+pub fn finish_library_form(state: &mut State) -> Task<DomainMessage> {
+    if location(state) != Location::Section(SettingsSection::Libraries)
+        || !state
+            .domains
+            .settings
+            .workspace
+            .viewport
+            .as_ref()
+            .is_some_and(|v| {
+                matches!(v.scope.location, Location::LibraryForm(_))
+            })
+    {
+        return Task::none();
+    }
+    bind_workspace_identity(state);
+    if state.domains.settings.workspace.viewport.is_none() {
+        return Task::none();
+    }
+    let w = &mut state.domains.settings.workspace;
+    let offset = if w.stack.last().is_some_and(|p| {
+        p.location == Location::Section(SettingsSection::Libraries)
+    }) {
+        w.stack.pop().unwrap().offset
+    } else {
+        0.0
+    };
+    begin_viewport(state, offset)
+}
 /// A deliberate sidebar/root entry starts its own viewport, without discarding drafts.
 pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
     bind_workspace_identity(state);
     state.domains.settings.workspace.stack.clear();
-    if matches!(location(state), Location::Section(_)) {
+    if matches!(location(state), Location::Section(_) | Location::LibraryForm(_)) {
         state.domains.settings.workspace.target_account = None;
         unregister_fields(state);
     }
@@ -348,7 +461,6 @@ pub fn begin_root_section(state: &mut State) -> Task<DomainMessage> {
             state.domains.settings.workspace.performance_scroll_y = 0.0;
             Some("settings-performance")
         }
-        SettingsSection::Libraries => Some(LIBRARY_MANAGEMENT_SCROLL_ID),
         _ => None,
     };
     let scroll = begin_viewport(state, 0.0);

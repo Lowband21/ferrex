@@ -62,21 +62,17 @@ pub fn build_settings_layout<'a>(
     let sizes = &state.domains.ui.state.size_provider;
     let viewport =
         sizes.viewport(state.window_size.width, state.window_size.height);
-    let location = workspace::Location::new(active, &state.domains.settings.workspace.route);
-    let content = if let Some(id) = location.scroll_id() {
-        let body = scrollable(content).id(id).height(Length::Fill);
-        if let Some(viewport) = state.domains.settings.workspace.viewport.as_ref()
-            .filter(|viewport| viewport.scope.location == location)
-        {
-            let scope = viewport.scope.clone();
-            body.on_scroll(move |viewport| {
-                SettingsUiMessage::Workspace(workspace::Message::Scrolled(
-                    scope.clone(), viewport.absolute_offset().y,
-                )).into()
-            }).into()
-        } else {
-            body.into()
-        }
+    let location = workspace::location(state);
+    // Libraries list/form own their scrollables; never add a nested scroller.
+    let content = if active != SettingsSection::Libraries
+        && location.scroll_id().is_some()
+    {
+        workspace::track_viewport(
+            state,
+            location,
+            scrollable(content).height(Length::Fill),
+        )
+        .into()
     } else {
         content
     };

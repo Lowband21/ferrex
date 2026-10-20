@@ -376,6 +376,20 @@ fn update_shell_ui_inner(
                 }
                 return search_surface::close(state);
             }
+            if !state.interface_mode.is_tenfoot()
+                && matches!(
+                    state.domains.ui.state.view,
+                    ViewState::UserSettings
+                )
+                && state.domains.settings.current_section
+                    == crate::domains::settings::SettingsSection::Libraries
+                && state.domains.library.state.library_form_data.is_some()
+            {
+                return crate::domains::library::update::update_library(
+                    state,
+                    crate::domains::library::messages::LibraryMessage::HideLibraryForm,
+                );
+            }
             if let Some(result) =
                 super::return_point::return_from_collection(state)
             {

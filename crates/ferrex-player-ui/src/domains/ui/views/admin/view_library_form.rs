@@ -287,17 +287,23 @@ pub fn view_library_form<'a>(
         .align_y(iced::Alignment::Center),
     );
 
-    scrollable(
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Shrink),
+    crate::domains::settings::workspace::track_viewport(
+        state,
+        crate::domains::settings::workspace::Location::LibraryForm(
+            form_data.id,
+        ),
+        scrollable(
+            container(content)
+                .width(Length::Fill)
+                .height(Length::Shrink),
+        )
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::default(),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(theme::Scrollable::style()),
     )
-    .direction(scrollable::Direction::Vertical(
-        scrollable::Scrollbar::default(),
-    ))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(theme::Scrollable::style())
     .into()
 }
 

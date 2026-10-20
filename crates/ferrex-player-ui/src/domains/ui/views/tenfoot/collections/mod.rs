@@ -13,6 +13,7 @@ use super::{
 use crate::{
     common::{
         focus::{FocusRect, SpatialAction},
+        input_focus,
         messages::DomainUpdateResult,
     },
     domains::ui::{
@@ -905,8 +906,7 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
     };
     let controls = row(toolbar_actions(state, id).into_iter().map(
         |(key, title, message, selected)| {
-            let width =
-                (title.chars().count() as f32 * 12.0 + 36.0).max(96.0) * scale;
+            let width = layout::action_width(&title, scale);
             container(action(
                 title,
                 nav::widget_id(&key),
@@ -915,6 +915,10 @@ fn detail_content(state: &State, id: CollectionId) -> Element<'_, UiMessage> {
                 nav::focused(state, &key),
                 scale,
             ))
+            // Reveal the same native control with room for its painted focus
+            // frame, including at the strip's first/last scroll positions.
+            .id(input_focus::reveal_id(&key))
+            .padding(layout::ACTION_PADDING * scale)
             .width(width)
             .into()
         },
@@ -1175,8 +1179,7 @@ pub fn scene(state: &State) -> Scene {
         let mut targets = layout::title_targets(state, id);
         let mut x = 0.0;
         for (key, title, message, _) in toolbar_actions(state, id) {
-            let width =
-                (title.chars().count() as f32 * 12.0 + 36.0).max(96.0) * scale;
+            let width = layout::action_width(&title, scale);
             let mut target = Target::new(
                 key,
                 FocusRect::new(

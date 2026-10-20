@@ -666,3 +666,212 @@ async fn settings_child_back_and_fresh_sections_keep_their_own_navigation_contex
         format!("Account {actor}")
     );
 }
+
+async fn library_settings_proxy(
+    state: &mut State,
+    message: SettingsUiMessage,
+) -> DomainUpdateResult {
+    let mut messages = outputs(update_settings_ui(state, message)).await;
+    assert_eq!(messages.len(), 1);
+    let DomainMessage::Library(message) = messages.pop().unwrap() else {
+        panic!("expected the existing library proxy");
+    };
+    ferrex_player_ui::domains::library::update::update_library(state, message)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn library_editor_entry_cancel_restores_measured_list_without_refresh_reset()
+ {
+    use ferrex_model::{Library, LibraryLikeMut, LibraryType};
+    let existing =
+        Library::new("Existing fixture".into(), LibraryType::Movies, vec![]);
+    for library in [None, Some(existing)] {
+        let mut state = isolated_state();
+        state.domains.ui.state.view = ViewState::UserSettings;
+        let _ = update_settings_ui(
+            &mut state,
+            SettingsUiMessage::NavigateToSection(SettingsSection::Libraries),
+        );
+        scrolled(&mut state, 420.0);
+        let caller_scope = scope(&state);
+        let caller_id = caller_scope
+            .location
+            .scroll_id()
+            .expect("measured Libraries viewport");
+        let open = library_settings_proxy(
+            &mut state,
+            SettingsUiMessage::ShowLibraryForm(library),
+        )
+        .await;
+        let child_scope = scope(&state);
+        let child_id = child_scope.location.scroll_id().unwrap();
+        assert_ne!(child_scope.location, caller_scope.location);
+        assert_ne!(
+            child_id, caller_id,
+            "the editor must not reuse the list widget's scroll state"
+        );
+        let mut scrollers = [
+            (
+                caller_id,
+                ScrollPosition {
+                    y: 420.0,
+                    writes: 0,
+                },
+            ),
+            (
+                child_id,
+                ScrollPosition {
+                    y: 420.0,
+                    writes: 0,
+                },
+            ),
+        ];
+        let _ = drive_task(open, &mut scrollers).await;
+        assert_eq!(scrollers[0].1.y, 420.0);
+        assert_eq!(scrollers[0].1.writes, 0);
+        assert_eq!(scrollers[1].1.y, 0.0);
+        assert_eq!(scrollers[1].1.writes, 1);
+        assert_eq!(offset(&state), 0.0);
+        scrolled(&mut state, 1250.0);
+        let _ = dispatch(&mut state, Message::Scrolled(caller_scope, 9999.0));
+        assert_eq!(
+            offset(&state),
+            1250.0,
+            "late list observations cannot overwrite the child"
+        );
+        let close = library_settings_proxy(
+            &mut state,
+            SettingsUiMessage::HideLibraryForm,
+        )
+        .await;
+        let _ = drive_task(close, &mut scrollers).await;
+        assert!(state.domains.library.state.library_form_data.is_none());
+        assert_eq!(
+            scope(&state).location,
+            Location::Section(SettingsSection::Libraries)
+        );
+        assert_eq!(offset(&state), 420.0);
+        assert_eq!(scrollers[0].1.y, 420.0);
+        assert_eq!(scrollers[0].1.writes, 1);
+        assert_eq!(
+            scrollers[1].1.y, 0.0,
+            "closing does not target the retired editor widget"
+        );
+        assert!(state.domains.settings.workspace.stack.is_empty());
+        let list_scope = scope(&state);
+        let _ = dispatch(&mut state, Message::Scrolled(child_scope, 9999.0));
+        assert_eq!(offset(&state), 420.0);
+        scrollers[0].1.writes = 0;
+        let refresh =
+            update_settings_ui(&mut state, SettingsUiMessage::FetchScanMetrics);
+        let _ = drive_task(refresh, &mut scrollers).await;
+        assert_eq!(scrollers[0].1.y, 420.0);
+        assert_eq!(
+            scrollers[0].1.writes, 0,
+            "unrelated refresh cannot reset the list"
+        );
+        assert_eq!(scope(&state), list_scope);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn library_editor_resize_retains_draft_identity_and_header_back_caller() {
+    use ferrex_model::{Library, LibraryLikeMut, LibraryType};
+    use ferrex_player_ui::domains::ui::window_ui::{
+        WindowUiMessage, update::update_window_ui,
+    };
+    let existing =
+        Library::new("Existing fixture".into(), LibraryType::Movies, vec![]);
+    let existing_id = existing.id;
+    let mut state = isolated_state();
+    state.domains.ui.state.view = ViewState::UserSettings;
+    state.domains.ui.state.navigation_history = vec![ViewState::Library];
+    let _ = update_settings_ui(
+        &mut state,
+        SettingsUiMessage::NavigateToSection(SettingsSection::Libraries),
+    );
+    scrolled(&mut state, 420.0);
+    let list_id = scope(&state).location.scroll_id().unwrap();
+    drop(
+        library_settings_proxy(
+            &mut state,
+            SettingsUiMessage::ShowLibraryForm(Some(existing.clone())),
+        )
+        .await,
+    );
+    drop(update_settings_ui(
+        &mut state,
+        SettingsUiMessage::UpdateLibraryFormName("Retained local draft".into()),
+    ));
+    scrolled(&mut state, 600.0);
+    let editor_scope = scope(&state);
+    let editor_id = editor_scope.location.scroll_id().unwrap();
+    for size in [
+        iced::Size::new(1440.0, 900.0),
+        iced::Size::new(960.0, 540.0),
+        iced::Size::new(1440.0, 900.0),
+    ] {
+        drop(update_window_ui(
+            &mut state,
+            WindowUiMessage::WindowResized(size),
+        ));
+        assert_eq!(state.window_size, size);
+        let form = state
+            .domains
+            .library
+            .state
+            .library_form_data
+            .as_ref()
+            .unwrap();
+        assert_eq!(form.id, existing_id);
+        assert_eq!(form.name, "Retained local draft");
+        assert!(form.editing);
+        assert_eq!(scope(&state), editor_scope);
+        assert_eq!(scope(&state).location.scroll_id(), Some(editor_id.clone()));
+        assert_eq!(offset(&state), 600.0);
+    }
+    let mut scrollers = [
+        (
+            list_id,
+            ScrollPosition {
+                y: 990.0,
+                writes: 0,
+            },
+        ),
+        (
+            editor_id,
+            ScrollPosition {
+                y: 600.0,
+                writes: 0,
+            },
+        ),
+    ];
+    let back = update_shell_ui(&mut state, UiShellMessage::NavigateBack);
+    let _ = drive_task(back, &mut scrollers).await;
+    assert!(state.domains.library.state.library_form_data.is_none());
+    assert_eq!(offset(&state), 420.0);
+    assert_eq!(scrollers[0].1.y, 420.0);
+    assert_eq!(scrollers[0].1.writes, 1);
+    assert_eq!(scrollers[1].1.y, 600.0);
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::UserSettings
+    ));
+    assert!(matches!(
+        state.domains.ui.state.navigation_history.as_slice(),
+        [ViewState::Library]
+    ));
+    // Reopening the same library starts a new measured visit at top. A queued
+    // callback from the prior editor cannot replace this visit after resize.
+    drop(
+        library_settings_proxy(
+            &mut state,
+            SettingsUiMessage::ShowLibraryForm(Some(existing)),
+        )
+        .await,
+    );
+    assert_ne!(scope(&state), editor_scope);
+    assert_eq!(offset(&state), 0.0);
+    let _ = dispatch(&mut state, Message::Scrolled(editor_scope, 9999.0));
+    assert_eq!(offset(&state), 0.0);
+}
