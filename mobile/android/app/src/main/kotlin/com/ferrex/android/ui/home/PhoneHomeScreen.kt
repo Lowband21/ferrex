@@ -1515,6 +1515,7 @@ internal fun PhoneHomeScreen(
                     onSignOut()
                 },
                 onOpenDiagnostics = onOpenDiagnostics,
+                onOpenNowPlaying = companionRoot.openNowPlaying,
             )
         } else if (detailResult != null && selectedDetailRoute != null) {
             callerStateHolder.SaveableStateProvider(routePersistenceScope + ":detail:" + selectedDetailRoute!!.stableKey) {

@@ -25,6 +25,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -312,6 +314,7 @@ fun PlayerScreen(
     chrome: PlayerChrome = PlayerChrome.Phone,
     onOpenDiagnostics: (() -> Unit)? = null,
     tvControlsContent: TvPlayerControlsContent? = null,
+    onOpenNowPlaying: (() -> Unit)? = null,
 ) {
     val route = session.activeRoute ?: return
     val launchId = session.launchId
@@ -367,6 +370,7 @@ fun PlayerScreen(
                 onPhoneOrientationLockChange = { phoneOrientationLocked = it },
                 onBack = { attachedAction(onBack) },
                 tvControlsContent = tvControlsContent,
+                onOpenNowPlaying = onOpenNowPlaying?.let { action -> { attachedAction(action) } },
             )
             is PlaybackPlayerState.Error -> PlaybackErrorPanel(
                 failure = state.failure,
@@ -778,6 +782,7 @@ private fun PlaybackFailure.tvPanelTitle(): String = when (kind) {
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 private fun PlayerContent(
     session: PlaybackSessionViewModel,
@@ -788,6 +793,7 @@ private fun PlayerContent(
     onPhoneOrientationLockChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     tvControlsContent: TvPlayerControlsContent? = null,
+    onOpenNowPlaying: (() -> Unit)? = null,
 ) {
     val exoPlayer = session.player ?: return
     var aspectRatioMode by rememberSaveable(session.launchId) { mutableStateOf(AspectRatioMode.Fit) }
@@ -880,13 +886,21 @@ private fun PlayerContent(
         }
 
         if (chrome == PlayerChrome.Phone && builtInControlsVisible) {
-            Column(
+            FlowRow(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .fillMaxWidth()
                     .padding(12.dp),
-                horizontalAlignment = Alignment.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                onOpenNowPlaying?.let { open ->
+                    PhonePlayerOverlayButton(
+                        label = "Now Playing",
+                        contentDescription = "Open Now Playing controls",
+                        onClick = open,
+                    )
+                }
                 if (windowPolicy.showsOrientationLockControl) {
                     PhonePlayerOverlayButton(
                         label = if (phoneOrientationLocked) "Orientation: Locked landscape" else "Orientation: Unlocked",

@@ -2,6 +2,7 @@ package com.ferrex.android.navigation
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import com.ferrex.android.core.api.CurrentUser
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.library.*
@@ -356,6 +357,148 @@ class PhoneShellRestoreTest {
         fail = false
         owner.retryAdmission()
         runCurrent()
+        assertEquals(detail, owner.state?.detailRoute)
+    }
+
+    @Test fun cancelledCoalescedReadKeepsCandidateAndRecoversUntilExplicitRetry() = runTest(dispatcher) {
+        val library = LibraryInfo("00000000-0000-0000-0000-000000000001", "Movies", LibraryKind.Movies)
+        val scope = verifiedTestScope("http://server", "user", listOf(library.id))
+        clock = System.currentTimeMillis()
+        authorities.value = ContentAccessAuthority.state.value
+        sessions.value = authenticated
+        val frame = PhoneCollectionFrame("collection", "retained", null, "Libraries")
+        val anchor = PhoneViewport("collection:retained:Wide", "member", 7, 29)
+        val candidate = candidate().copy(identity = identity.copy(serverId = authorities.value.snapshot!!.serverId),
+            movieLibraryId = library.id, detail = null, collections = listOf(frame), viewports = listOf(anchor),
+            searchQuery = "retained query")
+        val saved = handle(candidate)
+        val original = saved.get<String>(PhoneShellRestoreEnvelope.KEY)
+        var syncs = 0
+        val transport = object : LibrarySyncTransport {
+            override suspend fun fetchLibraries() = LibrarySyncResult.Success(libraryBytes(listOf(library)))
+            override suspend fun syncMovieBatches(libraryId: String, cachedVersions: Map<Int, Long>): LibrarySyncResult<MovieBatchSyncPlan> {
+                syncs++
+                if (syncs == 1) awaitCancellation()
+                return LibrarySyncResult.Success(MovieBatchSyncPlan(emptyList(), emptyList(), emptyMap()))
+            }
+            override suspend fun fetchMovieBatch(libraryId: String, batchId: Int): LibrarySyncResult<ByteArray> = error("No movie batches")
+            override suspend fun syncSeriesBundles(libraryId: String, cachedVersions: Map<String, Long>): LibrarySyncResult<SeriesBundleSyncPlan> = error("No Series read")
+            override suspend fun fetchSeriesBundles(libraryId: String, seriesIds: List<String>): LibrarySyncResult<ByteArray> = error("No Series archive")
+        }
+        val directory = java.nio.file.Files.createTempDirectory("phone-shared-restore").toFile()
+        var initiatingRead: Deferred<LibraryRepositoryState>? = null
+        try {
+            val repository = LibraryRepository(transport, LibraryDiskCache(directory), dispatcher)
+            initiatingRead = backgroundScope.async { repository.syncMovieLibrary(scope, library, listOf(library)) }
+            runCurrent()
+            assertEquals(1, syncs)
+            val resolver = PhoneShellViewModel.resolver(repository)
+            var activeAtReadCancellation: Boolean? = null
+            val owner = owner(saved) { captured, value ->
+                try { resolver(captured, value) } catch (cancelled: CancellationException) {
+                    activeAtReadCancellation = currentCoroutineContext().isActive
+                    throw cancelled
+                }
+            }
+            runCurrent()
+            assertTrue(owner.resolving)
+            assertNull(owner.state)
+            assertEquals(1, syncs) // Restore joined the first caller's real repository Deferred.
+            val generation = owner.admissionGeneration
+
+            initiatingRead.cancel()
+            runCurrent()
+            assertTrue(initiatingRead.isCancelled)
+            assertEquals(true, activeAtReadCancellation)
+            assertFalse("An active restore must leave loading when its shared read is cancelled", owner.resolving)
+            assertTrue(owner.isAdmitted())
+            assertEquals(PhoneShellDestination.Home, owner.state!!.selectedDestination)
+            assertTrue(owner.hasPendingRestore)
+            assertTrue(owner.collectionsPending)
+            assertEquals(generation, owner.admissionGeneration)
+            assertEquals(original, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
+            owner.recordViewport(anchor.copy(index = 0, offset = 0))
+            owner.recordCollections(emptyList())
+            sessions.value = authenticated.copy(user = authenticated.user.copy(displayName = "refreshed"))
+            runCurrent()
+            assertEquals(1, syncs) // Metadata/equal binding must not silently retry or replace the candidate.
+            assertEquals(original, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
+
+            owner.retryAdmission()
+            runCurrent()
+            assertEquals(2, syncs)
+            assertFalse(owner.resolving)
+            assertFalse(owner.hasPendingRestore)
+            assertEquals(PhoneShellDestination.Libraries, owner.state!!.selectedDestination)
+            assertEquals(candidate, owner.state!!.copy(layoutVisits = emptyList()))
+            assertTrue(owner.admissionGeneration > generation)
+        } finally {
+            initiatingRead?.cancel()
+            owners.clear()
+            directory.deleteRecursively()
+            ContentAccessAuthority.revoke()
+        }
+    }
+
+    @Test fun cancellingRestoreJobOrOwnerScopeDoesNotPublishReadRecovery() = runTest(dispatcher) {
+        authorize()
+        for (cancelParent in listOf(false, true)) {
+            val saved = handle()
+            val original = saved.get<String>(PhoneShellRestoreEnvelope.KEY)
+            var restoreJob: Job? = null
+            var activeAtCancellation: Boolean? = null
+            val owner = owner(saved) { _, _ ->
+                restoreJob = currentCoroutineContext().job
+                try { awaitCancellation() } catch (cancelled: CancellationException) {
+                    activeAtCancellation = currentCoroutineContext().isActive
+                    throw cancelled
+                }
+            }
+            runCurrent()
+            assertTrue(owner.resolving)
+            if (cancelParent) owner.viewModelScope.cancel() else restoreJob!!.cancel()
+            runCurrent()
+            assertEquals(false, activeAtCancellation)
+            assertTrue(restoreJob!!.isCancelled)
+            assertNull("Genuine owner cancellation must not admit a Home fallback", owner.state)
+            assertFalse(owner.isAdmitted())
+            assertEquals(original, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
+            owners.clear()
+        }
+    }
+
+    @Test fun readCancellationCannotAdmitAnExpiredBindingBeforeItsCollectorRuns() = runTest(dispatcher) {
+        val sharedRead = CompletableDeferred<Unit>()
+        val saved = handle()
+        val original = saved.get<String>(PhoneShellRestoreEnvelope.KEY)
+        var reads = 0
+        var activeAtReadCancellation: Boolean? = null
+        val owner = owner(saved) { _, value ->
+            reads++
+            if (reads == 1) try { sharedRead.await() } catch (cancelled: CancellationException) {
+                activeAtReadCancellation = currentCoroutineContext().isActive
+                throw cancelled
+            }
+            value
+        }
+        authorize()
+        runCurrent()
+        clock = 10001 // Expiry changes currentBinding without a new authority emission/collector run.
+        sharedRead.cancel()
+        runCurrent()
+        assertEquals(true, activeAtReadCancellation)
+        assertNull(owner.state)
+        assertFalse(owner.isAdmitted())
+        assertEquals(original, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
+        owner.retryAdmission()
+        runCurrent()
+        assertEquals(1, reads)
+        authorities.value = authorities.value.copy(epoch = 2, snapshot = grant.copy(policyRevision = 2,
+            expiresAt = Instant.ofEpochMilli(20000).toString()))
+        runCurrent()
+        assertEquals(2, reads)
+        assertFalse(owner.resolving)
+        assertTrue(owner.isAdmitted())
         assertEquals(detail, owner.state?.detailRoute)
     }
 

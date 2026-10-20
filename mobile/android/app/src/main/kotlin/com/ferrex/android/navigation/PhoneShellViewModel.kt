@@ -17,6 +17,8 @@ import com.ferrex.android.core.library.*
 import com.ferrex.android.core.playback.MediaRoutePersistence
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -114,8 +116,11 @@ class PhoneShellViewModel internal constructor(
         readJob = viewModelScope.launch {
             val resolved = try {
                 resolve(captured, candidate)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
+            } catch (_: CancellationException) {
+                // A shared read can be cancelled by its initiating caller while this owner is active.
+                // Owner cancellation still propagates; the request/binding fences below guard recovery.
+                currentCoroutineContext().ensureActive()
+                null
             } catch (_: Exception) {
                 null
             }
