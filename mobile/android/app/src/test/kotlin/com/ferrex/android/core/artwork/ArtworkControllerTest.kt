@@ -43,6 +43,69 @@ class ArtworkControllerTest {
         title, com.ferrex.android.core.image.ImageRequestKey(java.util.UUID.randomUUID().toString(), category),
         com.ferrex.android.core.search.SearchMediaId(com.ferrex.android.core.search.SearchMediaType.Series, java.util.UUID.randomUUID().toString()), java.util.UUID.randomUUID().toString())
 
+    @Test fun freshAutomaticSelectedAndUploadedDraftsNeverDispatchRedundantSave() = runTest {
+        for ((origin, caption) in listOf("automatic" to "Automatic", "selected" to "Selected image", "uploaded" to "Uploaded image")) {
+            val t = Transport(); val j = Journal()
+            t.presentation = ArtworkPresentation(17, poster = ArtworkVariant("saved", origin, ArtworkCrop(100,200,5000,6000),
+                if(origin == "uploaded") ArtworkImageSource("attached_blob") else ArtworkImageSource("catalog", "poster")))
+            val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+            owner.open(entity, "QA"); runCurrent(); val original = j.draft!!
+            assertFalse(original.hasChanges()); assertFalse(original.canSave()); assertFalse(original.requiresDiscardConfirmation())
+            assertEquals(caption, original.slotCaption(ArtworkSlot.Poster))
+            // A new operation identity and response-only source metadata are not a new artwork choice.
+            val identityOnly = original.copy(command = original.command.copy(command_id = java.util.UUID.randomUUID().toString(), expected_revision = 99),
+                base = original.base.withoutImageSources())
+            assertFalse(identityOnly.hasChanges()); assertFalse(identityOnly.canSave())
+            owner.save(); runCurrent()
+            assertTrue(t.requests.isEmpty()); assertEquals(original, j.draft); assertFalse(j.draft!!.pending)
+            assertTrue(owner.dismiss()); assertNull(j.draft); assertFalse(t.canceled.isCompleted)
+            owner.close()
+        }
+    }
+
+    @Test fun automaticResetAndUndoFollowSavedIntentBeforeOneChangedSave() = runTest {
+        for (origin in listOf("selected", "uploaded")) {
+            val t = Transport(); val j = Journal()
+            t.presentation = ArtworkPresentation(17, poster = ArtworkVariant("saved", origin, ArtworkCrop(100,200,5000,6000)))
+            val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+            owner.open(entity, "QA"); runCurrent(); val original = j.draft!!
+            owner.reset()
+            assertTrue(j.draft!!.hasChanges()); assertTrue(j.draft!!.canSave()); assertTrue(j.draft!!.requiresDiscardConfirmation())
+            assertEquals("Automatic after Save", j.draft!!.slotCaption(ArtworkSlot.Poster))
+            assertEquals(original.command.command_id, j.draft!!.command.command_id); assertEquals(original.base, j.draft!!.base)
+            owner.edit(ArtworkSlot.Poster, original.command.poster)
+            assertFalse(j.draft!!.hasChanges()); assertFalse(j.draft!!.canSave()); assertFalse(j.draft!!.requiresDiscardConfirmation())
+            assertEquals(if(origin == "uploaded") "Uploaded image" else "Selected image", j.draft!!.slotCaption(ArtworkSlot.Poster))
+            owner.save(); runCurrent(); assertTrue(t.requests.isEmpty())
+            owner.reset(); t.beforeSave = { assertTrue(j.draft!!.pending) }
+            val saved = ArtworkPresentation(18, poster = ArtworkVariant("automatic", "automatic"))
+            t.result = ApiResult.Success(saved)
+            owner.save(); runCurrent()
+            val sent = t.requests.single(); assertEquals(original.command.command_id, sent.command_id); assertEquals(17L, sent.expected_revision)
+            assertNull(sent.poster); assertNull(sent.backdrop); assertNull(sent.thumbnail); assertNull(j.draft)
+            t.presentation = saved; owner.open(entity, "QA"); runCurrent()
+            assertFalse(j.draft!!.hasChanges()); assertFalse(j.draft!!.canSave())
+            assertEquals("Automatic", j.draft!!.slotCaption(ArtworkSlot.Poster))
+            owner.save(); runCurrent(); assertEquals(1, t.requests.size); owner.close()
+        }
+    }
+
+    @Test fun recoveredUnchangedUnknownCommandStillRetriesExactBytesAndBlocksClose() = runTest {
+        val t = Transport(); val j = Journal()
+        val original = ArtworkDraft(entity, "QA", t.presentation, t.presentation.command(), pending = true)
+        val bytes = artworkJson.encodeToString(original.command); j.draft = original
+        val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+        assertFalse(j.draft!!.hasChanges()); assertTrue(j.draft!!.canSave())
+        assertEquals("Automatic · Save not confirmed", j.draft!!.slotCaption(ArtworkSlot.Poster))
+        assertEquals("Uploaded image · Save not confirmed", j.draft!!.slotCaption(ArtworkSlot.Backdrop))
+        assertFalse(owner.dismiss()); owner.reset(); assertEquals(original, j.draft)
+        owner.save(); runCurrent(); assertEquals(bytes, artworkJson.encodeToString(t.requests.single())); assertTrue(j.draft!!.pending)
+        owner.close()
+        val restored = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
+        t.result = ApiResult.Success(t.presentation.copy(revision = 4)); restored.save(); runCurrent()
+        assertEquals(listOf(bytes, bytes), t.requests.map { artworkJson.encodeToString(it) }); assertNull(j.draft)
+    }
+
     @Test fun candidateSearchFindsUnloadedSourceWithoutChangingDraftUntilSelection() = runTest {
         val t = Transport(); val j = Journal()
         val owner = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
@@ -116,7 +179,8 @@ class ArtworkControllerTest {
         assertFalse(j.draft!!.requiresDiscardConfirmation())
         // Selecting the same automatic picture explicitly still changes the saved intent.
         owner.edit(ArtworkSlot.Poster, ArtworkOverride(ArtworkSource("existing", iid = t.presentation.poster!!.iid)))
-        assertTrue(j.draft!!.requiresDiscardConfirmation())
+        assertTrue(j.draft!!.requiresDiscardConfirmation()); assertTrue(j.draft!!.canSave())
+        assertEquals("Selected image after Save", j.draft!!.slotCaption(ArtworkSlot.Poster))
         owner.edit(ArtworkSlot.Poster, null)
         assertFalse(j.draft!!.requiresDiscardConfirmation())
         assertTrue(owner.dismiss()); runCurrent()
@@ -167,11 +231,13 @@ class ArtworkControllerTest {
             j.draft = unchanged.copy(stages = listOf(stage))
             val staged = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
             assertTrue(j.draft!!.requiresDiscardConfirmation())
+            assertFalse(j.draft!!.canSave()); staged.save(); runCurrent()
             assertEquals(listOf(stage), j.draft!!.stages); assertTrue(file.exists()); assertFalse(t.canceled.isCompleted)
             staged.close()
             j.draft = unchanged.copy(conflict = true)
             val conflicted = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
             assertTrue(j.draft!!.requiresDiscardConfirmation()); assertEquals(unchanged.command, j.draft!!.command)
+            assertFalse(j.draft!!.canSave()); conflicted.save(); runCurrent(); assertTrue(t.requests.isEmpty())
             conflicted.close()
             j.draft = unchanged.copy(pending = true)
             val pending = ArtworkController(authority, t, backgroundScope, j, { true }); runCurrent()
@@ -200,6 +266,7 @@ class ArtworkControllerTest {
     @Test fun conflictNeverRebasesOrReplaysTheChangedDraft() = runTest {
         val t=Transport();val j=Journal();t.result=ApiResult.HttpError(409,"conflict")
         val owner=ArtworkController(authority,t,backgroundScope,j,{true});runCurrent();owner.open(entity,"QA");runCurrent()
+        owner.edit(ArtworkSlot.Poster, ArtworkOverride(ArtworkSource("existing", iid = "picked")))
         owner.save();runCurrent();owner.save();owner.edit(ArtworkSlot.Poster,null);runCurrent()
         assertEquals(1,t.requests.size);assertTrue(j.draft!!.conflict)
         t.presentation=t.presentation.copy(revision=8);owner.reload();runCurrent()
@@ -208,6 +275,7 @@ class ArtworkControllerTest {
     @Test fun authorityLossAndJournalFailurePreventDispatch() = runTest {
         val t=Transport();val j=Journal();var current=true
         val owner=ArtworkController(authority,t,backgroundScope,j,{current});runCurrent();owner.open(entity,"QA");runCurrent()
+        owner.edit(ArtworkSlot.Poster, ArtworkOverride(ArtworkSource("existing", iid = "picked")))
         j.fail=true;owner.save();runCurrent();assertTrue(t.requests.isEmpty())
         j.fail=false;current=false;owner.save();runCurrent();assertTrue(t.requests.isEmpty())
     }

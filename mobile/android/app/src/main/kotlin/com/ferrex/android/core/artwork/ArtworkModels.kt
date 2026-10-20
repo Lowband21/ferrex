@@ -73,9 +73,25 @@ private fun ArtworkVariant?.override(): ArtworkOverride? = this?.takeIf { it.ori
 @Serializable data class ArtworkStage(val id: String, val path: String, val mime: String, val slot: ArtworkSlot, val uploaded: ArtworkUpload? = null)
 @Serializable data class ArtworkDraft(val entity: ArtworkEntity, val title: String, val base: ArtworkPresentation, val command: ArtworkCommand,
     val stages: List<ArtworkStage> = emptyList(), val pending: Boolean = false, val conflict: Boolean = false)
-/** Compare saved intent, not the UUID/revision of a fresh command; stages still need explicit discard. */
-internal fun ArtworkDraft.requiresDiscardConfirmation(): Boolean = conflict || stages.isNotEmpty() ||
-    ArtworkSlot.entries.any { command.variant(it) != base.variant(it).override() }
+/** Compare saved intent, not the UUID/revision or response-only source metadata. */
+internal fun ArtworkDraft.hasChanges(): Boolean = ArtworkSlot.entries.any { slotChanged(it) }
+private fun ArtworkDraft.slotChanged(slot: ArtworkSlot): Boolean = command.variant(slot) != base.variant(slot).override()
+/** Unknown commands remain retryable even when their old journal has no semantic edit. */
+internal fun ArtworkDraft.canSave(): Boolean = !conflict && stages.none { it.uploaded == null } && (pending || hasChanges())
+internal fun ArtworkDraft.requiresDiscardConfirmation(): Boolean = conflict || stages.isNotEmpty() || hasChanges()
+internal fun ArtworkDraft.slotCaption(slot: ArtworkSlot): String {
+    val value = command.variant(slot)
+    val label = when {
+        value == null -> "Automatic"
+        value.source.kind == "upload" || (!slotChanged(slot) && base.variant(slot)?.origin == "uploaded") -> "Uploaded image"
+        else -> "Selected image"
+    }
+    return when {
+        pending -> "$label · Save not confirmed"
+        slotChanged(slot) -> "$label after Save"
+        else -> label
+    }
+}
 data class ArtworkState(val supported: Boolean = false, val presentations: Map<ArtworkEntity, ArtworkPresentation> = emptyMap(),
     val draft: ArtworkDraft? = null, val busy: Boolean = false, val message: String? = null,
     val search: ArtworkCandidateSearch = ArtworkCandidateSearch(), val sourceMetadataVersion: Int? = null)

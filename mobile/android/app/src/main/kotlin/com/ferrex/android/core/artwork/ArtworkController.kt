@@ -152,6 +152,7 @@ class ArtworkController(val authority: CollectionAuthority, private val transpor
         if(!state.value.supported) { message("Artwork editing is unavailable. Check the connection and server version."); return }
         // Do not silently commit with a selected upload still unresolved.
         if(d.stages.any { it.uploaded == null }) { message("Retry or discard the unfinished upload before saving."); return }
+        if(!d.canSave()) return
         clearCandidateSearch()
         if(!d.pending && !setDraft(d.copy(pending = true))) return
         dispatch()

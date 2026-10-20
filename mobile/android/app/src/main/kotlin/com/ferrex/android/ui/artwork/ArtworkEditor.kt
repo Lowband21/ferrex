@@ -120,7 +120,7 @@ import kotlin.math.roundToInt
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Artwork", style = MaterialTheme.typography.headlineSmall)
             Text(draft.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ArtworkSlot.entries.forEach { variant -> FilterChip(selected = slot == variant, onClick = { selected = variant.name; closePicker() }, label = { Text(variant.label) }) }
             }
             val previewHeight = if(slot == ArtworkSlot.Poster) 240.dp else 180.dp
@@ -129,8 +129,8 @@ import kotlin.math.roundToInt
                     Modifier.aspectRatio(MediaArtDisplaySize.forCategory(slot.category).aspectRatio, matchHeightConstraintsFirst = true),
                     stage?.path, sourceKey = previewSources[slot]?.takeIf { value?.source?.kind == "existing" && it.iid == shown?.iid })
             }
-            Text(if(value == null) "Automatic after Save" else if(value.source.kind == "upload") "Uploaded image" else "Selected image", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(draft.slotCaption(slot), style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ if (pickingExisting) closePicker() else pickingExisting = true }, enabled = enabled) { Text("Choose existing") }
                 OutlinedButton({ pendingPickerSlot = slot.name; picker.launch(arrayOf("image/jpeg", "image/png", "image/webp")) }, enabled = enabled && draft.stages.size < 8) { Text("Upload image") }
                 TextButton({ owner.edit(slot, null) }, enabled = enabled) { Text("Automatic ${slot.label.lowercase()}") }
@@ -191,7 +191,7 @@ import kotlin.math.roundToInt
             }
             draft.stages.filter { it.uploaded == null }.forEach { stage ->
                 Text("Unfinished ${stage.slot.label.lowercase()} upload")
-                FlowRow { TextButton({ owner.upload(stage.id) }, enabled = enabled) { Text("Retry upload") }; TextButton({ owner.discardStage(stage.id) }, enabled = enabled) { Text("Discard upload") } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { TextButton({ owner.upload(stage.id) }, enabled = enabled) { Text("Retry upload") }; TextButton({ owner.discardStage(stage.id) }, enabled = enabled) { Text("Discard upload") } }
             }
             if(!state.supported) {
                 Text("Artwork editing is unavailable. Check the connection and server version.")
@@ -200,10 +200,10 @@ import kotlin.math.roundToInt
             state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if(state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(owner::reset, enabled = enabled) { Text("Reset all to automatic") }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(::close, enabled = !state.busy) { Text("Cancel") }
                 if(draft.conflict) Button(owner::reload, enabled = !state.busy) { Text("Reload latest") }
-                else Button(owner::save, enabled = state.supported && !state.busy) { Text(if(draft.pending) "Retry save" else "Save artwork") }
+                else Button(owner::save, enabled = state.supported && !state.busy && draft.canSave()) { Text(if(draft.pending) "Retry save" else "Save artwork") }
             }
         }
     }
@@ -211,7 +211,7 @@ import kotlin.math.roundToInt
         Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Discard artwork changes?", style = MaterialTheme.typography.headlineSmall)
             Text("Your saved artwork will stay as it is.", style = MaterialTheme.typography.bodyMedium)
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton({ confirmDiscard = false }) { Text("Keep editing") }
                 TextButton({ confirmDiscard = false; owner.dismiss() }) { Text("Discard") }
             }
