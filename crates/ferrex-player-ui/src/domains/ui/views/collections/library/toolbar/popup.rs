@@ -7,6 +7,7 @@ use super::{
     overlay::ToolbarPopup,
     unknown,
 };
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
     domains::ui::{
         collections::{
@@ -24,7 +25,7 @@ use crate::{
             components::primitives::PinnedPanel,
             library_surface::{self, SurfaceId, ViewMode},
         },
-        widgets::modal_scope::modal_scope,
+        widgets::modal_scope::content_modal_scope,
     },
     state::State,
 };
@@ -183,7 +184,15 @@ pub(super) fn with_panel<'a>(
             if panel == P::Actions {
                 body = editing::actions(body, id, workspace, paint);
             }
-            body = view_options(body, id, workspace, mode, paint);
+            body = view_options(
+                body,
+                id,
+                workspace,
+                mode,
+                collections::collections_tab(state)
+                    .is_some_and(|tab| tab.details_are_open(id)),
+                paint,
+            );
         }
         P::Changes | P::Overlays | P::Move { .. } => {
             body = editing::panel(body, id, workspace, panel, paint);
@@ -249,8 +258,9 @@ pub(super) fn with_panel<'a>(
             }
         }
     }
-    let top = 52.0 * s;
-    let height = (bounds.height - top).max(0.0).min(480.0 * s);
+    // The overlay owns the viewport bound. Short panes retain their intrinsic
+    // height; long panes keep the pinned header and scroll the remaining body.
+    let height = 480.0 * s;
     let width = (460.0 * s).min(bounds.width);
     let special_name = editing::panel_name(panel, workspace);
     let name = match panel {
@@ -282,12 +292,13 @@ pub(super) fn with_panel<'a>(
     );
     let title_width =
         (width - (62.0 + if back { 50.0 } else { 0.0 }) * s).max(0.0);
-    let title = container(tooltip(
+    let title = container(hint_tooltip(
         text(elide(name, title_width, 16.0 * s))
             .size(16.0 * s)
             .wrapping(Wrapping::None),
         text(name.to_owned()).size(13.0 * s),
         tooltip::Position::Bottom,
+        s,
     ))
     .width(Length::Fill)
     .id("collection-toolbar-panel-title");
@@ -349,7 +360,7 @@ pub(super) fn with_panel<'a>(
     )
     .id("collection-toolbar-panel")
     .width((460.0 * s).min(bounds.width))
-    .height(height)
+    .height(Length::Shrink)
     .style(|_| iced::widget::container::Style {
         background: Some(iced::Color::from_rgb8(17, 27, 35).into()),
         border: iced::Border {
@@ -359,9 +370,7 @@ pub(super) fn with_panel<'a>(
         },
         ..Default::default()
     });
-    let empty = Space::new().width(Length::Fill).height(Length::Fill);
-    let popup = modal_scope(
-        empty,
+    let popup = content_modal_scope(
         iced::widget::opaque(panel),
         move |key, modifiers, repeat, composing| {
             if repeat || composing {

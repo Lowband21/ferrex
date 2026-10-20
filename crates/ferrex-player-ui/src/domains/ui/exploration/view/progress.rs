@@ -1,5 +1,6 @@
 //! The approved three-stage strip shows only versioned server observations.
 use super::{MUTED, WHITE};
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::api::types::semantic_discovery::{
     DiscoveryProgressOutcome as Outcome, DiscoveryProgressStage as Stage,
@@ -61,10 +62,11 @@ pub(super) fn total(
         }
     );
     Some(
-        iced::widget::tooltip(
+        hint_tooltip(
             text(label).size(14.0 * scale).color(MUTED),
             text(note).size(13.0 * scale),
             iced::widget::tooltip::Position::Bottom,
+            scale,
         )
         .into(),
     )

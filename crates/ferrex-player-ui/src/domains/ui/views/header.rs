@@ -1,3 +1,4 @@
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
     common::ui_utils::icon_text_with_size,
     domains::{
@@ -139,7 +140,9 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     .align_y(iced::alignment::Vertical::Center);
 
             // Right section - same controls as library view
-            let search_button = search_shortcut_button();
+            let search_button = search_shortcut_button(
+                state.domains.ui.state.size_provider.scale,
+            );
 
             let right_section = row![
                 search_button,
@@ -703,10 +706,11 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 .on_press_maybe(
                     target.map(|target| Message::ActivateHeader(target).into()),
                 );
-            tooltip(
+            hint_tooltip(
                 button,
                 target.map_or("", HeaderTarget::label),
                 iced::widget::tooltip::Position::Bottom,
+                scale,
             )
         };
         row![
@@ -885,7 +889,7 @@ fn compact_primary_tools<'a>(state: &'a State) -> Element<'a, UiMessage> {
 fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
     let count = state.domains.library.state.active_scans.len();
     (count != 0).then(|| {
-        tooltip(
+        hint_tooltip(
             container(
                 row![
                     icon_text_with_size(Icon::FileScan, 16.0),
@@ -900,6 +904,7 @@ fn primary_scan_indicator(state: &State) -> Option<Element<'_, UiMessage>> {
             .style(theme::Container::HeaderAccent.style()),
             text(format!("{count} scans in progress")),
             tooltip::Position::Bottom,
+            state.domains.ui.state.size_provider.scale,
         )
         .into()
     })
@@ -915,13 +920,14 @@ fn desktop_primary_header<'a>(
             sizes.viewport(bounds.width, bounds.height).design_width < 820.0;
         let mut navigation = row![].align_y(iced::Alignment::Center);
         if !state.domains.ui.state.navigation_history.is_empty() {
-            navigation = navigation.push(tooltip(
+            navigation = navigation.push(hint_tooltip(
                 shell_icon_button(
                     Icon::ChevronLeft,
                     UiShellMessage::NavigateBack,
                 ),
                 "Back",
                 tooltip::Position::Bottom,
+                sizes.scale,
             ));
         }
         if compact {
@@ -945,15 +951,16 @@ fn desktop_primary_header<'a>(
         }
         navigation = navigation.push(create_library_tabs(state));
         let mut controls = row![
-            search_shortcut_button(),
-            tooltip(
+            search_shortcut_button(sizes.scale),
+            hint_tooltip(
                 fullscreen_toggle_button(state),
                 if fullscreen_active(state) {
                     "Leave fullscreen"
                 } else {
                     "Enter fullscreen"
                 },
-                tooltip::Position::Bottom
+                tooltip::Position::Bottom,
+                sizes.scale,
             ),
         ]
         .align_y(iced::Alignment::Center);
@@ -980,10 +987,11 @@ fn desktop_primary_header<'a>(
                 .padding([0, 12])
                 .height(HEIGHT),
             )
-            .push(tooltip(
+            .push(hint_tooltip(
                 interface_mode_toggle_button(state),
                 "TV mode",
                 tooltip::Position::Bottom,
+                sizes.scale,
             ));
         row![navigation, Space::new().width(Length::Fill), controls]
             .width(Length::Fill)
@@ -999,11 +1007,12 @@ fn desktop_primary_header<'a>(
     .into()
 }
 
-fn search_shortcut_button<'a>() -> Element<'a, UiMessage> {
-    tooltip(
+fn search_shortcut_button<'a>(scale: f32) -> Element<'a, UiMessage> {
+    hint_tooltip(
         shell_icon_button(Icon::Search, UiShellMessage::OpenSearchOverlay),
         "Search · Ctrl+F",
         tooltip::Position::Bottom,
+        scale,
     )
     .into()
 }

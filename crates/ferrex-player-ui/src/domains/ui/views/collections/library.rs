@@ -2,8 +2,9 @@
 //! Cards, virtualization and poster animation remain shared native primitives.
 use super::*;
 use crate::domains::ui::views::components::primitives::{
-    SourceCardAction, SourceControlPaint,
+    SourceCardAction, SourceControlPaint, hint_tooltip,
 };
+use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
 use crate::infra::shader_widgets::poster::{PosterFace, PosterInstanceKey};
 use iced::widget::{column, row};
 
@@ -16,14 +17,31 @@ pub(super) fn collection_detail_content<'a>(
     refresh_state: Option<&'a CollectionRefreshState>,
 ) -> Element<'a, UiMessage> {
     let scale = state.domains.ui.state.size_provider.scale;
-    container(iced::widget::responsive(move |bounds| {
-        collection_content_at(state, detail, item_state, refresh_state, bounds)
-    }))
-    .padding(iced::Padding {
-        top: 35.0 * scale,
-        right: 16.0 * scale,
-        bottom: 16.0 * scale,
-        left: 16.0 * scale,
+    iced::widget::responsive(move |bounds| {
+        // Reserve useful title rows before spending height on artwork and
+        // secondary status. Both dimensions are the actual available viewport.
+        let compact = bounds.height < 360.0 * scale
+            || (bounds.width < 600.0 * scale && bounds.height < 480.0 * scale);
+        let padding = iced::Padding {
+            top: if compact { 8.0 } else { 35.0 } * scale,
+            right: 16.0 * scale,
+            bottom: if compact { 8.0 } else { 16.0 } * scale,
+            left: 16.0 * scale,
+        };
+        container(collection_content_at(
+            state,
+            detail,
+            item_state,
+            refresh_state,
+            iced::Size::new(
+                (bounds.width - padding.x()).max(0.0),
+                (bounds.height - padding.y()).max(0.0),
+            ),
+            compact,
+        ))
+        .padding(padding)
+        .height(Length::Fill)
+        .into()
     })
     .height(Length::Fill)
     .into()
@@ -35,13 +53,15 @@ fn collection_content_at<'a>(
     item_state: Option<&'a CollectionItemsState>,
     refresh_state: Option<&'a CollectionRefreshState>,
     bounds: iced::Size,
+    compact: bool,
 ) -> Element<'a, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
     let scale = state.domains.ui.state.size_provider.scale;
     let id = detail.summary.identity.id;
     let tab = collections::collections_tab(state);
     let workspace = tab.and_then(|tab| tab.workspaces.get(&id));
-    let mut content = column![].spacing(12);
+    let details_open = tab.is_some_and(|tab| tab.details_are_open(id));
+    let mut content = column![].spacing(12.0 * scale).height(Length::Fill);
     let input = workspace.and_then(|w| w.library_input());
     let (rows, hidden_count, hidden_summary, can_load_more) =
         if let Some(input) = input {
@@ -106,25 +126,47 @@ fn collection_content_at<'a>(
             content = content.push(error_banner(error.to_owned()));
         }
     }
-    content = content.push(collection_items_section(
-        rows,
-        hidden_count,
-        hidden_summary,
-        can_load_more,
-        item_state,
-        id,
-        state,
-    ));
-    if tab.is_some_and(|tab| tab.details_are_open(id)) {
-        content = content.push(
-            scrollable(collection_status_cards(
-                collection_status_summary(detail, item_state, refresh_state),
-                detail,
-                id,
-                refresh_state,
-                fonts,
+    if !details_open {
+        content = content.push(collection_items_section(
+            rows,
+            hidden_count,
+            hidden_summary,
+            can_load_more,
+            item_state,
+            id,
+            state,
+        ));
+    }
+    if details_open {
+        let mut details = column![].spacing(12.0 * scale);
+        let event: UiMessage = CollectionsMessage::ToggleDetails(id).into();
+        details = details
+            .push(keyboard_action_with_id(
+                button(text("Back to titles").size(16.0 * scale))
+                    .padding([8.0 * scale, 12.0 * scale])
+                    .height(44.0 * scale)
+                    .style(theme::Button::Secondary.style())
+                    .on_press(event.clone()),
+                event,
+                scale,
+                "collection-details-back",
             ))
-            .height(120),
+            .push(collection_artwork_controls(state, detail, workspace, 72.0));
+        if let Some(context) = workspace.and_then(|w| w.context_text()) {
+            details = details.push(text(context).size(14.0 * scale));
+        }
+        details = details.push(collection_status_cards(
+            collection_status_summary(detail, item_state, refresh_state),
+            detail,
+            id,
+            refresh_state,
+            fonts,
+            bounds.width < 600.0 * scale,
+        ));
+        content = content.push(
+            scrollable(details)
+                .id("collection-workspace-details")
+                .height(Length::Fill),
         );
     }
     let bar = toolbar::with_panel(
@@ -134,21 +176,68 @@ fn collection_content_at<'a>(
         workspace,
         bounds,
     );
-    let context = workspace.and_then(|w| w.context_text());
-    let context: Element<'a, UiMessage> = context.map_or_else(
-        || Space::new().into(),
-        |value| {
-            text(value)
-                .font(iced::Font::with_name("Inter"))
-                .size(14.0 * scale)
-                .into()
-        },
-    );
-    let art_height = if bounds.height < 600.0 * scale {
-        36.0
-    } else {
-        72.0
-    };
+    let mut header = column![bar].spacing(8.0 * scale);
+    if compact {
+        if !details_open
+            && let Some(context) = workspace.and_then(|w| w.context_text())
+        {
+            // The complete status remains readable in the hint and Details.
+            // This noninteractive reading plane cannot consume the title body.
+            header = header.push(hint_tooltip(
+                container(
+                    text(context.clone())
+                        .font(iced::Font::with_name("Inter"))
+                        .size(14.0 * scale)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .clip(true),
+                text(context).size(14.0 * scale),
+                iced::widget::tooltip::Position::Bottom,
+                scale,
+            ));
+        }
+    } else if !details_open {
+        let context: Element<'a, UiMessage> =
+            workspace.and_then(|w| w.context_text()).map_or_else(
+                || Space::new().into(),
+                |value| {
+                    text(value)
+                        .font(iced::Font::with_name("Inter"))
+                        .size(14.0 * scale)
+                        .into()
+                },
+            );
+        let art_height = if bounds.height < 600.0 * scale {
+            36.0
+        } else {
+            72.0
+        };
+        header = header.push(
+            row![
+                collection_artwork_controls(
+                    state, detail, workspace, art_height
+                ),
+                context
+            ]
+            .spacing(12.0 * scale)
+            .align_y(iced::Alignment::Center),
+        );
+    }
+    column![header, content]
+        .spacing(8.0 * scale)
+        .height(Length::Fill)
+        .into()
+}
+
+fn collection_artwork_controls<'a>(
+    state: &'a State,
+    detail: &'a CollectionDetail,
+    workspace: Option<&'a collections::state::CollectionWorkspace>,
+    art_height: f32,
+) -> Element<'a, UiMessage> {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let id = detail.summary.identity.id;
     use crate::domains::ui::artwork::{self, Entity, Variant};
     let identity = Entity::Collection(id.0);
     let art = artwork::entity_image(
@@ -159,7 +248,7 @@ fn collection_content_at<'a>(
         art_height * 2.0 / 3.0 * scale,
         art_height * scale,
     );
-    let artwork_controls = row![
+    row![
         art,
         artwork::entry(
             state,
@@ -168,14 +257,10 @@ fn collection_content_at<'a>(
             artwork::can_edit_collection(state, &detail.summary)
                 && workspace.is_none_or(|w| !w.is_editing())
         ),
-        context,
     ]
     .spacing(12.0 * scale)
-    .align_y(iced::Alignment::Center);
-    column![bar, artwork_controls, content]
-        .spacing(8.0 * scale)
-        .height(Length::Fill)
-        .into()
+    .align_y(iced::Alignment::Center)
+    .into()
 }
 
 fn collection_items_section<'a>(
@@ -818,6 +903,7 @@ mod projection_tests {
                 None,
                 None,
                 iced::Size::new(1280.0, 900.0),
+                false,
             ));
         }
         let work = collections::collections_tab(&state).unwrap().workspaces

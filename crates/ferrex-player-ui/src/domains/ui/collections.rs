@@ -1437,12 +1437,21 @@ pub fn update_collections_ui(
             DomainUpdateResult::task(start_collections_refresh(state))
         }
         CollectionsMessage::Loaded(result) => {
+            let loaded = result.is_ok();
             let tab = collections_tab_mut(state);
             match result {
                 Ok(payload) => tab.mark_loaded(payload.summaries, payload.page),
                 Err(message) => tab.mark_error(message),
             }
-            DomainUpdateResult::task(Task::none())
+            // Refresh also reconciles an open detail against the new directory
+            // revision, through the same guarded detail/items reads as entry.
+            let task = match state.domains.ui.state.view {
+                ViewState::CollectionDetail { collection_id } if loaded => {
+                    ensure_collection_detail_loaded(state, collection_id)
+                }
+                _ => Task::none(),
+            };
+            DomainUpdateResult::task(task)
         }
         CollectionsMessage::DetailLoaded {
             collection_id,
@@ -1580,8 +1589,37 @@ pub fn update_collections_ui(
             DomainUpdateResult::task(Task::none())
         }
         CollectionsMessage::ToggleDetails(collection_id) => {
+            let panel_open = collections_tab(state)
+                .and_then(|tab| tab.workspaces.get(&collection_id))
+                .is_some_and(|workspace| workspace.toolbar_panel.is_some());
             collections_tab_mut(state).toggle_details(collection_id);
-            DomainUpdateResult::task(Task::none())
+            let restore_scroll = if collections_tab(state)
+                .is_some_and(|tab| tab.details_are_open(collection_id))
+            {
+                Task::none()
+            } else {
+                restore_collection_detail_scroll(state, collection_id)
+            };
+            let mut result = if panel_open {
+                update_collections_ui(state, CollectionsMessage::Toolbar {
+                    collection_id,
+                    action: self::state::CollectionToolbarAction::Close,
+                })
+            } else {
+                DomainUpdateResult::task(iced::advanced::widget::operate(
+                    ReturnToolbarFocus {
+                        preferred: [
+                            "collection-toolbar-details",
+                            "collection-toolbar-actions",
+                            "collection-toolbar-more",
+                            "collection-toolbar-edit",
+                        ].map(iced::widget::Id::new).into(),
+                        available: vec![],
+                    },
+                ).map(|_| DomainMessage::NoOp))
+            };
+            result.task = Task::batch([result.task, restore_scroll]);
+            result
         }
         CollectionsMessage::CreateTitleChanged(value) => {
             let form = &mut collections_tab_mut(state).create_form;
@@ -2395,20 +2433,38 @@ pub fn ensure_collection_detail_loaded(
         );
     let (should_load_detail, should_load_items) = {
         let tab = collections_tab_mut(state);
-        observe_collection_workspace(tab, collection_id);
+        // Re-entry must not replace a complete, verified Save readback with a
+        // retained paginated preview. New read completions observe their source.
+        if tab
+            .workspaces
+            .get(&collection_id)
+            .is_none_or(|workspace| workspace.published().is_none())
+        {
+            observe_collection_workspace(tab, collection_id);
+        }
         let detail_state = tab.detail_state(collection_id);
+        let newer_directory_revision = match &detail_state {
+            CollectionDetailLoadState::Loaded(detail) => {
+                tab.summary(collection_id).is_some_and(|summary| {
+                    summary.version.revision > detail.summary.version.revision
+                })
+            }
+            _ => false,
+        };
         let items_state = tab.item_state(collection_id);
         (
-            matches!(
-                detail_state,
-                CollectionDetailLoadState::NotLoaded
-                    | CollectionDetailLoadState::Error(_)
-            ),
-            matches!(
-                items_state.load_state,
-                CollectionItemsLoadState::NotLoaded
-                    | CollectionItemsLoadState::Error(_)
-            ),
+            newer_directory_revision
+                || matches!(
+                    detail_state,
+                    CollectionDetailLoadState::NotLoaded
+                        | CollectionDetailLoadState::Error(_)
+                ),
+            newer_directory_revision
+                || matches!(
+                    items_state.load_state,
+                    CollectionItemsLoadState::NotLoaded
+                        | CollectionItemsLoadState::Error(_)
+                ),
         )
     };
 
@@ -3180,6 +3236,149 @@ mod landing_tests {
         );
         assert!(w.error.is_none());
         assert_eq!(w.original_save().unwrap().request_bytes(), original_bytes);
+    }
+
+    #[tokio::test]
+    async fn reentry_retains_verified_save_membership_and_status() {
+        use ferrex_player_api::collection_authoring::CollectionAuthoringReceipt;
+        let (mut state, _) = editor_fixture().await;
+        let mut workspace =
+            super::workspace_tests::qualified_workspace(false, false, true)
+                .await;
+        let account =
+            workspace.authoring_session.as_ref().unwrap().account_id();
+        if let AuthenticationFlow::Authenticated { user, .. } =
+            &mut state.domains.auth.state.auth_flow
+        {
+            user.id = account;
+        }
+        sync_collection_account(&mut state);
+        workspace.cancel_edit();
+        let source = workspace.edit_source.as_ref().unwrap().clone();
+        let observation = &source.observation;
+        let id = source.state.collection_id;
+        workspace.saved_context = Some(readback::SavedContext {
+            receipt: CollectionAuthoringReceipt {
+                schema_version: 1,
+                operation_id: Uuid::new_v4(),
+                payload_hash: "verified-payload".into(),
+                collection_id: id,
+                base_revision: None,
+                result_revision: observation.definition_revision,
+                definition_hash: "verified-definition".into(),
+                membership_hash: observation.ordered_membership_hash.clone(),
+                member_count: observation.member_count,
+                outcomes: vec![],
+                live_version: observation.live_version,
+                available: true,
+                replayed: false,
+            },
+            status: readback::ReadbackStatus::Matched,
+            generation: Uuid::new_v4(),
+            edit_epoch: workspace.edit_generation,
+        });
+        let published = workspace.published().unwrap().clone();
+        let status = workspace.context_text();
+        let tab = collections_tab_mut(&mut state);
+        tab.mark_detail_loaded(published.detail.clone());
+        tab.item_states.entry(id).or_default().load_state =
+            CollectionItemsLoadState::Loaded;
+        tab.workspaces.insert(id, workspace);
+
+        let task = ensure_collection_detail_loaded(&mut state, id);
+        assert_eq!(task.units(), 0, "same revision needs no competing read");
+        let workspace = &collections_tab(&state).unwrap().workspaces[&id];
+        assert_eq!(workspace.published(), Some(&published));
+        assert_eq!(
+            serde_json::to_value(workspace.edit_source.as_ref().unwrap())
+                .unwrap(),
+            serde_json::to_value(&source).unwrap(),
+        );
+        assert!(workspace.qualified_source.is_some());
+        assert_eq!(workspace.context_text(), status);
+        assert_eq!(
+            workspace.saved_context.as_ref().unwrap().status,
+            readback::ReadbackStatus::Matched
+        );
+    }
+
+    #[tokio::test]
+    async fn refreshed_directory_revision_reloads_details_and_preserves_draft()
+    {
+        for editing in [false, true] {
+            let (mut state, detail) = editor_fixture().await;
+            let id = detail.summary.identity.id;
+            let mut workspace = self::state::CollectionWorkspace::default();
+            workspace
+                .observe(model::PublishedCollection {
+                    detail: detail.clone(),
+                    members: detail.items_preview.clone(),
+                    complete: true,
+                })
+                .unwrap();
+            let generation = if editing {
+                workspace.begin_edit().unwrap();
+                workspace.stage_title("Local name retained".into()).unwrap();
+                Some(workspace.draft.as_ref().unwrap().generation)
+            } else {
+                workspace.error = Some(self::state::EDIT_SOURCE_CHANGED.into());
+                None
+            };
+            let tab = collections_tab_mut(&mut state);
+            tab.item_states.entry(id).or_default().load_state =
+                CollectionItemsLoadState::Loaded;
+            tab.workspaces.insert(id, workspace);
+            state.domains.ui.state.view = if editing {
+                ViewState::CollectionDetail { collection_id: id }
+            } else {
+                ViewState::Library
+            };
+            let mut current = detail.clone();
+            current.summary.version.revision += 2;
+            current.summary.title = "Supported remote rename".into();
+            let _ = update_collections_ui(
+                &mut state,
+                CollectionsMessage::Loaded(Ok(CollectionListPayload {
+                    summaries: vec![current.summary.clone()],
+                    page: Default::default(),
+                })),
+            );
+            if !editing {
+                drop(ensure_collection_detail_loaded(&mut state, id));
+            }
+            let tab = collections_tab(&state).unwrap();
+            assert!(
+                tab.async_state
+                    .requests
+                    .contains_key(&CollectionOperation::Detail(id))
+            );
+            assert!(
+                tab.async_state
+                    .requests
+                    .contains_key(&CollectionOperation::Items(id))
+            );
+            assert_eq!(tab.workspaces[&id].published().unwrap().detail, detail);
+            let _ = update_collections_ui(
+                &mut state,
+                CollectionsMessage::DetailLoaded {
+                    collection_id: id,
+                    result: Ok(current),
+                },
+            );
+            let workspace = &collections_tab(&state).unwrap().workspaces[&id];
+            if let Some(generation) = generation {
+                let draft = workspace.draft.as_ref().unwrap();
+                assert_eq!(draft.generation, generation);
+                assert_eq!(
+                    draft.definition.summary.title,
+                    "Local name retained"
+                );
+                assert_eq!(draft.base.detail, detail);
+                assert!(workspace.draft_is_stale());
+            } else {
+                assert!(workspace.error.is_none());
+            }
+        }
     }
 
     async fn editor_fixture() -> (State, CollectionDetail) {

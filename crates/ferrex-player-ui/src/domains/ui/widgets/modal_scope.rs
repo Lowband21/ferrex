@@ -25,6 +25,27 @@ pub fn modal_scope<'a, Message: 'a>(
     optional_modal_scope(background, Some(content.into()), key_handler)
 }
 
+/// A bounded contextual overlay whose geometry follows its visible content.
+/// Input isolation is identical to `modal_scope`; no background controls mount.
+pub fn content_modal_scope<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    key_handler: impl Fn(
+        &keyboard::Key,
+        keyboard::Modifiers,
+        bool,
+        bool,
+    ) -> Option<Message>
+    + 'a,
+) -> Element<'a, Message> {
+    Element::new(Scope {
+        background: iced::widget::Space::new().into(),
+        content: content.into(),
+        active: true,
+        content_sized: true,
+        key_handler,
+    })
+}
+
 /// Retain the background widget tree across opening and closing a modal.
 /// Only the active surface receives input, focus operations, or overlays.
 pub fn optional_modal_scope<'a, Message: 'a>(
@@ -43,6 +64,7 @@ pub fn optional_modal_scope<'a, Message: 'a>(
         background: background.into(),
         content: content.unwrap_or_else(|| iced::widget::Space::new().into()),
         active,
+        content_sized: false,
         key_handler,
     })
 }
@@ -50,6 +72,7 @@ pub fn optional_modal_scope<'a, Message: 'a>(
 struct Scope<'a, Message, KeyHandler> {
     key_handler: KeyHandler,
     active: bool,
+    content_sized: bool,
     background: Element<'a, Message>,
     content: Element<'a, Message>,
 }
@@ -64,7 +87,11 @@ where
         Fn(&keyboard::Key, keyboard::Modifiers, bool, bool) -> Option<Message>,
 {
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Fill)
+        if self.content_sized {
+            self.content.as_widget().size()
+        } else {
+            Size::new(Length::Fill, Length::Fill)
+        }
     }
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<Local>()
@@ -94,10 +121,12 @@ where
             renderer,
             limits,
         );
-        layout::Node::with_children(
-            background.size(),
-            vec![background, content],
-        )
+        let size = if self.content_sized {
+            content.size()
+        } else {
+            background.size()
+        };
+        layout::Node::with_children(size, vec![background, content])
     }
     fn operate(
         &mut self,

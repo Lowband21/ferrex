@@ -19,3 +19,6 @@ pub use source_controls::{SourceCardAction, SourceControlPaint};
 
 mod form;
 pub use form::form_surface;
+
+mod tooltip;
+pub use tooltip::hint_tooltip;

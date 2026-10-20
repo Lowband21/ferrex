@@ -142,9 +142,7 @@ impl iced::advanced::Widget<UiMessage, iced::Theme, iced::Renderer>
             AttachedPanel {
                 content: &mut self.popup,
                 tree: &mut tree.children[1],
-                anchor: bounds.position()
-                    + translation
-                    + iced::Vector::new(0.0, bounds.height + self.offset),
+                trigger: bounds + translation,
                 panel_size: self.panel_size,
                 margin: self.offset,
             },
@@ -196,7 +194,7 @@ impl iced::advanced::widget::Operation for TriggerBounds<'_> {
 struct AttachedPanel<'a, 'b> {
     content: &'b mut Element<'a, UiMessage>,
     tree: &'b mut iced::advanced::widget::Tree,
-    anchor: iced::Point,
+    trigger: iced::Rectangle,
     panel_size: Size,
     margin: f32,
 }
@@ -208,27 +206,41 @@ impl iced::advanced::overlay::Overlay<UiMessage, iced::Theme, iced::Renderer>
         renderer: &iced::Renderer,
         bounds: Size,
     ) -> iced::advanced::layout::Node {
+        let margin = self.margin.min(bounds.width.min(bounds.height) / 2.0);
         let limits = iced::advanced::layout::Limits::new(
             Size::ZERO,
             Size::new(
                 self.panel_size
                     .width
-                    .min((bounds.width - 2.0 * self.margin).max(0.0)),
-                self.panel_size.height.min(
-                    (bounds.height - self.anchor.y - self.margin).max(0.0),
-                ),
+                    .min((bounds.width - 2.0 * margin).max(0.0)),
+                self.panel_size
+                    .height
+                    .min((bounds.height - 2.0 * margin).max(0.0)),
             ),
         );
         let node = self
             .content
             .as_widget_mut()
             .layout(self.tree, renderer, &limits);
-        let margin = self.margin.min(bounds.width / 2.0);
-        let x = self.anchor.x.clamp(
-            margin,
-            (bounds.width - node.size().width - margin).max(margin),
-        );
-        node.move_to(iced::Point::new(x, self.anchor.y))
+        let size = node.size();
+        let x = self
+            .trigger
+            .x
+            .clamp(margin, (bounds.width - size.width - margin).max(margin));
+        let below = self.trigger.y + self.trigger.height + self.margin;
+        let above = self.trigger.y - self.margin - size.height;
+        let bottom = bounds.height - margin - size.height;
+        let y = if below <= bottom {
+            below
+        } else if above >= margin {
+            above
+        } else {
+            // A short window can have useful space on both sides of a trigger.
+            // Clamp the whole pane into that viewport instead of reducing its
+            // scroll body to the strip remaining below the toolbar.
+            below.clamp(margin, bottom.max(margin))
+        };
+        node.move_to(iced::Point::new(x, y))
     }
     fn operate(
         &mut self,

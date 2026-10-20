@@ -1,4 +1,5 @@
 //! Desktop Search/Discover uses the available window, without changing retrieval.
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 use iced::widget::{
     Space, Stack, button, column, container, responsive, row, scrollable,
     text_input, tooltip,
@@ -265,7 +266,7 @@ fn workspace(
             .count();
         let active = search.media_tab == tab;
         tabs = tabs.push(
-            container(tooltip(
+            container(hint_tooltip(
                 button(
                     text(format!("{} ({count})", tab.label()))
                         .size(14.0 * scale),
@@ -297,6 +298,7 @@ fn workspace(
                 }),
                 text("Switch media type · Ctrl+Tab").size(13.0 * scale),
                 tooltip::Position::Bottom,
+                scale,
             ))
             .id(iced::widget::Id::from(format!(
                 "search-tab:{}",
@@ -312,7 +314,7 @@ fn workspace(
             .size(13.0 * scale)
             .color(surfaces.secondary(MUTED));
         summary = if let Some(proposal) = &search.discovery {
-            summary.push(tooltip(
+            summary.push(hint_tooltip(
                 label,
                 text(format!(
                     "{} scanned · {} eligible · {} considered",
@@ -322,6 +324,7 @@ fn workspace(
                 ))
                 .size(13.0 * scale),
                 tooltip::Position::Bottom,
+                scale,
             ))
         } else {
             summary.push(label)
@@ -419,11 +422,12 @@ fn workspace(
         );
         if !labels.is_empty() {
             body = body.push(
-                container(tooltip(
+                container(hint_tooltip(
                     text(labels.join(" · ")).size(14.0 * scale).color(FOCUS),
                     text(eligibility.recognized_clauses.join(" · "))
                         .size(13.0 * scale),
                     tooltip::Position::Bottom,
+                    scale,
                 ))
                 .id("search-effective-requirements"),
             );
@@ -699,7 +703,7 @@ fn input_action(
     scale: f32,
     surfaces: SurfaceTokens,
 ) -> Element<'static, Message> {
-    container(tooltip(
+    container(hint_tooltip(
         button(
             container(crate::common::ui_utils::icon_text_with_size(
                 icon,
@@ -735,6 +739,7 @@ fn input_action(
         }),
         text(label).size(13.0 * scale),
         tooltip::Position::Bottom,
+        scale,
     ))
     .id(id)
     .into()
@@ -783,7 +788,7 @@ fn episode_card<'a>(
         .media_ref
         .clone()
         .map(|media| Message::Search(SearchMessage::SelectResult(media)));
-    let details = container(tooltip(
+    let details = container(hint_tooltip(
         native_result_control(
             button(crate::common::ui_utils::icon_text_with_size(
                 Icon::ChevronRight,
@@ -798,6 +803,7 @@ fn episode_card<'a>(
         ),
         text("Episode details").size(13.0 * scale),
         tooltip::Position::Left,
+        scale,
     ))
     .id(iced::widget::Id::from(format!(
         "search-episode-details:{index}"

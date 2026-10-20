@@ -1362,6 +1362,12 @@ fn same_route(a: &ViewState, b: &ViewState) -> bool {
 }
 
 impl OriginContext {
+    pub(crate) fn is_collections_directory(&self) -> bool {
+        matches!(self.view, ViewState::Library)
+            && self.scope == Scope::Collections
+            && self.active_tab == TabId::Collections
+    }
+
     pub(crate) fn is_parent_of_current(&self, state: &State) -> bool {
         let ui = &state.domains.ui.state;
         account(state).as_ref() == Some(&self.account)
@@ -1498,6 +1504,16 @@ pub(crate) fn capture_origin(
                 .filter(|_| ui.scope == Scope::Home)
             {
                 Some((home.focus.scrollable_id.clone(), home.focus.scroll_y))
+            } else if ui.scope == Scope::Collections {
+                match state.tab_manager.get_tab(TabId::Collections) {
+                    Some(TabState::Collections(tab)) => Some((
+                        tab.scrollable_id.clone(),
+                        ui.scroll_manager
+                            .get_tab_scroll(&TabId::Collections)
+                            .map_or(0.0, |scroll| scroll.position),
+                    )),
+                    _ => None,
+                }
             } else {
                 state
                     .tab_manager
@@ -1994,6 +2010,28 @@ mod tests {
             ..Default::default()
         };
         (state, api, summary, media)
+    }
+
+    #[tokio::test]
+    async fn collection_directory_child_captures_its_non_grid_scroll() {
+        let (mut state, _, _, _) = fixture().await;
+        state.domains.ui.state.collection_save = CollectionSaveState::default();
+        state.domains.ui.state.view = ViewState::Library;
+        state.domains.ui.state.scope = Scope::Collections;
+        state.tab_manager.set_active_tab(TabId::Collections);
+        state.domains.ui.state.scroll_manager.save_tab_scroll(
+            &TabId::Collections,
+            ScrollState::from_position(693.0),
+        );
+        let origin = capture_origin(&state, None).unwrap();
+        assert!(origin.is_collections_directory());
+        let Some(TabState::Collections(tab)) =
+            state.tab_manager.get_tab(TabId::Collections)
+        else {
+            panic!("collections directory must exist");
+        };
+        assert_eq!(origin.scroll, Some((tab.scrollable_id.clone(), 693.0)));
+        assert!(state.tab_manager.active_tab().grid_state().is_none());
     }
 
     async fn tenfoot_search_fixture(

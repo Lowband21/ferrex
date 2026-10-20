@@ -8,6 +8,9 @@ use ferrex_player_api::collection_authoring::{
 };
 use std::collections::HashSet;
 
+pub(super) const EDIT_SOURCE_CHANGED: &str =
+    "Collection changed; reload before editing";
+
 #[derive(Debug, Clone)]
 pub struct CollectionDraft {
     pub(crate) base: PublishedCollection,
@@ -142,7 +145,7 @@ impl CollectionWorkspace {
                 != published.detail.summary.version.revision
             || snapshot.state.title != published.detail.summary.title
         {
-            return Err("Collection changed; reload before editing");
+            return Err(EDIT_SOURCE_CHANGED);
         }
         if matches!(snapshot.state.definition, ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::ReadOnly { .. }) {
             return Err("This collection is read-only");
@@ -196,6 +199,16 @@ impl CollectionWorkspace {
                 != published.detail.summary.identity.id
         }) {
             return Err("A collection workspace cannot change identity");
+        }
+        let newer_definition = self.published.as_ref().is_some_and(|current| {
+            published.detail.summary.version.revision
+                > current.detail.summary.version.revision
+        });
+        if newer_definition
+            && self.draft.is_none()
+            && self.error.as_deref() == Some(EDIT_SOURCE_CHANGED)
+        {
+            self.error = None;
         }
         if let Some(saved) = &mut self.saved_context {
             if saved.status != super::readback::ReadbackStatus::Unavailable {

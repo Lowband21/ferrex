@@ -1,4 +1,5 @@
 //! Approved 057 card corners and a feature-local, content-sized Why overlay.
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 mod focus;
 mod overlay;
 
@@ -194,10 +195,11 @@ fn control<'a>(
                 ..Default::default()
             }
         });
-    tooltip(
+    hint_tooltip(
         keyboard_action_with_id(button, action, scale, id),
         text(accessible).size(13.0 * scale),
         tooltip::Position::Bottom,
+        scale,
     )
     .into()
 }

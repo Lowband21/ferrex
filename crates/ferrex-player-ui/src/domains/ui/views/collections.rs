@@ -653,6 +653,7 @@ fn collection_status_cards<'a>(
     collection_id: ferrex_core::api::types::collections::CollectionId,
     refresh_state: Option<&CollectionRefreshState>,
     fonts: &crate::infra::design_tokens::fonts::FontTokens,
+    narrow: bool,
 ) -> Element<'a, UiMessage> {
     let refreshing =
         matches!(refresh_state, Some(CollectionRefreshState::Refreshing));
@@ -701,7 +702,7 @@ fn collection_status_cards<'a>(
         );
     }
 
-    let metadata = row(vec![
+    let tiles = vec![
         metadata_tile("Rule / source", status.rule_summary.clone(), fonts),
         metadata_tile(
             "Materialization",
@@ -713,8 +714,12 @@ fn collection_status_cards<'a>(
             shelf_placements_summary(&detail.shelf_placements),
             fonts,
         ),
-    ])
-    .spacing(12);
+    ];
+    let metadata: Element<'a, UiMessage> = if narrow {
+        column(tiles).spacing(12).into()
+    } else {
+        row(tiles).spacing(12).into()
+    };
 
     column![
         container(source_card)

@@ -1,5 +1,6 @@
 //! Stateless action composition. Callers own stable identity, focus and messages.
 use super::{ControlRole, ControlState, ControlStyle};
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
     common::ui_utils::icon_text_with_size, infra::design_tokens::SizeProvider,
 };
@@ -18,7 +19,7 @@ pub fn icon_action<'a, Message: Clone + 'static>(
     sizes: &SizeProvider,
 ) -> Element<'a, Message> {
     let s = sizes.scale;
-    container(tooltip(
+    container(hint_tooltip(
         button(
             container(icon_text_with_size(icon, 20.0 * s))
                 .center_x(44.0 * s)
@@ -29,6 +30,7 @@ pub fn icon_action<'a, Message: Clone + 'static>(
         .style(ControlStyle::new(sizes).button(ControlRole::Quiet, state)),
         text(label.into()).size(13.0 * s),
         tooltip::Position::Bottom,
+        s,
     ))
     .id(id)
     .into()

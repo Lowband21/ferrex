@@ -5,6 +5,7 @@ use super::{
     layout::{elide, fit, toolbar_focus_fallback},
     unknown,
 };
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
     domains::ui::{
         collections::{
@@ -104,10 +105,11 @@ pub(super) fn control<'a>(
     } else {
         button.into()
     };
-    container(tooltip(
+    container(hint_tooltip(
         button,
         text(name).size(13.0 * s),
         tooltip::Position::Bottom,
+        s,
     ))
     .id(focus_id)
     .into()
@@ -217,7 +219,7 @@ pub(super) fn bar<'a>(
             d.definition.summary.title.as_str()
         });
     let title = if candidate { "‹ Add titles" } else { title };
-    let title = tooltip(
+    let title = hint_tooltip(
         container(
             text(elide(
                 title,
@@ -232,6 +234,7 @@ pub(super) fn bar<'a>(
         .clip(true),
         text(title.to_owned()).size(16.0 * s),
         tooltip::Position::Bottom,
+        s,
     );
     let title: Element<'a, UiMessage> = if candidate {
         let message: UiMessage = CollectionsMessage::Candidates {
@@ -539,6 +542,7 @@ pub(super) fn view_options<'a>(
     id: CollectionId,
     workspace: &CollectionWorkspace,
     mode: ViewMode,
+    details_open: bool,
     paint: SourceControlPaint,
 ) -> iced::widget::Column<'a, UiMessage> {
     body = body.push(menu_item(
@@ -604,7 +608,7 @@ pub(super) fn view_options<'a>(
     }
     body.push(menu_item(
         "Collection Details",
-        false,
+        details_open,
         Some(CollectionsMessage::ToggleDetails(id).into()),
         paint,
     ))

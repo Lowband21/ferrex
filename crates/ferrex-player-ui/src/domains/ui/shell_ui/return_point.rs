@@ -211,11 +211,23 @@ pub(crate) fn return_from_collection(
         ));
     }
     let context = state.domains.ui.state.collection_return.take().unwrap();
+    let directory_focus =
+        context.origin.is_collections_directory().then(|| {
+            iced::widget::Id::from(format!(
+                "collection-directory:{}",
+                context.collection
+            ))
+        });
     let restored = context.origin.return_to_origin(state);
     let scroll = library_surface::restore_scroll(state);
-    Some(DomainUpdateResult::task(iced::Task::batch([
-        restored, scroll,
-    ])))
+    let restore = iced::Task::batch([restored, scroll]);
+    Some(DomainUpdateResult::task(
+        if let Some(id) = directory_focus {
+            restore.chain(iced::widget::operation::focus(id))
+        } else {
+            restore
+        },
+    ))
 }
 
 /// Restore the original occurrence/action only after nested detail has returned

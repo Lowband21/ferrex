@@ -1,5 +1,6 @@
 //! Controlled Home channel cards. The parent owns selection, disclosure, image
 //! demand, qualified actions and caller capture; this child only paints them.
+use crate::domains::ui::views::components::primitives::hint_tooltip;
 use crate::{
     common::ui_utils::icon_text_with_size,
     domains::ui::{
@@ -273,12 +274,12 @@ pub fn view<'a>(
     full_text.push_str(&programme_description("Next", props.next));
     // Keep full native text and a full-title tooltip; only the reading plane is
     // clipped. No destructive title truncation or fabricated shortened identity.
-    let body = tooltip(
+    let body = hint_tooltip(
         body,
         text(full_text).size(sizes.scale_font(16.0)).color(primary),
         tooltip::Position::Top,
+        scale,
     )
-    .padding(sizes.scale(8.0))
     .snap_within_viewport(true);
     let playback = playback(
         props.playback,
