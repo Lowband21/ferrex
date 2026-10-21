@@ -49,6 +49,7 @@ fn personal() -> PreparedPlayback {
 }
 fn empty() -> ReceiverSnapshot {
     ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: Uuid::from_u128(5),

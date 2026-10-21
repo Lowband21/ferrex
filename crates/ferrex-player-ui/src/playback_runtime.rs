@@ -793,6 +793,7 @@ mod tests {
                 ownership_revision: None,
             },
             observation: ReceiverSnapshot {
+                native_observation_revision: None,
                 version: 1,
                 fence,
                 sequence: 2,

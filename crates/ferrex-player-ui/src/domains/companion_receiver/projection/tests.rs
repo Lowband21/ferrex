@@ -11,6 +11,7 @@ fn companion_receiver_projection_retains_actual_watermark_through_gaps_and_epoch
         PlaybackCapabilities::default(),
     );
     let previous = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: uuid::Uuid::new_v4(),
@@ -68,6 +69,7 @@ async fn observation_handoff_equal_values_need_correlated_freshness() {
     };
     let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
     let mut baseline = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: receiver.identity().incarnation,
@@ -245,4 +247,149 @@ async fn fresh_next_target_capability_requires_bound_reporters_and_exact_target_
             .any(|a| next.contains(a))
     );
     assert!(projector.last.is_none());
+}
+
+#[tokio::test]
+async fn native_observation_orders_state_tracks_and_context_independently_of_transport()
+ {
+    let receiver =
+        super::super::driver::tests::receiver("http://fixture.invalid".into())
+            .await;
+    let ack = super::super::driver::AcknowledgedEpoch {
+        run: receiver.identity().run_id,
+        incarnation: receiver.identity().incarnation,
+        epoch: 1,
+        local_gate: 1,
+        snapshot_sequence: None,
+    };
+    let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
+    projector.native_observation_protocol(true);
+    let mut frame = ReceiverSnapshot {
+        native_observation_revision: None,
+        version: 1,
+        fence: ReceiverFence {
+            incarnation: receiver.identity().incarnation,
+            control_epoch: 1,
+            local_generation: 1,
+        },
+        sequence: 100,
+        context: None,
+        state: RuntimeState::Playing,
+        position: Some(ConfirmedPosition {
+            event_sequence: 7,
+            position_ms: 1234,
+            duration_ms: None,
+        }),
+        volume: None,
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        selected_audio: None,
+        selected_subtitle: None,
+        capabilities: ReceiverCapabilities::default(),
+    };
+    projector.advance_freshness(&mut frame, None).unwrap();
+    let playing = frame.clone(); // An HTTP task may retain this while WS advances.
+    assert_eq!(frame.native_observation_revision, Some(1));
+    frame.state = RuntimeState::Paused;
+    projector.advance_freshness(&mut frame, None).unwrap();
+    assert_eq!(frame.native_observation_revision, Some(2));
+    assert_eq!(
+        frame.position, playing.position,
+        "state-only changes have no new position event"
+    );
+    assert_eq!(
+        playing.native_observation_revision,
+        Some(1),
+        "a delayed HTTP capture remains older"
+    );
+    frame.audio_tracks.push(Track {
+        id: "audio".into(),
+        label: "Audio".into(),
+        language: None,
+    });
+    frame.selected_audio = Some("audio".into());
+    projector.advance_freshness(&mut frame, None).unwrap();
+    assert_eq!(frame.native_observation_revision, Some(3));
+    use ferrex_core::{
+        api::types::channels::{
+            CanonicalMediaKey, CanonicalProvider, ChannelProgressPolicy,
+        },
+        domain::watch::OrdinaryViewingBinding,
+        player_prelude::{MediaID, MovieID},
+    };
+    frame.context = Some(PlaybackContext::Ordinary {
+        binding: OrdinaryViewingBinding {
+            version: 1,
+            viewing_id: uuid::Uuid::new_v4(),
+            media_id: MediaID::Movie(MovieID::new_uuid()),
+            canonical_media_key: CanonicalMediaKey::Movie {
+                provider: CanonicalProvider::Tmdb,
+                movie_id: 550,
+            },
+            device_id: uuid::Uuid::new_v4(),
+            delivery_id: uuid::Uuid::new_v4(),
+            server_generation: 1,
+            revision: 1,
+            progress_policy: ChannelProgressPolicy::Ordinary,
+        },
+    });
+    projector.advance_freshness(&mut frame, None).unwrap();
+    assert_eq!(
+        frame.native_observation_revision,
+        Some(4),
+        "context changes are ordered without moving position"
+    );
+    let sequence = frame.sequence;
+    projector
+        .advance_freshness(
+            &mut frame,
+            Some((SessionGeneration::INITIAL, EventSequence::new(9))),
+        )
+        .unwrap();
+    assert_eq!(
+        frame.sequence,
+        sequence + 1,
+        "a correlated no-op advances HTTP command evidence"
+    );
+    assert_eq!(
+        frame.native_observation_revision,
+        Some(4),
+        "transport freshness cannot fabricate native change"
+    );
+    frame.fence.control_epoch += 1;
+    projector.advance_freshness(&mut frame, None).unwrap();
+    assert_eq!(
+        frame.native_observation_revision,
+        Some(4),
+        "authority changes are independent of native facts"
+    );
+    frame.fence.local_generation += 1;
+    projector.advance_freshness(&mut frame, None).unwrap();
+    assert_eq!(
+        frame.native_observation_revision,
+        Some(1),
+        "a new native generation starts a new scope"
+    );
+    projector.native_observation_protocol(false);
+    projector.advance_freshness(&mut frame, None).unwrap();
+    assert_eq!(frame.native_observation_revision, None);
+    assert!(
+        serde_json::to_value(&frame)
+            .unwrap()
+            .get("native_observation_revision")
+            .is_none()
+    );
+    projector.native_observation_protocol(true);
+    projector.advance_freshness(&mut frame, None).unwrap();
+    assert_eq!(
+        frame.native_observation_revision,
+        Some(1),
+        "negotiation never resets the frame counter"
+    );
+    projector.native_observation_revision = i64::MAX as u64;
+    frame.state = RuntimeState::Playing;
+    assert!(
+        projector.advance_freshness(&mut frame, None).is_err(),
+        "overflow must not wrap or publish"
+    );
 }

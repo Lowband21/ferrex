@@ -85,6 +85,7 @@ pub(crate) async fn historical_queue_boundary(
 }
 fn snapshot() -> ReceiverSnapshot {
     ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: Uuid::from_u128(5),

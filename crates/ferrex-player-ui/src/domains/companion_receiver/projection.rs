@@ -58,9 +58,14 @@ pub struct SnapshotProjector {
     gate: super::driver::EffectFence,
     last_correlated: Option<(SessionGeneration, EventSequence)>,
     first_sequence: u64,
+    native_observation_revision: u64,
+    native_observation_protocol: bool,
     boundary_reporters_bound: bool,
 }
 impl SnapshotProjector {
+    pub(super) fn native_observation_protocol(&mut self, enabled: bool) {
+        self.native_observation_protocol = enabled;
+    }
     pub fn latest(&self) -> Option<&ReceiverSnapshot> {
         self.last.as_ref()
     }
@@ -96,6 +101,8 @@ impl SnapshotProjector {
                 .map_or(Some(1), |sequence| sequence.checked_add(1))
                 .filter(|sequence| *sequence <= i64::MAX as u64)
                 .ok_or(DriverError::Unavailable)?,
+            native_observation_revision: 0,
+            native_observation_protocol: false,
             boundary_reporters_bound: false,
         })
     }
@@ -202,7 +209,7 @@ impl SnapshotProjector {
             contexts: vec![context.kind()],
             actions: vec![ActionKind::QueueMove, ActionKind::QueueRemove],
         };
-        self.last = Some(projected.snapshot.clone());
+        self.advance_freshness(&mut projected.snapshot, None)?;
         Ok(ProjectedEof {
             native,
             snapshot: projected.snapshot,
@@ -304,6 +311,7 @@ impl SnapshotProjector {
             return Err(DriverError::EpochSynchronizationRequired);
         }
         let mut snapshot = ReceiverSnapshot {
+            native_observation_revision: None,
             version: 1,
             fence: ReceiverFence {
                 incarnation: self.identity.incarnation,
@@ -436,6 +444,7 @@ impl SnapshotProjector {
             actions.push(ActionKind::SelectSubtitle);
         }
         let mut snapshot = ReceiverSnapshot {
+            native_observation_revision: None,
             version: 1,
             fence: expected.fence.clone(),
             sequence: self
@@ -536,6 +545,7 @@ impl SnapshotProjector {
             }
         }
         let mut snapshot = ReceiverSnapshot {
+            native_observation_revision: None,
             version: 1,
             fence: ReceiverFence {
                 incarnation: self.identity.incarnation,
@@ -618,6 +628,28 @@ impl SnapshotProjector {
                 return Err(DriverError::Fenced);
             }
         }
+        // Capture one canonical native frame before either transport queues it.
+        // Delivery counters, authority and correlated no-op getters remain
+        // independent of native observation ordering.
+        let same_generation = self.last.as_ref().is_some_and(|last| {
+            last.fence.local_generation == snapshot.fence.local_generation
+        });
+        if !same_generation {
+            self.native_observation_revision = 1;
+        } else if self
+            .last
+            .as_ref()
+            .is_some_and(|last| !same_native_frame(last, snapshot))
+        {
+            self.native_observation_revision = self
+                .native_observation_revision
+                .checked_add(1)
+                .filter(|value| *value <= i64::MAX as u64)
+                .ok_or(DriverError::Unavailable)?;
+        }
+        snapshot.native_observation_revision = self
+            .native_observation_protocol
+            .then_some(self.native_observation_revision);
         // Equal values from a fresh correlated getter still constitute a new
         // command observation. Passive identical frames do not gain that status.
         if self
@@ -637,6 +669,21 @@ impl SnapshotProjector {
         self.last = Some(snapshot.clone());
         Ok(())
     }
+}
+/// Native facts shared by both transports; delivery counters and control
+/// authority cannot give an unchanged native frame a newer identity.
+fn same_native_frame(a: &ReceiverSnapshot, b: &ReceiverSnapshot) -> bool {
+    a.fence.incarnation == b.fence.incarnation
+        && a.fence.local_generation == b.fence.local_generation
+        && a.context == b.context
+        && a.state == b.state
+        && a.position == b.position
+        && a.volume == b.volume
+        && a.audio_tracks == b.audio_tracks
+        && a.subtitle_tracks == b.subtitle_tracks
+        && a.selected_audio == b.selected_audio
+        && a.selected_subtitle == b.selected_subtitle
+        && a.capabilities == b.capabilities
 }
 fn retain_position(
     raw: &PlaybackSnapshot,

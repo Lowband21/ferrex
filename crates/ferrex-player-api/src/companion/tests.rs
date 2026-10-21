@@ -604,6 +604,7 @@ fn connected_snapshot()
 -> ferrex_core::api::types::companion::connected::ReceiverSnapshot {
     use ferrex_core::api::types::companion::connected::*;
     ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: Uuid::from_u128(4),
@@ -949,6 +950,7 @@ async fn playback_projection_negotiates_http_and_checks_original_output_identity
     let http = Http::new(move |request| {
         if request.target.contains("/capabilities?") {
             assert!(request.target.contains("playback_session_version=1"));
+            assert!(request.target.contains("native_observation_version=1"));
             return Reply::data(
                 json!({"version":1,"contexts":[],"actions":[],"target_state":true,
                 "command_lifecycle":true,"queue":true,"transfer":true,"reliable_transfer_version":2,
@@ -1025,4 +1027,39 @@ async fn live_transport_distinguishes_normal_close_from_broken_connection() {
         }
         peer.await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn native_observation_publication_preserves_captured_revision_and_negotiates_response()
+ {
+    let http = Http::new(|request| {
+        let body: serde_json::Value =
+            serde_json::from_slice(&request.body).unwrap();
+        let stamped = body.get("native_observation_revision").is_some();
+        assert_eq!(
+            request.target.contains("native_observation_version=1"),
+            stamped
+        );
+        Reply::data(body)
+    });
+    let (_, session) = http.session().await;
+    let incarnation = Uuid::from_u128(4);
+    let mut captured = connected_snapshot();
+    captured.native_observation_revision = Some(12);
+    let request = session.connected_publish(incarnation, &captured).unwrap();
+    captured.native_observation_revision = Some(13);
+    let sent = request.send().await.unwrap();
+    assert_eq!(
+        sent.native_observation_revision,
+        Some(12),
+        "queued IO cannot retag an older native frame"
+    );
+    captured.native_observation_revision = None;
+    let legacy = session
+        .connected_publish(incarnation, &captured)
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy.native_observation_revision, None);
 }

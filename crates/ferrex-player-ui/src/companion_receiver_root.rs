@@ -30,6 +30,9 @@ pub(crate) fn tick(state: &mut State) -> Task<DomainMessage> {
             .as_ref()
             .map(|t| t.receiver.incarnation),
     );
+    receiver.native_observation_protocol(
+        state.live_target.native_observation_protocol(),
+    );
     receiver.process_lifetime(
         state.live_target.process_lease.clone(),
         state.live_target.reliable_protocol(),

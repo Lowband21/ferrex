@@ -35,6 +35,7 @@ pub struct Coordinator {
     durable_requested: bool,
     process_lease: Option<Arc<super::process_lifetime::ProcessLease>>,
     reliable_connection: bool,
+    native_observation_protocol: bool,
     displayed_process_warning: Option<&'static str>,
 }
 #[derive(Debug, Clone)]
@@ -91,6 +92,7 @@ impl Coordinator {
             durable_requested: false,
             process_lease: None,
             reliable_connection: false,
+            native_observation_protocol: false,
             displayed_process_warning: None,
         }
     }
@@ -127,6 +129,12 @@ impl Coordinator {
         self.runtime
             .as_mut()
             .and_then(Runtime::take_stopped_authority)
+    }
+    pub fn native_observation_protocol(&mut self, enabled: bool) {
+        self.native_observation_protocol = enabled;
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.native_observation_protocol(enabled);
+        }
     }
     pub fn process_lifetime(
         &mut self,
@@ -429,6 +437,8 @@ impl Coordinator {
             self.revoke(player);
         }
         if let Some(runtime) = self.runtime.as_mut() {
+            runtime
+                .native_observation_protocol(self.native_observation_protocol);
             runtime.process_lifetime(
                 self.process_lease.clone(),
                 self.reliable_connection,

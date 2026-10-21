@@ -41,6 +41,7 @@ fn original_eof_keeps_delivery_row_and_native_counters_independent() {
         },
     };
     let snapshot = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: Uuid::from_u128(5),

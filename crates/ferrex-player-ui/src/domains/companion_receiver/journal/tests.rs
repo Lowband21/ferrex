@@ -283,6 +283,7 @@ async fn executor_retirement_dispatch_barrier_survives_cancelled_wait_and_blocks
     let wire = AuthorizeCommand {
         payload_digest: "server-supplied-digest".into(),
         snapshot: ReceiverSnapshot {
+            native_observation_revision: None,
             version: 1,
             fence: page().events[0].receipt.expected.fence.clone(),
             sequence: 1,
@@ -664,6 +665,7 @@ fn selected_retirement_keeps_submitted_receipt_fence_and_actual_allocated_author
     let request = AuthorizeCommand {
         payload_digest: "server-supplied-digest".into(),
         snapshot: ReceiverSnapshot {
+            native_observation_revision: None,
             version: 1,
             fence: allocated.clone(),
             sequence: 2,
@@ -875,6 +877,7 @@ async fn executor_rotation_requires_original_close_and_keeps_operation_barriers_
     write(&journal, &mut state, Transition::Received(page())).await;
     let operation = page().events[0].receipt.operation_id;
     let snapshot = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: page().events[0].receipt.expected.fence.clone(),
         sequence: 1,
@@ -1011,6 +1014,7 @@ fn companion_receiver_channel_facts_never_restore_permit_or_erase_original_targe
     let operation = receipt.operation_id;
     store.write(0, Transition::Received(event)).unwrap();
     let snapshot = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             local_generation: 2,

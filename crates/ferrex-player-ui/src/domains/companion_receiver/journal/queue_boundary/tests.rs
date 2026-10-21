@@ -24,6 +24,7 @@ pub(crate) fn source() -> SubmitQueueBoundary {
         progress_policy: ChannelProgressPolicy::Ordinary,
     };
     let snapshot = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: Uuid::from_u128(5),

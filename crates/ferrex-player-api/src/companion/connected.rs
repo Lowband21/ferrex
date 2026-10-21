@@ -47,7 +47,7 @@ impl CompanionSession {
     pub fn connected_playback_capabilities(
         &self,
     ) -> Result<PreparedCompanion<ConnectedServiceCapabilities>> {
-        self.read(format!("{ROOT}/capabilities?reliable_transfer_version=2&playback_session_version=1"))
+        self.read(format!("{ROOT}/capabilities?reliable_transfer_version=2&playback_session_version=1&native_observation_version=1"))
     }
     pub fn connected_own_playback(
         &self,
@@ -322,7 +322,14 @@ impl CompanionSession {
         }
         self.connected_write(
             Method::PUT,
-            format!("{ROOT}/receivers/{incarnation}/state"),
+            format!(
+                "{ROOT}/receivers/{incarnation}/state{}",
+                if request.native_observation_revision.is_some() {
+                    "?native_observation_version=1"
+                } else {
+                    ""
+                }
+            ),
             request,
         )
         .map(|p| p.expect_id("/fence/incarnation", incarnation))

@@ -49,6 +49,7 @@ pub struct Runtime {
     bootstrap_published: bool,
     process_notice: Option<ProcessRecoveryNotice>,
     reliable_connection: bool,
+    native_observation_protocol: bool,
     next_process_registration: Instant,
     last_failure: Option<ferrex_player_api::companion::CompanionError>,
     stop_expected: Option<ReceiverFence>,
@@ -286,6 +287,7 @@ impl Runtime {
             bootstrap_published: false,
             process_notice: None,
             reliable_connection: false,
+            native_observation_protocol: false,
             next_process_registration: now,
             last_failure: None,
             stop_expected: None,
@@ -466,6 +468,7 @@ impl Runtime {
         player: &mut PlayerDomainState,
         context: Option<PlaybackContext>,
     ) -> Option<ReceiverSnapshot> {
+        self.native_observation_protocol(self.native_observation_protocol);
         let projector = self.projector.as_mut()?;
         // A getter witness may already be sealed while waiting for the next
         // tick. A later passive frame cannot replace that correlated sample.
@@ -513,6 +516,12 @@ impl Runtime {
         &mut self,
     ) -> Option<ReceiverPlaybackAuthority> {
         self.stopped_authority.take()
+    }
+    pub fn native_observation_protocol(&mut self, enabled: bool) {
+        self.native_observation_protocol = enabled;
+        if let Some(projector) = self.projector.as_mut() {
+            projector.native_observation_protocol(enabled);
+        }
     }
     pub fn process_lifetime(
         &mut self,
@@ -1842,6 +1851,9 @@ impl Runtime {
                         Ok((receiver, driver, projector)) => {
                             let mut fresh = Self::with_driver(receiver, driver);
                             fresh.projector = Some(projector);
+                            fresh.native_observation_protocol(
+                                self.native_observation_protocol,
+                            );
                             *self = fresh;
                         }
                         Err((attempt, error)) => {
@@ -2518,7 +2530,10 @@ impl Runtime {
                             Some(projector) => projector.acknowledge_epoch(ack),
                             None => {
                                 SnapshotProjector::new(&self.receiver, &ack)
-                                    .map(|projector| {
+                                    .map(|mut projector| {
+                                        projector.native_observation_protocol(
+                                            self.native_observation_protocol,
+                                        );
                                         self.projector = Some(projector);
                                     })
                             }

@@ -74,6 +74,9 @@ pub struct Owner {
     pub process_lease: Option<Arc<ProcessLease>>,
     process_root: Option<std::path::PathBuf>,
     reliable: bool,
+    // Negotiated for the authenticated binding, not the current socket. HTTP
+    // recovery keeps publishing canonical stamps during reconnect.
+    native_observations: bool,
     api: ApiClient,
     run: Uuid,
     tx: mpsc::Sender<ClientMessage>,
@@ -85,6 +88,9 @@ pub struct Owner {
     overflow: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Owner {
+    pub fn native_observation_protocol(&self) -> bool {
+        self.native_observations
+    }
     pub fn reliable_protocol(&self) -> bool {
         self.reliable
     }
@@ -95,6 +101,7 @@ impl Owner {
             process_root: dirs::data_local_dir()
                 .map(|root| root.join("ferrex-player/receiver-process/v1")),
             reliable: false,
+            native_observations: false,
             api,
             run: Uuid::new_v4(),
             tx,
@@ -128,22 +135,30 @@ impl Hash for Connection {
         self.endpoint.hash(h);
     }
 }
-/// A normal pre-Welcome close permits one legacy attempt. Every reconnect
-/// after that probes v2 again; network/auth/TLS failures never mark it unsupported.
+/// Only an authoritative HTTP capability response chooses the wire protocol.
+/// Network failures and pre-Welcome closes never establish unsupported versions.
 #[derive(Default)]
 struct Negotiation {
-    legacy_probe: bool,
+    reliable: bool,
+    native_observations: bool,
 }
 impl Negotiation {
-    fn next_version(&mut self) -> u16 {
-        if std::mem::take(&mut self.legacy_probe) {
-            1
-        } else {
+    fn next_version(&self) -> u16 {
+        if self.native_observations {
+            live::NATIVE_OBSERVATION_PROTOCOL_VERSION
+        } else if self.reliable {
             2
+        } else {
+            1
         }
     }
-    fn normal_close(&mut self, attempted: u16, welcomed: bool) {
-        self.legacy_probe = attempted == 2 && !welcomed;
+    fn capabilities(
+        &mut self,
+        native_observation_version: Option<u16>,
+        reliable_transfer_version: Option<u16>,
+    ) {
+        self.native_observations = native_observation_version == Some(1);
+        self.reliable = reliable_transfer_version == Some(2);
     }
 }
 
@@ -181,16 +196,34 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 if output.send(Message::ProcessLease { run: data.run, endpoint: data.endpoint, lease }).await.is_err() { return; }
                 while outgoing.try_recv().is_ok() {} // no old command/result crosses a connection
                 data.overflow.store(false, std::sync::atomic::Ordering::Release);
-                let mut ping_started = Instant::now();
                 let mut welcomed = false;
-                let protocol_version = negotiation.next_version();
-                let connection = match data.api.companion_session().await {
-                    Ok(session) => ferrex_player_api::companion::live::connect(session).await.ok(),
+                // Positive HTTP negotiation precedes Hello v3. A failed read is
+                // not evidence of an older server; retry without downgrading.
+                let session = data.api.companion_session().await;
+                let connection = match session {
+                    Ok(session) => {
+                        let capabilities = match session.connected_playback_capabilities() {
+                            Ok(request) => request.send().await,
+                            Err(error) => Err(error),
+                        };
+                        match capabilities {
+                            Ok(capabilities) => {
+                                negotiation.capabilities(capabilities.native_observation_version, capabilities.reliable_transfer_version);
+                                ferrex_player_api::companion::live::connect(session).await.ok()
+                            }
+                            Err(error) if error.code.as_deref() == Some("unsupported_protocol") => {
+                                negotiation.capabilities(None, None);
+                                ferrex_player_api::companion::live::connect(session).await.ok()
+                            }
+                            Err(_) => None,
+                        }
+                    }
                     Err(_) => None,
                 };
+                let protocol_version = negotiation.next_version();
                 if let Some((mut sender, mut receiver)) = connection {
-                    ping_started = Instant::now();
-                    if sender.send(&ClientMessage::Hello { version: protocol_version, platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced, run_id: if protocol_version == 2 { process_run_id } else { data.run } }).await.is_ok() {
+                    let mut ping_started = Instant::now();
+                    if sender.send(&ClientMessage::Hello { version: protocol_version, platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced, run_id: if protocol_version >= 2 { process_run_id } else { data.run } }).await.is_ok() {
                         let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                         let mut pulse = tokio::time::interval(Duration::from_secs(10));
                         loop {
@@ -205,11 +238,15 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                                         return;
                                     },
                                     Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(message)) => {
-                                        if let ServerMessage::Welcome { .. } = &message { backoff = 1; welcomed = true; }
+                                        if let ServerMessage::Welcome { version, .. } = &message {
+                                            // A legacy socket must never coexist with stamped HTTP recovery.
+                                            if *version != protocol_version { break; }
+                                            backoff = 1;
+                                            welcomed = true;
+                                        }
                                         if output.send(Message::Wire { run: data.run, endpoint: data.endpoint, received: Instant::now(), round_trip: ping_started.elapsed(), message }).await.is_err() { return; }
                                     }
                                     Ok(ferrex_player_api::companion::live::ReceiverEvent::Closed) => {
-                                        negotiation.normal_close(protocol_version, welcomed);
                                         break;
                                     },
                                     Err(_) => break,
@@ -330,7 +367,14 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             server_time,
             ..
         } => {
-            state.live_target.reliable = version == 2;
+            state.live_target.reliable = matches!(version, 2 | 3);
+            state.live_target.native_observations =
+                version == live::NATIVE_OBSERVATION_PROTOCOL_VERSION;
+            if let Some(receiver) = state.playback_runtime.operations.as_mut() {
+                receiver.native_observation_protocol(
+                    state.live_target.native_observations,
+                );
+            }
             state.live_target.clock = Some((
                 server_time
                     + chrono::Duration::from_std(round_trip)
@@ -622,22 +666,7 @@ pub fn publish(state: &mut State) {
         return;
     }
     if state.playback_runtime.stop_pending {
-        let mut expired = Vec::new();
-        state.playback_runtime.pending.retain(|p| {
-            if Instant::now() >= p.deadline {
-                expired.push(p.id);
-                false
-            } else {
-                true
-            }
-        });
-        for id in expired {
-            state.live_target.send(ClientMessage::Result {
-                id,
-                outcome: ControlOutcome::Expired,
-                state_sequence: None,
-            });
-        }
+        expire_pending_controls(state);
         return;
     }
     let context = crate::companion_receiver_root::inputs(state).0;
@@ -655,6 +684,16 @@ pub fn publish(state: &mut State) {
     } else {
         None
     };
+    if state.live_target.native_observation_protocol()
+        && authoritative.as_ref().is_none_or(|snapshot| {
+            snapshot.native_observation_revision.is_none()
+        })
+    {
+        // Epoch synchronization or an in-flight sealed getter may withhold the
+        // canonical frame. Never dress raw newer state in an older stamp.
+        expire_pending_controls(state);
+        return;
+    }
     let player = &state.domains.player.state;
     let raw = player.playback_snapshot();
     let owner = &mut state.live_target;
@@ -762,17 +801,7 @@ pub fn publish(state: &mut State) {
                 runtime.replace_authority(advanced);
             }
         }
-        snapshot.generation = projected.fence.local_generation;
-        snapshot.control_epoch = projected.fence.control_epoch;
-        snapshot.context = projected.context;
-        snapshot.state = projected.state;
-        snapshot.position = projected.position;
-        snapshot.volume = projected.volume;
-        snapshot.audio_tracks = projected.audio_tracks;
-        snapshot.subtitle_tracks = projected.subtitle_tracks;
-        snapshot.selected_audio = projected.selected_audio;
-        snapshot.selected_subtitle = projected.selected_subtitle;
-        snapshot.capabilities = projected.capabilities;
+        copy_native_frame(&mut snapshot, projected);
     }
     let completed = runtime.observe_commands(
         &snapshot,
@@ -780,15 +809,12 @@ pub fn publish(state: &mut State) {
             .map(|sequence| sequence.get()),
         Instant::now(),
     );
-    let mut structural = snapshot.clone();
-    structural.position = owner.last.position.clone();
-    if structural != owner.last
-        // Paused local seeks publish their actual native position immediately;
-        // continuous playing positions use the one-second sample cadence.
-        || (snapshot.state != RuntimeState::Playing && snapshot.position != owner.last.position)
-        || owner.sent_at.elapsed() >= Duration::from_secs(1)
-        || !completed.is_empty()
-    {
+    if publication_due(
+        &snapshot,
+        &owner.last,
+        owner.sent_at.elapsed(),
+        !completed.is_empty(),
+    ) {
         snapshot.sequence = owner.last.sequence + 1;
         owner.last = snapshot;
         owner.sent_at = Instant::now();
@@ -802,6 +828,65 @@ pub fn publish(state: &mut State) {
             outcome,
             state_sequence: (outcome == ControlOutcome::Observed)
                 .then_some(owner.last.sequence),
+        });
+    }
+}
+
+fn publication_due(
+    snapshot: &live::PlaybackState,
+    previous: &live::PlaybackState,
+    elapsed: Duration,
+    completed: bool,
+) -> bool {
+    let mut structural = snapshot.clone();
+    structural.position = previous.position.clone();
+    // A position-only native revision must not turn the ordinary sample cadence
+    // into a publication on every UI tick. State/track/context changes remain immediate.
+    structural.native_observation_revision =
+        previous.native_observation_revision;
+    structural != *previous
+        || (snapshot.state != RuntimeState::Playing
+            && snapshot.position != previous.position)
+        || elapsed >= Duration::from_secs(1)
+        || completed
+}
+
+/// Copy the captured canonical frame verbatim. Session/ownership and each
+/// transport's delivery sequence stay separate from the native observation.
+fn copy_native_frame(
+    snapshot: &mut live::PlaybackState,
+    projected: ReceiverSnapshot,
+) {
+    snapshot.native_observation_revision =
+        projected.native_observation_revision;
+    snapshot.generation = projected.fence.local_generation;
+    snapshot.control_epoch = projected.fence.control_epoch;
+    snapshot.context = projected.context;
+    snapshot.state = projected.state;
+    snapshot.position = projected.position;
+    snapshot.volume = projected.volume;
+    snapshot.audio_tracks = projected.audio_tracks;
+    snapshot.subtitle_tracks = projected.subtitle_tracks;
+    snapshot.selected_audio = projected.selected_audio;
+    snapshot.selected_subtitle = projected.selected_subtitle;
+    snapshot.capabilities = projected.capabilities;
+}
+
+fn expire_pending_controls(state: &mut State) {
+    let mut expired = Vec::new();
+    state.playback_runtime.pending.retain(|pending| {
+        if Instant::now() >= pending.deadline {
+            expired.push(pending.id);
+            false
+        } else {
+            true
+        }
+    });
+    for id in expired {
+        state.live_target.send(ClientMessage::Result {
+            id,
+            outcome: ControlOutcome::Expired,
+            state_sequence: None,
         });
     }
 }
@@ -837,29 +922,29 @@ pub fn accept_native_stop_authority(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn handshake_failures_do_not_latch_legacy_and_legacy_probe_is_bounded() {
+    fn native_observation_negotiation_uses_authoritative_capabilities() {
         let mut negotiation = Negotiation::default();
+        negotiation.capabilities(None, Some(2));
         assert_eq!(negotiation.next_version(), 2);
+        negotiation.capabilities(Some(1), Some(2));
+        assert_eq!(negotiation.next_version(), 3);
+        assert_eq!(
+            negotiation.next_version(),
+            3,
+            "pre-Welcome close and network failure never downgrade confirmed support"
+        );
+        negotiation.capabilities(None, Some(2));
         assert_eq!(
             negotiation.next_version(),
             2,
-            "a transport failure never chooses legacy"
+            "explicit older-server capability permits v2 wire shape"
         );
-        negotiation.normal_close(2, false);
-        assert_eq!(negotiation.next_version(), 1);
+        negotiation.capabilities(None, None);
         assert_eq!(
             negotiation.next_version(),
-            2,
-            "a legacy compatibility attempt never becomes permanent"
+            1,
+            "only explicit legacy capabilities permit v1"
         );
-        negotiation.normal_close(2, true);
-        assert_eq!(
-            negotiation.next_version(),
-            2,
-            "a welcomed v2 receiver reconnects as v2"
-        );
-        negotiation.normal_close(1, false);
-        assert_eq!(negotiation.next_version(), 2);
     }
 
     use super::*;
@@ -870,6 +955,190 @@ mod tests {
         PlaybackCapabilities, PlaybackSnapshot, PlaybackTarget,
         SessionGeneration,
     };
+
+    #[tokio::test]
+    async fn native_observation_waits_for_canonical_frame_but_expires_commands()
+    {
+        let mut app = State::new("http://127.0.0.1:9".into());
+        app.is_authenticated = true;
+        app.playback_runtime.operations = None;
+        app.live_target.reliable = true;
+        app.live_target.native_observations = true;
+        app.live_target.target = Some(Target {
+            key: live::TargetKey {
+                server_id: Uuid::new_v4(),
+                account_id: Uuid::new_v4(),
+                client_device_id: Uuid::new_v4(),
+            },
+            receiver: ReceiverPresence {
+                incarnation: Uuid::new_v4(),
+                device_session_id: Uuid::new_v4(),
+                client_device_id: Uuid::new_v4(),
+                device_name: "Disposable observation fixture".into(),
+                platform: ReceiverPlatform::Iced,
+                sequence: 1,
+                expires_at: chrono::Utc::now() + chrono::Duration::seconds(30),
+                state: PresenceState::Fresh,
+            },
+        });
+        app.live_target.last.native_observation_revision = Some(8);
+        app.live_target.last.state = RuntimeState::Playing;
+        let mut raw = PlaybackSnapshot::new(
+            SessionGeneration::INITIAL,
+            PlaybackTarget::EXTERNAL_MPV,
+            PlaybackCapabilities::default(),
+        );
+        raw.state = NativeState::Paused;
+        app.domains.player.state.external_mpv_snapshot = Some(raw);
+        let request = Uuid::new_v4();
+        app.playback_runtime
+            .pending
+            .push(crate::playback_runtime::Pending {
+                id: request,
+                action: Control::Pause,
+                scope: crate::playback_runtime::CompletionScope::Device,
+                deadline: Instant::now() - Duration::from_millis(1),
+                seek_after: 0,
+                dispatched: true,
+            });
+        publish(&mut app);
+        assert_eq!(app.live_target.last.native_observation_revision, Some(8));
+        assert_eq!(
+            app.live_target.last.state,
+            RuntimeState::Playing,
+            "raw paused fallback cannot reuse a playing stamp"
+        );
+        assert!(app.playback_runtime.pending.is_empty());
+        let mut rx = app.live_target.rx.lock().await;
+        assert!(
+            matches!(rx.try_recv(), Ok(ClientMessage::Result { id, outcome: ControlOutcome::Expired, .. }) if id == request)
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "no unstamped fallback publication on negotiated v3"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_observation_support_survives_socket_reconnect_and_ends_at_revoke()
+     {
+        let mut app = State::new("http://127.0.0.1:9".into());
+        app.is_authenticated = true;
+        app.playback_runtime.operations = None;
+        app.live_target.native_observations = true;
+        app.live_target.reliable = true;
+        let message = Message::Disconnected {
+            run: app.live_target.run,
+            endpoint: app.endpoint.generation,
+        };
+        drop(update(&mut app, message));
+        assert!(!app.live_target.reliable_protocol());
+        assert!(
+            app.live_target.native_observation_protocol(),
+            "HTTP observation support survives transient WS loss"
+        );
+        revoke(&mut app);
+        assert!(
+            !app.live_target.native_observation_protocol(),
+            "a different authenticated binding renegotiates"
+        );
+    }
+
+    #[test]
+    fn native_observation_position_only_change_keeps_publication_cadence() {
+        let mut previous = live::PlaybackState::idle(12, 1);
+        previous.state = RuntimeState::Playing;
+        previous.native_observation_revision = Some(10);
+        previous.position = Some(ConfirmedPosition {
+            event_sequence: 7,
+            position_ms: 1234,
+            duration_ms: None,
+        });
+        let mut current = previous.clone();
+        current.native_observation_revision = Some(11);
+        current.position.as_mut().unwrap().event_sequence += 1;
+        current.position.as_mut().unwrap().position_ms += 10;
+        assert!(!publication_due(&current, &previous, Duration::ZERO, false));
+        assert!(publication_due(
+            &current,
+            &previous,
+            Duration::from_secs(1),
+            false
+        ));
+        assert!(publication_due(&current, &previous, Duration::ZERO, true));
+        current.state = RuntimeState::Paused;
+        assert!(
+            publication_due(&current, &previous, Duration::ZERO, false),
+            "state-only change is immediate even with the same position watermark"
+        );
+        previous.state = RuntimeState::Paused;
+        assert!(
+            publication_due(&current, &previous, Duration::ZERO, false),
+            "paused seeks remain immediate"
+        );
+    }
+
+    #[test]
+    fn native_observation_copies_one_frame_without_transport_retagging() {
+        let captured = ReceiverSnapshot {
+            native_observation_revision: Some(29),
+            version: 1,
+            fence: ReceiverFence {
+                incarnation: Uuid::new_v4(),
+                local_generation: 3,
+                control_epoch: 4,
+            },
+            sequence: 100,
+            context: None,
+            state: RuntimeState::Paused,
+            position: Some(ConfirmedPosition {
+                event_sequence: 7,
+                position_ms: 1234,
+                duration_ms: None,
+            }),
+            volume: Some(PlayerVolume {
+                level: 501,
+                muted: true,
+            }),
+            audio_tracks: vec![Track {
+                id: "a".into(),
+                label: "Audio".into(),
+                language: Some("en".into()),
+            }],
+            subtitle_tracks: vec![Track {
+                id: "s".into(),
+                label: "Subtitle".into(),
+                language: None,
+            }],
+            selected_audio: Some("a".into()),
+            selected_subtitle: Some("s".into()),
+            capabilities: ReceiverCapabilities::default(),
+        };
+        let mut live = live::PlaybackState::idle(900, 1);
+        copy_native_frame(&mut live, captured.clone());
+        assert_eq!(live.sequence, 900);
+        assert_eq!(captured.sequence, 100);
+        let http = serde_json::to_value(&captured).unwrap();
+        let ws = serde_json::to_value(&live).unwrap();
+        for field in [
+            "native_observation_revision",
+            "context",
+            "state",
+            "position",
+            "volume",
+            "audio_tracks",
+            "subtitle_tracks",
+            "selected_audio",
+            "selected_subtitle",
+            "capabilities",
+        ] {
+            assert_eq!(
+                http[field], ws[field],
+                "canonical field {field} must be identical on both transports"
+            );
+        }
+        assert_eq!(captured.fence.local_generation, live.generation);
+    }
 
     fn wire(state: &State, message: ServerMessage) -> DomainMessage {
         DomainMessage::LiveTarget(Message::Wire {
