@@ -20,8 +20,7 @@ use ferrex_player_playback::{
 async fn reliable_native_preflight_is_silent_and_paused_move_never_becomes_playing()
  {
     use ferrex_player_playback::companion_receiver::{
-        NativeStartPreferences, NativeStartReadback,
-        prepare_silent_media_blocking,
+        NativeStartPreferences, prepare_silent_media_blocking,
     };
     let path = std::env::var("FERREX_TRANSFER_SMOKE_MEDIA").unwrap();
     let source = PlaybackSource::new(url::Url::from_file_path(path).unwrap());
@@ -74,6 +73,24 @@ async fn reliable_native_preflight_is_silent_and_paused_move_never_becomes_playi
         player.capture_empty_companion_runtime(),
         player.video_opt.as_ref().map(|s| s.snapshot())
     );
+    let receiver =
+        super::super::tests::receiver("http://fixture.invalid".into()).await;
+    let ack = AcknowledgedEpoch {
+        run: receiver.identity().run_id,
+        incarnation: receiver.identity().incarnation,
+        epoch: 1,
+        local_gate: receiver.effect_fence().local_gate(),
+        snapshot_sequence: None,
+    };
+    let mut projector = SnapshotProjector::new(&receiver, &ack).unwrap();
+    let expected = projector
+        .project_empty(
+            player.read_empty_companion_runtime(&allocation).unwrap(),
+            &[ContextKind::Ordinary],
+        )
+        .unwrap()
+        .snapshot()
+        .expected();
     let binding = OrdinaryViewingBinding {
         version: 1,
         viewing_id: Uuid::new_v4(),
@@ -82,29 +99,33 @@ async fn reliable_native_preflight_is_silent_and_paused_move_never_becomes_playi
             provider: CanonicalProvider::Tmdb,
             movie_id: 550,
         },
-        device_id: Uuid::new_v4(),
+        device_id: receiver.identity().client_device_id,
         delivery_id: Uuid::new_v4(),
         server_generation: 1,
         revision: 1,
         progress_policy: ChannelProgressPolicy::Ordinary,
     };
-    let mut pending = player
-        .submit_companion_ordinary_start_with_preferences(
-            allocation,
-            Uuid::now_v7(),
-            binding,
-            source,
-            Duration::from_secs(3),
-            Instant::now() + Duration::from_secs(10),
-            preferences,
-        )
-        .unwrap();
+    let mut pending = NativeLoad::dispatch(
+        &mut player,
+        allocation,
+        Uuid::now_v7(),
+        PlaybackContext::Ordinary { binding },
+        source,
+        Duration::from_secs(3),
+        Instant::now() + Duration::from_secs(10),
+        preferences,
+    )
+    .unwrap();
     let witness = loop {
-        match player.read_companion_start(pending) {
-            NativeStartReadback::Pending(next) => pending = next,
-            NativeStartReadback::Started(witness) => break witness,
-            NativeStartReadback::Unknown => panic!(
-                "paused load must return actual pause and position getters"
+        match pending.observe(&mut player, &mut projector, &expected) {
+            NativeLoadReadback::Pending(next) => pending = next,
+            NativeLoadReadback::Started {
+                witness: NativeStartedWitness::Ordinary(witness),
+                ..
+            } => break witness,
+            NativeLoadReadback::Started { .. }
+            | NativeLoadReadback::Unknown => panic!(
+                "the shared load lifecycle must return actual pause and position getters for this media"
             ),
         }
         tokio::time::sleep(Duration::from_millis(5)).await;

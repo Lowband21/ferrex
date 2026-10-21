@@ -35,6 +35,9 @@ mod transfer;
 pub use transfer::*;
 mod retirement;
 mod selected_start;
+mod native_load;
+use native_load::{NativeLoad, NativeLoadReadback};
+pub use native_load::NativeStartedWitness;
 pub use queue_boundary::{
     AuthorizedQueueStart, AwaitQueueRuntime, NormalEofContinuation,
     NormalEofDelegation, PendingQueueStart, QueueEofDecision, QueueEofReturn,
@@ -46,7 +49,7 @@ use replacement::is_source_boundary;
 pub use retirement::PendingRetirement;
 pub use selected_start::{
     AuthorizedSelectedStart, PendingSelectedStart, SelectedExecutionReadback,
-    SelectedFailureReturn, SelectedNativeWitness, SelectedPreparation,
+    SelectedFailureReturn, SelectedPreparation,
     SelectedReportReturn, SelectedStartedReport,
 };
 

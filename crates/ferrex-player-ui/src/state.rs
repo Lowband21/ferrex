@@ -92,6 +92,7 @@ pub struct State {
     pub endpoint: crate::endpoint::Lifetime,
     pub(crate) companion_api: ApiClient,
     pub(crate) live_target: crate::live_target::Owner,
+    pub playback_runtime: crate::playback_runtime::Runtime,
     pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
     pub background:
         crate::domains::settings::sections::theme::background::Background,
@@ -146,8 +147,8 @@ pub struct State {
 impl State {
     /// Explicit isolated storage override; ordinary construction uses platform storage.
     pub fn configure_companion_receiver(&mut self, root: std::path::PathBuf) {
-        if self.domains.ui.state.companion_receiver.is_none() {
-            self.domains.ui.state.companion_receiver = Some(
+        if self.playback_runtime.operations.is_none() {
+            self.playback_runtime.operations = Some(
                 crate::domains::companion_receiver::shell::Coordinator::new(
                     self.companion_api.clone(),
                     root,
@@ -247,7 +248,6 @@ impl State {
         );
 
         let ui_state = UIDomainState {
-            companion_receiver: crate::domains::companion_receiver::shell::Coordinator::from_standard_storage(api_client.clone()),
             library_surfaces: Default::default(),
             home_rows: Default::default(),
             collection_return: None,
@@ -410,6 +410,9 @@ impl State {
             endpoint: Default::default(),
             companion_api: api_client.clone(),
             live_target: crate::live_target::Owner::new(api_client.clone()),
+            playback_runtime: crate::playback_runtime::Runtime::new(
+                api_client.clone(),
+            ),
             background: Default::default(),
             domains,
             focus: FocusManager::default(),

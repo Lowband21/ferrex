@@ -2,6 +2,7 @@
 use crate::domains::companion_receiver::process_lifetime::{
     self, ProcessLease,
 };
+use crate::playback_runtime::{CompletionScope, Pending};
 use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::api::types::companion::{
     connected::*,
@@ -30,10 +31,9 @@ pub enum Message {
         run: Uuid,
         endpoint: Uuid,
         incarnation: Uuid,
-        result: Result<
-            ReceiverPlaybackAuthority,
-            ferrex_player_api::companion::CompanionError,
-        >,
+        revision: u64,
+        result:
+            Result<AuthorityRead, ferrex_player_api::companion::CompanionError>,
     },
     ProcessLease {
         run: Uuid,
@@ -57,15 +57,23 @@ pub enum Message {
     },
     Tick,
 }
+/// One HTTP projection is used on negotiated servers. Legacy authority remains
+/// a compatibility read only, never a second projection merged into new state.
+#[derive(Clone, Debug)]
+pub enum AuthorityRead {
+    Projection {
+        projection: SessionPlaybackProjection,
+        sent_at: Instant,
+        received_at: Instant,
+    },
+    Legacy(ReceiverPlaybackAuthority),
+}
+
 #[derive(Debug)]
 pub struct Owner {
     pub process_lease: Option<Arc<ProcessLease>>,
     process_root: Option<std::path::PathBuf>,
     reliable: bool,
-    authority: Option<ReceiverPlaybackAuthority>,
-    authority_reading: bool,
-    next_authority: Instant,
-    stop_pending: bool,
     api: ApiClient,
     run: Uuid,
     tx: mpsc::Sender<ClientMessage>,
@@ -74,27 +82,7 @@ pub struct Owner {
     last: live::PlaybackState,
     sent_at: Instant,
     clock: Option<(chrono::DateTime<chrono::Utc>, Instant)>,
-    pending: Vec<Pending>,
-    seen: std::collections::VecDeque<(Uuid, Instant)>,
-    deferred: std::collections::VecDeque<DeferredInput>,
-    dispatching: Option<Uuid>,
-    draining: bool,
     overflow: Arc<std::sync::atomic::AtomicBool>,
-}
-#[derive(Debug)]
-struct Pending {
-    id: Uuid,
-    action: Control,
-    deadline: Instant,
-    seek_after: u64,
-    dispatched: bool,
-}
-#[derive(Debug)]
-struct DeferredInput {
-    input: DomainMessage,
-    origin: Option<Uuid>,
-    deadline: Instant,
-    generation: Option<u64>,
 }
 impl Owner {
     pub fn reliable_protocol(&self) -> bool {
@@ -107,10 +95,6 @@ impl Owner {
             process_root: dirs::data_local_dir()
                 .map(|root| root.join("ferrex-player/receiver-process/v1")),
             reliable: false,
-            authority: None,
-            authority_reading: false,
-            next_authority: Instant::now(),
-            stop_pending: false,
             api,
             run: Uuid::new_v4(),
             tx,
@@ -119,11 +103,6 @@ impl Owner {
             last: live::PlaybackState::idle(1, 1),
             sent_at: Instant::now(),
             clock: None,
-            pending: vec![],
-            seen: Default::default(),
-            deferred: Default::default(),
-            dispatching: None,
-            draining: false,
             overflow: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -149,6 +128,25 @@ impl Hash for Connection {
         self.endpoint.hash(h);
     }
 }
+/// A normal pre-Welcome close permits one legacy attempt. Every reconnect
+/// after that probes v2 again; network/auth/TLS failures never mark it unsupported.
+#[derive(Default)]
+struct Negotiation {
+    legacy_probe: bool,
+}
+impl Negotiation {
+    fn next_version(&mut self) -> u16 {
+        if std::mem::take(&mut self.legacy_probe) {
+            1
+        } else {
+            2
+        }
+    }
+    fn normal_close(&mut self, attempted: u16, welcomed: bool) {
+        self.legacy_probe = attempted == 2 && !welcomed;
+    }
+}
+
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     if !state.is_authenticated || state.endpoint.retiring {
         return Subscription::none();
@@ -167,7 +165,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         iced::stream::channel(128, async move |mut output| {
             let mut outgoing = data.rx.lock().await;
             let mut backoff = 1u64;
-            let mut protocol_version = 2u16;
+            let mut negotiation = Negotiation::default();
             loop {
                 let Some(root) = data.process_root.clone() else { return; };
                 let lease = tokio::task::spawn_blocking(move || process_lifetime::acquire(root)).await;
@@ -185,40 +183,47 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 data.overflow.store(false, std::sync::atomic::Ordering::Release);
                 let mut ping_started = Instant::now();
                 let mut welcomed = false;
+                let protocol_version = negotiation.next_version();
                 let connection = match data.api.companion_session().await {
                     Ok(session) => ferrex_player_api::companion::live::connect(session).await.ok(),
                     Err(_) => None,
                 };
                 if let Some((mut sender, mut receiver)) = connection {
+                    ping_started = Instant::now();
                     if sender.send(&ClientMessage::Hello { version: protocol_version, platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced, run_id: if protocol_version == 2 { process_run_id } else { data.run } }).await.is_ok() {
+                        let handshake_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                         let mut pulse = tokio::time::interval(Duration::from_secs(10));
                         loop {
                             if data.overflow.load(std::sync::atomic::Ordering::Acquire) { break; }
                             tokio::select! {
-                                received = receiver.next() => match received {
-                                    Ok(ServerMessage::Replaced) => {
+                                received = receiver.next_event() => match received {
+                                    Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(ServerMessage::Replaced)) => {
                                         let _ = output.send(Message::Disconnected { run: data.run, endpoint: data.endpoint }).await;
                                         // A newer application instance owns this device. Authentication
                                         // or endpoint replacement creates a new subscription explicitly.
                                         std::future::pending::<()>().await;
                                         return;
                                     },
-                                    Ok(message) => {
-                                        if let ServerMessage::Welcome { version, .. } = &message { backoff = 1; welcomed = true; protocol_version = *version; }
+                                    Ok(ferrex_player_api::companion::live::ReceiverEvent::Message(message)) => {
+                                        if let ServerMessage::Welcome { .. } = &message { backoff = 1; welcomed = true; }
                                         if output.send(Message::Wire { run: data.run, endpoint: data.endpoint, received: Instant::now(), round_trip: ping_started.elapsed(), message }).await.is_err() { return; }
                                     }
+                                    Ok(ferrex_player_api::companion::live::ReceiverEvent::Closed) => {
+                                        negotiation.normal_close(protocol_version, welcomed);
+                                        break;
+                                    },
                                     Err(_) => break,
                                 },
                                 message = outgoing.recv() => match message {
                                     Some(message) => if sender.send(&message).await.is_err() { break; },
                                     None => return,
                                 },
+                                _ = tokio::time::sleep_until(handshake_deadline), if !welcomed => break,
                                 _ = pulse.tick() => { ping_started = Instant::now(); if sender.send(&ClientMessage::Ping).await.is_err() { break; } },
                             }
                         }
                     }
                 }
-                if !welcomed && protocol_version == 2 { protocol_version = 1; }
                 if output.send(Message::Disconnected { run: data.run, endpoint: data.endpoint }).await.is_err() { return; }
                 tokio::time::sleep(Duration::from_millis(backoff * 1000 + (data.run.as_u128() % 250) as u64)).await;
                 backoff = (backoff * 2).min(30);
@@ -242,17 +247,41 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             run,
             endpoint,
             incarnation,
+            revision,
             result,
         } if run == state.live_target.run
             && endpoint == state.endpoint.generation
+            && state.playback_runtime.authority_read_current(revision)
             && state
                 .live_target
                 .target
                 .as_ref()
                 .is_some_and(|t| t.receiver.incarnation == incarnation) =>
         {
-            state.live_target.authority_reading = false;
-            state.live_target.authority = result.ok();
+            state.playback_runtime.authority_reading = false;
+            match result {
+                Ok(AuthorityRead::Projection {
+                    projection,
+                    sent_at,
+                    received_at,
+                }) => {
+                    state.playback_runtime.projection_supported = Some(true);
+                    if !state.playback_runtime.accept_projection(
+                        projection,
+                        sent_at,
+                        received_at,
+                    ) {
+                        log::warn!(
+                            "Rejected inconsistent or superseded playback projection"
+                        );
+                    }
+                }
+                Ok(AuthorityRead::Legacy(authority)) => {
+                    state.playback_runtime.projection_supported = Some(false);
+                    state.playback_runtime.replace_authority(authority);
+                }
+                Err(_) => {} // a transport failure does not erase confirmed capability or authority
+            }
             return Task::none();
         }
         Message::ProcessLease {
@@ -277,14 +306,8 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 && endpoint == state.endpoint.generation =>
         {
             state.live_target.target = None;
-            state.live_target.authority = None;
-            state.live_target.authority_reading = false;
             state.live_target.reliable = false;
-            state.live_target.pending.clear();
-            state
-                .live_target
-                .deferred
-                .retain(|input| input.origin.is_none());
+            state.playback_runtime.disconnect();
             return Task::none();
         }
         Message::Wire {
@@ -336,10 +359,15 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             ..
         } => {
             state
-                .live_target
+                .playback_runtime
                 .seen
                 .retain(|(_, deadline)| *deadline > Instant::now());
-            if state.live_target.seen.iter().any(|(known, _)| *known == id) {
+            if state
+                .playback_runtime
+                .seen
+                .iter()
+                .any(|(known, _)| *known == id)
+            {
                 return Task::none();
             }
             // Prepare may already own a server session while its authorized
@@ -354,6 +382,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                     .capture_empty_companion_runtime()
                     .is_ok();
             let owner = &state.live_target;
+            let runtime = &state.playback_runtime;
             let remaining = owner
                 .clock
                 .map(|(server, received)| {
@@ -366,40 +395,36 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 .min(Duration::from_secs(5));
             let player = &state.domains.player.state;
             let snapshot = player.playback_snapshot();
-            let valid =
-                owner
-                    .target
-                    .as_ref()
-                    .is_some_and(|t| t.receiver.incarnation == incarnation)
-                    && !remaining.is_zero()
-                    && (!owner.reliable
-                        || matches!(action, Control::Stop)
-                        || state
-                            .domains
-                            .ui
-                            .state
-                            .companion_receiver
-                            .as_ref()
-                            .is_none_or(|r| {
-                                r.live_control_epoch_current(control_epoch)
-                            }))
-                    && (!owner.reliable
-                        || owner.authority.as_ref().is_some_and(|a| {
-                            a.incarnation == incarnation
+            let valid = owner
+                .target
+                .as_ref()
+                .is_some_and(|t| t.receiver.incarnation == incarnation)
+                && !remaining.is_zero()
+                && (!owner.reliable
+                    || matches!(action, Control::Stop)
+                    || state.playback_runtime.operations.as_ref().is_none_or(
+                        |r| r.live_control_epoch_current(control_epoch),
+                    ))
+                && (!owner.reliable
+                    || runtime.authority.as_ref().is_some_and(|a| {
+                        a.incarnation == incarnation
                             && a.control_epoch == control_epoch
                             && a.session == session
-                            && (stop_empty || a.context
-                                == crate::companion_receiver_root::inputs(state)
+                            && (stop_empty
+                                || a.context
+                                    == crate::companion_receiver_root::inputs(
+                                        state,
+                                    )
                                     .0)
-                        }))
-                    && action.valid()
-                    && action.generation().is_none_or(|g| {
-                        snapshot.is_some_and(|s| s.generation.get() == g)
-                    })
-                    && player.has_internal_session()
-                    && snapshot.is_some()
-                    && owner.pending.len() < live::MAX_PENDING
-                    && owner.seen.len() < 256;
+                    }))
+                && action.valid()
+                && action.generation().is_none_or(|g| {
+                    snapshot.is_some_and(|s| s.generation.get() == g)
+                })
+                && player.has_internal_session()
+                && snapshot.is_some()
+                && runtime.pending.len() < live::MAX_PENDING
+                && runtime.seen.len() < 256;
             if !valid {
                 owner.send(ClientMessage::Result {
                     id,
@@ -470,32 +495,40 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 .last_seek_completion_sequence
                 .map_or(0, |s| s.get());
             state
-                .live_target
+                .playback_runtime
                 .seen
                 .push_back((id, Instant::now() + Duration::from_secs(5)));
-            state.live_target.pending.push(Pending {
+            let scope = CompletionScope::capture(
+                &action,
+                snapshot.generation.get(),
+                session,
+                crate::companion_receiver_root::inputs(state).0,
+            );
+            state.playback_runtime.pending.push(Pending {
                 id,
                 action,
+                scope,
                 deadline: Instant::now() + remaining,
                 seek_after,
                 dispatched: input.is_none(),
             });
             // Execute on this same update turn, in the same ordering as local input.
-            state.live_target.dispatching = Some(id);
+            state.playback_runtime.dispatching = Some(id);
             let task = input.map_or_else(Task::none, |input| {
                 crate::update::update(state, DomainMessage::Player(input))
             });
-            state.live_target.dispatching = None;
+            state.playback_runtime.dispatching = None;
             return task;
         }
         ServerMessage::Cancel { id } => {
-            state.live_target.pending.retain(|p| p.id != id);
-            state.live_target.deferred.retain(|p| p.origin != Some(id));
+            state.playback_runtime.pending.retain(|p| p.id != id);
+            state
+                .playback_runtime
+                .deferred
+                .retain(|p| p.origin != Some(id));
         }
         ServerMessage::DurableChanged => {
-            if let Some(receiver) =
-                state.domains.ui.state.companion_receiver.as_mut()
-            {
+            if let Some(receiver) = state.playback_runtime.operations.as_mut() {
                 receiver.wake();
             }
             return crate::companion_receiver_root::tick(state);
@@ -506,11 +539,9 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
 }
 
 fn refresh_authority(state: &mut State) -> Task<DomainMessage> {
-    let owner = &mut state.live_target;
-    if !owner.reliable
-        || owner.authority_reading
-        || Instant::now() < owner.next_authority
-    {
+    let owner = &state.live_target;
+    let runtime = &mut state.playback_runtime;
+    if runtime.authority_reading || Instant::now() < runtime.next_authority {
         return Task::none();
     }
     let Some(incarnation) =
@@ -518,26 +549,67 @@ fn refresh_authority(state: &mut State) -> Task<DomainMessage> {
     else {
         return Task::none();
     };
-    owner.authority_reading = true;
-    owner.next_authority = Instant::now() + Duration::from_secs(1);
+    let revision = runtime.begin_authority_read();
+    runtime.next_authority = Instant::now() + Duration::from_secs(1);
+    let support = runtime
+        .projection_supported
+        .filter(|_| Instant::now() < runtime.next_capability);
+    if support.is_none() {
+        runtime.next_capability = Instant::now() + Duration::from_secs(60);
+    }
     let run = owner.run;
     let endpoint = state.endpoint.generation;
     let api = owner.api.clone();
     Task::perform(
         async move {
-            let result = match api.companion_session().await {
-                Ok(session) => {
-                    match session.connected_own_authority(incarnation) {
-                        Ok(request) => request.send().await,
-                        Err(error) => Err(error),
-                    }
+            let result = async {
+                let session = api.companion_session().await?;
+                let projection_supported = match support {
+                    Some(supported) => supported,
+                    None => match session
+                        .connected_playback_capabilities()?
+                        .send()
+                        .await
+                    {
+                        Ok(capabilities) => {
+                            capabilities.playback_session_version
+                                == Some(PLAYBACK_SESSION_VERSION)
+                        }
+                        Err(error)
+                            if error.code.as_deref()
+                                == Some("unsupported_protocol") =>
+                        {
+                            false
+                        }
+                        Err(error) => return Err(error),
+                    },
+                };
+                if projection_supported {
+                    let sent_at = Instant::now();
+                    let projection = session
+                        .connected_own_playback(incarnation)?
+                        .send()
+                        .await?;
+                    Ok(AuthorityRead::Projection {
+                        projection,
+                        sent_at,
+                        received_at: Instant::now(),
+                    })
+                } else {
+                    Ok(AuthorityRead::Legacy(
+                        session
+                            .connected_own_authority(incarnation)?
+                            .send()
+                            .await?,
+                    ))
                 }
-                Err(error) => Err(error),
-            };
+            }
+            .await;
             Message::Authority {
                 run,
                 endpoint,
                 incarnation,
+                revision,
                 result,
             }
         },
@@ -545,251 +617,13 @@ fn refresh_authority(state: &mut State) -> Task<DomainMessage> {
     )
 }
 
-fn ordinary_input(input: &PlayerMessage) -> bool {
-    matches!(
-        input,
-        PlayerMessage::Play
-            | PlayerMessage::Pause
-            | PlayerMessage::PlayPause
-            | PlayerMessage::VideoClicked
-            | PlayerMessage::Seek(_)
-            | PlayerMessage::SeekTo(_)
-            | PlayerMessage::SeekRelative(_)
-            | PlayerMessage::SeekRelease
-            | PlayerMessage::SetVolume(_)
-            | PlayerMessage::AdjustVolume(_)
-            | PlayerMessage::SetMuted(_)
-            | PlayerMessage::ToggleMute
-            | PlayerMessage::AudioTrackSelected(_)
-            | PlayerMessage::SubtitleTrackSelected(_)
-            | PlayerMessage::CycleAudioTrack
-            | PlayerMessage::CycleSubtitleTrack
-            | PlayerMessage::CycleSubtitleSimple
-            | PlayerMessage::ToggleSubtitles
-            | PlayerMessage::NextEpisode
-            | PlayerMessage::PreviousEpisode
-            | PlayerMessage::Reload
-            | PlayerMessage::ChapterSelected(_)
-            | PlayerMessage::EditionSelected(_)
-            | PlayerMessage::SeekBarPressed
-            | PlayerMessage::SetPlaybackSpeed(_)
-            | PlayerMessage::MouseMoved(_)
-            | PlayerMessage::Stop
-            | PlayerMessage::StopForNavigation
-            | PlayerMessage::NavigateBack
-            | PlayerMessage::NavigateHome
-            | PlayerMessage::PlayExternal
-            | PlayerMessage::QualityProfileSelected(_)
-            | PlayerMessage::ToggleAppsinkBackend
-    )
-}
-fn generation_input(input: &PlayerMessage) -> bool {
-    matches!(
-        input,
-        PlayerMessage::Seek(_)
-            | PlayerMessage::SeekTo(_)
-            | PlayerMessage::SeekRelative(_)
-            | PlayerMessage::SeekRelease
-            | PlayerMessage::AudioTrackSelected(_)
-            | PlayerMessage::SubtitleTrackSelected(_)
-            | PlayerMessage::CycleAudioTrack
-            | PlayerMessage::CycleSubtitleTrack
-            | PlayerMessage::CycleSubtitleSimple
-            | PlayerMessage::ToggleSubtitles
-            | PlayerMessage::ChapterSelected(_)
-            | PlayerMessage::EditionSelected(_)
-    )
-}
-fn channel_source_input(
-    input: &crate::domains::ui::channels::ChannelsMessage,
-) -> bool {
-    use crate::domains::ui::channels::{
-        ChannelsMessage as C, authoring::personal::Message as P,
-    };
-    match input {
-        C::Start
-        | C::Resume
-        | C::Switch
-        | C::Next
-        | C::Exit
-        | C::Personal(
-            P::Play(_)
-            | P::Resume(_)
-            | P::NextTurn(_)
-            | P::Exit(_)
-            | P::RetryCurrent(_),
-        ) => true,
-        C::Scoped(_, inner) => channel_source_input(inner),
-        _ => false,
-    }
-}
-/// Called before domain admission, for both local and remote input.
-/// Queued inputs are process/connection bound and are never persisted or replayed.
-pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
-    use crate::domains::ui::{
-        messages::UiMessage, playback_ui::PlaybackMessage,
-    };
-    if matches!(
-        input,
-        DomainMessage::Player(
-            PlayerMessage::Stop
-                | PlayerMessage::StopForNavigation
-                | PlayerMessage::NavigateBack
-                | PlayerMessage::NavigateHome
-        )
-    ) {
-        // Stop/navigation closes output and cannot introduce duplicate playback.
-        // Fence the transfer synchronously, then let its sole driver join and
-        // retain factual closure asynchronously. Never replay queued inputs
-        // after this new explicit intent.
-        state.live_target.deferred.clear();
-        state.live_target.stop_pending |= state.live_target.reliable
-            && state.domains.player.state.native_owner_identity().is_some();
-        if let Some(receiver) =
-            state.domains.ui.state.companion_receiver.as_mut()
-        {
-            receiver.request_transfer_stop(&mut state.domains.player.state);
-        }
-        if let Some(id) = state.live_target.dispatching {
-            if let Some(pending) =
-                state.live_target.pending.iter_mut().find(|p| p.id == id)
-            {
-                pending.dispatched = true;
-            }
-        }
-        return false;
-    }
-    let (changes_source, generation_bound) = match input {
-        DomainMessage::Player(player) if ordinary_input(player) => {
-            if matches!(player, PlayerMessage::MouseMoved(_))
-                && !state.domains.player.state.dragging
-            {
-                return false;
-            }
-            (
-                !matches!(
-                    player,
-                    PlayerMessage::Pause
-                        | PlayerMessage::SetVolume(_)
-                        | PlayerMessage::AdjustVolume(_)
-                        | PlayerMessage::SetMuted(_)
-                        | PlayerMessage::ToggleMute
-                ),
-                generation_input(player)
-                    || matches!(
-                        player,
-                        PlayerMessage::MouseMoved(_)
-                            | PlayerMessage::SeekBarPressed
-                    ),
-            )
-        }
-        DomainMessage::Ui(UiMessage::Playback(
-            PlaybackMessage::PlayMediaWithId(_)
-            | PlaybackMessage::PlayMediaWithIdFromStart(_)
-            | PlaybackMessage::PlayMediaWithIdAt(..)
-            | PlaybackMessage::PlayMediaWithIdInMpv(_)
-            | PlaybackMessage::PlayMediaWithIdExternally(_)
-            | PlaybackMessage::PlaySeriesNextEpisode(_),
-        )) => (true, false),
-        DomainMessage::Ui(UiMessage::Channels(input))
-            if channel_source_input(input) =>
-        {
-            (true, false)
-        }
-        _ => return false,
-    };
-    let blocked = changes_source
-        && state
-            .domains
-            .ui
-            .state
-            .companion_receiver
-            .as_mut()
-            .is_some_and(|receiver| {
-                receiver.input_requires_transfer_resolution()
-            });
-    if blocked
-        || (!state.live_target.draining
-            && !state.live_target.deferred.is_empty())
-    {
-        let origin = state.live_target.dispatching;
-        let deadline = origin
-            .and_then(|id| {
-                state
-                    .live_target
-                    .pending
-                    .iter()
-                    .find(|p| p.id == id)
-                    .map(|p| p.deadline)
-            })
-            .unwrap_or_else(|| Instant::now() + Duration::from_secs(5));
-        if state.live_target.deferred.len() < live::MAX_PENDING {
-            let generation = generation_bound.then_some(
-                state.domains.player.state.playback_generation.get(),
-            );
-            state.live_target.deferred.push_back(DeferredInput {
-                input: input.clone(),
-                origin,
-                deadline,
-                generation,
-            });
-        }
-        return true;
-    }
-    if let Some(id) = state.live_target.dispatching {
-        if let Some(pending) =
-            state.live_target.pending.iter_mut().find(|p| p.id == id)
-        {
-            pending.dispatched = true;
-        }
-    }
-    false
-}
-pub fn drain_inputs(state: &mut State) -> Task<DomainMessage> {
-    if state.live_target.draining || state.live_target.deferred.is_empty() {
-        return Task::none();
-    }
-    if state
-        .domains
-        .ui
-        .state
-        .companion_receiver
-        .as_mut()
-        .is_some_and(|r| r.input_requires_transfer_resolution())
-    {
-        return Task::none();
-    }
-    state.live_target.draining = true;
-    let mut tasks = vec![];
-    for _ in 0..state.live_target.deferred.len() {
-        let Some(input) = state.live_target.deferred.pop_front() else {
-            break;
-        };
-        if input.deadline <= Instant::now()
-            || input.generation.is_some_and(|g| {
-                g != state.domains.player.state.playback_generation.get()
-            })
-            || input.origin.is_some_and(|id| {
-                !state.live_target.pending.iter().any(|p| p.id == id)
-            })
-        {
-            continue;
-        }
-        state.live_target.dispatching = input.origin;
-        tasks.push(crate::update::update(state, input.input));
-        state.live_target.dispatching = None;
-    }
-    state.live_target.draining = false;
-    Task::batch(tasks)
-}
-
 pub fn publish(state: &mut State) {
     if !state.is_authenticated || state.live_target.target.is_none() {
         return;
     }
-    if state.live_target.stop_pending {
+    if state.playback_runtime.stop_pending {
         let mut expired = Vec::new();
-        state.live_target.pending.retain(|p| {
+        state.playback_runtime.pending.retain(|p| {
             if Instant::now() >= p.deadline {
                 expired.push(p.id);
                 false
@@ -808,26 +642,29 @@ pub fn publish(state: &mut State) {
     }
     let context = crate::companion_receiver_root::inputs(state).0;
     let authoritative = if state.live_target.reliable {
-        state.domains.ui.state.companion_receiver.as_mut().and_then(
-            |receiver| {
+        state
+            .playback_runtime
+            .operations
+            .as_mut()
+            .and_then(|receiver| {
                 receiver.project_live_snapshot(
                     &mut state.domains.player.state,
                     context.clone(),
                 )
-            },
-        )
+            })
     } else {
         None
     };
     let player = &state.domains.player.state;
     let raw = player.playback_snapshot();
     let owner = &mut state.live_target;
+    let runtime = &mut state.playback_runtime;
     let mut snapshot = live::PlaybackState::idle(
         owner.last.sequence,
         player.playback_generation.get().max(1),
     );
     if owner.reliable {
-        if let Some(authority) = owner.authority.as_ref() {
+        if let Some(authority) = runtime.authority.as_ref() {
             snapshot.session = authority.session.clone();
             snapshot.control_epoch = authority.control_epoch;
         }
@@ -916,9 +753,13 @@ pub fn publish(state: &mut State) {
         };
     }
     if let Some(projected) = authoritative {
-        if let Some(authority) = owner.authority.as_mut() {
-            if authority.context == projected.context {
-                authority.control_epoch = projected.fence.control_epoch;
+        if let Some(authority) = runtime.authority.as_ref() {
+            if authority.context == projected.context
+                && authority.control_epoch < projected.fence.control_epoch
+            {
+                let mut advanced = authority.clone();
+                advanced.control_epoch = projected.fence.control_epoch;
+                runtime.replace_authority(advanced);
             }
         }
         snapshot.generation = projected.fence.local_generation;
@@ -933,73 +774,12 @@ pub fn publish(state: &mut State) {
         snapshot.selected_subtitle = projected.selected_subtitle;
         snapshot.capabilities = projected.capabilities;
     }
-    let mut completed = Vec::new();
-    owner.pending.retain(|pending| {
-        let observed = pending.dispatched
-            && match &pending.action {
-                Control::Stop => {
-                    snapshot.state == RuntimeState::Idle
-                        && owner.authority.as_ref().is_some_and(|a| {
-                            a.session.is_none() && a.context.is_none()
-                        })
-                }
-                Control::Play => snapshot.state == RuntimeState::Playing,
-                Control::Pause => snapshot.state == RuntimeState::Paused,
-                Control::SetVolume { level } => snapshot
-                    .volume
-                    .as_ref()
-                    .is_some_and(|v| v.level.abs_diff(*level) <= 1),
-                Control::SetMuted { muted } => {
-                    snapshot.volume.as_ref().is_some_and(|v| v.muted == *muted)
-                }
-                Control::Seek {
-                    generation,
-                    position_ms,
-                } => {
-                    snapshot.generation == *generation
-                        && snapshot.position.as_ref().is_some_and(|p| {
-                            p.position_ms.abs_diff(*position_ms) <= 1000
-                        })
-                        && raw
-                            .and_then(|s| s.last_seek_completion_sequence)
-                            .is_some_and(|s| s.get() > pending.seek_after)
-                }
-                Control::SelectAudio {
-                    generation,
-                    track_id,
-                } => {
-                    snapshot.generation == *generation
-                        && snapshot.selected_audio.as_ref() == Some(track_id)
-                }
-                Control::SelectSubtitle {
-                    generation,
-                    track_id,
-                } => {
-                    snapshot.generation == *generation
-                        && snapshot.selected_subtitle == *track_id
-                }
-            };
-        let obsolete = pending
-            .action
-            .generation()
-            .is_some_and(|g| g != snapshot.generation);
-        let expired = Instant::now() >= pending.deadline;
-        if observed || obsolete || expired {
-            completed.push((
-                pending.id,
-                if expired {
-                    ControlOutcome::Expired
-                } else if obsolete {
-                    ControlOutcome::Rejected
-                } else {
-                    ControlOutcome::Observed
-                },
-            ));
-            false
-        } else {
-            true
-        }
-    });
+    let completed = runtime.observe_commands(
+        &snapshot,
+        raw.and_then(|sample| sample.last_seek_completion_sequence)
+            .map(|sequence| sequence.get()),
+        Instant::now(),
+    );
     let mut structural = snapshot.clone();
     structural.position = owner.last.position.clone();
     if structural != owner.last
@@ -1030,6 +810,11 @@ pub fn publish(state: &mut State) {
 /// start a connection. Device selection belongs to the controller's account.
 pub fn revoke(state: &mut State) {
     let api = state.live_target.api.clone();
+    state.playback_runtime.disconnect();
+    state.playback_runtime.projection_supported = None;
+    state.playback_runtime.next_capability = Instant::now();
+    state.playback_runtime.deferred.clear();
+    state.playback_runtime.seen.clear();
     state.live_target = Owner::new(api);
 }
 pub fn accept_native_stop_authority(
@@ -1042,15 +827,41 @@ pub fn accept_native_stop_authority(
         .as_ref()
         .is_some_and(|t| t.receiver.incarnation == authority.incarnation)
     {
-        state.live_target.authority = Some(authority);
-        state.live_target.stop_pending = false;
-        state.live_target.next_authority = Instant::now();
+        state.playback_runtime.replace_authority(authority);
+        state.playback_runtime.stop_pending = false;
+        state.playback_runtime.next_authority = Instant::now();
         state.live_target.sent_at = Instant::now() - Duration::from_secs(1);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn handshake_failures_do_not_latch_legacy_and_legacy_probe_is_bounded() {
+        let mut negotiation = Negotiation::default();
+        assert_eq!(negotiation.next_version(), 2);
+        assert_eq!(
+            negotiation.next_version(),
+            2,
+            "a transport failure never chooses legacy"
+        );
+        negotiation.normal_close(2, false);
+        assert_eq!(negotiation.next_version(), 1);
+        assert_eq!(
+            negotiation.next_version(),
+            2,
+            "a legacy compatibility attempt never becomes permanent"
+        );
+        negotiation.normal_close(2, true);
+        assert_eq!(
+            negotiation.next_version(),
+            2,
+            "a welcomed v2 receiver reconnects as v2"
+        );
+        negotiation.normal_close(1, false);
+        assert_eq!(negotiation.next_version(), 2);
+    }
+
     use super::*;
     use ferrex_core::api::types::companion::{
         PresenceState, ReceiverPlatform, ReceiverPresence,
@@ -1059,42 +870,6 @@ mod tests {
         PlaybackCapabilities, PlaybackSnapshot, PlaybackTarget,
         SessionGeneration,
     };
-
-    #[tokio::test]
-    async fn stop_discards_deferred_seek_and_expired_input_never_replays() {
-        let mut app = State::new("http://127.0.0.1:9".into());
-        app.live_target.deferred.push_back(DeferredInput {
-            input: DomainMessage::Player(PlayerMessage::SeekTo(
-                Duration::from_secs(18),
-            )),
-            origin: None,
-            deadline: Instant::now() - Duration::from_secs(1),
-            generation: None,
-        });
-        drop(drain_inputs(&mut app));
-        assert!(app.live_target.deferred.is_empty());
-        assert!(
-            !app.domains.player.state.seeking,
-            "an expired seek cannot execute after a transfer resolves"
-        );
-        app.live_target.deferred.push_back(DeferredInput {
-            input: DomainMessage::Player(PlayerMessage::Pause),
-            origin: None,
-            deadline: Instant::now() + Duration::from_secs(5),
-            generation: None,
-        });
-        assert!(
-            !defer_input(
-                &mut app,
-                &DomainMessage::Player(PlayerMessage::NavigateBack)
-            ),
-            "Back must reach the ordinary player/navigation reducer immediately"
-        );
-        assert!(
-            app.live_target.deferred.is_empty(),
-            "old controls cannot run after Stop/Back"
-        );
-    }
 
     fn wire(state: &State, message: ServerMessage) -> DomainMessage {
         DomainMessage::LiveTarget(Message::Wire {
@@ -1113,7 +888,7 @@ mod tests {
         let storage = tempfile::tempdir().unwrap();
         let blocked = storage.path().join("not-a-directory");
         std::fs::write(&blocked, "fixture").unwrap();
-        app.domains.ui.state.companion_receiver =
+        app.playback_runtime.operations =
             Some(crate::domains::companion_receiver::shell::Coordinator::new(
                 ApiClient::new("http://127.0.0.1:9".into()),
                 blocked.clone(),
@@ -1176,7 +951,7 @@ mod tests {
             },
         );
         drop(crate::update::update(&mut app, input));
-        assert!(app.live_target.pending.is_empty());
+        assert!(app.playback_runtime.pending.is_empty());
         assert_eq!(
             app.domains
                 .player
@@ -1274,7 +1049,7 @@ mod tests {
             id: Uuid::new_v4(),
             ownership_revision: 1,
         };
-        app.live_target.authority = Some(ReceiverPlaybackAuthority {
+        app.playback_runtime.authority = Some(ReceiverPlaybackAuthority {
             incarnation,
             control_epoch: 9,
             session: Some(session.clone()),
@@ -1332,7 +1107,7 @@ mod tests {
             );
             drop(crate::update::update(&mut app, event));
             assert_eq!(
-                app.live_target
+                app.playback_runtime
                     .pending
                     .iter()
                     .any(|p| p.id == id && p.dispatched),
@@ -1358,7 +1133,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(
-            app.live_target.stop_pending,
+            app.playback_runtime.stop_pending,
             "native join alone cannot claim the server Stop acknowledgement"
         );
     }

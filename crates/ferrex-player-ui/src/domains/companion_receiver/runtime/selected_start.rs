@@ -1,4 +1,24 @@
 use super::*;
+
+/// Once the original idle owner is released, retries wait for its replacement;
+/// they must never enter the release branch again.
+#[derive(Debug)]
+pub(super) enum SelectedAdmission {
+    Acknowledged(ReceivedOperation),
+    Allocating {
+        received: ReceivedOperation,
+        retained: Option<RetiredExecutor>,
+    },
+}
+impl SelectedAdmission {
+    pub(super) fn into_retired_proof(self) -> Option<RetiredExecutor> {
+        match self {
+            Self::Acknowledged(_) => None,
+            Self::Allocating { retained, .. } => retained,
+        }
+    }
+}
+
 impl Runtime {
     pub(super) fn tick_selected(
         &mut self,
@@ -74,7 +94,15 @@ impl Runtime {
         {
             return Err(driver);
         }
-        if let Some(received) = self.selected_acknowledged.take() {
+        if let Some(admission) = self.selected_admission.take() {
+            let received = match admission {
+                SelectedAdmission::Acknowledged(received) => received,
+                SelectedAdmission::Allocating { received, retained } => {
+                    return self.prepare_selected_runtime(
+                        driver, received, retained, player,
+                    );
+                }
+            };
             if !driver.admits_pending_selection(&received) {
                 self.status = RuntimeStatus::NeedsRecovery;
                 return Err(driver);
@@ -179,21 +207,15 @@ impl Runtime {
         let (allocation, projected) = match prepared {
             Ok(value) => value,
             Err(_) => {
-                if let Some(proof) = retained {
-                    self.selected_closed = Some((received, proof));
-                } else {
-                    self.selected_acknowledged = Some(received);
-                }
+                self.selected_admission =
+                    Some(SelectedAdmission::Allocating { received, retained });
                 self.status = RuntimeStatus::NeedsRecovery;
                 return Err(driver);
             }
         };
         let Some(api) = self.source_api.clone() else {
-            if let Some(proof) = retained {
-                self.selected_closed = Some((received, proof));
-            } else {
-                self.selected_acknowledged = Some(received);
-            }
+            self.selected_admission =
+                Some(SelectedAdmission::Allocating { received, retained });
             self.status = RuntimeStatus::NeedsRecovery;
             return Err(driver);
         };

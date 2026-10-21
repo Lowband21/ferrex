@@ -103,7 +103,7 @@ pub fn update(
     {
         return Task::none();
     }
-    if crate::live_target::defer_input(state, &message) {
+    if crate::playback_runtime::defer_input(state, &message) {
         return Task::none();
     }
     let collection_before = match &state.domains.ui.state.view {
@@ -170,34 +170,6 @@ pub fn update(
     ) {
         crate::live_target::revoke(state);
         crate::companion_receiver_root::revoke(state);
-    }
-    if let DomainMessage::Player(player) = &message {
-        use crate::domains::player::messages::PlayerMessage;
-        if matches!(
-            player,
-            PlayerMessage::PlayPersonalChannelDirective { .. }
-                | PlayerMessage::PlayIdentifiedOrdinary { .. }
-                | PlayerMessage::PlayChannelDirective { .. }
-                | PlayerMessage::PlayMedia(_)
-                | PlayerMessage::PlayMediaWithId(_, _)
-                | PlayerMessage::ContinueMediaIfCurrent { .. }
-                | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
-                | PlayerMessage::NavigateBack
-                | PlayerMessage::NavigateHome
-                | PlayerMessage::Stop
-                | PlayerMessage::StopForNavigation
-                | PlayerMessage::NextEpisode
-                | PlayerMessage::PreviousEpisode
-                | PlayerMessage::Reload
-                | PlayerMessage::PlayExternal
-                | PlayerMessage::PlayExternalIfCurrent(_)
-                | PlayerMessage::SetStreamSource(_)
-                | PlayerMessage::QualityProfileSelected(_)
-                | PlayerMessage::EditionSelected(_)
-                | PlayerMessage::ToggleAppsinkBackend
-        ) {
-            crate::companion_receiver_root::local_intent(state);
-        }
     }
 
     // Process the message and collect any events
@@ -494,7 +466,7 @@ pub fn update(
         // Session expiry/revocation has the same callback boundary as logout.
         crate::live_target::revoke(state);
     }
-    tasks.push(crate::live_target::drain_inputs(state));
+    tasks.push(crate::playback_runtime::drain_inputs(state));
     crate::live_target::publish(state);
     tasks.push(
         crate::domains::ui::views::library_surface::card_summaries::reconcile(

@@ -16,7 +16,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
 fn subscription_inner(state: &State) -> Subscription<DomainMessage> {
     if state.endpoint.retiring {
         let drain = if state.endpoint.draining()
-            && state.domains.ui.state.companion_receiver.is_some()
+            && state.playback_runtime.has_receiver()
         {
             iced::time::every(std::time::Duration::from_millis(250))
                 .map(|_| DomainMessage::CompanionReceiverTick)

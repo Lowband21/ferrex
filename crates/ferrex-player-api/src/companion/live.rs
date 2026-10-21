@@ -17,6 +17,12 @@ pub struct Sender {
     session: CompanionSession,
     socket: SplitSink<Socket, Message>,
 }
+#[derive(Debug)]
+pub enum ReceiverEvent {
+    Message(ServerMessage),
+    Closed,
+}
+
 pub struct Receiver {
     session: CompanionSession,
     socket: SplitStream<Socket>,
@@ -94,6 +100,15 @@ impl Sender {
 }
 impl Receiver {
     pub async fn next(&mut self) -> Result<ServerMessage> {
+        match self.next_event().await? {
+            ReceiverEvent::Message(message) => Ok(message),
+            ReceiverEvent::Closed => Err(transport()),
+        }
+    }
+    /// A normal remote close is distinct from failed TLS/HTTP/IO negotiation.
+    /// Applications may use it for one compatibility probe without permanently
+    /// downgrading after an unrelated connection failure.
+    pub async fn next_event(&mut self) -> Result<ReceiverEvent> {
         loop {
             self.session.check_current()?;
             match tokio::time::timeout(
@@ -106,8 +121,12 @@ impl Receiver {
                 Some(Ok(Message::Text(text))) => {
                     self.session.check_current()?;
                     return serde_json::from_str(&text)
-                        .map_err(|_| transport());
+                        .map(ReceiverEvent::Message).map_err(|_| transport());
                 }
+                Some(Ok(Message::Close(frame))) if frame.as_ref().is_none_or(|frame| {
+                    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+                    matches!(frame.code, CloseCode::Normal | CloseCode::Away | CloseCode::Unsupported)
+                }) => return Ok(ReceiverEvent::Closed),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => return Err(transport()),
             }

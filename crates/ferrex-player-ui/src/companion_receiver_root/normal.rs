@@ -430,7 +430,7 @@ pub(crate) fn update(
                 return Task::none();
             };
             let task = super::receiver_update(state, value.message);
-            let ready=state.domains.ui.state.companion_receiver.as_ref().is_some_and(|r|r.status()==crate::domains::companion_receiver::runtime::RuntimeStatus::Ready);
+            let ready=state.playback_runtime.operations.as_ref().is_some_and(|r|r.status()==crate::domains::companion_receiver::runtime::RuntimeStatus::Ready);
             let next = match value.owner {
                 Owner::Ordinary => ordinary::connected::ack_returned(
                     state,

@@ -43,6 +43,32 @@ impl CompanionSession {
         )
         .map(|p| p.expect_id("/operation_id", request.command.operation_id))
     }
+    /// Session support is negotiated over HTTP, independently of live transport.
+    pub fn connected_playback_capabilities(
+        &self,
+    ) -> Result<PreparedCompanion<ConnectedServiceCapabilities>> {
+        self.read(format!("{ROOT}/capabilities?reliable_transfer_version=2&playback_session_version=1"))
+    }
+    pub fn connected_own_playback(
+        &self,
+        incarnation: Uuid,
+    ) -> Result<PreparedCompanion<SessionPlaybackProjection>> {
+        self.read(format!(
+            "{ROOT}/receivers/{incarnation}/playback?playback_session_version=1"
+        ))
+        .map(|p| {
+            p.expect_id("/output/incarnation", incarnation)
+                .expect_id("/observation/fence/incarnation", incarnation)
+        })
+    }
+    pub fn connected_grant_playback(
+        &self,
+        grant: Uuid,
+    ) -> Result<PreparedCompanion<SessionPlaybackProjection>> {
+        self.read(format!(
+            "{ROOT}/grants/{grant}/playback?playback_session_version=1"
+        ))
+    }
     pub fn connected_own_authority(
         &self,
         incarnation: Uuid,

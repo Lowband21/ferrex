@@ -20,8 +20,7 @@ pub(crate) fn inputs(
 }
 pub(crate) fn tick(state: &mut State) -> Task<DomainMessage> {
     let (context, progress) = inputs(state);
-    let Some(receiver) = state.domains.ui.state.companion_receiver.as_mut()
-    else {
+    let Some(receiver) = state.playback_runtime.operations.as_mut() else {
         return Task::none();
     };
     receiver.live_presence(
@@ -50,17 +49,14 @@ pub(crate) fn receiver_update(
     message: Message,
 ) -> Task<DomainMessage> {
     let (context, _) = inputs(state);
-    state
-        .domains
-        .ui
-        .state
-        .companion_receiver
-        .as_mut()
-        .map_or_else(Task::none, |receiver| {
+    state.playback_runtime.operations.as_mut().map_or_else(
+        Task::none,
+        |receiver| {
             receiver
                 .update(message, &mut state.domains.player.state, context)
                 .map(DomainMessage::CompanionReceiver)
-        })
+        },
+    )
 }
 pub(crate) fn update(
     state: &mut State,
@@ -72,8 +68,7 @@ pub(crate) fn update(
 /// Runs on the same coordinator, after its original update/tick. Each SDK keeps
 /// its own pending request, captured bytes, native return and factual receipt.
 pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
-    let Some(mut receiver) = state.domains.ui.state.companion_receiver.take()
-    else {
+    let Some(mut receiver) = state.playback_runtime.operations.take() else {
         return Task::none();
     };
     if let Some(authority) = receiver.take_stopped_authority() {
@@ -511,7 +506,7 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
             }
         }
     }
-    state.domains.ui.state.companion_receiver = Some(receiver);
+    state.playback_runtime.operations = Some(receiver);
     Task::batch(tasks)
 }
 fn accept(state: &mut State, value: Accepted) {
@@ -580,13 +575,13 @@ pub(crate) fn channel_read(
     pump(state)
 }
 pub(crate) fn local_intent(state: &mut State) {
-    if let Some(receiver) = state.domains.ui.state.companion_receiver.as_mut() {
+    if let Some(receiver) = state.playback_runtime.operations.as_mut() {
         receiver.local_intent(&mut state.domains.player.state);
     }
 }
 pub(crate) fn revoke(state: &mut State) {
     state.companion_api.invalidate_companion_sessions();
-    if let Some(receiver) = state.domains.ui.state.companion_receiver.as_mut() {
+    if let Some(receiver) = state.playback_runtime.operations.as_mut() {
         receiver.revoke(&mut state.domains.player.state);
     } else {
         state.domains.player.state.invalidate_companion_execution();
@@ -600,10 +595,8 @@ pub fn begin_endpoint_drain(state: &mut State) -> Task<DomainMessage> {
 }
 pub fn endpoint_drain_status(state: &State) -> crate::endpoint::DrainStatus {
     state
-        .domains
-        .ui
-        .state
-        .companion_receiver
+        .playback_runtime
+        .operations
         .as_ref()
         .map_or(crate::endpoint::DrainStatus::NoExecutorJoined, |receiver| {
             receiver.endpoint_drain_status()
@@ -630,8 +623,7 @@ pub fn endpoint_drain_message(
         ) => Some(message),
         _ => return None,
     };
-    let Some(receiver) = state.domains.ui.state.companion_receiver.as_mut()
-    else {
+    let Some(receiver) = state.playback_runtime.operations.as_mut() else {
         return Some(Task::none());
     };
     Some(

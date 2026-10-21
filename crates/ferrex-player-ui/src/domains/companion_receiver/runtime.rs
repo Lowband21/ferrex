@@ -98,7 +98,7 @@ pub struct Runtime {
     idle_allocation: Option<AllocatedNativeRuntime>,
     idle_capabilities: Option<Vec<ContextKind>>,
     next_idle_capabilities: Instant,
-    selected_acknowledged: Option<ReceivedOperation>,
+    selected_admission: Option<selected_start::SelectedAdmission>,
     selected_boundary: Option<SelectedNativeBoundary>,
     selected_closing: bool,
     source_needed: Option<PausedSource>,
@@ -333,7 +333,7 @@ impl Runtime {
             idle_allocation: None,
             idle_capabilities: None,
             next_idle_capabilities: now,
-            selected_acknowledged: None,
+            selected_admission: None,
             selected_boundary: None,
             selected_closing: false,
             source_needed: None,
@@ -399,12 +399,12 @@ impl Runtime {
     }
     fn commit_native_started(
         &mut self,
-        witness: SelectedNativeWitness,
+        witness: NativeStartedWitness,
         initial: u64,
         player: &mut PlayerDomainState,
     ) -> bool {
         match witness {
-            SelectedNativeWitness::Ordinary(witness) => {
+            NativeStartedWitness::Ordinary(witness) => {
                 let binding = witness.binding().clone();
                 if !player.commit_companion_started(witness, initial) {
                     return false;
@@ -414,7 +414,7 @@ impl Runtime {
                     initial_viewing_revision: initial,
                 });
             }
-            SelectedNativeWitness::Channel { native, context } => {
+            NativeStartedWitness::Channel { native, context } => {
                 if !player.commit_companion_channel_started(native) {
                     return false;
                 }
@@ -681,7 +681,16 @@ impl Runtime {
                 return;
             }
         }
-        if let Some((_, proof)) = self.selected_closed.take() {
+        let selected_proof = self
+            .selected_closed
+            .take()
+            .map(|(_, proof)| proof)
+            .or_else(|| {
+                self.selected_admission.take().and_then(
+                    selected_start::SelectedAdmission::into_retired_proof,
+                )
+            });
+        if let Some(proof) = selected_proof {
             self.retired_executor = Some(proof);
             return;
         }
@@ -1551,7 +1560,7 @@ impl Runtime {
             return self.tick_process_bootstrap(driver, player, context);
         }
         if self.pending_selected.is_some()
-            || self.selected_acknowledged.is_some()
+            || self.selected_admission.is_some()
             || self.selected_boundary.is_some()
             || self.selected_closed.is_some()
         {
@@ -1804,7 +1813,8 @@ impl Runtime {
                 Task::none()
             }
             Message::RetrySelectedAllocation => {
-                if self.selected_closed.is_some()
+                if (self.selected_closed.is_some()
+                    || self.selected_admission.is_some())
                     && self.status != RuntimeStatus::Revoked
                 {
                     self.status = RuntimeStatus::Ready;
@@ -2369,7 +2379,11 @@ impl Runtime {
                     }
                     IoOutcome::SelectedAcknowledged(result) => match result {
                         Ok(received) => {
-                            self.selected_acknowledged = Some(received)
+                            self.selected_admission = Some(
+                                selected_start::SelectedAdmission::Acknowledged(
+                                    received,
+                                ),
+                            )
                         }
                         Err(_) => self.status = RuntimeStatus::NeedsRecovery,
                     },

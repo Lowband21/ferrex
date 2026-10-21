@@ -420,12 +420,7 @@ fn admit_original_eof(
 
 use super::super::projection::ProjectedEmptyRuntime;
 use ferrex_player_playback::{
-    companion_receiver::{
-        AllocatedNativeRuntime, NativeChannelStartReadback,
-        NativeStartReadback, PendingNativeChannelStart, PendingNativeStart,
-        ReceiverPlaybackContext as NativeContext,
-    },
-    contract::PlaybackSource,
+    companion_receiver::AllocatedNativeRuntime, contract::PlaybackSource,
 };
 #[derive(Debug)]
 pub struct AuthorizedQueueStart {
@@ -451,34 +446,23 @@ pub enum QueuePreparation {
         receipt: QueueBoundaryReceipt,
     },
 }
-#[derive(Debug)]
-enum QueueNativePending {
-    Ordinary(PendingNativeStart),
-    Channel(PendingNativeChannelStart),
-}
+
 #[derive(Debug)]
 pub struct PendingQueueStart {
     permit: QueueBoundaryPermit,
-    native: QueueNativePending,
+    native: NativeLoad,
     initial: u64,
     run: Uuid,
     epoch: u64,
 }
 impl PendingQueueStart {
     pub fn abandon(self, player: &mut PlayerDomainState) {
-        match self.native {
-            QueueNativePending::Ordinary(p) => {
-                player.abandon_companion_start(p)
-            }
-            QueueNativePending::Channel(p) => {
-                player.abandon_companion_channel_start(p)
-            }
-        }
+        self.native.abandon(player);
     }
 }
 #[derive(Debug)]
 pub struct QueueStartedReport {
-    pub(super) witness: SelectedNativeWitness,
+    pub(super) witness: NativeStartedWitness,
     pub(super) initial: u64,
     operation: Uuid,
     request: ObservedCommand,
@@ -494,7 +478,7 @@ pub enum QueueExecutionReadback {
 }
 #[derive(Debug)]
 pub struct QueueReportReturn {
-    pub witness: SelectedNativeWitness,
+    pub witness: NativeStartedWitness,
     pub initial: u64,
     pub result: Result<QueueBoundaryReceipt, DriverError>,
 }
@@ -675,50 +659,16 @@ impl Driver {
         if Instant::now() >= authorization.deadline {
             return Err(DriverError::Expired);
         }
-        let native = match authorization.context {
-            PlaybackContext::Ordinary { binding } => {
-                QueueNativePending::Ordinary(
-                    player
-                        .submit_companion_ordinary_start(
-                            authorization.allocation,
-                            authorization.permit.execution_id,
-                            binding,
-                            source,
-                            Duration::from_millis(authorization.resume),
-                            authorization.deadline,
-                        )
-                        .map_err(|_| DriverError::Unknown)?,
-                )
-            }
-            PlaybackContext::FiniteChannel { ticket, .. } => {
-                QueueNativePending::Channel(
-                    player
-                        .submit_companion_channel_start(
-                            authorization.allocation,
-                            authorization.permit.execution_id,
-                            NativeContext::FiniteChannel(ticket.into()),
-                            source,
-                            Duration::from_millis(authorization.resume),
-                            authorization.deadline,
-                        )
-                        .map_err(|_| DriverError::Unknown)?,
-                )
-            }
-            PlaybackContext::PersonalChannel { ticket, .. } => {
-                QueueNativePending::Channel(
-                    player
-                        .submit_companion_channel_start(
-                            authorization.allocation,
-                            authorization.permit.execution_id,
-                            NativeContext::PersonalChannel(ticket),
-                            source,
-                            Duration::from_millis(authorization.resume),
-                            authorization.deadline,
-                        )
-                        .map_err(|_| DriverError::Unknown)?,
-                )
-            }
-        };
+        let native = NativeLoad::dispatch(
+            player,
+            authorization.allocation,
+            authorization.permit.execution_id,
+            authorization.context,
+            source,
+            Duration::from_millis(authorization.resume),
+            authorization.deadline,
+            Default::default(),
+        )?;
         Ok(PendingQueueStart {
             permit: authorization.permit,
             native,
@@ -740,59 +690,27 @@ impl Driver {
             pending.abandon(player);
             return QueueExecutionReadback::Unknown { operation };
         }
-        let (witness, snapshot) = match pending.native {
-            QueueNativePending::Ordinary(p) => {
-                match player.read_companion_start(p) {
-                    NativeStartReadback::Pending(p) => {
-                        return QueueExecutionReadback::Pending(
-                            PendingQueueStart {
-                                native: QueueNativePending::Ordinary(p),
-                                ..pending
-                            },
-                        );
-                    }
-                    NativeStartReadback::Unknown => {
-                        return QueueExecutionReadback::Unknown { operation };
-                    }
-                    NativeStartReadback::Started(w) => {
-                        let snapshot = projector
-                            .project_started(&w, &pending.permit.expected);
-                        (SelectedNativeWitness::Ordinary(w), snapshot)
-                    }
-                }
+        let (witness, snapshot) = match pending.native.observe(
+            player,
+            projector,
+            &pending.permit.expected,
+        ) {
+            NativeLoadReadback::Pending(native) => {
+                return QueueExecutionReadback::Pending(PendingQueueStart {
+                    native,
+                    ..pending
+                });
             }
-            QueueNativePending::Channel(p) => match player
-                .read_companion_channel_start(p)
-            {
-                NativeChannelStartReadback::Pending(p) => {
-                    return QueueExecutionReadback::Pending(
-                        PendingQueueStart {
-                            native: QueueNativePending::Channel(p),
-                            ..pending
-                        },
-                    );
-                }
-                NativeChannelStartReadback::Unknown => {
-                    return QueueExecutionReadback::Unknown { operation };
-                }
-                NativeChannelStartReadback::Started(w) => {
-                    let context = pending.permit.prepared.context();
-                    let snapshot = projector.project_channel_started(
-                        &w,
-                        context.clone(),
-                        &pending.permit.expected,
-                    );
-                    (
-                        SelectedNativeWitness::Channel { native: w, context },
-                        snapshot,
-                    )
-                }
-            },
+            NativeLoadReadback::Unknown => {
+                return QueueExecutionReadback::Unknown { operation };
+            }
+            NativeLoadReadback::Started { witness, snapshot } => {
+                (witness, snapshot)
+            }
         };
         let report = (|| {
             self.current()?;
             self.fence.check(pending.run, pending.epoch)?;
-            let snapshot = snapshot?;
             if witness.correlation() != pending.permit.execution_id
                 || witness.context() != pending.permit.prepared.context()
             {
@@ -860,7 +778,7 @@ impl Driver {
     pub async fn retry_queue_report(
         &mut self,
         operation: Uuid,
-        witness: &SelectedNativeWitness,
+        witness: &NativeStartedWitness,
     ) -> Result<QueueBoundaryReceipt, DriverError> {
         self.current()?;
         if self.live_owner != Some(witness.owner()) {

@@ -1,4 +1,5 @@
 use super::super::super::enrollment::tests::{Reply, serve};
+use super::super::native_load::native_context;
 use super::super::tests::receiver;
 use super::*;
 use ferrex_core::{
@@ -9,6 +10,7 @@ use ferrex_core::{
     },
     player_prelude::{MediaID, MovieID},
 };
+use ferrex_player_playback::companion_receiver::ReceiverPlaybackContext as NativeContext;
 fn ticket() -> ChannelPlaybackTicket {
     ChannelPlaybackTicket {
         directive_id: Uuid::from_u128(11),
@@ -97,8 +99,7 @@ fn channel_selected_prepared_identity_preserves_personal_policy_and_refuses_cros
     let (context, initial, resume) =
         admit_prepared_selection(&p, &action, Uuid::from_u128(9)).unwrap();
     assert_eq!((initial, resume), (0, 10));
-    let NativeContext::PersonalChannel(native) =
-        native_channel_context(&context).unwrap()
+    let NativeContext::PersonalChannel(native) = native_context(&context)
     else {
         panic!("personal identity lost")
     };

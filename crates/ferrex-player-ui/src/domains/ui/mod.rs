@@ -86,8 +86,6 @@ pub enum LibraryMaintenanceAction {
 /// UI domain state
 #[derive(Debug)]
 pub struct UIDomainState {
-    pub companion_receiver:
-        Option<crate::domains::companion_receiver::shell::Coordinator>,
     pub tenfoot_library: views::tenfoot::components::navigation::State,
     pub tenfoot_shell: shell_ui::tenfoot::ShellState,
     pub home_rows: home_rows::runtime::Controller,

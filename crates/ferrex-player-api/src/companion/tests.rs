@@ -931,3 +931,98 @@ async fn selected_failure_and_owned_queue_transport_keep_captured_session_and_ex
         "a latest account/selection cannot retarget captured receiver queue IO"
     );
 }
+
+#[tokio::test]
+async fn playback_projection_negotiates_http_and_checks_original_output_identity()
+ {
+    let incarnation = Uuid::from_u128(4);
+    let projection = json!({
+        "version": 1, "session": null,
+        "output": {"client_device_id":Uuid::from_u128(5), "incarnation":incarnation,
+            "executor_instance_id":null, "fence":{"incarnation":incarnation,"control_epoch":1,"local_generation":2}, "ownership_revision":null},
+        "observation": {"version":1,"fence":{"incarnation":incarnation,"control_epoch":1,"local_generation":2},
+            "sequence":3,"context":null,"state":"idle","position":null,"volume":null,
+            "audio_tracks":[],"subtitle_tracks":[],"selected_audio":null,"selected_subtitle":null,"capabilities":{"contexts":[],"actions":[]}},
+        "timeline":null,"blocker":null,"server_clock":{"clock_id":Uuid::from_u128(6),"received_at_us":10,"sent_at_us":12}
+    });
+    let reply = projection.clone();
+    let http = Http::new(move |request| {
+        if request.target.contains("/capabilities?") {
+            assert!(request.target.contains("playback_session_version=1"));
+            return Reply::data(
+                json!({"version":1,"contexts":[],"actions":[],"target_state":true,
+                "command_lifecycle":true,"queue":true,"transfer":true,"reliable_transfer_version":2,
+                "playback_session_version":1,"max_queue_entries":32,"max_event_page":32,
+                "command_seconds":30,"execution_seconds":15}),
+            );
+        }
+        assert!(
+            request
+                .target
+                .ends_with("/playback?playback_session_version=1")
+        );
+        Reply::data(reply.clone())
+    });
+    let (_, session) = http.session().await;
+    let capabilities = session
+        .connected_playback_capabilities()
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(capabilities.playback_session_version, Some(1));
+    let actual = session
+        .connected_own_playback(incarnation)
+        .unwrap()
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(serde_json::to_value(actual).unwrap(), projection);
+    let error = session
+        .connected_own_playback(Uuid::from_u128(99))
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.failure,
+        Failure::InvalidResponse,
+        "an old or different output cannot be adopted"
+    );
+    assert!(http.seen().iter().all(|request| request.method == "GET"));
+}
+
+#[tokio::test]
+async fn live_transport_distinguishes_normal_close_from_broken_connection() {
+    use super::live::{ReceiverEvent, connect};
+    use futures_util::SinkExt;
+    for normal in [true, false] {
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket =
+                tokio_tungstenite::accept_async(socket).await.unwrap();
+            if normal {
+                socket.close(None).await.unwrap();
+            }
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(token("synthetic-ws"))).await;
+        let (_, mut receiver) =
+            connect(client.companion_session().await.unwrap())
+                .await
+                .unwrap();
+        let event = receiver.next_event().await;
+        if normal {
+            assert!(matches!(event, Ok(ReceiverEvent::Closed)));
+        } else {
+            assert!(
+                event.is_err(),
+                "failed IO is not evidence of unsupported v2"
+            );
+        }
+        peer.await.unwrap();
+    }
+}

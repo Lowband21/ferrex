@@ -1088,11 +1088,7 @@ fn transfer_checkpoint_matches(
 
 use super::super::projection::ProjectedEmptyRuntime;
 use ferrex_player_playback::{
-    companion_receiver::{
-        AllocatedNativeRuntime, NativeChannelStartReadback,
-        NativeStartReadback, PendingNativeChannelStart, PendingNativeStart,
-    },
-    contract::PlaybackSource,
+    companion_receiver::AllocatedNativeRuntime, contract::PlaybackSource,
 };
 #[derive(Debug)]
 enum TransferStartPermit {
@@ -1152,15 +1148,11 @@ pub enum TransferDestinationPreparation {
         receipt: TransferReceipt,
     },
 }
-#[derive(Debug)]
-enum TransferNativePending {
-    Ordinary(PendingNativeStart),
-    Channel(PendingNativeChannelStart),
-}
+
 #[derive(Debug)]
 pub struct PendingTransferDestination {
     permit: TransferStartPermit,
-    native: TransferNativePending,
+    native: NativeLoad,
     context: PlaybackContext,
     initial: u64,
     run: Uuid,
@@ -1168,14 +1160,7 @@ pub struct PendingTransferDestination {
 }
 impl PendingTransferDestination {
     pub fn abandon(self, player: &mut PlayerDomainState) {
-        match self.native {
-            TransferNativePending::Ordinary(p) => {
-                player.abandon_companion_start(p)
-            }
-            TransferNativePending::Channel(p) => {
-                player.abandon_companion_channel_start(p)
-            }
-        }
+        self.native.abandon(player);
     }
 }
 #[derive(Debug)]
@@ -1187,7 +1172,7 @@ pub enum TransferDestinationReadback {
 #[derive(Debug)]
 pub struct TransferStartedReport {
     source_return: bool,
-    witness: SelectedNativeWitness,
+    witness: NativeStartedWitness,
     initial: u64,
     operation: Uuid,
     request: ObservedCommand,
@@ -1197,7 +1182,7 @@ pub struct TransferStartedReport {
 }
 #[derive(Debug)]
 pub struct TransferReportReturn {
-    pub witness: SelectedNativeWitness,
+    pub witness: NativeStartedWitness,
     pub initial: u64,
     pub result: Result<TransferReceipt, DriverError>,
 }
@@ -1372,7 +1357,6 @@ impl Driver {
         {
             return Err(DriverError::Fenced);
         }
-        let resume = Duration::from_millis(authorization.resume);
         let preferences = authorization.permit.reliable().map(|facts|
             ferrex_player_playback::companion_receiver::NativeStartPreferences {
                 paused: facts.desired_state == RuntimeState::Paused,
@@ -1380,36 +1364,16 @@ impl Driver {
                 subtitle_language: facts.track_preferences.subtitle_language.clone(),
                 subtitles_disabled: facts.track_preferences.subtitles_disabled,
             }).unwrap_or_default();
-        let native = match &authorization.context {
-            PlaybackContext::Ordinary { binding } => {
-                TransferNativePending::Ordinary(
-                    player
-                        .submit_companion_ordinary_start_with_preferences(
-                            authorization.allocation,
-                            authorization.permit.execution(),
-                            binding.clone(),
-                            source,
-                            resume,
-                            authorization.deadline,
-                            preferences,
-                        )
-                        .map_err(|_| DriverError::Unknown)?,
-                )
-            }
-            context => TransferNativePending::Channel(
-                player
-                    .submit_companion_channel_start_with_preferences(
-                        authorization.allocation,
-                        authorization.permit.execution(),
-                        super::selected_start::native_channel_context(context)?,
-                        source,
-                        resume,
-                        authorization.deadline,
-                        preferences,
-                    )
-                    .map_err(|_| DriverError::Unknown)?,
-            ),
-        };
+        let native = NativeLoad::dispatch(
+            player,
+            authorization.allocation,
+            authorization.permit.execution(),
+            authorization.context.clone(),
+            source,
+            Duration::from_millis(authorization.resume),
+            authorization.deadline,
+            preferences,
+        )?;
         Ok(PendingTransferDestination {
             permit: authorization.permit,
             native,
@@ -1432,59 +1396,24 @@ impl Driver {
             pending.abandon(player);
             return TransferDestinationReadback::Unknown { operation };
         }
-        let (witness, snapshot) = match pending.native {
-            TransferNativePending::Ordinary(native) => match player
-                .read_companion_start(native)
-            {
-                NativeStartReadback::Pending(native) => {
-                    return TransferDestinationReadback::Pending(
-                        PendingTransferDestination {
-                            native: TransferNativePending::Ordinary(native),
-                            ..pending
-                        },
-                    );
-                }
-                NativeStartReadback::Unknown => {
-                    return TransferDestinationReadback::Unknown { operation };
-                }
-                NativeStartReadback::Started(witness) => {
-                    let snapshot = projector
-                        .project_started(&witness, pending.permit.expected());
-                    (SelectedNativeWitness::Ordinary(witness), snapshot)
-                }
-            },
-            TransferNativePending::Channel(native) => match player
-                .read_companion_channel_start(native)
-            {
-                NativeChannelStartReadback::Pending(native) => {
-                    return TransferDestinationReadback::Pending(
-                        PendingTransferDestination {
-                            native: TransferNativePending::Channel(native),
-                            ..pending
-                        },
-                    );
-                }
-                NativeChannelStartReadback::Unknown => {
-                    return TransferDestinationReadback::Unknown { operation };
-                }
-                NativeChannelStartReadback::Started(witness) => {
-                    let snapshot = projector.project_channel_started(
-                        &witness,
-                        pending.context.clone(),
-                        pending.permit.expected(),
-                    );
-                    (
-                        SelectedNativeWitness::Channel {
-                            native: witness,
-                            context: pending.context.clone(),
-                        },
-                        snapshot,
-                    )
-                }
-            },
+        let (witness, snapshot) = match pending.native.observe(
+            player,
+            projector,
+            pending.permit.expected(),
+        ) {
+            NativeLoadReadback::Pending(native) => {
+                return TransferDestinationReadback::Pending(
+                    PendingTransferDestination { native, ..pending },
+                );
+            }
+            NativeLoadReadback::Unknown => {
+                return TransferDestinationReadback::Unknown { operation };
+            }
+            NativeLoadReadback::Started { witness, snapshot } => {
+                (witness, snapshot)
+            }
         };
         let captured = (|| {
-            let snapshot = snapshot?;
             if witness.correlation() != pending.permit.execution()
                 || witness.context() != pending.context
             {
@@ -1582,7 +1511,7 @@ impl Driver {
     pub async fn retry_transfer_report(
         &mut self,
         operation: Uuid,
-        witness: &SelectedNativeWitness,
+        witness: &NativeStartedWitness,
     ) -> Result<TransferReceipt, DriverError> {
         self.current()?;
         if self.recovered_transfers.contains(&operation)
@@ -1730,7 +1659,7 @@ fn transferred_context_matches(
 
 pub(crate) fn transfer_start_observed(
     receipt: &TransferReceipt,
-    witness: &SelectedNativeWitness,
+    witness: &NativeStartedWitness,
     source_return: bool,
 ) -> bool {
     if source_return {

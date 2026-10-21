@@ -18,6 +18,8 @@ pub mod endpoint;
 /// UI infrastructure such as shader widgets, testing helpers, and services.
 pub mod infra;
 pub mod live_target;
+/// Transport-independent native input and operation owner.
+pub mod playback_runtime;
 /// Central UI state facade used by views and reducers.
 pub mod state;
 /// UI subscription helpers.
