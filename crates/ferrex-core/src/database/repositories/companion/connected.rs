@@ -447,10 +447,11 @@ impl PostgresCompanionRepository {
         tx: &mut Tx<'_>,
         actor: CompanionActor,
         receiver: &ReceiverRow,
+        recovery_details: bool,
     ) -> Result<CompanionError> {
         let negotiated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receivers r JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.auth_session_id=$2 AND r.is_current AND NOT r.withdrawn)")
             .bind(actor.owner_id).bind(actor.auth_session_id).fetch_one(&mut **tx).await?;
-        if !negotiated {
+        if !recovery_details && !negotiated {
             return Ok(CompanionError::Conflict("receiver_busy"));
         }
         let row = sqlx::query("SELECT id,incarnation,receiver_client_device_id,document FROM companion_connected_operations WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) AND execution IN ('pending','authorized','unknown') ORDER BY id LIMIT 1")

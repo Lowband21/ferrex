@@ -103,6 +103,64 @@ class ReliableTransferWireTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun busyRejectionsKeepTheirExactBlockerAndNeverTurnRefreshOrRecoveryIntoAnotherPlaybackIntent() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val active = client(server, CompanionCommandJournal(temporary.newFolder())); active.liveProtocol(2)
+            server.enqueue(reply(capabilities().copy(actions = listOf(ActionKind.PlaySelected))))
+            assertTrue(active.capabilities() is CompanionHttpResult.Success); server.takeRequest()
+            val blocked = PlaybackBlocker(wireId(112), wireId(113), wireId(114), listOf(PlaybackRecoveryAction.WaitForSourceClosure), 7)
+            val cases = listOf(null, blocked, blocked.copy(recoveryActions = listOf(PlaybackRecoveryAction.WaitForDestinationClosure)),
+                blocked.copy(recoveryActions = listOf(PlaybackRecoveryAction.ChooseFreshPlayback)),
+                blocked.copy(recoveryActions = listOf(PlaybackRecoveryAction.ConfirmReplacement)))
+            for ((index, blocker) in cases.withIndex()) {
+                val base = original().transfer.operationId.let { java.util.UUID.fromString(it.value) }
+                val id = WireUuid(java.util.UUID(base.mostSignificantBits, base.leastSignificantBits + index).toString())
+                val wire = request().copy(operationId = id, action = Action.PlaySelected(
+                    StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, wireId(111)), StartIntent.Resume), Placement.Now))
+                val target = CompanionTarget(ReceiverKey(wireId(60).value, wire.expected.fence.incarnation.value), "Fixture", CompanionPlatform.AndroidTv, 10_000)
+                val selection = CompanionSelection(active.authority, target, wire.grantId.value, wire.grantRevision, 10_000, emptySet())
+                val operation = CompanionOperation(id.value, active.authority, 1, selection, null, null, null, null,
+                    CompanionCommand.PlayItem(CompanionStartTarget.Movie(wireId(111).value, CompanionStartIntent.Resume),
+                        com.ferrex.android.core.companion.Placement.Now), null, 1)
+                val body = """{"error":{"code":"receiver_busy","delivery":"rejected"${blocker?.let { ",\"blocker\":${connectedJson.encodeToString(it)}" } ?: ""}}}"""
+                server.enqueue(MockResponse().setResponseCode(409).setBody(body))
+                val completion = kotlinx.coroutines.CompletableDeferred<CompanionReceipt>()
+                val transport = ConnectedOperationTransport(this, active, capture = { wire })
+                transport.submit(operation) { completion.complete(it) }
+                val receipt = kotlinx.coroutines.withTimeout(5_000) { completion.await() }
+                assertEquals(CompanionOperationStatus.Rejected, receipt.status)
+                assertEquals(id.value, receipt.operationId)
+                assertEquals(blocker, receipt.failure!!.blocker)
+                assertEquals("receiver_busy", receipt.failure.reasonCode)
+                assertEquals(if (index in 1..3) CompanionProblemKind.PreviousPlaybackUnresolved else CompanionProblemKind.ReceiverBusy, receipt.failure.kind)
+                assertEquals(when (index) { 3 -> CompanionRecoveryAction.StartSeparately; 4 -> CompanionRecoveryAction.ChooseDevice; else -> CompanionRecoveryAction.Refresh }, receipt.failure.recovery)
+                val sent = server.takeRequest(); assertEquals("POST", sent.method)
+                assertEquals("/api/v1/companion/connected/commands?reliable_transfer_version=2", sent.path)
+                assertEquals(wire, connectedJson.decodeFromString<SubmitCommand>(sent.body.readUtf8()))
+                assertEquals(index + 2, server.requestCount) // Neither a blocker GET nor a replacement POST was inferred.
+            }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun oldCapabilityAndDowngradedLiveConnectionKeepTheLegacyCommandUrlAndOriginalBytes() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            for (live in listOf(1, 2)) {
+                val active = client(server, CompanionCommandJournal(temporary.newFolder())); active.liveProtocol(live)
+                server.enqueue(reply(capabilities().copy(actions = listOf(ActionKind.Seek), reliableTransferVersion = if (live == 1) 2 else null)))
+                assertTrue(active.capabilities() is CompanionHttpResult.Success); server.takeRequest()
+                val prepared = (active.prepare(request()) as CompanionHttpResult.Success).value
+                server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"receiver_busy","delivery":"rejected"}}"""))
+                assertTrue(active.submit(prepared) is CompanionHttpResult.Failure)
+                val sent = server.takeRequest()
+                assertEquals("/api/v1/companion/connected/commands", sent.path)
+                assertArrayEquals(prepared.originalBytes(), sent.body.readByteArray())
+            }
+            assertEquals(4, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
     @Test fun replacementConsentMustMatchTheExactDestinationSessionFrameAndQueue() {
         val start = original(); val busy = start.transfer.destination.copy(expected = start.transfer.destination.expected.copy(context = ordinary()))
         val transfer = start.transfer.copy(destination = busy)

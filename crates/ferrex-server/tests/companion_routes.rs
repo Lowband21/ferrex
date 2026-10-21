@@ -493,6 +493,8 @@ async fn live_route_presence_control_recovery_and_account_isolation(
         sequence: 1,
         target: target.key.clone(),
         incarnation: target.receiver.incarnation,
+        session: None,
+        control_epoch: 0,
         action: Control::Pause,
     };
     live_send(&mut controller, request.clone()).await?;
@@ -605,6 +607,8 @@ async fn live_route_presence_control_recovery_and_account_isolation(
             sequence: 2,
             target: target.key.clone(),
             incarnation: resumed.receiver.incarnation,
+            session: None,
+            control_epoch: 0,
             action: Control::Play,
         },
     )
@@ -651,5 +655,170 @@ async fn live_route_presence_control_recovery_and_account_isolation(
     drop(state);
     application_pool.close().await;
     pool.close().await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
+    pool: PgPool,
+) -> Result<()> {
+    use connected::*;
+    use ferrex_model::{MediaID, MovieID};
+    let (s, state, _temp) = server(pool.clone()).await?;
+    let account = owner(&pool).await?;
+    let (tv, _, _) = login(&pool, &state, account).await?;
+    let (phone, phone_session, _) = login(&pool, &state, account).await?;
+    let other_account = owner(&pool).await?;
+    let (other, _, _) = login(&pool, &state, other_account).await?;
+    let library = Uuid::now_v7();
+    let media = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths,auto_scan,watch_for_changes) VALUES($1,'Controller recovery fixture','movies',ARRAY['/fixture/recovery'],false,false)")
+        .bind(library).execute(&pool).await?;
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'movie',$4,'recovery.mkv',100)")
+        .bind(file).bind(library).bind(media).bind(format!("/fixture/recovery/{media}.mkv")).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,550,'Controller recovery fixture',1)")
+        .bind(media).bind(library).bind(file).execute(&pool).await?;
+    let registered = s
+        .post("/api/v1/companion/receivers")
+        .add_header("authorization", &tv)
+        .json(&register())
+        .await;
+    registered.assert_status_ok();
+    let target: ReceiverPresence =
+        serde_json::from_value(registered.json::<Value>()["data"].clone())?;
+    let snapshot = ReceiverSnapshot {
+        version: 1,
+        fence: ReceiverFence {
+            incarnation: target.incarnation,
+            control_epoch: 0,
+            local_generation: 1,
+        },
+        sequence: 1,
+        context: None,
+        state: RuntimeState::Idle,
+        position: None,
+        volume: None,
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        selected_audio: None,
+        selected_subtitle: None,
+        capabilities: ReceiverCapabilities {
+            contexts: vec![ContextKind::Ordinary],
+            actions: vec![ActionKind::PlaySelected],
+        },
+    };
+    s.put(&format!(
+        "/api/v1/companion/connected/receivers/{}/state",
+        target.incarnation
+    ))
+    .add_header("authorization", &tv)
+    .json(&snapshot)
+    .await
+    .assert_status_ok();
+    let selection = s
+        .post("/api/v1/companion/grants")
+        .add_header("authorization", &phone)
+        .json(&SelectTarget {
+            request_id: Uuid::now_v7(),
+            issued_at: Utc::now(),
+            target_device_session_id: target.device_session_id,
+            expected_incarnation: target.incarnation,
+        })
+        .await;
+    selection.assert_status_ok();
+    let selection: SelectionGrant =
+        serde_json::from_value(selection.json::<Value>()["data"].clone())?;
+    let connected = s
+        .post("/api/v1/companion/connected/grants")
+        .add_header("authorization", &phone)
+        .json(&ConnectSelection {
+            request_id: Uuid::now_v7(),
+            issued_at: Utc::now(),
+            selection_grant_id: selection.grant_id,
+            expected_revision: selection.revision as u64,
+        })
+        .await;
+    connected.assert_status_ok();
+    let grant: ConnectedGrant =
+        serde_json::from_value(connected.json::<Value>()["data"].clone())?;
+    let issued_at = Utc::now();
+    let mut command = SubmitCommand {
+        version: 1, operation_id: Uuid::now_v7(), issued_at, expires_at: issued_at+Duration::seconds(30),
+        grant_id: grant.grant_id, grant_revision: grant.revision, expected: snapshot.expected(),
+        action: Action::PlaySelected { target: StartTarget::OrdinaryMedia { media_id: MediaID::Movie(MovieID(media)), intent: ferrex_core::domain::watch::OrdinaryViewingStartIntent::Resume }, placement: Placement::Now },
+    };
+    let path = "/api/v1/companion/connected/commands";
+    let accepted = s
+        .post(path)
+        .add_header("authorization", &phone)
+        .json(&command)
+        .await;
+    accepted.assert_status_ok();
+    let accepted: CommandReceipt =
+        serde_json::from_value(accepted.json::<Value>()["data"].clone())?;
+    command.operation_id = Uuid::now_v7();
+    let native: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receivers WHERE owner_id=$1 AND auth_session_id=$2)")
+        .bind(account).bind(phone_session).fetch_one(&pool).await?;
+    assert!(
+        !native,
+        "controller has neither receiver enrollment nor executor"
+    );
+    let negotiated = format!("{path}?reliable_transfer_version=2");
+    s.post(&negotiated)
+        .json(&command)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let foreign = s
+        .post(&negotiated)
+        .add_header("authorization", &other)
+        .json(&command)
+        .await;
+    foreign.assert_status(StatusCode::NOT_FOUND);
+    assert!(foreign.json::<Value>()["error"].get("blocker").is_none());
+    let legacy = s
+        .post(path)
+        .add_header("authorization", &phone)
+        .json(&command)
+        .await;
+    legacy.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        legacy.json::<Value>()["error"],
+        json!({"code":"receiver_busy","delivery":"rejected"})
+    );
+    for version in [1, 999] {
+        let unsupported = s
+            .post(&format!("{path}?reliable_transfer_version={version}"))
+            .add_header("authorization", &phone)
+            .json(&command)
+            .await;
+        unsupported.assert_status(StatusCode::CONFLICT);
+        assert_eq!(
+            unsupported.json::<Value>()["error"],
+            json!({"code":"unsupported_protocol","delivery":"rejected"})
+        );
+    }
+    let rejected = s
+        .post(&negotiated)
+        .add_header("authorization", &phone)
+        .json(&command)
+        .await;
+    rejected.assert_status(StatusCode::CONFLICT);
+    let error = rejected.json::<Value>()["error"].clone();
+    assert_eq!(error["code"], "receiver_busy");
+    assert_eq!(error["delivery"], "rejected");
+    let blocker: PlaybackBlocker =
+        serde_json::from_value(error["blocker"].clone())?;
+    assert_eq!(blocker.operation_id, Some(accepted.operation_id));
+    assert_eq!(blocker.expected_sequence, Some(accepted.sequence));
+    assert_eq!(blocker.incarnation, Some(target.incarnation));
+    assert_eq!(blocker.client_device_id, Some(target.client_device_id));
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 1, "rejections must not create another command");
     Ok(())
 }

@@ -1169,24 +1169,56 @@ async fn reliable_legacy_unknown_allows_only_explicit_separate_start_without_cla
             },
         )
         .await?;
+    // Match a pre-upgrade transfer: no logical session row or added fields.
+    sqlx::query(
+        "DELETE FROM companion_playback_sessions WHERE owner_id=$1 AND id=$2",
+    )
+    .bind(f.owner)
+    .bind(original_session.id)
+    .execute(&pool)
+    .await?;
+    sqlx::query("UPDATE companion_connected_operations SET document=document-ARRAY['automatic_resume_revoked','logical_session'] WHERE owner_id=$1 AND kind='transfer'")
+        .bind(f.owner).execute(&pool).await?;
+    let sessions: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_playback_sessions WHERE owner_id=$1",
+    )
+    .bind(f.owner)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sessions, 0);
+    let original_incarnation = f.incarnation;
     selected_start::restart_idle_receiver(&mut f).await?;
-    executor(&f, f.receiver, f.incarnation).await?;
-    let controller = actor(&pool, f.owner).await?;
-    let enrolled = f
+    let middle = f.incarnation;
+    let middle_fence = f.snapshot.fence.clone();
+    let middle_executor = executor(&f, f.receiver, middle).await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let current_executor = executor(&f, f.receiver, f.incarnation).await?;
+    let closed = f
         .repo
-        .register(
-            controller,
-            RegisterReceiver {
+        .close_previous_connected_executor(
+            f.receiver,
+            f.incarnation,
+            ClosePreviousExecutor {
+                version: 1,
                 request_id: Uuid::now_v7(),
                 issued_at: Utc::now(),
-                expected_incarnation: None,
-                platform: ReceiverPlatform::AndroidPhone,
-                protocol_version: 1,
-                supported_actions: vec![],
+                previous_incarnation: middle,
+                expected: middle_fence,
+                executor_instance_id: current_executor,
+                proof: ExecutorClosureProof::ExclusiveProcessLock {
+                    witness_id: Uuid::now_v7(),
+                    exclusive_lock_id: Uuid::now_v7(),
+                    terminated_executor_instance_id: Some(middle_executor),
+                },
             },
         )
         .await?;
-    executor(&f, controller, enrolled.incarnation).await?;
+    assert!(closed.authority_retired && !closed.effect_unknown);
+    // Closing B cannot claim that original legacy A's unknown pause was closed.
+    let original_execution: String = sqlx::query_scalar("SELECT execution FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
+    assert_eq!(original_execution, "unknown");
+    let controller = actor(&pool, f.owner).await?;
     let selected = f
         .repo
         .select(
@@ -1239,9 +1271,39 @@ async fn reliable_legacy_unknown_allows_only_explicit_separate_start_without_cla
     );
     command.grant_id = grant.grant_id;
     command.grant_revision = grant.revision;
+    assert!(
+        matches!(
+            f.repo
+                .submit_connected_command(
+                    controller,
+                    &f.corpus,
+                    command.clone()
+                )
+                .await,
+            Err(CompanionError::Conflict("receiver_busy"))
+        ),
+        "unnegotiated legacy error stays unchanged"
+    );
+    assert!(matches!(
+        f.repo
+            .submit_connected_command_negotiated(
+                controller,
+                &f.corpus,
+                command.clone(),
+                Some(1)
+            )
+            .await,
+        Err(CompanionError::Conflict("unsupported_protocol"))
+    ));
+    // The controller has no receiver enrollment or native executor at all.
     let rejected = f
         .repo
-        .submit_connected_command(controller, &f.corpus, command.clone())
+        .submit_connected_command_negotiated(
+            controller,
+            &f.corpus,
+            command.clone(),
+            Some(2),
+        )
         .await
         .unwrap_err();
     let CompanionError::PlaybackBlocked {
@@ -1256,6 +1318,11 @@ async fn reliable_legacy_unknown_allows_only_explicit_separate_start_without_cla
     assert_eq!(
         serde_json::to_value(&blocker)?["expected_sequence"],
         unknown.sequence
+    );
+    assert_eq!(blocker.incarnation, Some(original_incarnation));
+    assert_eq!(
+        blocker.recovery_actions,
+        vec![PlaybackRecoveryAction::ChooseFreshPlayback]
     );
     let mut separate = SubmitSeparatePlayback {
         command: command.clone(),
@@ -1315,7 +1382,10 @@ async fn reliable_legacy_unknown_allows_only_explicit_separate_start_without_cla
     .bind(f.owner)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(closures, 0);
+    assert_eq!(closures, 1);
+    let original_closed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2)")
+        .bind(f.owner).bind(original_incarnation).fetch_one(&pool).await?;
+    assert!(!original_closed);
     f.snapshot = empty_after(&f.snapshot);
     let permit = authorize(&f, &command).await?;
     let prepared = permit.prepared.unwrap();
@@ -1347,6 +1417,13 @@ async fn reliable_legacy_unknown_allows_only_explicit_separate_start_without_cla
         .unwrap();
     assert_ne!(current.id, original_session.id);
     assert_eq!(current.ownership_revision, 1);
+    let controller_enrolled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receivers WHERE owner_id=$1 AND auth_session_id=$2)")
+        .bind(f.owner).bind(controller.auth_session_id).fetch_one(&pool).await?;
+    assert!(
+        !controller_enrolled,
+        "recovering controller stayed unenrolled through observed playback"
+    );
+
     Ok(())
 }
 

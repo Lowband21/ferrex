@@ -1841,7 +1841,12 @@ class ConnectedCompanionClient(
         } catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
         val result: CompanionHttpResult<CommandReceipt>
         try {
-            result = post(if (prepared.separate != null) "$CONNECTED/separate-starts" else "$CONNECTED/commands", prepared.body) { receipt -> matches(prepared.request, receipt) }
+            val path = when {
+                prepared.separate != null -> "$CONNECTED/separate-starts"
+                reliableAvailable() -> "$CONNECTED/commands?reliable_transfer_version=2"
+                else -> "$CONNECTED/commands"
+            }
+            result = post(path, prepared.body) { receipt -> matches(prepared.request, receipt) }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable + io) { runCatching { journal.transition(binding.authority, prepared.operationId, CompanionJournalPhase.Uncertain) } }
             throw cancelled

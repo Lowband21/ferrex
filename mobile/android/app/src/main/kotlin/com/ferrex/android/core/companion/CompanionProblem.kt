@@ -2,7 +2,7 @@ package com.ferrex.android.core.companion
 
 /** Keep the reason separate from delivery certainty: an unknown effect is never safe to retry. */
 enum class CompanionProblemKind { SourceUnreachable, DestinationUnavailable, SourcePauseUnknown, DestinationStartUnknown,
-    Expired, MoveCancelled, PlaybackChanged, QueueUnavailable, AuthenticationChanged, NotSupported, FailedBeforeEffect, ConnectionLost, Unconfirmed, UpgradeRequired, PreviousPlaybackUnresolved, DeviceRestarted, Unclassified }
+    Expired, MoveCancelled, PlaybackChanged, QueueUnavailable, AuthenticationChanged, NotSupported, FailedBeforeEffect, ConnectionLost, Unconfirmed, UpgradeRequired, PreviousPlaybackUnresolved, DeviceRestarted, ReceiverBusy, Unclassified }
 enum class CompanionRecoveryAction { Reconnect, CheckOriginal, ChooseDevice, Refresh, SignIn, StartSeparately }
 data class CompanionProblem(val kind: CompanionProblemKind, val recovery: CompanionRecoveryAction,
     val reasonCode: String? = null, val blocker: com.ferrex.android.core.companion.wire.PlaybackBlocker? = null)
@@ -18,6 +18,7 @@ internal fun companionProblem(code: String?, uncertain: Boolean = false): Compan
         "expired", "command_expired", "transfer_expired" -> CompanionProblemKind.Expired
         "binding_changed", "unauthorized", "forbidden", "authentication_required", "access_denied" -> CompanionProblemKind.AuthenticationChanged
         "reliable_transfer_required", "reliable_transfer_unsupported", "reliable_transfer_upgrade_required" -> CompanionProblemKind.UpgradeRequired
+        "receiver_busy" -> CompanionProblemKind.ReceiverBusy
         "destination_busy", "transfer_not_supported" -> CompanionProblemKind.NotSupported
         "previous_output_unresolved", "legacy_transfer_unresolved", "previous_executor_unproved", "playback_blocked" -> CompanionProblemKind.PreviousPlaybackUnresolved
         "receiver_restarted", "executor_changed", "receiver_incarnation_changed" -> CompanionProblemKind.DeviceRestarted
@@ -52,7 +53,7 @@ internal fun CompanionHttpResult.Failure.playbackProblem(uncertain: Boolean) = c
     }
     val kind = when {
         com.ferrex.android.core.companion.wire.PlaybackRecoveryAction.UpgradeReceiver in actions -> CompanionProblemKind.UpgradeRequired
-        problem.kind == CompanionProblemKind.Unclassified && actions.any { it in setOf(
+        problem.kind in setOf(CompanionProblemKind.Unclassified, CompanionProblemKind.ReceiverBusy) && actions.any { it in setOf(
             com.ferrex.android.core.companion.wire.PlaybackRecoveryAction.ChooseFreshPlayback,
             com.ferrex.android.core.companion.wire.PlaybackRecoveryAction.WaitForSourceClosure,
             com.ferrex.android.core.companion.wire.PlaybackRecoveryAction.WaitForDestinationClosure) } -> CompanionProblemKind.PreviousPlaybackUnresolved

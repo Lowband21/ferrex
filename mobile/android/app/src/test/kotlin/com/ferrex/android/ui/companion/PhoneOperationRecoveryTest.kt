@@ -72,6 +72,20 @@ class PhoneOperationRecoveryTest {
         }
     }
 
+    @Test fun bareBusyExplainsTheReservationAndRefreshesWithoutPollingAnInventedBlockerOrRepeatingPlay() {
+        var refreshed = false
+        render(CompanionPendingOperation(operation, CompanionOperationStatus.Rejected,
+            failure = CompanionProblem(CompanionProblemKind.ReceiverBusy, CompanionRecoveryAction.Refresh, "receiver_busy")),
+            check = { assertNull(it); refreshed = true }, choose = { error("Busy is not replacement consent") },
+            place = { error("Refresh must not repeat Play") }) { nodes ->
+            assertTrue(nodes.any { it.text().contains("still resolving another playback request") })
+            assertFalse(nodes.any { it.text().contains("request was rejected: receiver busy") })
+            nodes.single { it.text() == "Refresh playback" && it.config.getOrNull(SemanticsActions.OnClick) != null }
+                .config[SemanticsActions.OnClick].action!!.invoke()
+            assertTrue(refreshed)
+        }
+    }
+
     private fun render(pending: CompanionPendingOperation, check: (String?) -> Unit, choose: () -> Unit,
         place: () -> Unit, separate: (CompanionPendingOperation) -> Unit = {}, inspect: (List<SemanticsNode>) -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()

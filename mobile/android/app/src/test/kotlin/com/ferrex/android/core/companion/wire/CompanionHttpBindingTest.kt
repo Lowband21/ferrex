@@ -18,6 +18,43 @@ import org.junit.rules.TemporaryFolder
 
 class CompanionHttpBindingTest {
     @get:Rule val temporary = TemporaryFolder()
+    @Test fun serviceAliasRetainsItsCapturedHostAndSessionAndCannotSendThroughAnObsoleteOrigin() = runTest {
+        val server = MockWebServer(); server.start()
+        try {
+            val alias = server.url("/").newBuilder().host("ferrex.fixture.ts.net").build().toString().trimEnd('/')
+            val auth = AuthInterceptor().apply { beginAuthOperation(alias); setAccessToken("alias-fixture") }
+            val binding = requireNotNull(CompanionHttpBinding.capture(auth, alias, "account", "login", wireId(90).value,
+                wireId(91).value, wireId(92).value) { true })
+            val transport = OkHttpClient.Builder().dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String): List<java.net.InetAddress> {
+                    check(hostname == "ferrex.fixture.ts.net")
+                    return listOf(java.net.InetAddress.getByName("127.0.0.1"))
+                }
+            }).build()
+            val client = ConnectedCompanionClient(binding, transport, CompanionCommandJournal(temporary.newFolder()))
+            server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"receiver_busy","delivery":"rejected"}}"""))
+            val response = client.targets() as CompanionHttpResult.Failure
+            assertEquals(CompanionDelivery.ReadOnly, response.delivery); assertEquals("receiver_busy", response.code)
+            val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("ferrex.fixture.ts.net:${server.port}", sent.getHeader("Host"))
+            assertEquals("Bearer alias-fixture", sent.getHeader("Authorization"))
+            assertEquals("/api/v1/companion/targets", sent.path)
+            val live = binding.request("/api/v1/companion/live").build()
+            assertEquals("ferrex.fixture.ts.net", live.url.host)
+            assertEquals(sent.getHeader("Authorization"), live.header("Authorization"))
+            val direct = server.url("/").toString().trimEnd('/')
+            auth.beginAuthOperation(direct); auth.setAccessToken("direct-fixture")
+            val replacement = requireNotNull(CompanionHttpBinding.capture(auth, direct, "account", "login", wireId(90).value,
+                wireId(91).value, wireId(92).value) { true })
+            assertEquals(binding.authority.controllerDeviceSessionId, replacement.authority.controllerDeviceSessionId)
+            assertEquals(binding.authority.controllerClientDeviceId, replacement.authority.controllerClientDeviceId)
+            assertNotEquals(binding.authority.recoveryScope, replacement.authority.recoveryScope)
+            assertFalse(binding.current())
+            assertEquals(CompanionHttpFailure.BindingChanged, (client.targets() as CompanionHttpResult.Failure).reason)
+            assertEquals(1, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
     @Test fun refreshPreservesLocalUncertaintyWhenActualSessionReceiptReadbackReturnsNotFound() = runTest {
         val server = MockWebServer(); server.start()
         try {

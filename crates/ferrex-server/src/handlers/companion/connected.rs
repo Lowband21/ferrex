@@ -171,14 +171,14 @@ fn response<T: serde::Serialize>(
         .map_err(|e| Error(e, mutation, operation))
 }
 #[derive(Debug, Default, serde::Deserialize)]
-struct CapabilityNegotiation {
+struct ReliableNegotiation {
     reliable_transfer_version: Option<u16>,
 }
 async fn capabilities(
     State(s): State<AppState>,
     Extension(u): Extension<User>,
     Extension(c): Extension<ValidatedAuthSessionContext>,
-    Query(negotiation): Query<CapabilityNegotiation>,
+    Query(negotiation): Query<ReliableNegotiation>,
 ) -> Result<ConnectedServiceCapabilities> {
     if negotiation
         .reliable_transfer_version
@@ -267,11 +267,17 @@ async fn submit_command(
     Extension(corpus): Extension<
         ferrex_core::domain::content_access::AuthorizedCorpus,
     >,
+    Query(negotiation): Query<ReliableNegotiation>,
     Json(request): Json<SubmitCommand>,
 ) -> Result<CommandReceipt> {
     response(
         repo(&s)
-            .submit_connected_command(actor(u, c), &corpus, request)
+            .submit_connected_command_negotiated(
+                actor(u, c),
+                &corpus,
+                request,
+                negotiation.reliable_transfer_version,
+            )
             .await,
         true,
         "submit_command",

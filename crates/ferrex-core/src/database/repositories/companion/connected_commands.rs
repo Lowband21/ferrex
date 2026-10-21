@@ -569,6 +569,23 @@ impl PostgresCompanionRepository {
         corpus: &AuthorizedCorpus,
         request: SubmitCommand,
     ) -> Result<CommandReceipt> {
+        self.submit_connected_command_negotiated(actor, corpus, request, None)
+            .await
+    }
+    /// Recovery detail opt-in belongs to the controller request, independently
+    /// of whether that controller also owns a native receiver process.
+    pub async fn submit_connected_command_negotiated(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        request: SubmitCommand,
+        reliable_transfer_version: Option<u16>,
+    ) -> Result<CommandReceipt> {
+        if reliable_transfer_version
+            .is_some_and(|v| v != RELIABLE_TRANSFER_VERSION)
+        {
+            return Err(CompanionError::Conflict("unsupported_protocol"));
+        }
         let mut tx = self.connected_command_tx(actor).await?;
         // A historical immutable request reconciles before current expiry/CAS.
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
@@ -690,9 +707,13 @@ impl PostgresCompanionRepository {
         let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) AND execution IN ('pending','authorized','unknown'))")
             .bind(actor.owner_id).bind(grant.target_incarnation).bind(receiver.client_device_id).fetch_one(&mut *tx).await?;
         if busy && !queue_command {
-            return Err(
-                Self::connected_busy_error(&mut tx, actor, &receiver).await?
-            );
+            return Err(Self::connected_busy_error(
+                &mut tx,
+                actor,
+                &receiver,
+                reliable_transfer_version == Some(RELIABLE_TRANSFER_VERSION),
+            )
+            .await?);
         }
         Self::prune_connected_history(&mut tx, actor.owner_id).await?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1")

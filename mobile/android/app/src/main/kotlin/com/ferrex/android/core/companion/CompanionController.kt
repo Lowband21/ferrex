@@ -186,9 +186,17 @@ class CompanionController(
             val future = liveRequest?.invoke(command, displayed?.localGeneration ?: s.observation?.localGeneration ?: 0)
                 ?: return@synchronized failedFuture(IllegalStateException("Live connection unavailable"))
             val fence = readFence()
+            val priorNotice = s.operation
             mutable.value = state.value.copy(controlFailure = null)
             future.thenAccept { receipt -> synchronized(lock) {
-                if (fence != null && current(fence)) mutable.value = state.value.copy(controlFailure = receipt.failure)
+                if (fence != null && current(fence)) {
+                    val latest = state.value
+                    // A successful current control supersedes a previous terminal notice, not its journal history.
+                    // Never hide an unsettled move or a newer invocation that arrived before this acknowledgement.
+                    val dismiss = receipt.status == CompanionOperationStatus.Observed && latest.operation === priorNotice &&
+                        priorNotice?.status in setOf(CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded, CompanionOperationStatus.Observed)
+                    mutable.value = latest.copy(controlFailure = receipt.failure, operation = if (dismiss) null else latest.operation)
+                }
             } }
             return@synchronized future
         }

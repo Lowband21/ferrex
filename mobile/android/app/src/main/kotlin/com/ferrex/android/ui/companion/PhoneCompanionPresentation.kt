@@ -121,6 +121,7 @@ internal fun CompanionProblem.phoneMessage(): String = when (kind) {
     CompanionProblemKind.UpgradeRequired -> "This device needs an update before it can move playback safely. Update it or choose another device."
     CompanionProblemKind.PreviousPlaybackUnresolved -> "Previous playback could not be confirmed stopped. It may still be playing."
     CompanionProblemKind.DeviceRestarted -> "The device restarted. Check its current playback before choosing an action."
+    CompanionProblemKind.ReceiverBusy -> "This device is still resolving another playback request. Playback may continue there. Refresh playback to check the device."
     CompanionProblemKind.Unclassified -> "The request was rejected${reasonCode?.let { ": ${it.replace('_', ' ')}" } ?: ""}. Check the selected device."
     CompanionProblemKind.Unconfirmed -> "Playback is unconfirmed. Check the original request before starting anything else."
 }

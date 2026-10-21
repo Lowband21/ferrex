@@ -75,6 +75,46 @@ class CompanionControllerTest {
         assertEquals(tv.key, stopped!!.moveOwner!!.receiver)
     }
 
+    @Test fun successfulLiveControlDismissesOnlyThePreviousTerminalNoticeAndRetainsItsExactHistory() {
+        ready()
+        controller.request(CompanionCommand.PlayItem(CompanionStartTarget.Movie("fixture", CompanionStartIntent.Resume), Placement.Now))
+        val (original, callback) = submitted.single()
+        val busy = companionProblem("receiver_busy")
+        callback(CompanionReceipt(original.id, CompanionOperationStatus.Rejected, failure = busy))
+        controller.publishLive(listOf(tv, iced), tv, "connection", observation())
+        val completion = java.util.concurrent.CompletableFuture<CompanionReceipt>()
+        controller.liveRequest = { _, _ -> completion }
+        controller.request(CompanionCommand.Pause)
+        assertEquals(busy, com.ferrex.android.ui.companion.PhoneCompanionPresentation.from(controller.state.value, now).failure)
+        completion.complete(CompanionReceipt("live-pause", CompanionOperationStatus.Observed))
+        assertNull(com.ferrex.android.ui.companion.PhoneCompanionPresentation.from(controller.state.value, now).failure)
+        val retained = controller.state.value.operationJournal.single()
+        assertEquals(original, retained.operation); assertEquals(CompanionOperationStatus.Rejected, retained.status)
+        assertEquals(busy, retained.failure); assertEquals(1, submitted.size); assertTrue(reads.isEmpty())
+    }
+
+    @Test fun successfulLiveControlDoesNotHideANewerRejectionOrAnUnsettledMove() {
+        ready()
+        controller.publishLive(listOf(tv, iced), tv, "connection", observation())
+        val first = java.util.concurrent.CompletableFuture<CompanionReceipt>()
+        controller.liveRequest = { _, _ -> first }
+        controller.request(CompanionCommand.Pause)
+        controller.request(CompanionCommand.PlayItem(CompanionStartTarget.Movie("fixture", CompanionStartIntent.Resume), Placement.Now))
+        val (original, callback) = submitted.single()
+        callback(CompanionReceipt(original.id, CompanionOperationStatus.Rejected, failure = companionProblem("receiver_busy")))
+        first.complete(CompanionReceipt("earlier-pause", CompanionOperationStatus.Observed))
+        assertEquals(original, controller.state.value.operation!!.operation)
+        controller.request(CompanionCommand.Transfer(grant(iced)))
+        val (move, moveCallback) = submitted.last()
+        moveCallback(CompanionReceipt(move.id, CompanionOperationStatus.Unknown))
+        val second = java.util.concurrent.CompletableFuture<CompanionReceipt>()
+        controller.liveRequest = { _, _ -> second }
+        controller.request(CompanionCommand.Pause)
+        second.complete(CompanionReceipt("current-pause", CompanionOperationStatus.Observed))
+        assertEquals(move, controller.state.value.operation!!.operation)
+        assertEquals(CompanionOperationStatus.Unknown, controller.state.value.operation!!.status)
+    }
+
     @Test fun liveFailureSurvivesSamplesAndCannotLeakIntoAnotherSelection() {
         ready()
         controller.publishLive(listOf(tv, iced), tv, "connection", observation())
