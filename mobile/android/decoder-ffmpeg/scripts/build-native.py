@@ -24,10 +24,36 @@ TARGETS = {
 def run(args, cwd=None):
     subprocess.run(list(map(str, args)), cwd=cwd, check=True)
 
+def payload_error(abi, output, key, tools):
+    stamp = output / ".build-key"
+    library = output / "libffmpegJNI.so"
+    if not stamp.is_file() or stamp.read_text() != key:
+        return "missing or mismatched build fingerprint"
+    if not library.is_file():
+        return "missing libffmpegJNI.so"
+    with library.open("rb") as handle:
+        header = handle.read(20)
+    elf_class, machine = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183),
+        "x86": (1, 3), "x86_64": (2, 62)}[abi]
+    if len(header) != 20 or header[:4] != b"\x7fELF" or header[4] != elf_class or header[5] != 1 or int.from_bytes(header[18:20], "little") != machine:
+        return "invalid ELF library or wrong ABI"
+    try:
+        headers = subprocess.check_output([tools / "llvm-readelf", "-lW", library], text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "could not validate ELF load segments"
+    loads = [line.split() for line in headers.splitlines() if line.strip().startswith("LOAD ")]
+    if not loads or any(int(line[-1], 16) < 16384 for line in loads):
+        return "JNI library is not 16 KB aligned"
+    return None
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ndk", required=True, type=Path)
+    parser.add_argument("--build-dir", type=Path, default=ROOT / "build",
+        help="Gradle's actual decoder build directory, including native cache and generated JNI outputs")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--verify-only", action="store_true",
+        help="Validate every configured JNI payload and fingerprint without downloading or building")
     args = parser.parse_args()
     ndk = args.ndk.resolve()
     properties = (ndk / "source.properties").read_text()
@@ -37,8 +63,30 @@ def main():
     if not host:
         raise SystemExit("Build on Linux or macOS (or use the Nix shell).")
     tools = ndk / "toolchains/llvm/prebuilt" / host / "bin"
-    native = ROOT / "build/native"
-    downloads = ROOT / "build/native-downloads"
+    build = args.build_dir.resolve()
+    native = build / "native"
+    downloads = build / "native-downloads"
+    generated = build / "generated/jniLibs"
+    # The script, inputs and pinned NDK determine the cache. Failed builds never
+    # write a successful stamp or replace a previously complete JNI library.
+    fingerprint = hashlib.sha256()
+    for file in [Path(__file__), ROOT / "native-config.json", ROOT / "src/main/jni/ffmpeg_jni.cc"]:
+        fingerprint.update(file.read_bytes())
+    fingerprint.update(str(ndk).encode())
+    key = fingerprint.hexdigest()
+    payloads = {abi: payload_error(abi, generated / abi, key, tools) for abi in CONFIG["abis"]}
+    if args.verify_only:
+        for abi, error in payloads.items():
+            if error:
+                raise SystemExit(f"FFmpeg audio {abi}: {error} in {generated / abi}")
+        print(f"Verified {len(CONFIG['abis'])} FFmpeg JNI payloads in {generated}", flush=True)
+        return
+    if not any(payloads.values()):
+        print(f"FFmpeg audio: {len(payloads)} matching cached ABI payloads in {generated}", flush=True)
+        return
+    make = shutil.which("make")
+    if make is None:
+        raise SystemExit("GNU make is required for native compilation; use decoder-ffmpeg/shell.nix.")
     downloads.mkdir(parents=True, exist_ok=True)
     archive = downloads / f"ffmpeg-{CONFIG['ffmpeg']}.tar.xz"
     if not archive.exists():
@@ -51,13 +99,6 @@ def main():
         temporary.replace(archive)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != CONFIG["sha256"]:
         raise SystemExit("FFmpeg source checksum mismatch; refusing to build.")
-    # The script, inputs and pinned NDK determine the cache. Failed builds never
-    # write a successful stamp or replace a previously complete JNI library.
-    fingerprint = hashlib.sha256()
-    for file in [Path(__file__), ROOT / "native-config.json", ROOT / "src/main/jni/ffmpeg_jni.cc"]:
-        fingerprint.update(file.read_bytes())
-    fingerprint.update(str(ndk).encode())
-    key = fingerprint.hexdigest()
     source = native / f"ffmpeg-{CONFIG['ffmpeg']}"
     if not source.exists():
         native.mkdir(parents=True, exist_ok=True)
@@ -78,10 +119,10 @@ def main():
     ] + [f"--enable-decoder={decoder}" for decoder in CONFIG["decoders"]]
     for abi in CONFIG["abis"]:
         arch, cpu, target = TARGETS[abi]
-        output = ROOT / "build/generated/jniLibs" / abi
+        output = generated / abi
         stamp = output / ".build-key"
         library = output / "libffmpegJNI.so"
-        if stamp.exists() and stamp.read_text() == key and library.exists():
+        if payloads[abi] is None:
             print(f"FFmpeg audio {abi}: cached", flush=True)
             continue
         work = native / abi
@@ -95,7 +136,7 @@ def main():
             extra += ["--extra-cflags=-O2 -fPIC -ffunction-sections -fdata-sections -march=armv7-a -mfloat-abi=softfp"]
         print(f"Building FFmpeg audio {abi} ({jobs} jobs)", flush=True)
         run([source / "configure", *common, f"--arch={arch}", f"--cpu={cpu}", f"--cc={compiler}", *extra], work)
-        run(["make", f"-j{jobs}"], work)
+        run([make, f"-j{jobs}"], work)
         temporary = library.with_suffix(".so.tmp")
         run([
             tools / f"{target}{CONFIG['minSdk']}-clang++", "-std=c++17", "-O2", "-shared", "-fPIC",

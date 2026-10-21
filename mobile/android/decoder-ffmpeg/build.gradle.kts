@@ -4,6 +4,11 @@ plugins {
 
 val nativeConfig = providers.fileContents(layout.projectDirectory.file("native-config.json")).asText.get()
 val pinnedMedia3 = Regex("\"media3\": \"([^\"]+)\"").find(nativeConfig)!!.groupValues[1]
+val pinnedNdk = Regex("\"ndk\": \"([^\"]+)\"").find(nativeConfig)!!.groupValues[1]
+val nativeNdk = providers.environmentVariable("ANDROID_NDK_HOME")
+    .orElse(providers.environmentVariable("ANDROID_NDK_ROOT"))
+    .orElse(provider { android.sdkDirectory.resolve("ndk/$pinnedNdk").absolutePath })
+val generatedJni = layout.buildDirectory.dir("generated/jniLibs")
 check(libs.versions.media3.get() == pinnedMedia3) {
     "Update the vendored FFmpeg extension with the Media3 dependency; their versions must match."
 }
@@ -11,12 +16,21 @@ check(libs.versions.media3.get() == pinnedMedia3) {
 val buildAudioNative by tasks.registering(Exec::class) {
     inputs.files("native-config.json", "scripts/build-native.py")
     inputs.dir("src/main/jni")
-    outputs.dir(layout.buildDirectory.dir("generated/jniLibs"))
+    inputs.property("ndkPath", nativeNdk)
+    outputs.dir(generatedJni)
     doFirst {
-        val ndk = providers.environmentVariable("ANDROID_NDK_HOME").orNull
-            ?: providers.environmentVariable("ANDROID_NDK_ROOT").orNull
-            ?: android.sdkDirectory.resolve("ndk/28.2.13676358").absolutePath
-        commandLine("python3", "scripts/build-native.py", "--ndk", ndk)
+        commandLine("python3", "scripts/build-native.py", "--ndk", nativeNdk.get(),
+            "--build-dir", layout.buildDirectory.get().asFile.absolutePath)
+    }
+}
+
+// Verify even when a caller explicitly skips compilation to reuse a native cache.
+// An APK without the configured ABI payloads must never be a successful build.
+val verifyAudioNative by tasks.registering(Exec::class) {
+    dependsOn(buildAudioNative)
+    doFirst {
+        commandLine("python3", "scripts/build-native.py", "--ndk", nativeNdk.get(),
+            "--build-dir", layout.buildDirectory.get().asFile.absolutePath, "--verify-only")
     }
 }
 
@@ -33,10 +47,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/jniLibs"))
+    sourceSets.getByName("main").jniLibs.srcDir(generatedJni)
 }
 
-tasks.named("preBuild").configure { dependsOn(buildAudioNative) }
+tasks.named("preBuild").configure { dependsOn(verifyAudioNative) }
 
 dependencies {
     implementation("androidx.media3:media3-common:$pinnedMedia3")
