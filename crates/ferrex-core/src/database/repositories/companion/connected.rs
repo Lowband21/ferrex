@@ -266,8 +266,15 @@ impl PostgresCompanionRepository {
             snapshot,
         )
         .await?;
-        sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot,publication_receipt) VALUES($1,$2,$3,$4,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,publication_receipt=EXCLUDED.publication_receipt,updated_at=clock_timestamp()")
-            .bind(actor.owner_id).bind(incarnation).bind(snapshot.sequence as i64).bind(serde_json::to_value(&snapshot)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            incarnation,
+            snapshot,
+        )
+        .await?;
+        sqlx::query("UPDATE companion_connected_states SET publication_receipt=$3 WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).bind(serde_json::to_value(snapshot)?).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
         Ok(snapshot.clone())
     }

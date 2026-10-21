@@ -320,6 +320,31 @@ impl PostgresCompanionRepository {
             .await?;
         Self::begin_on(tx, actor).await
     }
+    /// One guarded native-state writer. Operation-specific authority and HTTP
+    /// replay admission remain with their owners; none may bypass native order.
+    pub(super) async fn write_connected_snapshot_on(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        incarnation: Uuid,
+        snapshot: &ReceiverSnapshot,
+    ) -> Result<()> {
+        snapshot.validate().map_err(admission)?;
+        if snapshot.fence.incarnation != incarnation {
+            return Err(CompanionError::Invalid("receiver_identity_mismatch"));
+        }
+        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?;
+        if let Some(previous) = previous {
+            let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
+            snapshot
+                .admit_native_revision_after(&previous)
+                .map_err(admission)?;
+        }
+        sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()")
+            .bind(owner).bind(incarnation).bind(snapshot.sequence as i64).bind(serde_json::to_value(snapshot)?).execute(&mut **tx).await?;
+        Ok(())
+    }
+
     pub(super) async fn snapshot_on(
         tx: &mut Tx<'_>,
         owner: Uuid,
@@ -1234,8 +1259,13 @@ impl PostgresCompanionRepository {
         };
         // Publish the actual authorization baseline and one-shot execution fact
         // in the same commit. An uncertain response never creates a new permit.
-        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(stored.incarnation).bind(request.snapshot.sequence as i64).bind(serde_json::to_value(&request.snapshot)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            stored.incarnation,
+            &request.snapshot,
+        )
+        .await?;
         Self::save_command(&mut tx, actor.owner_id, &stored).await?;
         Self::finish(tx, actor).await?;
         Ok(permit)
@@ -1333,8 +1363,13 @@ impl PostgresCompanionRepository {
         if stored.operation.receipt().sequence != before {
             // A first correlated completion may arrive behind passive status.
             // Settle its own evidence without rewinding the latest projection.
-            let publish_status = if report.snapshot.sequence >= latest.sequence
+            let publish_status = if report
+                .snapshot
+                .superseded_native_observation_by(&latest)
+                .map_err(admission)?
             {
+                false
+            } else if report.snapshot.sequence >= latest.sequence {
                 if stored.operation.admits_started_transition(&report, &latest)
                 {
                     true
@@ -1426,8 +1461,13 @@ impl PostgresCompanionRepository {
                     &report.snapshot,
                 )
                 .await?;
-                sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-                    .bind(actor.owner_id).bind(stored.incarnation).bind(report.snapshot.sequence as i64).bind(serde_json::to_value(&report.snapshot)?).execute(&mut *tx).await?;
+                Self::write_connected_snapshot_on(
+                    &mut tx,
+                    actor.owner_id,
+                    stored.incarnation,
+                    &report.snapshot,
+                )
+                .await?;
             }
             Self::save_command(&mut tx, actor.owner_id, &stored).await?;
         }

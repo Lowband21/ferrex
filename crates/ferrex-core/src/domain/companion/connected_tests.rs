@@ -418,3 +418,29 @@ fn connected_review_elapsed_authority_cannot_mint_execution() {
 
 #[path = "connected_transfer_tests.rs"]
 mod transfer_deadline;
+
+#[test]
+fn connected_native_observation_stamp_covers_context_across_authority_epoch_changes()
+ {
+    let mut baseline = snapshot();
+    baseline.native_observation_revision = Some(10);
+    let mut changed = baseline.clone();
+    changed.sequence += 1;
+    changed.fence.control_epoch += 1;
+    let Some(PlaybackContext::Ordinary { binding }) = &mut changed.context
+    else {
+        unreachable!()
+    };
+    binding.revision += 1;
+    assert_eq!(
+        changed.admit_after(&baseline),
+        Err(ConnectedError::ContextChanged)
+    );
+    changed.native_observation_revision = Some(11);
+    assert_eq!(changed.admit_after(&baseline), Ok(true));
+    changed.native_observation_revision = None;
+    assert_eq!(
+        changed.admit_after(&baseline),
+        Err(ConnectedError::ContextChanged)
+    );
+}

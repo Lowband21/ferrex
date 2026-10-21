@@ -479,3 +479,67 @@ async fn native_observation_compatibility(
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     Response::from_parts(parts, axum::body::Body::from(bytes))
 }
+
+#[cfg(test)]
+mod native_compatibility_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn legacy_nested_operation_queue_and_transfer_snapshots_stay_decodable()
+     {
+        let document = serde_json::json!({"data": {
+            "operation": {"snapshot": {"state": "paused", "native_observation_revision": 9}},
+            "queue": [{"runtime": {"state": "playing", "native_observation_revision": 10}}],
+            "transfer": {"source": {"snapshot": {"native_observation_revision": 11}}}
+        }});
+        let app = Router::new()
+            .route(
+                "/",
+                get({
+                    let document = document.clone();
+                    move || async move { Json(document) }
+                }),
+            )
+            .layer(axum::middleware::from_fn(native_observation_compatibility));
+        for modern in [false, true] {
+            let uri = if modern {
+                "/?native_observation_version=1"
+            } else {
+                "/"
+            };
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            let decoded: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap();
+            if modern {
+                assert_eq!(decoded, document);
+            } else {
+                assert_eq!(
+                    decoded["data"]["operation"]["snapshot"],
+                    serde_json::json!({"state":"paused"})
+                );
+                assert_eq!(
+                    decoded["data"]["queue"][0]["runtime"],
+                    serde_json::json!({"state":"playing"})
+                );
+                assert_eq!(
+                    decoded["data"]["transfer"]["source"]["snapshot"],
+                    serde_json::json!({})
+                );
+            }
+        }
+    }
+}

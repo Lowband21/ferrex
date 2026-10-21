@@ -876,5 +876,45 @@ async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
     .fetch_one(&pool)
     .await?;
     assert_eq!(count, 1, "rejections must not create another command");
+    let mut stamped = snapshot.clone();
+    stamped.sequence += 1;
+    stamped.native_observation_revision = Some(5);
+    let published = s.put(&format!("/api/v1/companion/connected/receivers/{}/state?native_observation_version=1", target.incarnation))
+        .add_header("authorization", &tv).json(&stamped).await;
+    published.assert_status_ok();
+    assert_eq!(
+        published.json::<Value>()["data"]["native_observation_revision"],
+        5
+    );
+    let legacy_projection = s
+        .get(&projection_path)
+        .add_header("authorization", &phone)
+        .await;
+    legacy_projection.assert_status_ok();
+    assert!(
+        legacy_projection.json::<Value>()["data"]["observation"]
+            .get("native_observation_revision")
+            .is_none()
+    );
+    let modern_projection = s
+        .get(&format!("{projection_path}&native_observation_version=1"))
+        .add_header("authorization", &phone)
+        .await;
+    modern_projection.assert_status_ok();
+    assert_eq!(
+        modern_projection.json::<Value>()["data"]["observation"]["native_observation_revision"],
+        5
+    );
+    let modern_caps = s.get("/api/v1/companion/connected/capabilities?native_observation_version=1").add_header("authorization", &phone).await;
+    modern_caps.assert_status_ok();
+    assert_eq!(
+        modern_caps.json::<Value>()["data"]["native_observation_version"],
+        1
+    );
+    assert!(
+        old_caps.json::<Value>()["data"]
+            .get("native_observation_version")
+            .is_none()
+    );
     Ok(())
 }

@@ -269,8 +269,13 @@ impl PostgresCompanionRepository {
             &queue,
         )
         .await?;
-        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(stored.incarnation).bind(request.runtime.sequence as i64).bind(serde_json::to_value(&request.runtime)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            stored.incarnation,
+            &request.runtime,
+        )
+        .await?;
         Self::save_boundary(&mut tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt;
         Self::finish(tx, actor).await?;
@@ -350,7 +355,13 @@ impl PostgresCompanionRepository {
             .observe(report.clone())
             .map_err(admission)?
         {
-            let publish = if report.snapshot.sequence >= latest.sequence {
+            let publish = if report
+                .snapshot
+                .superseded_native_observation_by(&latest)
+                .map_err(admission)?
+            {
+                false
+            } else if report.snapshot.sequence >= latest.sequence {
                 if latest.context.is_none()
                     && latest.fence == report.snapshot.fence
                 {
@@ -426,8 +437,13 @@ impl PostgresCompanionRepository {
                     )
                     .await?;
                 }
-                sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-                .bind(actor.owner_id).bind(stored.incarnation).bind(report.snapshot.sequence as i64).bind(serde_json::to_value(&report.snapshot)?).execute(&mut *tx).await?;
+                Self::write_connected_snapshot_on(
+                    &mut tx,
+                    actor.owner_id,
+                    stored.incarnation,
+                    &report.snapshot,
+                )
+                .await?;
             }
             Self::save_boundary(&mut tx, actor.owner_id, &stored).await?;
         }

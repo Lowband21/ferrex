@@ -590,3 +590,82 @@ async fn live_native_observation_and_timeline_share_one_snapshot_without_mixing_
     assert!(coherent.timeline.is_none());
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn late_stamped_completion_settles_original_receipt_without_rewinding_native_state(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    f.snapshot.sequence += 1;
+    f.snapshot.native_observation_revision = Some(100);
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let request = command(&f, Action::Pause);
+    let permit = seed_historical_control(&pool, &f, &request, true)
+        .await?
+        .unwrap();
+    let mut report = observed(&f, &permit);
+    report.snapshot.native_observation_revision = Some(101);
+    // Pause completed, but the receiver resumed before that correlated report
+    // arrived. Live delivery retains the HTTP cursor, so the report's HTTP
+    // sequence is higher while its native revision is older.
+    let state = PlaybackState {
+        native_observation_revision: Some(102),
+        sequence: 1,
+        generation: f.snapshot.fence.local_generation,
+        context: f.snapshot.context.clone(),
+        state: RuntimeState::Playing,
+        position: f.snapshot.position.clone(),
+        volume: f.snapshot.volume.clone(),
+        audio_tracks: f.snapshot.audio_tracks.clone(),
+        subtitle_tracks: f.snapshot.subtitle_tracks.clone(),
+        selected_audio: f.snapshot.selected_audio.clone(),
+        selected_subtitle: f.snapshot.selected_subtitle.clone(),
+        capabilities: ReceiverCapabilities::default(),
+        session: None,
+        control_epoch: f.snapshot.fence.control_epoch,
+    };
+    f.repo
+        .project_live_playback_state(f.receiver, f.incarnation, state)
+        .await?;
+    let before = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    let watch_before = watch_snapshot(&pool, f.owner).await?;
+    let receipt = f
+        .repo
+        .observe_connected_command(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            report.clone(),
+        )
+        .await?;
+    assert_eq!(receipt.operation_id, request.operation_id);
+    assert_eq!(receipt.execution, Execution::Observed);
+    assert_eq!(
+        f.repo
+            .observe_connected_command(
+                f.receiver,
+                &f.corpus,
+                request.operation_id,
+                report
+            )
+            .await?,
+        receipt
+    );
+    let after = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert_eq!(after.observation, before.observation);
+    assert_eq!(after.timeline, before.timeline);
+    assert!(
+        after.blocker.is_none(),
+        "factual completion releases execution claim"
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, watch_before);
+    Ok(())
+}

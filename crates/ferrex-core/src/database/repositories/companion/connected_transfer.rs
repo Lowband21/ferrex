@@ -1076,8 +1076,13 @@ impl PostgresCompanionRepository {
             .observe_source(packet.clone(), Self::now(&mut tx).await?)
             .map_err(admission)?
         {
-            sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-                .bind(actor.owner_id).bind(source.incarnation).bind(packet.snapshot.sequence as i64).bind(serde_json::to_value(&packet.snapshot)?).execute(&mut *tx).await?;
+            Self::write_connected_snapshot_on(
+                &mut tx,
+                actor.owner_id,
+                source.incarnation,
+                &packet.snapshot,
+            )
+            .await?;
             Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
         }
         let receipt = stored.operation.receipt;
@@ -1364,8 +1369,13 @@ impl PostgresCompanionRepository {
             &destination_queue,
         )
         .await?;
-        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(destination.incarnation).bind(packet.runtime.sequence as i64).bind(serde_json::to_value(&packet.runtime)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            destination.incarnation,
+            &packet.runtime,
+        )
+        .await?;
         Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt;
         Self::finish(tx, actor).await?;
@@ -1448,7 +1458,13 @@ impl PostgresCompanionRepository {
         if report.snapshot.fence != latest.fence {
             return Err(CompanionError::Conflict("context_changed"));
         }
-        let publish = if report.snapshot.sequence > latest.sequence {
+        let publish = if report
+            .snapshot
+            .superseded_native_observation_by(&latest)
+            .map_err(admission)?
+        {
+            false
+        } else if report.snapshot.sequence > latest.sequence {
             if latest.context.is_some() {
                 report.snapshot.admit_after(&latest).map_err(admission)?;
             }
@@ -1499,8 +1515,13 @@ impl PostgresCompanionRepository {
             }
         }
         if publish {
-            sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(destination.incarnation).bind(report.snapshot.sequence as i64).bind(serde_json::to_value(&report.snapshot)?).execute(&mut *tx).await?;
+            Self::write_connected_snapshot_on(
+                &mut tx,
+                actor.owner_id,
+                destination.incarnation,
+                &report.snapshot,
+            )
+            .await?;
         }
         Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt;

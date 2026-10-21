@@ -232,8 +232,13 @@ impl PostgresCompanionRepository {
         }
         sqlx::query("DELETE FROM companion_active_sessions WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(destination.incarnation).execute(&mut *tx).await?;
-        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(destination.incarnation).bind(packet.runtime.sequence as i64).bind(serde_json::to_value(&packet.runtime)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            destination.incarnation,
+            &packet.runtime,
+        )
+        .await?;
         Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt;
         Self::finish(tx, actor).await?;
@@ -325,8 +330,13 @@ impl PostgresCompanionRepository {
         }
         sqlx::query("DELETE FROM companion_active_sessions WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(incarnation).execute(&mut *tx).await?;
-        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).bind(request.snapshot.sequence as i64).bind(serde_json::to_value(&request.snapshot)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            incarnation,
+            &request.snapshot,
+        )
+        .await?;
         let authority = Self::own_playback_authority_on(
             &mut tx,
             actor.owner_id,

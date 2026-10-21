@@ -387,8 +387,13 @@ impl PostgresCompanionRepository {
         stored.operation.recovery_successor = Some(successor);
         sqlx::query("UPDATE companion_receivers SET control_epoch=control_epoch+1 WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(stored.accepted.destination.incarnation).execute(&mut *tx).await?;
-        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(source.incarnation).bind(request.runtime.sequence as i64).bind(serde_json::to_value(&request.runtime)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            source.incarnation,
+            &request.runtime,
+        )
+        .await?;
         // Retire the original pair first, then reserve the actual current source
         // incarnation for the linked successor under the shared unique index.
         Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
@@ -445,8 +450,19 @@ impl PostgresCompanionRepository {
             {
                 return Err(CompanionError::Conflict("context_changed"));
             }
-            sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-                .bind(actor.owner_id).bind(source.incarnation).bind(report.snapshot.sequence as i64).bind(serde_json::to_value(&report.snapshot)?).execute(&mut *tx).await?;
+            if !report
+                .snapshot
+                .superseded_native_observation_by(&latest)
+                .map_err(admission)?
+            {
+                Self::write_connected_snapshot_on(
+                    &mut tx,
+                    actor.owner_id,
+                    source.incarnation,
+                    &report.snapshot,
+                )
+                .await?;
+            }
             Self::save_transfer(&mut tx, actor.owner_id, &stored).await?;
         }
         let receipt = stored.operation.receipt;

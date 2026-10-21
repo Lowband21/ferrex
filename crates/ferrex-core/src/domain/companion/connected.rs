@@ -303,23 +303,7 @@ impl ReceiverSnapshot {
         {
             return Err(ConnectedError::ContextChanged);
         }
-        match (
-            self.native_observation_revision,
-            previous.native_observation_revision,
-        ) {
-            (None, Some(_)) => return Err(ConnectedError::ContextChanged),
-            (Some(new), Some(old))
-                if self.fence.local_generation
-                    == previous.fence.local_generation =>
-            {
-                if new < old
-                    || (new == old && !self.same_native_facts(previous))
-                {
-                    return Err(ConnectedError::ContextChanged);
-                }
-            }
-            _ => {}
-        }
+        self.admit_native_revision_after(previous)?;
         if self.fence == previous.fence
             && !compatible_context(&previous.context, &self.context)
         {
@@ -343,8 +327,56 @@ impl ReceiverSnapshot {
         Ok(())
     }
 
+    /// Every persistence path applies this stamp guard, including correlated
+    /// operation completions whose domain admission can cross context changes.
+    pub(crate) fn admit_native_revision_after(
+        &self,
+        previous: &Self,
+    ) -> Result<()> {
+        if self.fence.incarnation != previous.fence.incarnation
+            || self.fence.local_generation < previous.fence.local_generation
+        {
+            return Err(ConnectedError::ContextChanged);
+        }
+        match (
+            self.native_observation_revision,
+            previous.native_observation_revision,
+        ) {
+            (None, Some(_)) => return Err(ConnectedError::ContextChanged),
+            (Some(new), Some(old))
+                if self.fence.local_generation
+                    == previous.fence.local_generation =>
+            {
+                if new < old
+                    || (new == old && !self.same_native_facts(previous))
+                {
+                    return Err(ConnectedError::ContextChanged);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Correlated completion may settle its own immutable receipt behind a
+    /// newer passive native observation. Keep exact operation fencing and check
+    /// that the newer observation genuinely admits after the historical one.
+    pub(crate) fn superseded_native_observation_by(
+        &self,
+        newer: &Self,
+    ) -> Result<bool> {
+        if self.fence == newer.fence
+            && matches!((self.native_observation_revision, newer.native_observation_revision), (Some(old), Some(new)) if old < new)
+        {
+            newer.admit_native_after(self)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn same_native_facts(&self, other: &Self) -> bool {
-        self.state == other.state
+        self.context == other.context
+            && self.state == other.state
             && self.position == other.position
             && self.volume == other.volume
             && self.audio_tracks == other.audio_tracks

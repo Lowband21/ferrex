@@ -392,8 +392,13 @@ impl PostgresCompanionRepository {
                 .map_err(admission)?;
             None
         };
-        sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(stored.incarnation).bind(packet.runtime.sequence as i64).bind(serde_json::to_value(&packet.runtime)?).execute(&mut *tx).await?;
+        Self::write_connected_snapshot_on(
+            &mut tx,
+            actor.owner_id,
+            stored.incarnation,
+            &packet.runtime,
+        )
+        .await?;
         Self::save_command(&mut tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt().clone();
         Self::finish(tx, actor).await?;

@@ -118,3 +118,41 @@ fn rejected_live_input_cannot_execute_later_when_sequence_or_session_recovers()
     ));
     assert!(receiver_rx.try_recv().is_err());
 }
+
+#[test]
+fn native_stamps_are_delivered_only_to_protocol_three_recipient() {
+    let hub = LiveHub::default();
+    let (target, mut state) = source();
+    state.native_observation_revision = Some(77);
+    let receiver = Uuid::now_v7();
+    let (mut receiver_rx, _) =
+        hub.attach_versioned(receiver, Uuid::now_v7(), target.clone(), 3);
+    drain(&mut receiver_rx);
+    let mut recipients = vec![];
+    for version in [1, 2, 3] {
+        let id = Uuid::now_v7();
+        let mut remote = target.clone();
+        remote.key.client_device_id = Uuid::now_v7();
+        let (mut rx, _) =
+            hub.attach_versioned(id, Uuid::now_v7(), remote, version);
+        drain(&mut rx);
+        assert!(hub.receive(
+            id,
+            ClientMessage::Subscribe {
+                target: Some(target.key.clone())
+            }
+        ));
+        recipients.push((version, rx));
+    }
+    assert!(hub.receive(receiver, ClientMessage::Publish { state }));
+    for (version, mut rx) in recipients {
+        let frame = serde_json::to_value(rx.try_recv().unwrap()).unwrap();
+        if version == 3 {
+            assert_eq!(frame["state"]["native_observation_revision"], 77);
+        } else {
+            assert!(
+                frame["state"].get("native_observation_revision").is_none()
+            );
+        }
+    }
+}

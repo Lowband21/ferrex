@@ -338,31 +338,6 @@ impl PostgresCompanionRepository {
         )
         .await?;
         state.control_epoch = epoch as u64;
-        // HTTP and socket publication counters are independent. Retain the
-        // HTTP cursor and advertised durable actions, but commit actual native
-        // facts to the same snapshot used by admission and controller reads.
-        // Legacy live-only publishers do not manufacture a durable cursor.
-        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
-        if let Some(previous) = previous {
-            let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
-            let mut observed = previous.clone();
-            observed.native_observation_revision =
-                state.native_observation_revision;
-            observed.fence.local_generation = state.generation;
-            observed.fence.control_epoch = state.control_epoch;
-            observed.context = state.context.clone();
-            observed.state = state.state;
-            observed.position = state.position.clone();
-            observed.volume = state.volume.clone();
-            observed.audio_tracks = state.audio_tracks.clone();
-            observed.subtitle_tracks = state.subtitle_tracks.clone();
-            observed.selected_audio = state.selected_audio.clone();
-            observed.selected_subtitle = state.selected_subtitle.clone();
-            observed.admit_native_after(&previous).map_err(admission)?;
-            sqlx::query("UPDATE companion_connected_states SET snapshot=$3,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
-                .bind(actor.owner_id).bind(incarnation).bind(serde_json::to_value(&observed)?).execute(&mut *tx).await?;
-        }
         sqlx::query("UPDATE companion_receivers SET live_observation_sequence=$3,live_output_generation=$4 WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(incarnation).bind(state.sequence as i64).bind(state.generation as i64).execute(&mut *tx).await?;
         state.session = if let Some(context) = &state.context {
@@ -400,6 +375,36 @@ impl PostgresCompanionRepository {
             .await?
             .session
         };
+        // HTTP and socket publication counters are independent. Retain the
+        // HTTP cursor and advertised durable actions, but commit actual native
+        // facts to the same snapshot used by admission and controller reads.
+        // Legacy live-only publishers do not manufacture a durable cursor.
+        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
+        if let Some(previous) = previous {
+            let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
+            let mut observed = previous.clone();
+            observed.native_observation_revision =
+                state.native_observation_revision;
+            observed.fence.local_generation = state.generation;
+            observed.fence.control_epoch = state.control_epoch;
+            observed.context = state.context.clone();
+            observed.state = state.state;
+            observed.position = state.position.clone();
+            observed.volume = state.volume.clone();
+            observed.audio_tracks = state.audio_tracks.clone();
+            observed.subtitle_tracks = state.subtitle_tracks.clone();
+            observed.selected_audio = state.selected_audio.clone();
+            observed.selected_subtitle = state.selected_subtitle.clone();
+            observed.admit_native_after(&previous).map_err(admission)?;
+            Self::write_connected_snapshot_on(
+                &mut tx,
+                actor.owner_id,
+                incarnation,
+                &observed,
+            )
+            .await?;
+        }
         Self::finish(tx, actor).await?;
         Ok(state)
     }
