@@ -115,6 +115,11 @@ impl Coordinator {
             .as_ref()
             .is_none_or(|r| r.live_control_epoch_current(epoch))
     }
+    pub fn native_publication_deferred(&self) -> bool {
+        self.runtime
+            .as_ref()
+            .is_some_and(Runtime::native_publication_deferred)
+    }
     pub fn project_live_snapshot(
         &mut self,
         player: &mut PlayerDomainState,

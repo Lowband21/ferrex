@@ -19,7 +19,8 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
     private val result: (WireUuid, LiveOutcome, Long?) -> Unit,
     private val authority: () -> ReceiverPlaybackAuthority? = { null },
     private val stop: suspend (LiveServerMessage.Execute, Long) -> Boolean = { _, _ -> false },
-    private val nativeObservationEnabled: () -> Boolean = { false }) {
+    private val nativeObservationEnabled: () -> Boolean = { false },
+    private val publicationWithheld: () -> Boolean = { false }) {
     private var sequence = 0L
     private var last: LivePlaybackState? = null
     private var active = false
@@ -53,12 +54,13 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
         val snapshot = LivePlaybackState(sequence, facts.generation, facts.context, facts.state,
             facts.position, facts.volume, facts.audio, facts.subtitles, facts.selectedAudio, facts.selectedSubtitle,
             ReceiverCapabilities(emptyList(), facts.actions), authority()?.session, authority()?.controlEpoch ?: 0, facts.observationRevision.takeIf { nativeObservationEnabled() })
-        if (force || snapshot != last) { last = snapshot.copy(sequence = ++sequence); if (active) publish(requireNotNull(last)) }
+        if (force || snapshot != last) { last = snapshot.copy(sequence = ++sequence); if (active && !publicationWithheld()) publish(requireNotNull(last)) }
         return requireNotNull(last)
     }
     fun execute(request: LiveServerMessage.Execute, deadline: Long) {
         seen.entries.removeAll { it.value <= now() }
         if (request.id in seen) return
+        if (publicationWithheld() && request.action != LiveControl.Stop) { result(request.id, LiveOutcome.Rejected, null); return }
         if (!active || deadline <= now() || requests.size >= 64 || seen.size >= 256) { result(request.id, LiveOutcome.Rejected, null); return }
         val ownership = authority()
         fun authorityCurrent(): Boolean = if (request.session == null && request.controlEpoch == 0L) true else {

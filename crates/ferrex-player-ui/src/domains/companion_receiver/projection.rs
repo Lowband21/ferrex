@@ -48,7 +48,7 @@ impl ProjectedEof {
         &self.native
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SnapshotProjector {
     identity: ReceiverIdentity,
     epoch: u64,

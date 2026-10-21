@@ -113,7 +113,9 @@ internal class ReceiverNativeSnapshotOwner(
         return true
     }
     /** Actual private snapshot remains available for Authorize; periodic publication waits for correlated Started. */
-    fun publicSnapshot(): ReceiverSnapshot? = if (allocationWithheld || sourceContinuationWithheld) null else snapshot()
+    fun publicationWithheld(): Boolean = host.localMutationSequence == localMutationSequence &&
+        (allocationWithheld || sourceContinuationWithheld || pendingStartedFence != null)
+    fun publicSnapshot(): ReceiverSnapshot? = if (publicationWithheld()) null else snapshot()
     fun confirmCancelledSource(source: ReceiverSnapshot): Boolean {
         val actual = capture(null, confirmed = false) ?: return false
         if (scope.predecessorClosureWitness == null || !transferContextCompatible(source.context, actual.context) || actual.state != RuntimeState.Paused || actual.fence != source.fence) return false

@@ -127,6 +127,7 @@ internal class ServiceReceiverSession(
     fun authorizationSnapshot(): ReceiverAuthorizationSnapshot? = executor.authorizationSnapshot(scope)
     init { host.receiverAudioRecoveryAllowed = { executor.audioDecoderRecoveryAllowed() } }
     private fun accepting() = executor.acceptsFreshScope(scope)
+    fun nativePublicationWithheld() = snapshots.publicationWithheld()
     fun publicationSnapshot(): ReceiverSnapshot? = if (accepting()) native.publicationSnapshot() else null
     fun closePublication() = snapshots.close()
     suspend fun refreshPosition(): ReceiverSnapshot? = if (accepting()) native.refreshPosition()?.takeIf { accepting() } else null

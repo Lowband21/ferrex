@@ -665,7 +665,15 @@ pub fn publish(state: &mut State) {
     if !state.is_authenticated || state.live_target.target.is_none() {
         return;
     }
-    if state.playback_runtime.stop_pending {
+    if state.playback_runtime.stop_pending
+        || state
+            .playback_runtime
+            .operations
+            .as_ref()
+            .is_some_and(|receiver| receiver.native_publication_deferred())
+    {
+        // No transport may expose a replacement allocation before its original
+        // command authorization is committed or conclusively reconciled.
         expire_pending_controls(state);
         return;
     }

@@ -33,11 +33,11 @@ mod queue_boundary;
 mod replacement;
 mod transfer;
 pub use transfer::*;
+mod native_load;
 mod retirement;
 mod selected_start;
-mod native_load;
-use native_load::{NativeLoad, NativeLoadReadback};
 pub use native_load::NativeStartedWitness;
+use native_load::{NativeLoad, NativeLoadReadback};
 pub use queue_boundary::{
     AuthorizedQueueStart, AwaitQueueRuntime, NormalEofContinuation,
     NormalEofDelegation, PendingQueueStart, QueueEofDecision, QueueEofReturn,
@@ -49,8 +49,8 @@ use replacement::is_source_boundary;
 pub use retirement::PendingRetirement;
 pub use selected_start::{
     AuthorizedSelectedStart, PendingSelectedStart, SelectedExecutionReadback,
-    SelectedFailureReturn, SelectedPreparation,
-    SelectedReportReturn, SelectedStartedReport,
+    SelectedFailureReturn, SelectedPreparation, SelectedReportReturn,
+    SelectedStartedReport,
 };
 
 #[derive(Debug, Clone)]
@@ -122,6 +122,11 @@ impl From<JournalError> for DriverError {
 pub struct ReceivedOperation {
     operation: Uuid,
     run: Uuid,
+}
+impl ReceivedOperation {
+    pub(super) fn operation_id(&self) -> Uuid {
+        self.operation
+    }
 }
 #[derive(Debug)]
 pub struct AcknowledgedEpoch {

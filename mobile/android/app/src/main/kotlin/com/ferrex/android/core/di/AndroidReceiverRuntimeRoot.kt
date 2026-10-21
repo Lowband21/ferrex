@@ -47,6 +47,7 @@ internal class AndroidReceiverRuntimeRoot(
     private val processClosures = mutableMapOf<WireUuid, ClosePreviousExecutor>()
     private val closedProcesses = mutableSetOf<WireUuid>()
     private var stopping = false
+    fun nativePublicationWithheld() = native?.session?.nativePublicationWithheld() == true
     fun nativeObservationEnabled() = client?.nativeObservationAvailable() == true
 
     fun liveAuthority(): ReceiverPlaybackAuthority? = ownAuthority?.takeIf { authority ->

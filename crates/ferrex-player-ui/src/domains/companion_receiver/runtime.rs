@@ -468,6 +468,9 @@ impl Runtime {
         player: &mut PlayerDomainState,
         context: Option<PlaybackContext>,
     ) -> Option<ReceiverSnapshot> {
+        if self.native_publication_deferred() {
+            return None;
+        }
         self.native_observation_protocol(self.native_observation_protocol);
         let projector = self.projector.as_mut()?;
         // A getter witness may already be sealed while waiting for the next
@@ -2411,6 +2414,12 @@ impl Runtime {
                         }
                     }
                     IoOutcome::SelectedAuthorized { result, .. } => {
+                        let confirmed = match result.as_ref() {
+                            Ok((SelectedPreparation::Load(_), _)) => true,
+                            Ok((SelectedPreparation::Facts { reply: ChannelStartReply::Facts { receipt, .. }, .. }, _)) => selected_start::authorization_committed_or_retired(receipt),
+                            _ => false,
+                        };
+                        self.finish_selected_authorization(confirmed);
                         match result {
                             Ok((
                                 SelectedPreparation::Load(authorization),
@@ -2600,6 +2609,7 @@ impl Runtime {
                         }
                     }
                     IoOutcome::Reconciled(Ok(receipt)) => {
+                        self.reconcile_selected_publication(&receipt);
                         self.publish_accepted_source(
                             &driver,
                             receipt.operation_id,

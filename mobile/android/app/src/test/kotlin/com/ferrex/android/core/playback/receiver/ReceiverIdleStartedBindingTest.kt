@@ -7,6 +7,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.companion.*
 import com.ferrex.android.core.companion.wire.*
 import com.ferrex.android.core.playback.*
 import com.ferrex.android.core.playback.ordinary.*
@@ -80,6 +81,11 @@ class ReceiverIdleStartedBindingTest {
                 1, "2026-10-14T12:00:30Z", PresenceState.Fresh), 4, 3, null, "2026-10-14T12:00:00Z")
             val snapshots = ReceiverNativeSnapshotOwner(host, scope, facts, backgroundScope, idleOrdinaryStartAvailable = { true })
             val port = Media3ReceiverNativePort(host, snapshots, ordinary) { route }
+            val published = mutableListOf<LivePlaybackState>()
+            val outcomes = mutableMapOf<WireUuid, LiveOutcome>()
+            val live = LivePlaybackTarget(host, backgroundScope, { 100 }, { published += it },
+                { id, outcome, _ -> outcomes[id] = outcome }, publicationWithheld = snapshots::publicationWithheld)
+            live.connected()
             runCurrent()
             val idle = snapshots.snapshot()!!
             val action = Action.PlaySelected(StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, rxId(10)), StartIntent.Resume),
@@ -90,6 +96,14 @@ class ReceiverIdleStartedBindingTest {
             assertTrue(allocated.fence.localGeneration > idle.fence.localGeneration)
             assertTrue(allocated.sequence > idle.sequence)
             assertEquals(1, creations); assertEquals(0, loads)
+            val publishedBeforeAllocation = published.size
+            repeat(3) { live.refreshAuthority() }
+            assertNull(snapshots.publicSnapshot())
+            assertEquals(publishedBeforeAllocation, published.size)
+            assertTrue(published.all { it.generation == idle.fence.localGeneration })
+            val premature = LiveServerMessage.Execute(rxId(97), rxId(98), scope.incarnation, "2026-10-14T12:00:15Z", LiveControl.Play)
+            live.execute(premature, 1000); runCurrent()
+            assertEquals(LiveOutcome.Rejected, outcomes[premature.id]); assertEquals(0, loads)
             val prepared = com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary(
                 binding = (rxContext() as com.ferrex.android.core.companion.wire.PlaybackContext.Ordinary).binding,
                 initialViewingRevision = 13, resumePositionMs = 60000)
@@ -106,12 +120,20 @@ class ReceiverIdleStartedBindingTest {
             assertEquals(1, loads); assertEquals(1, creations)
             assertEquals(allocated.fence.localGeneration, host.nativeGeneration)
             assertNull(port.snapshot()) // Passive status cannot bind a new context inside the authorized generation.
+            live.refreshAuthority()
+            assertEquals(publishedBeforeAllocation, published.size) // Unknown/lost Started acknowledgement stays private.
             val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson!!)
             assertEquals(48000L, (packet.effect as ObservedEffect.Started).firstPosition!!.positionMs)
             val receipt = pending.copy(sequence = 2, execution = Execution.Observed, executionId = permit.executionId,
                 observed = packet.effect)
+            assertFalse(port.confirmStarted(record, receipt.copy(executionId = rxId(96))))
+            live.refreshAuthority(); assertEquals(publishedBeforeAllocation, published.size)
             assertTrue(port.confirmStarted(record, receipt))
             assertEquals(packet.snapshot.context, port.snapshot()!!.context)
+            live.refreshAuthority()
+            assertEquals(allocated.fence.localGeneration, published.last().generation)
+            assertEquals(packet.snapshot.context, published.last().context)
+            live.disconnected()
             executor.fence(); executor.drain()
             snapshots.close()
         } finally { host.close(); actualQueue.release(); root.toFile().deleteRecursively(); Dispatchers.resetMain() }

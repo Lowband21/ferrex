@@ -86,6 +86,11 @@ class ReceiverTransferDestinationTest {
             val bound = ServiceReceiverSession(host, scope, facts, ReceiverExecutionFileStore({ root.resolve("execution") }, Dispatchers.Unconfined),
                 backgroundScope, { true }, { 100 }, ordinary, { route }, idleOrdinaryStartAvailable = { true }, transferAvailable = { true })
             assertTrue(bound.executor.initialize()); runCurrent()
+            val published = mutableListOf<LivePlaybackState>()
+            val live = LivePlaybackTarget(host, backgroundScope, { 100 }, { published += it }, { _, _, _ -> },
+                publicationWithheld = bound::nativePublicationWithheld)
+            live.connected()
+            val beforeAllocation = published.size
             val idle = bound.authorizationSnapshot()!!.snapshot
             val operation = receiverUuidV7(Instant.parse("2026-10-14T12:00:00Z").toEpochMilli())
             val original = SubmitTransfer(1, operation, "2026-10-14T12:00:00Z", "2026-10-14T12:00:30Z",
@@ -97,6 +102,9 @@ class ReceiverTransferDestinationTest {
             val allocated = bound.allocateTransferDestination(delivery)!!
             assertTrue(allocated.fence.localGeneration > idle.fence.localGeneration)
             assertEquals(1, creations); assertEquals(0, loads); assertNull(bound.publicationSnapshot())
+            repeat(3) { live.refreshAuthority() }
+            assertEquals(beforeAllocation, published.size)
+            assertTrue(published.all { it.generation == idle.fence.localGeneration })
             val captured = bound.authorizationSnapshot()!!
             val preparation = PrepareTransferDestination(receiverUuidV7(Instant.parse("2026-10-14T12:00:01Z").toEpochMilli()), "2026-10-14T12:00:01Z", captured.snapshot)
             val body = "  " + connectedJson.encodeToString(preparation) + "  "
@@ -129,8 +137,13 @@ class ReceiverTransferDestinationTest {
             val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson!!)
             assertEquals(48000L, (packet.effect as ObservedEffect.Started).firstPosition!!.positionMs)
             assertNull(bound.publicationSnapshot())
+            live.refreshAuthority(); assertEquals(beforeAllocation, published.size)
             val started = authorized.copy(sequence = 4, state = TransferState.DestinationStarted, observed = packet.effect)
             assertTrue(bound.confirmTransferStarted(record, started)); assertEquals(packet.snapshot.context, bound.publicationSnapshot()!!.context)
+            live.refreshAuthority()
+            assertEquals(allocated.fence.localGeneration, published.last().generation)
+            assertEquals(packet.snapshot.context, published.last().context)
+            live.disconnected()
             assertEquals(started, bound.executor.factualRecord(record.executionId)!!.transferFacts)
             assertNull(bound.enqueueFreshTransferDestination(first, captured, 1000).await())
             val closed = bound.executor.drain()

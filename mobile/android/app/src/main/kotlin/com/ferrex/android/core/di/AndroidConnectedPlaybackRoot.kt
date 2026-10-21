@@ -620,7 +620,8 @@ internal class AndroidConnectedPlaybackRoot(
             })
         livePlayback = LivePlaybackTarget(host, scope, now,
             publish = { liveConnection.publish(it) }, result = { id, outcome, sequence -> liveConnection.result(id, outcome, sequence) },
-            authority = receiverRuntime::liveAuthority, stop = receiverRuntime::stopLivePlayback, nativeObservationEnabled = receiverRuntime::nativeObservationEnabled)
+            authority = receiverRuntime::liveAuthority, stop = receiverRuntime::stopLivePlayback, nativeObservationEnabled = receiverRuntime::nativeObservationEnabled,
+            publicationWithheld = receiverRuntime::nativePublicationWithheld)
         liveConnection = LiveCompanionConnection(scope, companionHttp, now,
             if (com.ferrex.android.BuildConfig.FLAVOR == "tv") ReceiverPlatform.AndroidTv else ReceiverPlatform.AndroidPhone,
             selected = liveController::restore, event = { message ->

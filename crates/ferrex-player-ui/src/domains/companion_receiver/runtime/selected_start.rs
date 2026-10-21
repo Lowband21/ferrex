@@ -5,6 +5,16 @@ use super::*;
 #[derive(Debug)]
 pub(super) enum SelectedAdmission {
     Acknowledged(ReceivedOperation),
+    /// A private allocation projection is never a passive public observation.
+    Authorizing {
+        operation: Uuid,
+        candidate: Box<SnapshotProjector>,
+    },
+    /// A failed response cannot prove the original authorization did not commit.
+    Reconciling {
+        operation: Uuid,
+        candidate: Box<SnapshotProjector>,
+    },
     Allocating {
         received: ReceivedOperation,
         retained: Option<RetiredExecutor>,
@@ -13,13 +23,74 @@ pub(super) enum SelectedAdmission {
 impl SelectedAdmission {
     pub(super) fn into_retired_proof(self) -> Option<RetiredExecutor> {
         match self {
-            Self::Acknowledged(_) => None,
+            Self::Acknowledged(_)
+            | Self::Authorizing { .. }
+            | Self::Reconciling { .. } => None,
             Self::Allocating { retained, .. } => retained,
         }
     }
 }
 
+pub(super) fn authorization_committed_or_retired(
+    receipt: &CommandReceipt,
+) -> bool {
+    receipt.execution_id.is_some()
+        || matches!(
+            receipt.execution,
+            Execution::Observed
+                | Execution::FailedBeforeEffect
+                | Execution::Cancelled
+                | Execution::Superseded
+                | Execution::Expired
+        )
+}
 impl Runtime {
+    pub fn native_publication_deferred(&self) -> bool {
+        self.selected_admission.is_some()
+            || self.selected_boundary.is_some()
+            || self.selected_closing
+            || self.selected_closed.is_some()
+    }
+    pub(super) fn finish_selected_authorization(&mut self, confirmed: bool) {
+        if !matches!(
+            self.selected_admission,
+            Some(SelectedAdmission::Authorizing { .. })
+        ) {
+            return;
+        }
+        if let Some(SelectedAdmission::Authorizing {
+            operation,
+            candidate,
+        }) = self.selected_admission.take()
+        {
+            if confirmed {
+                self.projector = Some(*candidate);
+            } else {
+                self.selected_admission =
+                    Some(SelectedAdmission::Reconciling {
+                        operation,
+                        candidate,
+                    });
+            }
+        }
+    }
+    pub(super) fn reconcile_selected_publication(
+        &mut self,
+        receipt: &CommandReceipt,
+    ) {
+        let release = matches!(self.selected_admission.as_ref(), Some(SelectedAdmission::Reconciling { operation, .. })
+            if *operation == receipt.operation_id
+                && authorization_committed_or_retired(receipt));
+        if release
+            && let Some(SelectedAdmission::Reconciling { candidate, .. }) =
+                self.selected_admission.take()
+        {
+            // Either the original authorization committed or it is conclusively
+            // terminal. Publishing this actual idle allocation cannot invalidate
+            // a still-pending original command. No permit is reconstructed here.
+            self.projector = Some(*candidate);
+        }
+    }
     pub(super) fn tick_selected(
         &mut self,
         mut driver: Driver,
@@ -96,6 +167,23 @@ impl Runtime {
         }
         if let Some(admission) = self.selected_admission.take() {
             let received = match admission {
+                phase @ SelectedAdmission::Authorizing { .. } => {
+                    self.selected_admission = Some(phase);
+                    return Err(driver);
+                }
+                phase @ SelectedAdmission::Reconciling { operation, .. } => {
+                    self.selected_admission = Some(phase);
+                    if Instant::now() < self.next_recovery_read {
+                        return Err(driver);
+                    }
+                    self.next_recovery_read =
+                        Instant::now() + Duration::from_secs(2);
+                    let run = self.identity().run_id;
+                    return Ok(task(run, async move {
+                        let result = driver.reconcile(operation).await;
+                        (driver, IoOutcome::Reconciled(result))
+                    }));
+                }
                 SelectedAdmission::Acknowledged(received) => received,
                 SelectedAdmission::Allocating { received, retained } => {
                     return self.prepare_selected_runtime(
@@ -192,19 +280,20 @@ impl Runtime {
             let native = player
                 .read_empty_companion_runtime(&allocation)
                 .map_err(|_| DriverError::Fenced)?;
-            let projected = self
+            let mut candidate = self
                 .projector
-                .as_mut()
+                .as_ref()
                 .ok_or(DriverError::Unavailable)?
-                .project_empty(
-                    native,
-                    self.idle_capabilities
-                        .as_deref()
-                        .ok_or(DriverError::Unavailable)?,
-                )?;
-            Ok((allocation, projected))
+                .clone();
+            let projected = candidate.project_empty(
+                native,
+                self.idle_capabilities
+                    .as_deref()
+                    .ok_or(DriverError::Unavailable)?,
+            )?;
+            Ok((allocation, projected, candidate))
         })();
-        let (allocation, projected) = match prepared {
+        let (allocation, projected, candidate) = match prepared {
             Ok(value) => value,
             Err(_) => {
                 self.selected_admission =
@@ -219,6 +308,10 @@ impl Runtime {
             self.status = RuntimeStatus::NeedsRecovery;
             return Err(driver);
         };
+        self.selected_admission = Some(SelectedAdmission::Authorizing {
+            operation: received.operation_id(),
+            candidate: Box::new(candidate),
+        });
         let run = self.identity().run_id;
         Ok(task(run, async move {
             let rotated = match retained.as_ref() {
