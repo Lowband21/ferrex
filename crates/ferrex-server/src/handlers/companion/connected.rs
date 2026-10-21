@@ -175,6 +175,9 @@ fn response<T: serde::Serialize>(
 struct ReliableNegotiation {
     reliable_transfer_version: Option<u16>,
     playback_session_version: Option<u16>,
+}
+#[derive(Debug, Default, Clone, Copy, serde::Deserialize)]
+struct NativeObservationNegotiation {
     native_observation_version: Option<u16>,
 }
 async fn capabilities(
@@ -182,6 +185,7 @@ async fn capabilities(
     Extension(u): Extension<User>,
     Extension(c): Extension<ValidatedAuthSessionContext>,
     Query(negotiation): Query<ReliableNegotiation>,
+    Extension(native): Extension<NativeObservationNegotiation>,
 ) -> Result<ConnectedServiceCapabilities> {
     if negotiation
         .reliable_transfer_version
@@ -189,9 +193,6 @@ async fn capabilities(
         || negotiation
             .playback_session_version
             .is_some_and(|v| v != PLAYBACK_SESSION_VERSION)
-        || negotiation
-            .native_observation_version
-            .is_some_and(|v| v != NATIVE_OBSERVATION_VERSION)
     {
         return response(
             Err(CompanionError::Conflict("unsupported_protocol")),
@@ -207,7 +208,7 @@ async fn capabilities(
             capabilities.playback_session_version =
                 negotiation.playback_session_version;
             capabilities.native_observation_version =
-                negotiation.native_observation_version;
+                native.native_observation_version;
             capabilities
         },
     );
@@ -430,13 +431,58 @@ async fn enrollment(
 /// Negotiate the additive field once at the connected HTTP boundary rather than
 /// manufacturing a second family of state/receipt DTOs.
 async fn native_observation_compatibility(
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let modern = Query::<ReliableNegotiation>::try_from_uri(request.uri())
-        .is_ok_and(|Query(n)| {
-            n.native_observation_version == Some(NATIVE_OBSERVATION_VERSION)
-        });
+    let Query(native) =
+        match Query::<NativeObservationNegotiation>::try_from_uri(request.uri())
+        {
+            Ok(native) => native,
+            Err(rejection) => return rejection.into_response(),
+        };
+    if native
+        .native_observation_version
+        .is_some_and(|version| version != NATIVE_OBSERVATION_VERSION)
+    {
+        return Error(
+            CompanionError::Conflict("unsupported_protocol"),
+            false,
+            "native_observation.negotiation",
+        )
+        .into_response();
+    }
+    let modern = native.native_observation_version.is_some();
+    request.extensions_mut().insert(native);
+    if modern {
+        // Consume this cross-route protocol option before strict endpoint Query
+        // extractors run. Keep other query bytes (including cursor/locator
+        // encoding and duplicates) untouched for their original validators.
+        let remaining = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|part| {
+                !url::form_urlencoded::parse(part.as_bytes())
+                    .any(|(key, _)| key == "native_observation_version")
+            })
+            .collect::<Vec<_>>()
+            .join("&");
+        let path_and_query = if remaining.is_empty() {
+            request.uri().path().to_owned()
+        } else {
+            format!("{}?{remaining}", request.uri().path())
+        };
+        let mut parts = request.uri().clone().into_parts();
+        let Ok(path_and_query) = path_and_query.parse() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        parts.path_and_query = Some(path_and_query);
+        let Ok(uri) = axum::http::Uri::from_parts(parts) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        *request.uri_mut() = uri;
+    }
     let response = next.run(request).await;
     if modern
         || !response

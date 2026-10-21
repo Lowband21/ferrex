@@ -801,6 +801,103 @@ async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
     accepted.assert_status_ok();
     let accepted: CommandReceipt =
         serde_json::from_value(accepted.json::<Value>()["data"].clone())?;
+    // Shared negotiation is consumed before strict endpoint Query DTOs. Polling
+    // still delivers the original command and respects its cursor.
+    let events_path = format!(
+        "/api/v1/companion/connected/receivers/{}/commands",
+        target.incarnation
+    );
+    let events = s
+        .get(&format!(
+            "{events_path}?after=0&native_observation_version=1"
+        ))
+        .add_header("authorization", &tv)
+        .await;
+    events.assert_status_ok();
+    let events: CommandEventPage =
+        serde_json::from_value(events.json::<Value>()["data"].clone())?;
+    assert_eq!(events.events.len(), 1);
+    assert_eq!(events.events[0].receipt.operation_id, accepted.operation_id);
+    let next = s
+        .get(&format!(
+            "{events_path}?native_observation_version=1&after={}",
+            events.next_sequence
+        ))
+        .add_header("authorization", &tv)
+        .await;
+    next.assert_status_ok();
+    assert!(
+        next.json::<Value>()["data"]["events"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for query in [
+        "after=bad&native_observation_version=1",
+        "after=0&after=1&native_observation_version=1",
+        "after=0&unexpected=1&native_observation_version=1",
+    ] {
+        s.get(&format!("{events_path}?{query}"))
+            .add_header("authorization", &tv)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    let unsupported = s
+        .get(&format!(
+            "{events_path}?after=0&native_observation_version=999"
+        ))
+        .add_header("authorization", &tv)
+        .await;
+    unsupported.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        unsupported.json::<Value>()["error"]["code"],
+        "unsupported_protocol"
+    );
+    for query in [
+        "after=0&native_observation_version=bad",
+        "after=0&native_observation_version=1&native_observation_version=1",
+    ] {
+        s.get(&format!("{events_path}?{query}"))
+            .add_header("authorization", &tv)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    // Other strict shared recovery/return-target DTOs receive only their own
+    // fields. Missing disposable locators reach domain 404, not query rejection.
+    let missing = Uuid::now_v7();
+    for path in [
+        format!(
+            "/api/v1/companion/connected/commands/{missing}/recovery?original_auth_session_id={phone_session}&channel_start_outcome_version=1"
+        ),
+        format!(
+            "/api/v1/companion/connected/queue-boundaries/{missing}/retired?original_auth_session_id={phone_session}"
+        ),
+        format!(
+            "/api/v1/companion/connected/transfers/{missing}/recovery?original_auth_session_id={phone_session}"
+        ),
+    ] {
+        s.get(&format!("{path}&native_observation_version=1"))
+            .add_header("authorization", &phone)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    let return_path = format!(
+        "/api/v1/companion/connected/grants/{}/queue/return-target?origin_operation_id={missing}",
+        grant.grant_id
+    );
+    let legacy_return = s
+        .get(&return_path)
+        .add_header("authorization", &phone)
+        .await;
+    let modern_return = s
+        .get(&format!("{return_path}&native_observation_version=1"))
+        .add_header("authorization", &phone)
+        .await;
+    assert_ne!(legacy_return.status_code(), StatusCode::BAD_REQUEST);
+    assert_eq!(modern_return.status_code(), legacy_return.status_code());
+    assert_eq!(modern_return.json::<Value>(), legacy_return.json::<Value>());
+    s.get(&format!("/api/v1/companion/connected/receivers/{}/transfers?after=0&native_observation_version=1", target.incarnation))
+        .add_header("authorization", &tv).await.assert_status_ok();
     command.operation_id = Uuid::now_v7();
     let native: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receivers WHERE owner_id=$1 AND auth_session_id=$2)")
         .bind(account).bind(phone_session).fetch_one(&pool).await?;
