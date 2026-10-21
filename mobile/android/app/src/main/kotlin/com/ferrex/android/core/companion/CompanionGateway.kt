@@ -246,7 +246,7 @@ class CompanionGateway(
     }
 
     fun captureSeparatePlayback(pending: CompanionPendingOperation): CompanionSeparatePlaybackFrame? {
-        val p = publication?.takeIf { current(it) && it.client.reliableAvailable() } ?: return null
+        val p = publication?.takeIf { current(it) && it.client.reliableControllerAvailable() } ?: return null
         val state = controller.state.value
         val command = pending.operation.command as? CompanionCommand.PlayItem ?: return null
         val blocker = pending.failure?.blocker ?: return null

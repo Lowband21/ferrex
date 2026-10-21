@@ -31,7 +31,9 @@ class LiveDurablePlaybackTest {
     @get:Rule val temporary = TemporaryFolder()
     private inline fun <reified T> reply(value: T) = MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(value)}}""")
 
-    @Test fun unchangedIdleTargetCanStartAfterTenMinutesAndRenewsItsInternalGrantWithoutReplaying() = runBlocking {
+    @Test fun unchangedIdleTargetCanStartAfterTenMinutesAndRenewsItsInternalGrantWithoutReplaying() = idleController(false)
+    @Test fun legacyWelcomeStillExposesHttpV2BlockerAndExplicitSeparateConsentWithoutALocalExecutor() = idleController(true)
+    private fun idleController(reliableRecovery: Boolean) = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + main)
         val now = AtomicLong(1000)
@@ -48,12 +50,17 @@ class LiveDurablePlaybackTest {
             emptyList(), emptyList(), null, null, ReceiverCapabilities(emptyList(), emptyList()))
         val socket = AtomicReference<WebSocket?>()
         val submitted = CopyOnWriteArrayList<SubmitCommand>()
+        val separate = CopyOnWriteArrayList<SubmitSeparatePlayback>()
+        val paths = CopyOnWriteArrayList<String>()
+        val blocker = PlaybackBlocker(wireId(112), target.key.clientDeviceId, wireId(114), listOf(PlaybackRecoveryAction.ChooseFreshPlayback), 7)
         val grants = AtomicInteger()
         val stateUnavailable = java.util.concurrent.atomic.AtomicBoolean()
         fun WebSocket.push(message: LiveServerMessage) { check(send(liveJson.encodeToString(message))) }
         val server = MockWebServer()
         server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                paths += request.path.orEmpty()
+                return when (request.path) {
                 "/api/v1/companion/live" -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) { socket.set(webSocket) }
                     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -74,6 +81,18 @@ class LiveDurablePlaybackTest {
                     reply(PresenceCapabilities(1, true, true, emptyList(), false, false,
                         10, 30, 300, 16, 64, 30, 256, time().toString()))
                 }
+                "/api/v1/companion/connected/capabilities?reliable_transfer_version=2" -> reply(ConnectedServiceCapabilities(1,
+                    listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected), true, true, true, false, 64, 64, 30, 15, 2))
+                "/api/v1/companion/connected/grants/${wireId(71).value}/queue" -> reply(QueueSnapshot(1, 1, emptyList(), emptyList(), null, false))
+                "/api/v1/companion/connected/commands?reliable_transfer_version=2" -> {
+                    submitted += connectedJson.decodeFromString<SubmitCommand>(request.body.readUtf8())
+                    MockResponse().setResponseCode(409).setBody("""{"error":{"code":"receiver_busy","delivery":"rejected","blocker":${connectedJson.encodeToString(blocker)}}}""")
+                }
+                "/api/v1/companion/connected/separate-starts" -> {
+                    val body = connectedJson.decodeFromString<SubmitSeparatePlayback>(request.body.readUtf8()); separate += body
+                    reply(CommandReceipt(1, body.command.operationId, 1, body.command.issuedAt, body.command.expiresAt, body.command.expected,
+                        body.command.action, Execution.Pending, null, null, null))
+                }
                 "/api/v1/companion/connected/capabilities" -> reply(ConnectedServiceCapabilities(1, listOf(ContextKind.Ordinary),
                     listOf(ActionKind.PlaySelected), true, true, false, false, 64, 64, 30, 15))
                 "/api/v1/companion/grants" -> {
@@ -90,6 +109,7 @@ class LiveDurablePlaybackTest {
                         command.action, Execution.Pending, null, null, null))
                 }
                 else -> MockResponse().setResponseCode(404)
+                }
             }
         }
         server.start()
@@ -98,14 +118,16 @@ class LiveDurablePlaybackTest {
             own.receiver.deviceSessionId.value, own.key.clientDeviceId.value)
         val binding = CompanionHttpBinding(authority, origin, "fixture-only-token") { true }
         val preferences = RuntimeEnvironment.getApplication().getSharedPreferences(UUID.randomUUID().toString(), Context.MODE_PRIVATE)
-        val gateway = CompanionGateway(scope, now::get)
+        val client = ConnectedCompanionClient(binding, OkHttpClient(), CompanionCommandJournal(temporary.newFolder()), reliablePlaybackRequested = reliableRecovery)
+        val gateway = CompanionGateway(scope, now::get, queueFactory = if (reliableRecovery) ({ ConnectedQueuePort(it) }) else null)
         val projection = LiveCompanionController(gateway.controller, preferences, now::get, CompanionDisplayCache { null })
         val connection = LiveCompanionConnection(scope, OkHttpClient(), now::get, ReceiverPlatform.AndroidPhone,
-            projection::restore, projection::event, projection::disconnected, { _, _ -> error("No receiver commands") })
+            projection::restore, projection::event, projection::disconnected, { _, _ -> error("No receiver commands") },
+            preferReliable = reliableRecovery, protocol = client::liveProtocol)
         suspend fun eventually(check: () -> Boolean) { withTimeout(5000) { while (!withContext(main) { check() }) delay(10) } }
         try {
             withContext(main) {
-                gateway.bind(ConnectedCompanionClient(binding, OkHttpClient(), CompanionCommandJournal(temporary.newFolder())))
+                gateway.bind(client)
                 gateway.live = projection; projection.connection = connection; projection.changed = gateway::durableChanged
                 connection.bind(binding)
             }
@@ -116,6 +138,28 @@ class LiveDurablePlaybackTest {
             val actions = PhoneCompanionActions(gateway, now::get)
             val movie = CompanionStartTarget.Movie(wireId(101).value, CompanionStartIntent.Resume)
             val originalFrame = withContext(main) { CompanionActionFence.capture(gateway.controller.state.value)!! }
+            if (reliableRecovery) {
+                assertTrue(client.reliableControllerAvailable()); assertFalse(client.reliableAvailable())
+                val request = withContext(main) { assertTrue(actions.stageDisplayedPlay(movie, originalFrame)); actions.choosePlacement(Placement.Now)!! }
+                assertEquals(CompanionOperationStatus.Rejected, withContext(Dispatchers.IO) { request.get(5, TimeUnit.SECONDS) }.status)
+                val rejected = gateway.controller.state.value.operation!!
+                assertEquals(blocker, rejected.failure!!.blocker)
+                assertEquals(CompanionRecoveryAction.StartSeparately, rejected.failure.recovery)
+                withContext(main) {
+                    assertTrue(actions.stageBlockedSeparateStart(rejected))
+                    assertTrue(separate.isEmpty())
+                    assertTrue(actions.confirmSeparateStart(actions.separateStartChoice.value!!))
+                }
+                eventually { gateway.controller.state.value.operation?.status == CompanionOperationStatus.Accepted }
+                val fresh = separate.single()
+                assertEquals(submitted.single().action, fresh.command.action)
+                assertNotEquals(submitted.single().operationId, fresh.command.operationId)
+                assertEquals(blocker.operationId, fresh.blockerOperationId); assertEquals(7L, fresh.expectedBlockerSequence)
+                assertTrue(fresh.acknowledgePreviousOutputMayContinue)
+                assertFalse(client.reliableAvailable()); assertTrue(paths.none { it.contains("/executor") || it.contains(blocker.operationId!!.value) })
+                assertEquals(rejected, gateway.controller.state.value.operationJournal.single { it.operation.id == rejected.operation.id })
+                return@runBlocking
+            }
             assertTrue(withContext(main) { actions.canStageDisplayedPlay(movie, originalFrame) })
             now.addAndGet(11 * 60_000)
             socket.get()!!.push(LiveServerMessage.Pong(time().toString()))

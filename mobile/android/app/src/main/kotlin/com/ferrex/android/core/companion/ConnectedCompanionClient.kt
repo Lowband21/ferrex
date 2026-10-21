@@ -107,7 +107,10 @@ class ConnectedCompanionClient(
     @Volatile private var liveVersion = 0
     @Volatile private var httpDowngraded = false
     fun liveProtocol(version: Int) { liveVersion = version }
-    fun reliableAvailable() = reliablePlaybackRequested && liveVersion == 2 && !httpDowngraded && capabilities?.reliableTransferVersion == 2
+    /** Controller HTTP negotiation is independent of this phone's native executor and live connection. */
+    fun reliableControllerAvailable() = reliablePlaybackRequested && !httpDowngraded && capabilities?.reliableTransferVersion == 2
+    /** Native/live receiver paths retain their additional socket protocol gate. */
+    fun reliableAvailable() = reliableControllerAvailable() && liveVersion == 2
 
     suspend fun capabilities(): CompanionHttpResult<ConnectedServiceCapabilities> {
         capabilities = null
@@ -738,7 +741,7 @@ class ConnectedCompanionClient(
         setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all { action -> action in it.actions } } == true
     private fun transferAllowed() = capabilities?.let { it.commandLifecycle && it.queue && it.transfer && ActionKind.Transfer in it.actions } == true
     suspend fun prepareSeparatePlayback(request: SubmitSeparatePlayback, frame: CompanionSeparatePlaybackFrame): CompanionHttpResult<PreparedConnectedCommand> = withContext(io) {
-        if (!reliableAvailable() || !binding.current() || frame.authority != authority || frame.receiver.incarnation != request.command.expected.fence.incarnation.value ||
+        if (!reliableControllerAvailable() || !binding.current() || frame.authority != authority || frame.receiver.incarnation != request.command.expected.fence.incarnation.value ||
             frame.expected != request.command.expected || frame.blockerOperationId != request.blockerOperationId || frame.blockerSequence != request.expectedBlockerSequence ||
             !request.acknowledgePreviousOutputMayContinue || request.command.expected.context != null ||
             (request.command.action as? Action.PlaySelected)?.placement != com.ferrex.android.core.companion.wire.Placement.Now ||
@@ -885,7 +888,7 @@ class ConnectedCompanionClient(
     suspend fun prepareReliableTransfer(original: SubmitReliableTransfer, source: ReceiverKey? = null,
         destination: ReceiverKey? = null): CompanionHttpResult<PreparedConnectedTransfer> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
-        if (!transferAllowed() || !reliableAvailable()) return@withContext failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        if (!transferAllowed() || !reliableControllerAvailable()) return@withContext failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
         if (runCatching { original.validate() }.isFailure || authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
             return@withContext failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         try {
@@ -1834,7 +1837,8 @@ class ConnectedCompanionClient(
         if (advertised?.commandLifecycle != true || prepared.request.action.actionKind() !in advertised.actions) {
             return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
         }
-        if (prepared.separate != null && !reliableAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        val reliableController = reliablePlaybackRequested && !httpDowngraded && advertised.reliableTransferVersion == 2
+        if (prepared.separate != null && !reliableController) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
         if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
         try {
             withContext(io) { journal.transition(binding.authority, prepared.operationId, CompanionJournalPhase.DispatchIntent) }
@@ -1843,7 +1847,7 @@ class ConnectedCompanionClient(
         try {
             val path = when {
                 prepared.separate != null -> "$CONNECTED/separate-starts"
-                reliableAvailable() -> "$CONNECTED/commands?reliable_transfer_version=2"
+                reliableController -> "$CONNECTED/commands?reliable_transfer_version=2"
                 else -> "$CONNECTED/commands"
             }
             result = post(path, prepared.body) { receipt -> matches(prepared.request, receipt) }

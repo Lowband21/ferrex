@@ -23,6 +23,56 @@ import java.util.concurrent.Executors
 class AndroidReceiverRuntimeRootTest {
     private inline fun <reified T> reply(value: T) = MockResponse().setBody("""{"status":"success","data":${connectedJson.encodeToString(value)}}""")
 
+    @Test fun controllerHttpAndLiveV2NegotiationCannotReplaceTheMissingNativeProcessLease() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val process = CoroutineScope(SupervisorJob() + main)
+        val directory = Files.createTempDirectory("receiver-missing-lease-")
+        val server = MockWebServer(); server.start()
+        val origin = server.url("/").toString().trimEnd('/')
+        val endpoint = rxEndpoint().copy(serverOrigin = origin)
+        val time = "2026-10-14T14:00:00Z"
+        val receiver = ReceiverPresence(rxId(8), endpoint.deviceSessionId, endpoint.clientDeviceId, "fixture", ReceiverPlatform.AndroidPhone,
+            1, "2026-10-14T14:03:00Z", PresenceState.Fresh)
+        val requests = CopyOnWriteArrayList<String>()
+        val enrolled = CompletableDeferred<Unit>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += "${request.method} ${request.path}"
+                return when (request.path) {
+                    "/api/v1/companion/capabilities" -> reply(PresenceCapabilities(1, true, true, emptyList(), false, false, 60, 180, 60, 64, 64, 30, 256, time))
+                    "/api/v1/companion/connected/capabilities?reliable_transfer_version=2" -> reply(ConnectedServiceCapabilities(1,
+                        listOf(ContextKind.Ordinary), emptyList(), true, true, false, false, 64, 64, 15, 15, 2))
+                    "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(receiver)
+                    "/api/v1/companion/connected/receivers/${receiver.incarnation.value}/enrollment" -> reply(ReceiverEnrollment(1, receiver, 0, 0, null, time))
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val client = ConnectedCompanionClient(CompanionHttpBinding(CompanionAuthority(origin, endpoint.accountId.value, "login", "pub",
+            endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value), origin, "fixture", { true }),
+            OkHttpClient(), CompanionCommandJournal(directory.resolve("commands").toFile()), reliablePlaybackRequested = true)
+        // Satisfy both protocol gates deliberately: this check isolates the independent native lease requirement.
+        client.liveProtocol(2)
+        val host = PlaybackSessionHost({ error("No viewer") }, MutableStateFlow(0), { error("No native allocation") }, ownerScope = process)
+        val root = AndroidReceiverRuntimeRoot(host, process, ReceiverExecutionFileStore({ directory.resolve("native") }),
+            { endpoint }, { false }, ReceiverPlatform.AndroidPhone, { System.nanoTime() / 1_000_000 },
+            ordinaryOwner = { _, _ -> null }, resolvePreparedRoute = { null }, prepareTarget = { false }, installed = {},
+            retainEnrollment = { _, _ -> enrolled.complete(Unit) }, processLease = null)
+        try {
+            withContext(main) { root.bind(client, null, receiver.incarnation) }
+            withTimeout(5000) { enrolled.await() }
+            withContext(main) {
+                assertTrue(client.reliableControllerAvailable()); assertTrue(client.reliableAvailable())
+                assertNull(root.liveAuthority()); assertNull(host.player)
+                assertTrue(requests.none { it.startsWith("POST") || it.startsWith("PUT") })
+            }
+        } finally {
+            withContext(main) { root.close(); host.close() }; process.coroutineContext[Job]?.cancelAndJoin()
+            server.shutdown(); Dispatchers.resetMain(); main.close(); directory.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun originalOwnEnrollmentAndOverlappingLocalEventsDoNotPublishAnIntermediateEpoch() = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)

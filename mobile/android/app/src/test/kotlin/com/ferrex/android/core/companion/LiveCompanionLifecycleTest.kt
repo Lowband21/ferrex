@@ -183,6 +183,88 @@ class LiveCompanionLifecycleTest {
             process.cancel(); server.close(); main.close()
         }
     }
+    @Test fun controllerRecoverySurvivesRealSocketFailureAndLegacyFallbackWithoutAReceiverLeaseOrForcedProtocol() = runBlocking {
+        for (mode in listOf("transport", "legacy")) {
+            val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+            val process = CoroutineScope(SupervisorJob() + main)
+            val server = MockWebServer()
+            val attempts = java.util.concurrent.atomic.AtomicInteger()
+            val protocol = java.util.concurrent.atomic.AtomicInteger()
+            val hellos = CopyOnWriteArrayList<LiveClientMessage.Hello>()
+            val paths = CopyOnWriteArrayList<String>()
+            val posts = CopyOnWriteArrayList<SubmitCommand>()
+            val account = id(); val phoneDevice = id(); val phoneSession = id()
+            val own = LiveTarget(LiveTargetKey(id(), account, phoneDevice), ReceiverPresence(id(), phoneSession,
+                phoneDevice, "Controller phone", ReceiverPlatform.AndroidPhone, 1, Instant.now().plusSeconds(60).toString(), PresenceState.Fresh))
+            val blocker = PlaybackBlocker(id(), id(), id(), listOf(PlaybackRecoveryAction.ChooseFreshPlayback), 7)
+            val capabilities = ConnectedServiceCapabilities(1, ContextKind.entries, listOf(ActionKind.PlaySelected), true, true,
+                true, true, 64, 64, 30, 15, 2)
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    paths += request.path.orEmpty()
+                    return when (request.path) {
+                        "/api/v1/companion/connected/capabilities?reliable_transfer_version=2" -> MockResponse().setBody(
+                            """{"status":"success","data":${connectedJson.encodeToString(capabilities)}}""")
+                        "/api/v1/companion/connected/commands?reliable_transfer_version=2" -> {
+                            posts += connectedJson.decodeFromString<SubmitCommand>(request.body.readUtf8())
+                            MockResponse().setResponseCode(409).setBody("""{"error":{"code":"receiver_busy","delivery":"rejected","blocker":${connectedJson.encodeToString(blocker)}}}""")
+                        }
+                        "/api/v1/companion/live" -> {
+                            val attempt = attempts.incrementAndGet()
+                            if (attempt == 1 && mode == "transport") MockResponse().setResponseCode(503)
+                            else MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                                override fun onMessage(webSocket: WebSocket, text: String) {
+                                    when (val message = liveJson.decodeFromString<LiveClientMessage>(text)) {
+                                        is LiveClientMessage.Hello -> {
+                                            hellos += message
+                                            if (attempt == 1) webSocket.close(1000, "Legacy fixture requires version one")
+                                            else webSocket.send(liveJson.encodeToString<LiveServerMessage>(LiveServerMessage.Welcome(
+                                                if (mode == "legacy" && attempt == 2) 1 else 2, id(), own, Instant.now().toString())))
+                                        }
+                                        LiveClientMessage.Ping -> webSocket.send(liveJson.encodeToString<LiveServerMessage>(LiveServerMessage.Pong(Instant.now().toString())))
+                                        else -> Unit
+                                    }
+                                }
+                            })
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start()
+            val origin = server.url("/").toString().trimEnd('/')
+            val binding = CompanionHttpBinding(CompanionAuthority(origin, account.value, "login", "pub", id().value,
+                phoneSession.value, phoneDevice.value), origin, "fixture", { true })
+            val journalRoot = java.nio.file.Files.createTempDirectory("controller-socket-fixture").toFile()
+            val client = ConnectedCompanionClient(binding, OkHttpClient(), CompanionCommandJournal(journalRoot), reliablePlaybackRequested = true)
+            val connection = LiveCompanionConnection(process, OkHttpClient(), System::currentTimeMillis, ReceiverPlatform.AndroidPhone,
+                { null }, {}, {}, { _, _ -> error("Controller fixture owns no native executor") }, preferReliable = true,
+                protocol = { client.liveProtocol(it); protocol.set(it) })
+            suspend fun await(check: () -> Boolean) { withTimeout(5000) { while (!check()) delay(10) } }
+            try {
+                assertTrue(client.capabilities() is CompanionHttpResult.Success)
+                assertTrue(client.reliableControllerAvailable()); assertFalse(client.reliableAvailable())
+                withContext(main) { connection.bind(binding) }
+                await { attempts.get() >= 1 }
+                val expected = com.ferrex.android.core.companion.wire.snapshot().copy(context = null, state = RuntimeState.Idle, position = null).expected()
+                val command = com.ferrex.android.core.companion.wire.request().copy(operationId = id(), expected = expected,
+                    action = Action.PlaySelected(StartTarget.OrdinaryMedia(MediaId(MediaId.Kind.Movie, id()), StartIntent.Resume), com.ferrex.android.core.companion.wire.Placement.Now))
+                val prepared = (client.prepare(command) as CompanionHttpResult.Success).value
+                val rejected = client.submit(prepared) as CompanionHttpResult.Failure
+                assertEquals(blocker, rejected.blocker); assertEquals(CompanionRecoveryAction.StartSeparately, rejected.playbackProblem(false).recovery)
+                assertEquals(command, posts.single())
+                await { attempts.get() >= 2 && protocol.get() == if (mode == "legacy") 1 else 2 }
+                assertTrue(client.reliableControllerAvailable())
+                if (mode == "legacy") assertFalse(client.reliableAvailable())
+                withContext(main) { connection.bind(binding, reconnect = true) }
+                await { attempts.get() >= 3 && protocol.get() == 2 }
+                assertEquals(if (mode == "legacy") listOf(2, 1, 2) else listOf(2, 2), hellos.map { it.version })
+                assertEquals(1, hellos.map { it.runId }.distinct().size)
+                assertTrue(paths.none { it.contains("/executor") }); assertEquals(1, posts.size)
+            } finally { withContext(main) { connection.close() }; process.cancel(); main.close(); server.shutdown(); journalRoot.deleteRecursively() }
+        }
+    }
+
     @Test fun delayedRetiredSocketCannotSendHelloOrPublishIntoSameBindingReconnect() = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val process = CoroutineScope(SupervisorJob() + main)

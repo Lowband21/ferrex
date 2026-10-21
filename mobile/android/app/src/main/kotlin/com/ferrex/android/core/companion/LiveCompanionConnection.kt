@@ -41,7 +41,6 @@ internal class LiveCompanionConnection(
     private data class Pending(val future: CompletableFuture<CompanionReceipt>, val sentAt: Long, val kind: String)
     private val pending = linkedMapOf<String, Pending>()
     private var published: LivePlaybackState? = null
-    private var downgradedOrigin: String? = null
     private var version = 1
 
     private fun report(message: String) {
@@ -56,13 +55,15 @@ internal class LiveCompanionConnection(
         if (next == null) return
         job = scope.launch {
             var backoff = 1000L
+            var tryLegacyNext = false
             while (isActive && binding === next && next.current()) {
                 val attempt = synchronized(attempts) { attempts.incrementAndGet() }
                 fun currentAttempt() = attempts.get() == attempt && binding === next && next.current()
                 val inbox = Channel<String>(128)
                 val open = java.util.concurrent.atomic.AtomicBoolean(true)
                 pingStarted = now()
-                val requestedVersion = if (preferReliable && downgradedOrigin != next.authority.serverOrigin) 2 else 1
+                val requestedVersion = if (preferReliable && !tryLegacyNext) 2 else 1
+                val closedNormally = java.util.concurrent.atomic.AtomicBoolean(false)
                 var welcomed = false
                 val ws = socketFactory(transport, next.request("/api/v1/companion/live").build(), object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -79,8 +80,8 @@ internal class LiveCompanionConnection(
                         if (currentAttempt()) report("Connection failed: status=${response?.code ?: 0} kind=${t.javaClass.simpleName}")
                         open.set(false); inbox.close()
                     }
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { open.set(false); inbox.close() }
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { open.set(false); webSocket.close(code, reason); inbox.close() }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closedNormally.set(true); open.set(false); inbox.close() }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { closedNormally.set(true); open.set(false); webSocket.close(code, reason); inbox.close() }
                 })
                 if (!isActive || !currentAttempt()) { ws.cancel(); inbox.cancel(); break }
                 socket = ws; lastInput = now()
@@ -104,7 +105,6 @@ internal class LiveCompanionConnection(
                                 if (message.version !in 1..requestedVersion || message.target.key.accountId.value != next.authority.accountId ||
                                     message.target.key.clientDeviceId.value != next.authority.controllerClientDeviceId) break
                                 welcomed = true; version = message.version
-                                if (version == 1 && requestedVersion == 2) downgradedOrigin = next.authority.serverOrigin
                                 protocol(version)
                                 report("Receiver connection established")
                                 connection = message.connectionId; own = message.target; sequence = 0; backoff = 1000
@@ -138,7 +138,9 @@ internal class LiveCompanionConnection(
                     }
                 } finally {
                     synchronized(attempts) { attempts.compareAndSet(attempt, attempt + 1) }
-                    if (!welcomed && requestedVersion == 2) downgradedOrigin = next.authority.serverOrigin
+                    // A normal pre-Welcome close permits one legacy compatibility attempt.
+                    // TLS/proxy/transport failure proves no protocol version; reconnects always probe v2 again.
+                    tryLegacyNext = !welcomed && requestedVersion == 2 && closedNormally.get()
                     pulse.cancel(); inbox.cancel(); ws.cancel()
                     if (socket === ws) { socket = null; reset() }
                 }

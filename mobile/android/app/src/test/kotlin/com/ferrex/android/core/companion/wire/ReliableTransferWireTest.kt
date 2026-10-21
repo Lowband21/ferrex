@@ -143,21 +143,25 @@ class ReliableTransferWireTest {
         } finally { server.shutdown() }
     }
 
-    @Test fun oldCapabilityAndDowngradedLiveConnectionKeepTheLegacyCommandUrlAndOriginalBytes() = runBlocking {
+    @Test fun httpCapabilityNegotiatesCommandsBeforeWelcomeAndAfterLegacyWelcomeWithoutEnablingNativeCalls() = runBlocking {
         val server = MockWebServer(); server.start()
         try {
-            for (live in listOf(1, 2)) {
+            for ((supported, live) in listOf(false to 0, true to 0, true to 1)) {
                 val active = client(server, CompanionCommandJournal(temporary.newFolder())); active.liveProtocol(live)
-                server.enqueue(reply(capabilities().copy(actions = listOf(ActionKind.Seek), reliableTransferVersion = if (live == 1) 2 else null)))
+                server.enqueue(reply(capabilities().copy(actions = listOf(ActionKind.Seek), reliableTransferVersion = if (supported) 2 else null)))
                 assertTrue(active.capabilities() is CompanionHttpResult.Success); server.takeRequest()
                 val prepared = (active.prepare(request()) as CompanionHttpResult.Success).value
                 server.enqueue(MockResponse().setResponseCode(409).setBody("""{"error":{"code":"receiver_busy","delivery":"rejected"}}"""))
                 assertTrue(active.submit(prepared) is CompanionHttpResult.Failure)
                 val sent = server.takeRequest()
-                assertEquals("/api/v1/companion/connected/commands", sent.path)
+                assertEquals("/api/v1/companion/connected/commands" + if (supported) "?reliable_transfer_version=2" else "", sent.path)
+                assertEquals(supported, active.reliableControllerAvailable()); assertFalse(active.reliableAvailable())
+                val count = server.requestCount
+                assertTrue(active.receiverAuthority(ReceiverKey(active.authority.controllerDeviceSessionId!!, wireId(22).value)) is CompanionHttpResult.Failure)
+                assertEquals(count, server.requestCount)
                 assertArrayEquals(prepared.originalBytes(), sent.body.readByteArray())
             }
-            assertEquals(4, server.requestCount)
+            assertEquals(6, server.requestCount)
         } finally { server.shutdown() }
     }
 

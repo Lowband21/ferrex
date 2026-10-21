@@ -64,10 +64,12 @@ class PhoneTransferChoiceTest {
                 val authority = CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login", "pub", wireId(90).value,
                     wireId(91).value, wireId(92).value)
                 val client = ConnectedCompanionClient(CompanionHttpBinding(authority, server.url("/").toString(), "fixture", { true }),
-                    OkHttpClient(), CompanionCommandJournal(temporary.newFolder()), reliablePlaybackRequested = true).apply { liveProtocol(2) }
+                    OkHttpClient(), CompanionCommandJournal(temporary.newFolder()), reliablePlaybackRequested = true)
                 val gateway = CompanionGateway(scope, { 1000 }, queueFactory = { ConnectedQueuePort(it) })
                 try {
                     gateway.bind(client); assertTrue(gateway.refresh())
+                    assertTrue(client.reliableControllerAvailable())
+                    assertFalse(client.reliableAvailable()) // No socket or local executor is needed for HTTP recovery.
                     val receiver = ReceiverKey(presence.deviceSessionId.value, presence.incarnation.value)
                     assertTrue(gateway.chooseDestination(receiver))
                     withTimeout(5000) { while (gateway.controller.state.value.observation?.queueRevision != 1L) delay(10) }

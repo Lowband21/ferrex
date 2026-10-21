@@ -639,7 +639,7 @@ internal class AndroidConnectedPlaybackRoot(
                 }
             }, disconnected = {
                 livePresence = null; liveController.disconnected(); livePlayback.disconnected()
-            }, execute = livePlayback::execute, preferReliable = receiverProcessLease != null,
+            }, execute = livePlayback::execute, preferReliable = true,
             protocol = { version -> companionClientMutable.value?.liveProtocol(version) })
         liveController.connection = liveConnection
         companionGateway.live = liveController
@@ -682,7 +682,7 @@ internal class AndroidConnectedPlaybackRoot(
                 if (!companionPublications.publish(captured)) return@collect
                 companionActions.closeChoices()
                 clearCompanionFacts()
-                val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal, reliablePlaybackRequested = receiverProcessLease != null) }
+                val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal, reliablePlaybackRequested = true) }
                 companionClientMutable.value = client
                 companionGateway.bind(client)
                 liveConnection.bind(captured?.http)
