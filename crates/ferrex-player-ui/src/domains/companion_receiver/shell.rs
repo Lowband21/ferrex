@@ -35,6 +35,7 @@ pub struct Coordinator {
     durable_requested: bool,
     process_lease: Option<Arc<super::process_lifetime::ProcessLease>>,
     reliable_connection: bool,
+    displayed_process_warning: Option<&'static str>,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -90,6 +91,7 @@ impl Coordinator {
             durable_requested: false,
             process_lease: None,
             reliable_connection: false,
+            displayed_process_warning: None,
         }
     }
     pub fn status(&self) -> RuntimeStatus {
@@ -135,6 +137,18 @@ impl Coordinator {
         self.reliable_connection = reliable;
         if reliable && self.process_lease.is_some() {
             self.durable_requested = true;
+        }
+    }
+    pub fn apply_process_recovery_notice(
+        &mut self,
+        error: &mut Option<String>,
+    ) {
+        if let Some(notice) = self
+            .runtime
+            .as_mut()
+            .and_then(Runtime::take_process_recovery_notice)
+        {
+            notice.apply(&mut self.displayed_process_warning, error);
         }
     }
     pub fn take_failure(

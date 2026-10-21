@@ -649,13 +649,42 @@ impl PostgresCompanionRepository {
 impl PostgresCompanionRepository {
     /// Only for whole-process termination + held exclusive-lock proof. Normal
     /// native-generation closure and executable permits retain exact fencing.
-    pub(in super::super) fn historical_process_fence_is_bound(
+    pub(in super::super) async fn historical_process_fence_is_bound(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        incarnation: Uuid,
         known: &ReceiverFence,
-        authoritative: &ReceiverFence,
-    ) -> bool {
-        known.incarnation == authoritative.incarnation
-            && known.local_generation > 0
-            && known.local_generation <= authoritative.local_generation
-            && known.control_epoch <= authoritative.control_epoch
+        terminated_executor: Option<Uuid>,
+    ) -> Result<bool> {
+        if known.incarnation != incarnation {
+            return Ok(false);
+        }
+        let row = sqlx::query("SELECT r.control_epoch,s.snapshot,e.executor_instance_id FROM companion_receivers r LEFT JOIN companion_connected_states s ON s.owner_id=r.owner_id AND s.incarnation=r.incarnation LEFT JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.incarnation=$2")
+            .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
+        let epoch: i64 = row.try_get("control_epoch")?;
+        if epoch < 0
+            || known.control_epoch > epoch as u64
+            || known.local_generation == 0
+            || known.local_generation > i64::MAX as u64
+        {
+            return Ok(false);
+        }
+        let registered_death = terminated_executor.is_some()
+            && terminated_executor
+                == row.try_get::<Option<Uuid>, _>("executor_instance_id")?;
+        if let Some(value) = row.try_get::<Option<Value>, _>("snapshot")? {
+            // A retired projection can lag the server's fencing epoch. Read it
+            // as history. Exact registered process death also covers a journal
+            // generation whose publication never committed.
+            let snapshot: ReceiverSnapshot = serde_json::from_value(value)?;
+            return Ok(snapshot.fence.incarnation == known.incarnation
+                && snapshot.fence.control_epoch <= epoch as u64
+                && (known.local_generation
+                    <= snapshot.fence.local_generation
+                    || registered_death));
+        }
+        // Whole-process death also covers generations never published. Require
+        // the exact registered process; never invent a historical snapshot.
+        Ok(registered_death)
     }
 }

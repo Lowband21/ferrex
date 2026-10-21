@@ -214,3 +214,89 @@ async fn companion_receiver_runtime_epoch_http_follows_durable_bytes_and_late_re
         runtime.driver.take().unwrap().close().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn restart_bootstrap_completion_cannot_cross_local_intent_or_revocation()
+{
+    for revoked in [false, true] {
+        let receiver = super::super::driver::tests::receiver(
+            "http://fixture.invalid".into(),
+        )
+        .await;
+        let temporary = tempfile::tempdir().unwrap();
+        let mut runtime =
+            Runtime::open(receiver, temporary.path().join("receiver"))
+                .await
+                .unwrap();
+        let gate = runtime.receiver.effect_fence().local_gate();
+        let driver = runtime.driver.take().unwrap();
+        let mut player = PlayerDomainState::default();
+        if revoked {
+            runtime.revoke(&mut player);
+        } else {
+            runtime.local_intent(&mut player);
+        }
+        let completed = Message::Completed(Completion {
+            run: runtime.identity().run_id,
+            value: Arc::new(Mutex::new(Some((
+                driver,
+                IoOutcome::BootstrapPublished {
+                    gate,
+                    idle: true,
+                    result: Ok(()),
+                },
+            )))),
+        });
+        drop(runtime.update(completed, &mut player, None));
+        assert!(!runtime.bootstrap_published);
+        assert!(runtime.bootstrap_idle_gate.is_none());
+        assert!(runtime.take_process_recovery_notice().is_none());
+        if revoked {
+            let driver = runtime.driver.take().unwrap();
+            let completed = Message::Completed(Completion {
+                run: runtime.identity().run_id,
+                value: Arc::new(Mutex::new(Some((
+                    driver,
+                    IoOutcome::ProcessReady(Ok(())),
+                )))),
+            });
+            drop(runtime.update(completed, &mut player, None));
+            assert!(!runtime.process_ready);
+            assert!(runtime.take_process_recovery_notice().is_none());
+        }
+        assert!(player.native_owner_identity().is_none());
+        runtime.driver.take().unwrap().close().await.unwrap();
+    }
+}
+
+#[test]
+fn restart_recovery_acknowledgement_clears_only_its_own_warning() {
+    let mut displayed = None;
+    let mut error = None;
+    ProcessRecoveryNotice::WaitingForState.apply(&mut displayed, &mut error);
+    assert!(
+        error
+            .as_deref()
+            .unwrap()
+            .contains("publish its playback status")
+    );
+    ProcessRecoveryNotice::ClosureBlocked.apply(&mut displayed, &mut error);
+    assert!(
+        error
+            .as_deref()
+            .unwrap()
+            .contains("not been confirmed closed")
+    );
+    error = Some("A different operation has an unknown outcome".into());
+    ProcessRecoveryNotice::Recovered.apply(&mut displayed, &mut error);
+    assert_eq!(
+        error.as_deref(),
+        Some("A different operation has an unknown outcome")
+    );
+    assert!(displayed.is_none());
+    error = None;
+    ProcessRecoveryNotice::ConnectionUnavailable
+        .apply(&mut displayed, &mut error);
+    ProcessRecoveryNotice::Recovered.apply(&mut displayed, &mut error);
+    assert!(error.is_none());
+}

@@ -391,19 +391,14 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::NotFound);
         }
         Self::prune_reliable_history(&mut tx, actor.owner_id).await?;
-        rules::boundary::fresh_id(
+        // Retirement cannot dispatch playback. Retry the exact retained body
+        // after startup delays; live successor and proof checks still apply.
+        rules::boundary::validate_id_time(
             request.request_id,
             request.issued_at,
             Self::now(&mut tx).await?,
         )
         .map_err(admission)?;
-        let old_snapshot =
-            Self::snapshot_on(&mut tx, actor.owner_id, previous.incarnation)
-                .await?;
-        let old_epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-            .bind(actor.owner_id).bind(previous.incarnation).fetch_one(&mut *tx).await?;
-        let mut authoritative_fence = old_snapshot.fence.clone();
-        authoritative_fence.control_epoch = old_epoch as u64;
         let new_snapshot =
             Self::snapshot_on(&mut tx, actor.owner_id, incarnation).await?;
         let current_executor = Self::require_reliable_executor(
@@ -421,9 +416,13 @@ impl PostgresCompanionRepository {
         } = &request.proof;
         if request.version != 1
             || !Self::historical_process_fence_is_bound(
+                &mut tx,
+                actor.owner_id,
+                previous.incarnation,
                 &request.expected,
-                &authoritative_fence,
+                *terminated_executor_instance_id,
             )
+            .await?
             || request.expected.incarnation != previous.incarnation
             || request.executor_instance_id != current_executor
             || old_executor == Some(current_executor)

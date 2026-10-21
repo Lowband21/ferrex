@@ -310,6 +310,15 @@ impl Runtime {
                 return Task::none();
             }
         };
+        if self.reliable_connection
+            && (!self.process_ready || !self.bootstrap_published)
+        {
+            return self.publish_bootstrap(
+                driver,
+                projected.snapshot().clone(),
+                true,
+            );
+        }
         let admission_blocked = driver.has_unresolved_recovery()
             || driver.active_operation().is_some()
             || driver.active_transfer().is_some();

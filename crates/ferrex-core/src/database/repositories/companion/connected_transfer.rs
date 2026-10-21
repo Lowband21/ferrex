@@ -275,9 +275,12 @@ impl PostgresCompanionRepository {
         }) {
             return Err(CompanionError::Conflict("transfer_evidence_changed"));
         }
-        let operation: TransferOperation =
-            serde_json::from_value(rows[0].try_get("document")?)?;
-        let document = serde_json::to_value(&operation)?;
+        // Compare persisted evidence before serde defaults can normalize it.
+        let document: Value = rows[0].try_get("document")?;
+        if rows[1].try_get::<Value, _>("document")? != document {
+            return Err(CompanionError::Conflict("transfer_evidence_changed"));
+        }
+        let operation: TransferOperation = serde_json::from_value(document)?;
         if operation.request != accepted.request
             || operation.receipt.operation_id != accepted.request.operation_id
             || operation.receipt.destination_operation_id
@@ -287,9 +290,6 @@ impl PostgresCompanionRepository {
             || operation.receipt.destination_incarnation
                 != accepted.destination.incarnation
         {
-            return Err(CompanionError::Conflict("transfer_evidence_changed"));
-        }
-        if rows[1].try_get::<Value, _>("document")? != document {
             return Err(CompanionError::Conflict("transfer_evidence_changed"));
         }
         let source = rows

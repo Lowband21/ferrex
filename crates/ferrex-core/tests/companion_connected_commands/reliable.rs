@@ -1674,7 +1674,9 @@ async fn reliable_whole_process_closure_covers_committed_publication_with_lost_a
         },
     };
     let mut future = request.clone();
-    future.expected.local_generation = newer.fence.local_generation + 1;
+    // Registered whole-process death covers unpublished local generations,
+    // but cannot claim a server-owned epoch that never existed.
+    future.expected.control_epoch = newer.fence.control_epoch + 1;
     assert!(
         f.repo
             .close_previous_connected_executor(
@@ -1974,5 +1976,691 @@ async fn reliable_stop_keeps_authoritative_fences_before_receiver_executor_opt_i
             .await?,
         Some(session)
     );
+    Ok(())
+}
+
+async fn startup_receiver(
+    f: &Fixture,
+    actor: CompanionActor,
+    previous: Option<Uuid>,
+) -> Result<(ReceiverPresence, Uuid)> {
+    let presence = f
+        .repo
+        .register(
+            actor,
+            RegisterReceiver {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                expected_incarnation: previous,
+                platform: ReceiverPlatform::Iced,
+                protocol_version: 1,
+                supported_actions: vec![],
+            },
+        )
+        .await?;
+    let executor_id = executor(f, actor, presence.incarnation).await?;
+    Ok((presence, executor_id))
+}
+fn startup_idle(f: &Fixture, incarnation: Uuid) -> ReceiverSnapshot {
+    let mut idle = empty_after(&f.snapshot);
+    idle.fence = ReceiverFence {
+        incarnation,
+        control_epoch: 0,
+        local_generation: 1,
+    };
+    idle.sequence = 1;
+    idle
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_startup_closure_reads_retired_epoch_as_history(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let old = f.incarnation;
+    let old_executor = executor(&f, f.receiver, old).await?;
+    let old_snapshot = empty_after(&f.snapshot);
+    f.repo
+        .publish_connected_state(f.receiver, old, old_snapshot.clone())
+        .await?;
+    for epoch in 0..2 {
+        f.repo
+            .local_supersession(
+                f.receiver,
+                old,
+                LocalSupersession {
+                    expected_control_epoch: epoch,
+                    local_sequence: epoch + 1,
+                },
+            )
+            .await?;
+    }
+    let known = ReceiverFence {
+        control_epoch: 2,
+        ..old_snapshot.fence.clone()
+    };
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let current_executor = executor(&f, f.receiver, f.incarnation).await?;
+    let request = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old,
+        expected: known,
+        executor_instance_id: current_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    for generation in [0, u64::MAX] {
+        let mut invalid = request.clone();
+        invalid.expected.local_generation = generation;
+        assert!(
+            f.repo
+                .close_previous_connected_executor(
+                    f.receiver,
+                    f.incarnation,
+                    invalid
+                )
+                .await
+                .is_err()
+        );
+    }
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let facts = f
+        .repo
+        .close_previous_connected_executor(
+            f.receiver,
+            f.incarnation,
+            request.clone(),
+        )
+        .await?;
+    assert!(facts.authority_retired);
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                f.incarnation,
+                request.clone()
+            )
+            .await?,
+        facts
+    );
+    let saved: serde_json::Value = sqlx::query_scalar("SELECT request FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?;
+    assert_eq!(saved, serde_json::to_value(&request)?);
+    let retained: ReceiverSnapshot = serde_json::from_value(sqlx::query_scalar::<_,serde_json::Value>("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?)?;
+    assert_eq!(retained, old_snapshot);
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_startup_closure_allows_registered_unpublished_predecessor_only_after_successor_idle(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let actor = f.sibling;
+    let (old, old_executor) = startup_receiver(&f, actor, None).await?;
+    let (current, current_executor) =
+        startup_receiver(&f, actor, Some(old.incarnation)).await?;
+    let request = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old.incarnation,
+        expected: ReceiverFence {
+            incarnation: old.incarnation,
+            control_epoch: 0,
+            local_generation: 2,
+        },
+        executor_instance_id: current_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    assert!(matches!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                request.clone()
+            )
+            .await,
+        Err(CompanionError::Conflict("receiver_state_unavailable"))
+    ));
+    let mut idle = startup_idle(&f, current.incarnation);
+    f.repo
+        .publish_connected_state(actor, current.incarnation, idle.clone())
+        .await?;
+    let mut wrong = request.clone();
+    let ExecutorClosureProof::ExclusiveProcessLock {
+        terminated_executor_instance_id,
+        ..
+    } = &mut wrong.proof;
+    *terminated_executor_instance_id = Some(Uuid::now_v7());
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                wrong
+            )
+            .await
+            .is_err()
+    );
+    let mut future = request.clone();
+    future.expected.control_epoch = 1;
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                future
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                current.incarnation,
+                request.clone()
+            )
+            .await
+            .is_err()
+    );
+    f.repo
+        .local_supersession(
+            actor,
+            current.incarnation,
+            LocalSupersession {
+                expected_control_epoch: 0,
+                local_sequence: 1,
+            },
+        )
+        .await?;
+    assert!(matches!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                request.clone()
+            )
+            .await,
+        Err(CompanionError::Conflict("context_changed"))
+    ));
+    idle.fence.control_epoch = 1;
+    idle.sequence += 1;
+    f.repo
+        .publish_connected_state(actor, current.incarnation, idle)
+        .await?;
+    let facts = f
+        .repo
+        .close_previous_connected_executor(
+            actor,
+            current.incarnation,
+            request.clone(),
+        )
+        .await?;
+    assert!(
+        facts.authority_retired
+            && !facts.effect_unknown
+            && facts.retired_operations == 0
+    );
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                request
+            )
+            .await?,
+        facts
+    );
+    let absent: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2)")
+        .bind(f.owner).bind(old.incarnation).fetch_one(&pool).await?;
+    assert!(absent, "retirement must not invent a predecessor snapshot");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_startup_closure_reconciles_unpublished_predecessor_without_waiving_successor_idle(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let actor = f.sibling;
+    let (old, old_executor) = startup_receiver(&f, actor, None).await?;
+    let (middle, middle_executor) =
+        startup_receiver(&f, actor, Some(old.incarnation)).await?;
+    let original = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old.incarnation,
+        expected: ReceiverFence {
+            incarnation: old.incarnation,
+            control_epoch: 0,
+            local_generation: 2,
+        },
+        executor_instance_id: middle_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    let (current, current_executor) =
+        startup_receiver(&f, actor, Some(middle.incarnation)).await?;
+    let mut request = ReconcileExecutorClosure {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        original_endpoint_incarnation: middle.incarnation,
+        original_request: original.clone(),
+        replacement: None,
+    };
+    assert!(matches!(
+        f.repo
+            .reconcile_connected_executor_closure(
+                actor,
+                current.incarnation,
+                request.clone()
+            )
+            .await?,
+        ExecutorClosureReconciliation::Fenced { .. }
+    ));
+    let mut replacement = original.clone();
+    replacement.request_id = Uuid::now_v7();
+    replacement.issued_at = Utc::now();
+    replacement.executor_instance_id = current_executor;
+    let ExecutorClosureProof::ExclusiveProcessLock {
+        exclusive_lock_id, ..
+    } = &mut replacement.proof;
+    *exclusive_lock_id = Uuid::now_v7();
+    request.replacement = Some(replacement);
+    assert!(matches!(
+        f.repo
+            .reconcile_connected_executor_closure(
+                actor,
+                current.incarnation,
+                request.clone()
+            )
+            .await,
+        Err(CompanionError::Conflict("receiver_state_unavailable"))
+    ));
+    f.repo
+        .publish_connected_state(
+            actor,
+            current.incarnation,
+            startup_idle(&f, current.incarnation),
+        )
+        .await?;
+    let result = f
+        .repo
+        .reconcile_connected_executor_closure(
+            actor,
+            current.incarnation,
+            request.clone(),
+        )
+        .await?;
+    let ExecutorClosureReconciliation::Facts { facts } = &result else {
+        panic!("registered predecessor closure")
+    };
+    assert!(facts.authority_retired);
+    assert_eq!(
+        f.repo
+            .reconcile_connected_executor_closure(
+                actor,
+                current.incarnation,
+                request
+            )
+            .await?,
+        result
+    );
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                original
+            )
+            .await?,
+        *facts
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_startup_closure_preserves_legacy_transfer_document_shapes(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let request = transfer::transfer_request(&f, &pair).await?;
+    f.repo
+        .submit_connected_transfer(f.controller, &f.corpus, request.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &request).await?;
+    let TransferReply::Quiesce { permit, .. } = f
+        .repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("legacy source authorization")
+    };
+    let unknown = f
+        .repo
+        .fail_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            ReportFailure {
+                execution_id: permit.execution_id,
+                kind: FailureKind::Unknown,
+            },
+        )
+        .await?;
+    // Actual pre-upgrade documents have neither added field. Do not migrate or
+    // normalize them merely because the domain supplies an in-memory default.
+    sqlx::query("UPDATE companion_connected_operations SET document=document-ARRAY['automatic_resume_revoked','logical_session'] WHERE owner_id=$1 AND kind='transfer'")
+        .bind(f.owner).execute(&pool).await?;
+    let stored = || async {
+        sqlx::query_scalar::<_,serde_json::Value>("SELECT jsonb_agg(jsonb_build_object('id',id,'request',request,'document',document,'digest',digest,'execution',execution) ORDER BY id) FROM companion_connected_operations WHERE owner_id=$1 AND kind='transfer'")
+        .bind(f.owner).fetch_one(&pool).await
+    };
+    let original = stored().await?;
+    assert_eq!(
+        f.repo
+            .connected_transfer_receipt(
+                f.controller,
+                &f.corpus,
+                request.operation_id
+            )
+            .await?,
+        unknown
+    );
+    assert_eq!(stored().await?, original);
+    // Already-persisted upgraded documents contain explicit false and must
+    // remain readable too; skip-serializing false would break this shape.
+    sqlx::query("UPDATE companion_connected_operations SET document=jsonb_set(document,'{automatic_resume_revoked}','false') WHERE owner_id=$1 AND kind='transfer'")
+        .bind(f.owner).execute(&pool).await?;
+    let upgraded = stored().await?;
+    assert_eq!(
+        f.repo
+            .connected_transfer_receipt(
+                f.controller,
+                &f.corpus,
+                request.operation_id
+            )
+            .await?,
+        unknown
+    );
+    assert_eq!(stored().await?, upgraded);
+    // Even semantically equivalent default presence is divergent paired raw
+    // evidence; neither changed history nor authority may be silently accepted.
+    sqlx::query("UPDATE companion_connected_operations SET document=document-'automatic_resume_revoked' WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(unknown.destination_operation_id).execute(&pool).await?;
+    let divergent = stored().await?;
+    assert!(matches!(
+        f.repo
+            .connected_transfer_receipt(
+                f.controller,
+                &f.corpus,
+                request.operation_id
+            )
+            .await,
+        Err(CompanionError::Conflict("transfer_evidence_changed"))
+    ));
+    assert_eq!(stored().await?, divergent);
+    sqlx::query("UPDATE companion_connected_operations SET document=jsonb_set(document,'{automatic_resume_revoked}','true') WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(unknown.destination_operation_id).execute(&pool).await?;
+    assert!(matches!(
+        f.repo
+            .connected_transfer_receipt(
+                f.controller,
+                &f.corpus,
+                request.operation_id
+            )
+            .await,
+        Err(CompanionError::Conflict("transfer_evidence_changed"))
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_startup_closure_retries_original_request_after_command_window(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let actor = f.sibling;
+    let (old, old_executor) = startup_receiver(&f, actor, None).await?;
+    let (current, current_executor) =
+        startup_receiver(&f, actor, Some(old.incarnation)).await?;
+    // A retained retry body, already two minutes old. Presence and the current
+    // executor are fresh; only the factual retirement request is historical.
+    let issued_at = Utc::now() - chrono::Duration::seconds(120);
+    let request = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            issued_at.timestamp() as u64,
+            issued_at.timestamp_subsec_nanos(),
+        )),
+        issued_at,
+        previous_incarnation: old.incarnation,
+        expected: ReceiverFence {
+            incarnation: old.incarnation,
+            control_epoch: 0,
+            local_generation: 1,
+        },
+        executor_instance_id: current_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    assert!(matches!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                request.clone()
+            )
+            .await,
+        Err(CompanionError::Conflict("receiver_state_unavailable"))
+    ));
+    f.repo
+        .publish_connected_state(
+            actor,
+            current.incarnation,
+            startup_idle(&f, current.incarnation),
+        )
+        .await?;
+    let mut invalid = request.clone();
+    invalid.request_id = Uuid::now_v7();
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                invalid
+            )
+            .await
+            .is_err(),
+        "request ID and retained issued-at must still agree"
+    );
+    let mut future = request.clone();
+    future.issued_at = Utc::now() + chrono::Duration::seconds(60);
+    future.request_id = Uuid::new_v7(uuid::Timestamp::from_unix(
+        uuid::NoContext,
+        future.issued_at.timestamp() as u64,
+        future.issued_at.timestamp_subsec_nanos(),
+    ));
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                future
+            )
+            .await
+            .is_err()
+    );
+    let facts = f
+        .repo
+        .close_previous_connected_executor(
+            actor,
+            current.incarnation,
+            request.clone(),
+        )
+        .await?;
+    assert!(facts.authority_retired);
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                request.clone()
+            )
+            .await?,
+        facts
+    );
+    let saved: serde_json::Value = sqlx::query_scalar("SELECT request FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2")
+        .bind(f.owner).bind(old.incarnation).fetch_one(&pool).await?;
+    assert_eq!(saved, serde_json::to_value(&request)?);
+    let mut changed = request;
+    changed.issued_at += chrono::Duration::milliseconds(1);
+    assert!(matches!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                changed
+            )
+            .await,
+        Err(CompanionError::Conflict("executor_closure_changed"))
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_startup_closure_covers_journal_generation_ahead_of_uncommitted_publication(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let actor = f.sibling;
+    let (old, old_executor) = startup_receiver(&f, actor, None).await?;
+    let old_snapshot = startup_idle(&f, old.incarnation);
+    f.repo
+        .publish_connected_state(actor, old.incarnation, old_snapshot.clone())
+        .await?;
+    let (current, current_executor) =
+        startup_receiver(&f, actor, Some(old.incarnation)).await?;
+    f.repo
+        .publish_connected_state(
+            actor,
+            current.incarnation,
+            startup_idle(&f, current.incarnation),
+        )
+        .await?;
+    let request = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old.incarnation,
+        expected: ReceiverFence {
+            local_generation: old_snapshot.fence.local_generation + 1,
+            ..old_snapshot.fence.clone()
+        },
+        executor_instance_id: current_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    for terminated in [None, Some(Uuid::now_v7())] {
+        let mut invalid = request.clone();
+        let ExecutorClosureProof::ExclusiveProcessLock {
+            terminated_executor_instance_id,
+            ..
+        } = &mut invalid.proof;
+        *terminated_executor_instance_id = terminated;
+        assert!(
+            f.repo
+                .close_previous_connected_executor(
+                    actor,
+                    current.incarnation,
+                    invalid
+                )
+                .await
+                .is_err()
+        );
+    }
+    let mut future = request.clone();
+    future.expected.control_epoch += 1;
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                future
+            )
+            .await
+            .is_err()
+    );
+    let mut foreign = request.clone();
+    foreign.expected.incarnation = f.incarnation;
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                foreign
+            )
+            .await
+            .is_err()
+    );
+    let facts = f
+        .repo
+        .close_previous_connected_executor(
+            actor,
+            current.incarnation,
+            request.clone(),
+        )
+        .await?;
+    assert!(facts.authority_retired);
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(
+                actor,
+                current.incarnation,
+                request.clone()
+            )
+            .await?,
+        facts
+    );
+    let retained: ReceiverSnapshot = serde_json::from_value(sqlx::query_scalar::<_,serde_json::Value>("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old.incarnation).fetch_one(&pool).await?)?;
+    assert_eq!(retained, old_snapshot);
+    let saved: serde_json::Value = sqlx::query_scalar("SELECT request FROM companion_executor_closures WHERE owner_id=$1 AND previous_incarnation=$2")
+        .bind(f.owner).bind(old.incarnation).fetch_one(&pool).await?;
+    assert_eq!(saved, serde_json::to_value(&request)?);
     Ok(())
 }

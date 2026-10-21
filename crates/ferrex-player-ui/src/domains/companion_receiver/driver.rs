@@ -270,7 +270,7 @@ impl Driver {
     ) -> Result<(ReceiverPlaybackAuthority, AcknowledgedEpoch), DriverError>
     {
         self.current()?;
-        if !self.reliable_enabled
+        if (!self.reliable_enabled && self.process_lease.is_none())
             || proof.scope() != &self.durable.scope
             || !proof.native_quiescence().worker_joined()
             || proof.native_owner().generation().get()
@@ -780,11 +780,11 @@ impl Driver {
     pub fn reliable_enabled(&self) -> bool {
         self.reliable_enabled
     }
-    pub async fn enable_reliable_process(
+    pub async fn register_reliable_process(
         &mut self,
         lease: Arc<super::process_lifetime::ProcessLease>,
         expected: ReceiverFence,
-    ) -> Result<(), DriverError> {
+    ) -> Result<bool, DriverError> {
         let caps = self
             .session
             .connected_reliable_capabilities()
@@ -793,7 +793,7 @@ impl Driver {
             .await
             .map_err(DriverError::Transport)?;
         if caps.reliable_transfer_version != Some(RELIABLE_TRANSFER_VERSION) {
-            return Ok(());
+            return Ok(false);
         }
         self.current()?;
         let registration = lease
@@ -828,6 +828,25 @@ impl Driver {
             .await
             .map_err(DriverError::Transport)?;
         self.current()?;
+        let needs_retirement = !lease
+            .predecessors(
+                &self.identity.credentials.origin,
+                self.identity.credentials.account_id,
+                self.identity.client_device_id,
+            )
+            .is_empty();
+        // Publication must retain this process's actual native fence even while
+        // predecessor recovery is waiting for that first factual snapshot.
+        self.process_lease = Some(lease);
+        self.reliable_enabled = !needs_retirement;
+        Ok(needs_retirement)
+    }
+    pub async fn recover_reliable_process(
+        &mut self,
+    ) -> Result<(), DriverError> {
+        self.current()?;
+        let lease =
+            self.process_lease.clone().ok_or(DriverError::Unavailable)?;
         for predecessor in lease.predecessors(
             &self.identity.credentials.origin,
             self.identity.credentials.account_id,

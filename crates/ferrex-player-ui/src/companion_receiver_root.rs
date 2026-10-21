@@ -81,6 +81,18 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
     }
     if let Some(error) = receiver.take_failure() {
         let message = match error.code.as_deref() {
+            Some("receiver_state_unavailable") => {
+                "The selected device has not published its playback status. Reconnect it, then select it again."
+            }
+            Some("context_changed") => {
+                "Playback status changed on the selected device. Refresh the device selection and try again."
+            }
+            Some(
+                "positive_executor_closure_required"
+                | "executor_closure_changed",
+            ) => {
+                "The previous desktop session has not been confirmed closed. Close any other Ferrex desktop instance, then reconnect this desktop."
+            }
             Some("destination_readiness_required") => {
                 "Waiting for the other device to prepare playback."
             }
@@ -105,6 +117,9 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
         };
         state.domains.ui.state.error_message = Some(message.into());
     }
+    receiver.apply_process_recovery_notice(
+        &mut state.domains.ui.state.error_message,
+    );
     let mut tasks = Vec::new();
     if !state.endpoint.retiring {
         let capability_current = state

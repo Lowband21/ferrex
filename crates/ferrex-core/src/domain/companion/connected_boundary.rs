@@ -32,6 +32,16 @@ pub(crate) fn fresh_id(
     issued: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<()> {
+    validate_id_time(id, issued, now)?;
+    require(issued >= now - Duration::seconds(COMMAND_SECONDS))
+}
+
+/// Validate identity and clock consistency without expiring factual recovery.
+pub(crate) fn validate_id_time(
+    id: Uuid,
+    issued: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<()> {
     let stamp = id
         .get_timestamp()
         .filter(|_| id.get_version_num() == 7)
@@ -42,8 +52,7 @@ pub(crate) fn fresh_id(
         .ok_or(ConnectedError::Invalid)?;
     require(
         (stamp - issued).num_milliseconds().unsigned_abs() <= 1000
-            && issued <= now + Duration::seconds(5)
-            && issued >= now - Duration::seconds(COMMAND_SECONDS),
+            && issued <= now + Duration::seconds(5),
     )
 }
 

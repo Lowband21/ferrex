@@ -44,6 +44,10 @@ pub struct Runtime {
     native_allocation_refused: bool,
     process_lease: Option<Arc<super::process_lifetime::ProcessLease>>,
     process_ready: bool,
+    process_registered: bool,
+    bootstrap_idle_gate: Option<u64>,
+    bootstrap_published: bool,
+    process_notice: Option<ProcessRecoveryNotice>,
     reliable_connection: bool,
     next_process_registration: Instant,
     last_failure: Option<ferrex_player_api::companion::CompanionError>,
@@ -176,7 +180,9 @@ enum IoOutcome {
         result:
             Result<(ReceiverPlaybackAuthority, AcknowledgedEpoch), DriverError>,
     },
+    ProcessRegistered(Result<bool, DriverError>),
     ProcessReady(Result<(), DriverError>),
+    BootstrapPublished { gate: u64, idle: bool, result: Result<(), DriverError> },
     WorkerClosed(Result<RetiredExecutor, DriverError>),
     WorkerRotated {
         proof: RetiredExecutor,
@@ -275,6 +281,10 @@ impl Runtime {
             native_allocation_refused: false,
             process_lease: None,
             process_ready: false,
+            process_registered: false,
+            bootstrap_idle_gate: None,
+            bootstrap_published: false,
+            process_notice: None,
             reliable_connection: false,
             next_process_registration: now,
             last_failure: None,
@@ -1246,6 +1256,10 @@ impl Runtime {
     }
     pub fn local_intent(&mut self, player: &mut PlayerDomainState) {
         self.local_intent_pending = true;
+        if self.reliable_connection && !self.process_ready {
+            self.bootstrap_published = false;
+            self.bootstrap_idle_gate = None;
+        }
         self.local_allocation_blocked = false;
         self.native_allocation_refused = false;
         self.receiver.effect_fence().invalidate();
@@ -1365,11 +1379,10 @@ impl Runtime {
             return Task::none();
         };
         player.retain_companion_worker_join(driver.native_owner());
-        if self.reliable_connection && !self.process_ready {
-            if Instant::now() < self.next_process_registration {
-                self.driver = Some(driver);
-                return Task::none();
-            }
+        if self.reliable_connection
+            && !self.process_registered
+            && Instant::now() >= self.next_process_registration
+        {
             let Some(lease) = self.process_lease.clone() else {
                 self.driver = Some(driver);
                 return Task::none();
@@ -1387,8 +1400,8 @@ impl Runtime {
             let run = self.identity().run_id;
             return task(run, async move {
                 let result =
-                    driver.enable_reliable_process(lease, expected).await;
-                (driver, IoOutcome::ProcessReady(result))
+                    driver.register_reliable_process(lease, expected).await;
+                (driver, IoOutcome::ProcessRegistered(result))
             });
         }
         #[cfg(all(feature = "mpv", target_os = "linux"))]
@@ -1528,6 +1541,14 @@ impl Runtime {
             && let Some(projector) = self.projector.as_mut()
         {
             projector.bind_boundary_reporters();
+        }
+        // Before predecessor recovery succeeds, only native bootstrap facts,
+        // local fencing and positive Stop/worker retirement may progress. No
+        // delivery polling, authorization or retained operation is replayed.
+        if self.reliable_connection
+            && (!self.process_ready || !self.bootstrap_published)
+        {
+            return self.tick_process_bootstrap(driver, player, context);
         }
         if self.pending_selected.is_some()
             || self.selected_acknowledged.is_some()
@@ -2064,10 +2085,91 @@ impl Runtime {
                         self.driver = Some(driver);
                         return Task::none();
                     }
+                    IoOutcome::ProcessRegistered(result) => {
+                        if self.status == RuntimeStatus::Revoked
+                            || self.receiver.check_current().is_err()
+                        {
+                            self.driver = Some(driver);
+                            return Task::none();
+                        }
+
+                        match result {
+                            Ok(needs_retirement) => {
+                                self.process_registered = true;
+                                self.process_ready = !needs_retirement;
+                                self.next_process_registration = Instant::now();
+                                if self.process_ready
+                                    && self.bootstrap_published
+                                {
+                                    self.process_notice =
+                                        Some(ProcessRecoveryNotice::Recovered);
+                                }
+                            }
+                            Err(error) => self.note_process_failure(&error),
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
+                    IoOutcome::BootstrapPublished { gate, idle, result } => {
+                        if self.status == RuntimeStatus::Revoked
+                            || self.receiver.check_current().is_err()
+                        {
+                            self.driver = Some(driver);
+                            return Task::none();
+                        }
+
+                        match result {
+                            Ok(())
+                                if self
+                                    .receiver
+                                    .effect_fence()
+                                    .check(self.identity().run_id, gate)
+                                    .is_ok() =>
+                            {
+                                self.bootstrap_published = true;
+                                self.bootstrap_idle_gate = idle.then_some(gate);
+                                if self.process_ready {
+                                    self.process_notice =
+                                        Some(ProcessRecoveryNotice::Recovered);
+                                } else if !idle && self.process_registered {
+                                    self.process_notice =
+                                        Some(ProcessRecoveryNotice::NeedsIdle);
+                                }
+                            }
+                            Ok(()) => {
+                                self.bootstrap_idle_gate = None;
+                                self.bootstrap_published = false;
+                            }
+                            Err(error) => self.note_process_failure(&error),
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
                     IoOutcome::ProcessReady(result) => {
+                        if self.status == RuntimeStatus::Revoked
+                            || self.receiver.check_current().is_err()
+                        {
+                            self.driver = Some(driver);
+                            return Task::none();
+                        }
+
                         self.process_ready = result.is_ok();
-                        if let Err(DriverError::Transport(error)) = result {
-                            self.last_failure = Some(error);
+                        match result {
+                            Ok(()) => {
+                                if self.bootstrap_published
+                                    && !self.local_intent_pending
+                                {
+                                    self.process_notice =
+                                        Some(ProcessRecoveryNotice::Recovered);
+                                }
+                                self.status =
+                                    if driver.has_unresolved_recovery() {
+                                        RuntimeStatus::NeedsRecovery
+                                    } else {
+                                        RuntimeStatus::Ready
+                                    };
+                            }
+                            Err(error) => self.note_process_failure(&error),
                         }
                         self.driver = Some(driver);
                         return Task::none();
@@ -2548,3 +2650,9 @@ mod tests;
 
 #[cfg(test)]
 mod selected_tests;
+
+#[cfg(all(test, feature = "mpv", target_os = "linux"))]
+mod bootstrap_tests;
+
+mod process_bootstrap;
+pub use process_bootstrap::ProcessRecoveryNotice;

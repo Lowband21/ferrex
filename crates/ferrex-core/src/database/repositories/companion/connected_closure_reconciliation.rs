@@ -85,20 +85,19 @@ impl PostgresCompanionRepository {
             {
                 return Err(CompanionError::NotFound);
             }
-            let expected = Self::snapshot_on(
+            let ExecutorClosureProof::ExclusiveProcessLock {
+                terminated_executor_instance_id,
+                ..
+            } = &original.proof;
+            if !Self::historical_process_fence_is_bound(
                 &mut tx,
                 actor.owner_id,
                 original.previous_incarnation,
-            )
-            .await?;
-            let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
-                .bind(actor.owner_id).bind(original.previous_incarnation).fetch_one(&mut *tx).await?;
-            let mut authoritative_fence = expected.fence;
-            authoritative_fence.control_epoch = epoch as u64;
-            if !Self::historical_process_fence_is_bound(
                 &original.expected,
-                &authoritative_fence,
-            ) {
+                *terminated_executor_instance_id,
+            )
+            .await?
+            {
                 return Err(CompanionError::Conflict(
                     "executor_closure_changed",
                 ));
