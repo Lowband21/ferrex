@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const VERSION: u16 = 1;
+pub const NATIVE_OBSERVATION_PROTOCOL_VERSION: u16 = 3;
 pub const PATH: &str = "/api/v1/companion/live";
 pub const COMMAND_MILLIS: u64 = 5_000;
 pub const MAX_PENDING: usize = 64;
@@ -23,6 +24,8 @@ pub struct Target {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaybackState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_observation_revision: Option<u64>,
     pub sequence: u64,
     pub generation: u64,
     pub context: Option<PlaybackContext>,
@@ -42,6 +45,7 @@ pub struct PlaybackState {
 impl PlaybackState {
     pub fn idle(sequence: u64, generation: u64) -> Self {
         Self {
+            native_observation_revision: None,
             sequence,
             generation,
             context: None,
@@ -59,6 +63,9 @@ impl PlaybackState {
     }
     pub fn valid(&self) -> bool {
         self.sequence > 0
+            && self
+                .native_observation_revision
+                .is_none_or(|r| r > 0 && r <= i64::MAX as u64)
             && self.generation > 0
             && self.volume.as_ref().is_none_or(|v| v.level <= 1000)
             && self.audio_tracks.len() <= 128
@@ -203,4 +210,6 @@ pub enum ServerMessage {
     Replaced,
 }
 
-fn is_zero(value: &u64) -> bool { *value == 0 }
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}

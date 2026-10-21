@@ -41,6 +41,11 @@ struct Pending {
 }
 impl Peer {
     fn send(&self, mut message: ServerMessage) {
+        if self.protocol_version < NATIVE_OBSERVATION_PROTOCOL_VERSION {
+            if let ServerMessage::State { state, .. } = &mut message {
+                state.native_observation_revision = None;
+            }
+        }
         if self.protocol_version == VERSION {
             match &mut message {
                 ServerMessage::State { state, .. } => {
@@ -73,7 +78,7 @@ impl LiveHub {
             .find(|p| {
                 p.target.key.account_id == owner
                     && p.target.receiver.incarnation == incarnation
-                    && p.protocol_version == 2
+                    && p.protocol_version >= 2
                     && p.close.borrow().is_none()
             })
             .map(|p| p.run)
@@ -404,8 +409,8 @@ impl LiveHub {
                     return true;
                 };
                 if matches!(action, Control::Stop)
-                    && (peer.protocol_version != 2
-                        || hub.peers[&receiver].protocol_version != 2)
+                    && (peer.protocol_version < 2
+                        || hub.peers[&receiver].protocol_version < 2)
                 {
                     peer.send(ServerMessage::Result {
                         id: command,

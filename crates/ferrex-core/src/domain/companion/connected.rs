@@ -225,6 +225,9 @@ impl ReceiverSnapshot {
         }
         require(
             fence_valid(&self.fence)
+                && self
+                    .native_observation_revision
+                    .is_none_or(|r| r > 0 && number(r))
                 && self.sequence > 0
                 && number(self.sequence),
         )?;
@@ -276,7 +279,6 @@ impl ReceiverSnapshot {
         self.validate()?;
         if self.fence.incarnation != previous.fence.incarnation
             || self.fence.control_epoch < previous.fence.control_epoch
-            || self.fence.local_generation < previous.fence.local_generation
             || self.sequence < previous.sequence
         {
             return Err(ConnectedError::ContextChanged);
@@ -286,6 +288,37 @@ impl ReceiverSnapshot {
                 return Ok(false);
             }
             return Err(ConnectedError::ContextChanged);
+        }
+        self.admit_native_after(previous)?;
+        Ok(true)
+    }
+
+    /// Native ordering is shared by HTTP snapshots and live observations. Their
+    /// publication counters have different scopes and must never be compared.
+    pub(crate) fn admit_native_after(&self, previous: &Self) -> Result<()> {
+        self.validate()?;
+        if self.fence.incarnation != previous.fence.incarnation
+            || self.fence.control_epoch < previous.fence.control_epoch
+            || self.fence.local_generation < previous.fence.local_generation
+        {
+            return Err(ConnectedError::ContextChanged);
+        }
+        match (
+            self.native_observation_revision,
+            previous.native_observation_revision,
+        ) {
+            (None, Some(_)) => return Err(ConnectedError::ContextChanged),
+            (Some(new), Some(old))
+                if self.fence.local_generation
+                    == previous.fence.local_generation =>
+            {
+                if new < old
+                    || (new == old && !self.same_native_facts(previous))
+                {
+                    return Err(ConnectedError::ContextChanged);
+                }
+            }
+            _ => {}
         }
         if self.fence == previous.fence
             && !compatible_context(&previous.context, &self.context)
@@ -307,7 +340,17 @@ impl ReceiverSnapshot {
                 _ => {}
             }
         }
-        Ok(true)
+        Ok(())
+    }
+
+    fn same_native_facts(&self, other: &Self) -> bool {
+        self.state == other.state
+            && self.position == other.position
+            && self.volume == other.volume
+            && self.audio_tracks == other.audio_tracks
+            && self.subtitle_tracks == other.subtitle_tracks
+            && self.selected_audio == other.selected_audio
+            && self.selected_subtitle == other.selected_subtitle
     }
 }
 
@@ -1165,6 +1208,7 @@ pub fn service_capabilities() -> ConnectedServiceCapabilities {
         transfer: false,
         reliable_transfer_version: None,
         playback_session_version: None,
+        native_observation_version: None,
         max_queue_entries: MAX_QUEUE_ENTRIES,
         max_event_page: MAX_EVENT_PAGE,
         command_seconds: COMMAND_SECONDS,

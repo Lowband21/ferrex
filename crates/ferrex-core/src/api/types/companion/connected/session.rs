@@ -3,6 +3,7 @@
 use super::*;
 
 pub const PLAYBACK_SESSION_VERSION: u16 = 1;
+pub const NATIVE_OBSERVATION_VERSION: u16 = 1;
 
 /// Monotonic server-process clock. A restart creates another clock_id. Clients
 /// measure their own send/receive times around this exchange; network asymmetry

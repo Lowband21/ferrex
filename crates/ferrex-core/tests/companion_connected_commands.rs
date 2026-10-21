@@ -146,6 +146,7 @@ async fn fixture(pool: &PgPool) -> Result<Fixture> {
         )
         .await?;
     let snapshot = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: target.incarnation,

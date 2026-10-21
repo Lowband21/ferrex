@@ -118,6 +118,10 @@ pub struct ReceiverCapabilities {
 #[serde(deny_unknown_fields)]
 pub struct ReceiverSnapshot {
     pub version: u16,
+    /// Native reducer revision, shared across HTTP/live publication counters.
+    /// Scoped to receiver incarnation and local_generation; never a clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_observation_revision: Option<u64>,
     pub fence: ReceiverFence,
     pub sequence: u64,
     pub context: Option<PlaybackContext>,
@@ -326,6 +330,8 @@ pub struct ConnectedServiceCapabilities {
     pub reliable_transfer_version: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback_session_version: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_observation_version: Option<u16>,
     pub max_queue_entries: u16,
     pub max_event_page: u16,
     pub command_seconds: i64,

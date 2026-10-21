@@ -88,6 +88,7 @@ pub(super) fn routes() -> Router<AppState> {
             post(cancel_command),
         )
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(axum::middleware::from_fn(native_observation_compatibility))
 }
 #[derive(Debug)]
 struct Error(CompanionError, bool, &'static str);
@@ -174,6 +175,7 @@ fn response<T: serde::Serialize>(
 struct ReliableNegotiation {
     reliable_transfer_version: Option<u16>,
     playback_session_version: Option<u16>,
+    native_observation_version: Option<u16>,
 }
 async fn capabilities(
     State(s): State<AppState>,
@@ -187,6 +189,9 @@ async fn capabilities(
         || negotiation
             .playback_session_version
             .is_some_and(|v| v != PLAYBACK_SESSION_VERSION)
+        || negotiation
+            .native_observation_version
+            .is_some_and(|v| v != NATIVE_OBSERVATION_VERSION)
     {
         return response(
             Err(CompanionError::Conflict("unsupported_protocol")),
@@ -201,6 +206,8 @@ async fn capabilities(
                 .filter(|_| capabilities.transfer);
             capabilities.playback_session_version =
                 negotiation.playback_session_version;
+            capabilities.native_observation_version =
+                negotiation.native_observation_version;
             capabilities
         },
     );
@@ -417,4 +424,58 @@ async fn enrollment(
         false,
         "enrollment",
     )
+}
+
+/// Legacy clients strictly decode nested snapshots, including operation history.
+/// Negotiate the additive field once at the connected HTTP boundary rather than
+/// manufacturing a second family of state/receipt DTOs.
+async fn native_observation_compatibility(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let modern = Query::<ReliableNegotiation>::try_from_uri(request.uri())
+        .is_ok_and(|Query(n)| {
+            n.native_observation_version == Some(NATIVE_OBSERVATION_VERSION)
+        });
+    let response = next.run(request).await;
+    if modern
+        || !response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .is_some_and(|value| {
+                value.as_bytes().starts_with(b"application/json")
+            })
+    {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 8 * 1024 * 1024).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+    else {
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
+    };
+    fn legacy(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(object) => {
+                object.remove("native_observation_revision");
+                for value in object.values_mut() {
+                    legacy(value);
+                }
+            }
+            serde_json::Value::Array(values) => {
+                for value in values {
+                    legacy(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    legacy(&mut value);
+    let Ok(bytes) = serde_json::to_vec(&value) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, axum::body::Body::from(bytes))
 }

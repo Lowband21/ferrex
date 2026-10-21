@@ -688,6 +688,7 @@ async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
     let target: ReceiverPresence =
         serde_json::from_value(registered.json::<Value>()["data"].clone())?;
     let snapshot = ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: target.incarnation,

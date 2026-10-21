@@ -115,6 +115,18 @@ impl PostgresCompanionRepository {
         } else {
             None
         };
+        // Consequential operation observations may replace the snapshot before
+        // publishing a new timeline. Never pair their facts with an old anchor.
+        let timeline = timeline.filter(|timeline| {
+            matches!(
+                observation.state,
+                RuntimeState::Paused | RuntimeState::Ended
+            ) && timeline.rate_ppm == 0
+                && observation.position.as_ref().is_some_and(|position| {
+                    position.position_ms.checked_mul(1_000)
+                        == Some(timeline.position_us)
+                })
+        });
         let blocker =
             Self::active_execution_blocker_on(tx, actor.owner_id, receiver)
                 .await?;

@@ -52,7 +52,9 @@ async fn serve(
     else {
         return;
     };
-    if run_id.is_nil() || !matches!(version, VERSION | 2) {
+    if run_id.is_nil()
+        || !matches!(version, VERSION | 2 | NATIVE_OBSERVATION_PROTOCOL_VERSION)
+    {
         return;
     }
     let repository = repo(&state);
@@ -60,7 +62,7 @@ async fn serve(
         return;
     };
     let hub = state.companion_live();
-    let persisted_resume = if version == 2 {
+    let persisted_resume = if version >= 2 {
         if let Some(current) = &current {
             repository
                 .resume_connected_executor_live_run(
@@ -168,6 +170,8 @@ async fn serve(
                         let mut admitted_control = false;
                         match &mut message {
                             ClientMessage::Publish { state: playback } => {
+                                if (version < NATIVE_OBSERVATION_PROTOCOL_VERSION && playback.native_observation_revision.is_some())
+                                    || (version == NATIVE_OBSERVATION_PROTOCOL_VERSION && playback.native_observation_revision.is_none()) { continue; }
                                 let projected = tokio::time::timeout(Duration::from_millis(750), repository.project_live_playback_state_for_connection(actor, presence.incarnation, connection, playback.clone())).await;
                                 match projected {
                                     Ok(Ok(projected)) => *playback = projected,

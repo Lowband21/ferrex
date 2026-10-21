@@ -239,10 +239,21 @@ impl PostgresCompanionRepository {
             snapshot.context.as_ref(),
         )
         .await?;
-        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+        let previous: Option<(Value, Option<Value>)> = sqlx::query_as("SELECT snapshot,publication_receipt FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(incarnation).fetch_optional(&mut *tx).await?;
-        if let Some(previous) = previous {
+        if let Some((previous, receipt)) = previous {
             let previous: ReceiverSnapshot = serde_json::from_value(previous)?;
+            // A live native observation may have advanced the canonical body
+            // at this HTTP cursor. Reconcile only the exact original payload;
+            // never roll observation/timeline back to answer a lost-ack retry.
+            let receipt: Option<ReceiverSnapshot> =
+                receipt.map(serde_json::from_value).transpose()?;
+            if snapshot.sequence == previous.sequence {
+                if receipt.as_ref() == Some(snapshot) {
+                    Self::finish(tx, actor).await?;
+                    return Ok(snapshot.clone());
+                }
+            }
             if !snapshot.admit_after(&previous).map_err(admission)? {
                 Self::finish(tx, actor).await?;
                 return Ok(previous);
@@ -255,7 +266,7 @@ impl PostgresCompanionRepository {
             snapshot,
         )
         .await?;
-        sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()")
+        sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot,publication_receipt) VALUES($1,$2,$3,$4,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,publication_receipt=EXCLUDED.publication_receipt,updated_at=clock_timestamp()")
             .bind(actor.owner_id).bind(incarnation).bind(snapshot.sequence as i64).bind(serde_json::to_value(&snapshot)?).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
         Ok(snapshot.clone())

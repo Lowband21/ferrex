@@ -8,6 +8,7 @@ mod queue;
 
 fn snapshot() -> ReceiverSnapshot {
     ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation: Uuid::new_v4(),

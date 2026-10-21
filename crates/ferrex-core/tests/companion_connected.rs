@@ -49,6 +49,7 @@ async fn receiver(
 }
 fn idle(incarnation: Uuid) -> ReceiverSnapshot {
     ReceiverSnapshot {
+        native_observation_revision: None,
         version: 1,
         fence: ReceiverFence {
             incarnation,

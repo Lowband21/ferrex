@@ -157,6 +157,7 @@ async fn consolidated_live_publication_fences_stale_callbacks_before_session_pro
 ) -> Result<()> {
     let f = fixture(&pool).await?;
     let state = PlaybackState {
+        native_observation_revision: None,
         sequence: 10,
         generation: f.snapshot.fence.local_generation,
         context: f.snapshot.context.clone(),
@@ -316,5 +317,276 @@ async fn consolidated_live_publication_fences_stale_callbacks_before_session_pro
             ownership_revision: s.ownership_revision
         })
     );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn live_native_observation_and_timeline_share_one_snapshot_without_mixing_publication_cursors(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    f.snapshot.sequence = 700;
+    f.snapshot.native_observation_revision = Some(100);
+    f.snapshot.fence.local_generation = 4;
+    f.snapshot.position.as_mut().unwrap().event_sequence = 658;
+    f.snapshot.position.as_mut().unwrap().position_ms = 29_867;
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let watch_before = watch_snapshot(&pool, f.owner).await?;
+    let connection = Uuid::new_v4();
+    f.repo
+        .begin_live_playback_publications(f.receiver, f.incarnation, connection)
+        .await?;
+    let mut state = PlaybackState {
+        native_observation_revision: Some(101),
+        sequence: 68,
+        generation: 4,
+        context: f.snapshot.context.clone(),
+        state: RuntimeState::Paused,
+        position: f.snapshot.position.clone(),
+        volume: f.snapshot.volume.clone(),
+        audio_tracks: f.snapshot.audio_tracks.clone(),
+        subtitle_tracks: f.snapshot.subtitle_tracks.clone(),
+        selected_audio: f.snapshot.selected_audio.clone(),
+        selected_subtitle: f.snapshot.selected_subtitle.clone(),
+        // Live controls advertise fewer actions than durable start/handoff.
+        capabilities: ReceiverCapabilities::default(),
+        session: None,
+        control_epoch: f.snapshot.fence.control_epoch,
+    };
+    state.position.as_mut().unwrap().event_sequence = 659;
+    state.position.as_mut().unwrap().position_ms = 30_733;
+    f.repo
+        .project_live_playback_state_for_connection(
+            f.receiver,
+            f.incarnation,
+            connection,
+            state.clone(),
+        )
+        .await?;
+    let paused = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert_eq!(
+        paused.observation.sequence, 700,
+        "socket cursor never replaces HTTP cursor"
+    );
+    assert_eq!(paused.observation.state, RuntimeState::Paused);
+    assert_eq!(paused.observation.position, state.position);
+    assert_eq!(paused.observation.capabilities, f.snapshot.capabilities);
+    assert_eq!(paused.output.fence, paused.observation.fence);
+    assert_eq!(paused.timeline.as_ref().unwrap().position_us, 30_733_000);
+    assert_eq!(paused.timeline.as_ref().unwrap().rate_ppm, 0);
+    let http_cursor: i64 = sqlx::query_scalar("SELECT sequence FROM companion_connected_states WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(f.incarnation).fetch_one(&pool).await?;
+    assert_eq!(http_cursor, 700);
+    let own = f
+        .repo
+        .own_connected_session_projection(f.receiver, &f.corpus, f.incarnation)
+        .await?;
+    assert_eq!(own.observation, paused.observation);
+    assert_eq!(own.timeline, paused.timeline);
+
+    // Lost HTTP acknowledgements retain exact replay identity even though the
+    // canonical native body advanced at the same HTTP cursor.
+    assert_eq!(
+        f.repo
+            .publish_connected_state(
+                f.receiver,
+                f.incarnation,
+                f.snapshot.clone()
+            )
+            .await?,
+        f.snapshot
+    );
+    let mut conflicting = f.snapshot.clone();
+    conflicting.state = RuntimeState::Paused;
+    assert!(
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, conflicting)
+            .await
+            .is_err()
+    );
+
+    // State-only publication can share a position watermark. A larger HTTP
+    // cursor alone cannot undo the accepted live Pause at that same sample.
+    let mut tied = f.snapshot.clone();
+    tied.sequence = 701;
+    tied.position = paused.observation.position.clone();
+    assert!(
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, tied)
+            .await
+            .is_err()
+    );
+
+    // A later HTTP counter is not proof that its native observation is newer.
+    f.snapshot.sequence = 701;
+    assert!(
+        f.repo
+            .publish_connected_state(
+                f.receiver,
+                f.incarnation,
+                f.snapshot.clone()
+            )
+            .await
+            .is_err()
+    );
+    state.sequence += 1;
+    state.position.as_mut().unwrap().event_sequence = 658;
+    state.position.as_mut().unwrap().position_ms = 29_867;
+    assert!(
+        f.repo
+            .project_live_playback_state_for_connection(
+                f.receiver,
+                f.incarnation,
+                connection,
+                state.clone()
+            )
+            .await
+            .is_err()
+    );
+    let retained = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert_eq!(retained.observation, paused.observation);
+    assert_eq!(retained.timeline, paused.timeline);
+    assert_eq!(
+        watch_snapshot(&pool, f.owner).await?,
+        watch_before,
+        "observation never writes watch progress"
+    );
+
+    // Socket replacement can reset its publication counter, never the shared
+    // native revision. Equal revision with changed state is not a new event.
+    let next_connection = Uuid::new_v4();
+    f.repo
+        .begin_live_playback_publications(
+            f.receiver,
+            f.incarnation,
+            next_connection,
+        )
+        .await?;
+    let mut reset = PlaybackState {
+        native_observation_revision: paused
+            .observation
+            .native_observation_revision,
+        sequence: 1,
+        generation: 4,
+        context: paused.observation.context.clone(),
+        state: paused.observation.state,
+        position: paused.observation.position.clone(),
+        volume: paused.observation.volume.clone(),
+        audio_tracks: paused.observation.audio_tracks.clone(),
+        subtitle_tracks: paused.observation.subtitle_tracks.clone(),
+        selected_audio: paused.observation.selected_audio.clone(),
+        selected_subtitle: paused.observation.selected_subtitle.clone(),
+        capabilities: ReceiverCapabilities::default(),
+        session: None,
+        control_epoch: paused.observation.fence.control_epoch,
+    };
+    f.repo
+        .project_live_playback_state_for_connection(
+            f.receiver,
+            f.incarnation,
+            next_connection,
+            reset.clone(),
+        )
+        .await?;
+    reset.sequence = 2;
+    reset.state = RuntimeState::Playing;
+    assert!(
+        f.repo
+            .project_live_playback_state_for_connection(
+                f.receiver,
+                f.incarnation,
+                next_connection,
+                reset.clone()
+            )
+            .await
+            .is_err()
+    );
+    reset.native_observation_revision = Some(102);
+    assert!(
+        f.repo
+            .project_live_playback_state_for_connection(
+                f.receiver,
+                f.incarnation,
+                connection,
+                reset.clone()
+            )
+            .await
+            .is_err()
+    );
+    // A genuine state-only resume advances at the exact same position sample.
+    f.repo
+        .project_live_playback_state_for_connection(
+            f.receiver,
+            f.incarnation,
+            next_connection,
+            reset.clone(),
+        )
+        .await?;
+    let playing = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert_eq!(playing.observation.state, RuntimeState::Playing);
+    assert_eq!(playing.observation.position, paused.observation.position);
+    assert!(playing.timeline.is_none());
+    let mut delayed_pause = paused.observation.clone();
+    delayed_pause.sequence = 701;
+    assert!(
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, delayed_pause)
+            .await
+            .is_err()
+    );
+    reset.sequence = 3;
+    reset.native_observation_revision = None;
+    assert!(
+        f.repo
+            .project_live_playback_state_for_connection(
+                f.receiver,
+                f.incarnation,
+                next_connection,
+                reset
+            )
+            .await
+            .is_err()
+    );
+
+    // A genuine newer HTTP native sample still advances normally.
+    f.snapshot.sequence = 702;
+    f.snapshot.native_observation_revision = Some(103);
+    f.snapshot.position.as_mut().unwrap().event_sequence = 660;
+    f.snapshot.position.as_mut().unwrap().position_ms = 31_000;
+    f.repo
+        .publish_connected_state(f.receiver, f.incarnation, f.snapshot.clone())
+        .await?;
+    let resumed = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert_eq!(resumed.observation, f.snapshot);
+    assert!(resumed.timeline.is_none());
+
+    // A retained anchor from an operation's previous observation cannot leak
+    // into a new state, even if it is still in the current server clock epoch.
+    sqlx::query(
+        "UPDATE companion_session_timelines SET timeline=$2 WHERE owner_id=$1",
+    )
+    .bind(f.owner)
+    .bind(serde_json::to_value(paused.timeline)?)
+    .execute(&pool)
+    .await?;
+    let coherent = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert!(coherent.timeline.is_none());
     Ok(())
 }
