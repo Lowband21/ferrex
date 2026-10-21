@@ -119,7 +119,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
 @Composable fun PhonePlayChoiceSheet(choice: PhonePlayChoice?, operation: CompanionPendingOperation?,
     nowAvailable: Boolean, nextAvailable: Boolean, onPlace: (PhonePlayChoice, Placement) -> Unit,
     onCheckStatus: (String?) -> Unit, onDismiss: () -> Unit, onChooseDevice: () -> Unit = { onCheckStatus(null) },
-    onStartSeparately: (CompanionPendingOperation) -> Unit = {}) {
+    onStartSeparately: (CompanionPendingOperation) -> Unit = {}, receiverChanged: Boolean = false) {
     CompanionSheet("Play on ${choice?.destination ?: operation?.operation?.selection?.target?.label ?: "destination"}", onDismiss) {
         choice?.title?.let { Text(it, fontSize = 20.sp) }
         choice?.currentTitle?.takeIf { it.isNotBlank() }?.let { Text("Now playing · $it", color = T.Muted) }
@@ -130,7 +130,13 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme as T
             (pending?.operation?.command as? CompanionCommand.PlayItem)?.placement == Placement.Next)
             OutlinedButton({ choice?.let { onPlace(it, Placement.Next) } }, enabled = pending == null && choice != null && nextAvailable,
                 modifier = Modifier.fillMaxWidth()) { Text("Play next") }
-        CompanionOperationNotice(operation?.status, operation?.operation?.id, onCheckStatus, operation?.failure, onChooseDevice, { operation?.let(onStartSeparately) })
+        val failure = operation?.failure?.takeUnless {
+            operation.status == CompanionOperationStatus.Superseded && it.kind == CompanionProblemKind.Unclassified
+        }?.let { if (receiverChanged && it.recovery == CompanionRecoveryAction.StartSeparately)
+            it.copy(recovery = CompanionRecoveryAction.ChooseDevice) else it }
+        CompanionOperationNotice(operation?.status, operation?.operation?.id, onCheckStatus, failure, onChooseDevice,
+            { operation?.let(onStartSeparately) }, operation?.playResultStatus(receiverChanged), operation?.playResultExplanation(receiverChanged))
+        if (choice == null && operation == null) Text("No playback result is available. Close this sheet and choose Play again.", color = T.Muted)
         TextButton(onDismiss, modifier = Modifier.fillMaxWidth()) { Text(if (choice != null && pending == null) "Cancel" else "Close") }
     }
 }

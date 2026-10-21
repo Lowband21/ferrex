@@ -417,10 +417,24 @@ internal class AndroidReceiverRuntimeRoot(
             val issue = CompanionRequestIdentity.issue(serviceClock, now())
             RegisterReceiverExecutor(WireUuid(issue.id), issue.issuedAt, lease.registrationExecutorId(facts.receiver.incarnation))
         }
-        val previous = lease.previous(endpoint)
         // Store this process identity before its registration can have an unknown response.
         lease.record(endpoint, ReceiverFence(facts.receiver.incarnation, facts.controlEpoch, host.nativeGeneration))
         if (captured.registerReceiverExecutor(receiver, registration) !is CompanionHttpResult.Success || !current(captured, endpoint)) return false
+        val authority = readPlaybackAuthority(captured, receiver)
+        if (authority is CompanionHttpResult.Success && current(captured, endpoint)) {
+            ownAuthority = authority.value; authorityChanged()
+        }
+        return true
+    }
+
+    /** Historical closure retries must not suppress this exclusively owned runtime's factual idle state.
+     * Admission remains server-fenced until original predecessor outcomes reconcile. */
+    private suspend fun reconcilePreviousProcesses(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity) {
+        if (!captured.reliableAvailable() || !current(captured, endpoint)) return
+        val lease = processLease?.takeIf { it.held } ?: return
+        val facts = confirmedFacts ?: return
+        val serviceClock = clock ?: return
+        val receiver = ReceiverKey(endpoint.deviceSessionId.value, facts.receiver.incarnation.value)
         for (predecessor in lease.predecessors(endpoint)) {
             val previous = predecessor.registration
             if (previous.incarnation == facts.receiver.incarnation || previous.processInstanceId == lease.processInstanceId || previous.incarnation in closedProcesses) continue
@@ -434,15 +448,10 @@ internal class AndroidReceiverRuntimeRoot(
             val retired = if (retained == null || retained.currentIncarnation == facts.receiver.incarnation) {
                 (captured.closePreviousExecutor(receiver, closure) as? CompanionHttpResult.Success)?.value
             } else reconcileProcessClosure(captured, endpoint, receiver, lease, predecessor, serviceClock)
-            if (retired == null || !current(captured, endpoint)) return false
+            if (retired == null || !current(captured, endpoint)) return
             lease.retire(endpoint, previous.incarnation, retired)
             closedProcesses += previous.incarnation
         }
-        val authority = readPlaybackAuthority(captured, receiver)
-        if (authority is CompanionHttpResult.Success && current(captured, endpoint)) {
-            ownAuthority = authority.value; authorityChanged()
-        }
-        return true
     }
 
     private suspend fun reconcileProcessClosure(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity, receiver: ReceiverKey,
@@ -631,6 +640,7 @@ internal class AndroidReceiverRuntimeRoot(
                 }
             }
             if (now() >= historyAt) {
+                reconcilePreviousProcesses(captured, endpoint)
                 for (actor in actors.values.toList()) reconcileFacts(captured, actor)
                 historyAt = now() + 5000
             }

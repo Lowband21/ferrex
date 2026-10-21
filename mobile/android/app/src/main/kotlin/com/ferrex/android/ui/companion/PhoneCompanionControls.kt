@@ -235,10 +235,11 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
 
 @Composable internal fun CompanionOperationNotice(status: CompanionOperationStatus?, operationId: String?, onCheck: (String?) -> Unit,
     failure: CompanionProblem? = null, onChooseDevice: () -> Unit = { onCheck(null) },
-    onStartSeparately: () -> Unit = onChooseDevice) {
+    onStartSeparately: () -> Unit = onChooseDevice, statusText: String? = null, explanation: String? = null) {
     if (status == null) return
     Column(Modifier.fillMaxWidth().background(T.Drawer, RoundedCornerShape(5.dp)).padding(12.dp)) {
-        Text(status.phoneStatus(), color = T.Muted, fontSize = 14.sp)
+        Text(statusText ?: status.phoneStatus(), color = T.Muted, fontSize = 14.sp)
+        explanation?.let { Text(it, color = T.Text, fontSize = 14.sp) }
         if (failure != null) {
             Text(failure.phoneMessage(), color = T.Text, fontSize = 14.sp)
             TextButton(onClick = { when (failure.recovery) {

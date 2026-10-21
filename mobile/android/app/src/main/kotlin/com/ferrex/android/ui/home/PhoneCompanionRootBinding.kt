@@ -29,7 +29,8 @@ internal class PhoneCompanionRootBinding(
     val canStagePlay: (CompanionStartTarget) -> Boolean = { false },
 )
 private enum class CompanionSheetKind { Destination, Queue, Audio, Subtitle, Play }
-private data class CompanionSheetVisit(val kind: CompanionSheetKind, val id: String, val fence: CompanionReadFence)
+private data class CompanionSheetVisit(val kind: CompanionSheetKind, val id: String, val fence: CompanionReadFence,
+    val operationId: String? = null)
 
 /** Presentation lifetime only; all transport, choices and dispatched intent stay on the service graph. */
 @Composable
@@ -65,7 +66,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     fun open(kind: CompanionSheetKind) {
         if (!current()) return
         val fence = gateway?.controller?.readFence() ?: return
-        sheet = CompanionSheetVisit(kind, UUID.randomUUID().toString(), fence)
+        val operationId = if (kind == CompanionSheetKind.Play && actions?.playChoice?.value == null)
+            gateway.controller.state.value.operation?.takeIf { it.operation.command is CompanionCommand.PlayItem }?.operation?.id else null
+        sheet = CompanionSheetVisit(kind, UUID.randomUUID().toString(), fence, operationId)
         if (kind == CompanionSheetKind.Destination) scope.launch { if (current()) gateway.refresh() }
     }
     val renderedSheet = sheet
@@ -92,6 +95,15 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
         if (id != null) actions?.checkStatus(id) else scope.launch { gateway?.refresh() }
     }
     LaunchedEffect(play) { if (play != null && current()) open(CompanionSheetKind.Play) }
+    val playResult = observed.retainedPlayResult(renderedSheet?.operationId)
+    val resultReceiverChanged = playResult != null && observed.selection?.target?.key?.let {
+        it != playResult.operation.selection.target.key
+    } == true
+    LaunchedEffect(renderedSheet?.id, renderedSheet?.operationId, observed.selection?.target?.key, playResult?.status) {
+        val retained = playResult ?: return@LaunchedEffect
+        if (current() && renderedSheet?.kind == CompanionSheetKind.Play && resultReceiverChanged &&
+            retained.status in pendingStatuses) actions?.checkStatus(retained.operation.id)
+    }
     fun startSeparately(pending: CompanionPendingOperation?) {
         if (current() && pending != null && actions?.stageBlockedSeparateStart(pending) == true) open(CompanionSheetKind.Destination)
     }
@@ -157,13 +169,21 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
                 { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet, { open(CompanionSheetKind.Destination) })
             CompanionSheetKind.Audio, CompanionSheetKind.Subtitle -> PhoneTrackChooser(presentation,
                 renderedSheet.kind == CompanionSheetKind.Subtitle, { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet, { open(CompanionSheetKind.Destination) })
-            CompanionSheetKind.Play -> PhonePlayChoiceSheet(play, observed.operation,
+            CompanionSheetKind.Play -> PhonePlayChoiceSheet(play, playResult,
                 actions?.placementAvailable(Placement.Now) == true, actions?.placementAvailable(Placement.Next) == true,
                 onPlace = { choice, placement ->
                     val channel = choice.target is CompanionStartTarget.FiniteChannel || choice.target is CompanionStartTarget.PersonalChannel
-                    if (sheetCurrent() && (!channel || placement == Placement.Now)) actions?.choosePlacement(choice, placement)
+                    if (sheetCurrent() && (!channel || placement == Placement.Now)) {
+                        val sent = actions?.choosePlacement(choice, placement)
+                        if (sent != null && !sent.isCompletedExceptionally && sheet == renderedSheet) {
+                            val issued = gateway?.controller?.state?.value?.operation?.operation
+                            if (issued?.command is CompanionCommand.PlayItem && issued.command.target == choice.target)
+                                sheet = renderedSheet.copy(operationId = issued.id)
+                        }
+                    }
                 },
-                onCheckStatus = ::check, onDismiss = ::dismissSheet, onChooseDevice = { open(CompanionSheetKind.Destination) }, onStartSeparately = ::startSeparately)
+                onCheckStatus = ::check, onDismiss = ::dismissSheet, onChooseDevice = { open(CompanionSheetKind.Destination) },
+                onStartSeparately = ::startSeparately, receiverChanged = resultReceiverChanged)
             null -> Unit
         }
     }

@@ -86,11 +86,77 @@ class PhoneOperationRecoveryTest {
         }
     }
 
+    @Test fun playResultRetainsOriginalDestinationAndReadsOriginalRequestAfterReceiverRestart() {
+        val target = selection.target.copy(label = "Desktop", platform = CompanionPlatform.Iced,
+            capabilities = setOf(CompanionCapability.PlayNow))
+        val submitted = mutableListOf<CompanionOperation>()
+        val reads = mutableListOf<String>()
+        val owner = CompanionController(object : CompanionOperationTransport {
+            override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+                submitted += operation
+                complete(CompanionReceipt(operation.id, CompanionOperationStatus.Accepted, 1))
+            }
+            override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
+                reads += operation.id
+                complete(CompanionReceipt(operation.id, CompanionOperationStatus.Superseded, 2,
+                    failure = CompanionProblem(CompanionProblemKind.Unclassified, CompanionRecoveryAction.Refresh)))
+            }
+        }, { 100L }, { "original-play" })
+        owner.bindAuthority(authority)
+        fun observed(receiver: CompanionTarget) = CompanionObservation(receiver.key, 1, null, 0, 0, null, "",
+            status = CompanionPlaybackStatus.Idle, positionMillis = null, durationMillis = null,
+            observedAtMillis = 100, freshUntilMillis = 10_000, capabilities = receiver.capabilities,
+            queueRevision = 1, contextKind = CompanionContextKind.OrdinaryMovie)
+        owner.publishLive(listOf(target), target, "connection-one", observed(target))
+        owner.request(operation.command)
+        val original = submitted.single()
+        val replacement = target.copy(key = target.key.copy(incarnation = "new-process"))
+        owner.publishLive(listOf(replacement), replacement, "connection-two", observed(replacement))
+        assertNull(owner.state.value.operation)
+        val retained = owner.state.value.retainedPlayResult(original.id)!!
+        assertEquals(original, retained.operation)
+        render(retained, receiverChanged = true, check = { id ->
+            assertEquals(original.id, id); assertTrue(owner.readback(id))
+        }, choose = {}, place = { error("A retained result cannot issue playback") }) { nodes ->
+            assertTrue(nodes.any { it.text() == "Play on Desktop" })
+            assertTrue(nodes.any { it.text() == "Checking previous request" })
+            nodes.single { it.text() == "Check status" && it.config.getOrNull(SemanticsActions.OnClick) != null }
+                .config[SemanticsActions.OnClick].action!!.invoke()
+        }
+        val retired = owner.state.value.retainedPlayResult(original.id)!!
+        assertEquals(CompanionOperationStatus.Superseded, retired.status)
+        assertNull(owner.state.value.operation)
+        render(retired, receiverChanged = true, check = { error("Terminal history is not another request") },
+            choose = {}, place = { error("Retirement must never replay the original playback") }) { nodes ->
+            assertTrue(nodes.any { it.text() == "Play on Desktop" })
+            assertTrue(nodes.any { it.text() == "Request no longer active" })
+            assertTrue(nodes.any { it.text().contains("outcome was not confirmed") && it.text().contains("not retried") })
+            assertFalse(nodes.any { it.text().contains("request was rejected") || it.text() == "Updated" })
+        }
+        assertEquals(listOf(original.id), reads)
+        assertEquals(1, submitted.size)
+        assertNull(owner.state.value.copy(authority = authority.copy(accountId = "other-account")).retainedPlayResult(original.id))
+        assertNull(owner.state.value.retainedPlayResult("another-result"))
+    }
+
+    @Test fun observedStartsAndQueueAdditionsShowTheirSpecificConfirmedResult() {
+        for ((placement, message) in listOf(Placement.Now to "Playback started on Living room", Placement.Next to "Added to queue on Living room")) {
+            val pending = CompanionPendingOperation(operation.copy(command = (operation.command as CompanionCommand.PlayItem).copy(placement = placement)),
+                CompanionOperationStatus.Observed)
+            render(pending, check = { error("An observed result does not need another operation") }, choose = {},
+                place = { error("A confirmed result cannot repeat playback") }) { nodes ->
+                assertTrue(nodes.any { it.text() == message })
+                assertFalse(nodes.any { it.text() == "Updated" })
+            }
+        }
+    }
+
     private fun render(pending: CompanionPendingOperation, check: (String?) -> Unit, choose: () -> Unit,
-        place: () -> Unit, separate: (CompanionPendingOperation) -> Unit = {}, inspect: (List<SemanticsNode>) -> Unit) {
+        place: () -> Unit, separate: (CompanionPendingOperation) -> Unit = {}, receiverChanged: Boolean = false,
+        inspect: (List<SemanticsNode>) -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
-        activity.setContent { PhonePlayChoiceSheet(null, pending, false, false, { _, _ -> place() }, check, {}, choose, separate) }
+        activity.setContent { PhonePlayChoiceSheet(null, pending, false, false, { _, _ -> place() }, check, {}, choose, separate, receiverChanged) }
         controller.visible()
         try {
             repeat(8) {

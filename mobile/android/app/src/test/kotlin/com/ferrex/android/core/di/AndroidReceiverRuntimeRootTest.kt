@@ -73,6 +73,82 @@ class AndroidReceiverRuntimeRootTest {
         }
     }
 
+    @Test fun idlePublicationDoesNotWaitForHistoricalClosureAndRecoveryRetainsItsOriginalIdentity() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(main)
+        val process = CoroutineScope(SupervisorJob() + main)
+        val directory = Files.createTempDirectory("receiver-idle-recovery-")
+        val server = MockWebServer(); server.start()
+        val origin = server.url("/").toString().trimEnd('/')
+        val endpoint = rxEndpoint().copy(serverOrigin = origin)
+        val leasePath = directory.resolve("process")
+        val previous = requireNotNull(ReceiverProcessLease.acquireExclusive(leasePath))
+        previous.record(endpoint, ReceiverFence(rxId(8), 0, 1))
+        previous.releaseForTest()
+        val lease = requireNotNull(ReceiverProcessLease.acquireExclusive(leasePath))
+        val time = "2026-10-14T14:00:00Z"
+        val receiver = ReceiverPresence(rxId(9), endpoint.deviceSessionId, endpoint.clientDeviceId, "fixture", ReceiverPlatform.AndroidPhone,
+            1, "2026-10-14T14:03:00Z", PresenceState.Fresh)
+        val published = CompletableDeferred<ReceiverSnapshot>()
+        val failedClosure = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
+        val closures = CopyOnWriteArrayList<ClosePreviousExecutor>()
+        val registrations = CopyOnWriteArrayList<RegisterReceiverExecutor>()
+        val offset = java.util.concurrent.atomic.AtomicLong()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/api/v1/companion/capabilities" -> reply(PresenceCapabilities(1, true, true, emptyList(), false, false, 60, 180, 60, 64, 64, 30, 256, time))
+                request.path == "/api/v1/companion/connected/capabilities?reliable_transfer_version=2" -> reply(ConnectedServiceCapabilities(1,
+                    listOf(ContextKind.Ordinary), emptyList(), true, true, false, false, 64, 64, 15, 15, 2))
+                request.path == "/api/v1/companion/receivers/current" -> reply<ReceiverPresence?>(receiver)
+                request.path?.endsWith("/enrollment") == true -> reply(ReceiverEnrollment(1, receiver, 0, 0, null, time))
+                request.path?.endsWith("/executor") == true -> {
+                    val value = connectedJson.decodeFromString<RegisterReceiverExecutor>(request.body.readUtf8())
+                    registrations += value; reply(value)
+                }
+                request.path?.endsWith("/authority") == true -> reply(ReceiverPlaybackAuthority(receiver.incarnation, 0, null, null))
+                request.method == "PUT" && request.path?.endsWith("/state") == true -> {
+                    val value = connectedJson.decodeFromString<ReceiverSnapshot>(request.body.readUtf8())
+                    assertTrue(registrations.isNotEmpty()); published.complete(value); reply(value)
+                }
+                request.path?.endsWith("/close-previous-executor") == true -> {
+                    closures += connectedJson.decodeFromString<ClosePreviousExecutor>(request.body.readUtf8())
+                    if (closures.size == 1) {
+                        failedClosure.complete(Unit); MockResponse().setResponseCode(503)
+                    } else { closed.complete(Unit); reply(ExecutorClosureFacts(true, true, true, 0)) }
+                }
+                request.path?.contains("/commands?after=") == true -> reply(CommandEventPage(emptyList(), 0))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val client = ConnectedCompanionClient(CompanionHttpBinding(CompanionAuthority(origin, endpoint.accountId.value, "login", "pub",
+            endpoint.serverAuthSessionId.value, endpoint.deviceSessionId.value, endpoint.clientDeviceId.value), origin, "fixture", { true }),
+            OkHttpClient(), CompanionCommandJournal(directory.resolve("commands").toFile()), reliablePlaybackRequested = true)
+        client.liveProtocol(2)
+        val host = PlaybackSessionHost({ error("No viewer") }, MutableStateFlow(0), { error("Idle publication must not allocate media") }, ownerScope = process)
+        val root = AndroidReceiverRuntimeRoot(host, process, ReceiverExecutionFileStore({ directory.resolve("native") }),
+            { endpoint }, { false }, ReceiverPlatform.AndroidPhone, { System.nanoTime() / 1_000_000 + offset.get() },
+            ordinaryOwner = { _, _ -> null }, resolvePreparedRoute = { null }, prepareTarget = { false }, installed = {},
+            retainEnrollment = { _, _ -> }, processLease = lease)
+        try {
+            withContext(main) { root.bind(client, null, receiver.incarnation) }
+            val idle = withTimeout(5000) { published.await() }
+            assertEquals(receiver.incarnation, idle.fence.incarnation)
+            assertEquals(RuntimeState.Idle, idle.state); assertNull(idle.context); assertNull(idle.position)
+            assertTrue("Startup publication must precede historical reconciliation", closures.isEmpty())
+            withContext(main) { assertNull(host.player); assertEquals(1L, host.nativeGeneration); offset.addAndGet(6000); root.wake() }
+            withTimeout(5000) { failedClosure.await() }
+            withContext(main) { assertNull(host.player) }
+            withTimeout(8000) { closed.await() }
+            assertEquals(2, closures.size); assertEquals(closures[0], closures[1])
+            assertEquals(rxId(8), closures[0].previousIncarnation)
+            assertEquals(registrations.single().executorInstanceId, closures[0].executorInstanceId)
+        } finally {
+            withContext(main) { root.close(); host.close() }; process.coroutineContext[Job]?.cancelAndJoin()
+            lease.releaseForTest(); server.shutdown(); Dispatchers.resetMain(); main.close(); directory.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun originalOwnEnrollmentAndOverlappingLocalEventsDoNotPublishAnIntermediateEpoch() = runBlocking {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
