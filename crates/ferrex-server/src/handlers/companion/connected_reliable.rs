@@ -16,6 +16,60 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/v1/companion/connected/receivers/{incarnation}/executor", post(executor))
         .route("/api/v1/companion/connected/receivers/{incarnation}/close-previous-executor", post(close_previous))
         .route("/api/v1/companion/connected/grants/{grant_id}/session", get(session))
+        .route("/api/v1/companion/connected/grants/{grant_id}/playback", get(playback))
+        .route("/api/v1/companion/connected/receivers/{incarnation}/playback", get(own_playback))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct SessionNegotiation {
+    playback_session_version: Option<u16>,
+}
+fn require_session_projection(
+    negotiation: SessionNegotiation,
+) -> std::result::Result<(), CompanionError> {
+    if negotiation.playback_session_version == Some(PLAYBACK_SESSION_VERSION) {
+        Ok(())
+    } else {
+        Err(CompanionError::Conflict("unsupported_protocol"))
+    }
+}
+async fn playback(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Path(grant_id): Path<Uuid>,
+    Query(negotiation): Query<SessionNegotiation>,
+) -> Result<SessionPlaybackProjection> {
+    if let Err(error) = require_session_projection(negotiation) {
+        return response(Err(error), false, "playback.read");
+    }
+    response(
+        repo(&s)
+            .connected_session_projection(actor(u, c), &corpus, grant_id)
+            .await,
+        false,
+        "playback.read",
+    )
+}
+async fn own_playback(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Path(incarnation): Path<Uuid>,
+    Query(negotiation): Query<SessionNegotiation>,
+) -> Result<SessionPlaybackProjection> {
+    if let Err(error) = require_session_projection(negotiation) {
+        return response(Err(error), false, "playback.own_read");
+    }
+    response(
+        repo(&s)
+            .own_connected_session_projection(actor(u, c), &corpus, incarnation)
+            .await,
+        false,
+        "playback.own_read",
+    )
 }
 async fn submit_move(
     State(s): State<AppState>,

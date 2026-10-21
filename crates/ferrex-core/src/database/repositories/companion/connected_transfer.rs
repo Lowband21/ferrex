@@ -337,7 +337,7 @@ impl PostgresCompanionRepository {
                 stored.accepted.destination_operation_id,
             ),
         ] {
-            sqlx::query("UPDATE companion_connected_operations SET document=$3,execution=$4 WHERE owner_id=$1 AND id=$2 AND kind='transfer'")
+            sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE owner_id=$1 AND id=$2 AND kind='transfer'")
                 .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(sql_execution(&stored.operation, destination)).execute(&mut **tx).await?;
             let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
                 .bind(owner).fetch_one(&mut **tx).await?;
@@ -356,7 +356,7 @@ impl PostgresCompanionRepository {
                 CompensationState::Unknown => "unknown",
                 CompensationState::Observed => "observed",
             };
-            sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN EXISTS(SELECT 1 FROM companion_executor_closures c WHERE c.owner_id=o.owner_id AND c.previous_incarnation=o.incarnation) OR EXISTS(SELECT 1 FROM companion_native_closures n WHERE n.owner_id=o.owner_id AND n.incarnation=o.incarnation AND n.control_epoch>=COALESCE((o.request#>>'{runtime,fence,control_epoch}')::bigint,0)) THEN 'superseded' ELSE $4 END WHERE o.owner_id=$1 AND o.id=$2 AND o.kind='transfer_compensation'")
+            sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE o.owner_id=$1 AND o.id=$2 AND o.kind='transfer_compensation'")
                 .bind(owner).bind(compensation.operation_id).bind(serde_json::to_value(&stored.operation)?).bind(execution).execute(&mut **tx).await?;
         }
         Ok(())
@@ -661,44 +661,32 @@ impl PostgresCompanionRepository {
                 "destination_queue_policy_unresolved",
             ));
         }
-        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=ANY($2::uuid[]) AND execution IN ('pending','authorized','unknown'))")
-            .bind(actor.owner_id).bind(vec![source.incarnation,destination.incarnation]).fetch_one(&mut *tx).await?;
-        if busy {
-            if reliable_intent.is_some() {
-                let row = sqlx::query("SELECT id,incarnation,receiver_client_device_id,document FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=ANY($2::uuid[]) AND execution IN ('pending','authorized','unknown') ORDER BY id LIMIT 1")
-                    .bind(actor.owner_id).bind(vec![source.incarnation,destination.incarnation]).fetch_one(&mut *tx).await?;
-                let blocked: Uuid = row.try_get("incarnation")?;
-                return Err(CompanionError::PlaybackBlocked {
-                    code: "receiver_busy",
-                    blocker: PlaybackBlocker {
-                        operation_id: Some(row.try_get("id")?),
-                        expected_sequence: Some(
-                            row.try_get::<Value, _>("document")?
-                                .pointer("/receipt/sequence")
-                                .and_then(Value::as_u64)
-                                .ok_or(CompanionError::Conflict(
-                                    "blocker_receipt_unavailable",
-                                ))?,
-                        ),
-                        client_device_id: Some(
-                            row.try_get("receiver_client_device_id")?,
-                        ),
-                        incarnation: Some(blocked),
-                        recovery_actions: vec![
-                            if blocked == source.incarnation {
-                                PlaybackRecoveryAction::WaitForSourceClosure
-                            } else {
-                                PlaybackRecoveryAction::WaitForDestinationClosure
-                            },
-                        ],
-                    },
-                });
+        for endpoint in [&source, &destination] {
+            if Self::has_active_execution(
+                &mut tx,
+                actor.owner_id,
+                endpoint.incarnation,
+            )
+            .await?
+            {
+                let receiver = Self::receiver(
+                    &mut tx,
+                    actor.owner_id,
+                    endpoint.incarnation,
+                )
+                .await?;
+                return Err(Self::connected_busy_error(
+                    &mut tx,
+                    actor,
+                    &receiver,
+                    reliable_intent.is_some(),
+                )
+                .await?);
             }
-            return Err(CompanionError::Conflict("receiver_busy"));
         }
         Self::prune_connected_history(&mut tx, actor.owner_id).await?;
-        let (count, active): (i64,i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE execution IN ('pending','authorized','unknown')) FROM companion_connected_operations WHERE owner_id=$1")
-            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        let (count, active) =
+            Self::connected_operation_counts(&mut tx, actor.owner_id).await?;
         if count + 2 > commands::MAX_OPERATIONS
             || active + 2 > commands::MAX_ACTIVE
         {

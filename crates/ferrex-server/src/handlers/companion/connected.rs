@@ -173,6 +173,7 @@ fn response<T: serde::Serialize>(
 #[derive(Debug, Default, serde::Deserialize)]
 struct ReliableNegotiation {
     reliable_transfer_version: Option<u16>,
+    playback_session_version: Option<u16>,
 }
 async fn capabilities(
     State(s): State<AppState>,
@@ -183,6 +184,9 @@ async fn capabilities(
     if negotiation
         .reliable_transfer_version
         .is_some_and(|v| v != RELIABLE_TRANSFER_VERSION)
+        || negotiation
+            .playback_session_version
+            .is_some_and(|v| v != PLAYBACK_SESSION_VERSION)
     {
         return response(
             Err(CompanionError::Conflict("unsupported_protocol")),
@@ -195,6 +199,8 @@ async fn capabilities(
             capabilities.reliable_transfer_version = negotiation
                 .reliable_transfer_version
                 .filter(|_| capabilities.transfer);
+            capabilities.playback_session_version =
+                negotiation.playback_session_version;
             capabilities
         },
     );

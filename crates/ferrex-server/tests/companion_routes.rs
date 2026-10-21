@@ -742,6 +742,49 @@ async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
     connected.assert_status_ok();
     let grant: ConnectedGrant =
         serde_json::from_value(connected.json::<Value>()["data"].clone())?;
+    let old_caps = s
+        .get("/api/v1/companion/connected/capabilities")
+        .add_header("authorization", &phone)
+        .await;
+    old_caps.assert_status_ok();
+    assert!(
+        old_caps.json::<Value>()["data"]
+            .get("playback_session_version")
+            .is_none()
+    );
+    let modern_caps = s.get("/api/v1/companion/connected/capabilities?playback_session_version=1").add_header("authorization", &phone).await;
+    modern_caps.assert_status_ok();
+    assert_eq!(
+        modern_caps.json::<Value>()["data"]["playback_session_version"],
+        1
+    );
+    let projection_path = format!(
+        "/api/v1/companion/connected/grants/{}/playback?playback_session_version=1",
+        grant.grant_id
+    );
+    s.get(&projection_path)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    s.get(&projection_path)
+        .add_header("authorization", &other)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let projection = s
+        .get(&projection_path)
+        .add_header("authorization", &phone)
+        .await;
+    projection.assert_status_ok();
+    let projection: SessionPlaybackProjection =
+        serde_json::from_value(projection.json::<Value>()["data"].clone())?;
+    assert_eq!(projection.observation, snapshot);
+    assert_eq!(projection.output.client_device_id, target.client_device_id);
+    assert!(
+        projection.session.is_none()
+            && projection.timeline.is_none()
+            && projection.blocker.is_none()
+    );
+    s.get(&format!("/api/v1/companion/connected/receivers/{}/playback?playback_session_version=1", target.incarnation))
+        .add_header("authorization", &phone).await.assert_status(StatusCode::NOT_FOUND);
     let issued_at = Utc::now();
     let mut command = SubmitCommand {
         version: 1, operation_id: Uuid::now_v7(), issued_at, expires_at: issued_at+Duration::seconds(30),
@@ -813,6 +856,18 @@ async fn controller_only_http_negotiates_busy_recovery_without_native_executor(
     assert_eq!(blocker.expected_sequence, Some(accepted.sequence));
     assert_eq!(blocker.incarnation, Some(target.incarnation));
     assert_eq!(blocker.client_device_id, Some(target.client_device_id));
+    let projection = s
+        .get(&projection_path)
+        .add_header("authorization", &phone)
+        .await;
+    projection.assert_status_ok();
+    let projection: SessionPlaybackProjection =
+        serde_json::from_value(projection.json::<Value>()["data"].clone())?;
+    assert_eq!(
+        projection.blocker,
+        Some(blocker),
+        "readback and admission share one claim projection"
+    );
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1",
     )

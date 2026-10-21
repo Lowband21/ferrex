@@ -460,7 +460,7 @@ impl PostgresCompanionRepository {
         stored: &StoredBoundary,
     ) -> Result<()> {
         let id = stored.operation.receipt.operation_id;
-        sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN EXISTS(SELECT 1 FROM companion_executor_closures c WHERE c.owner_id=o.owner_id AND c.previous_incarnation=o.incarnation) OR EXISTS(SELECT 1 FROM companion_native_closures n WHERE n.owner_id=o.owner_id AND n.incarnation=o.incarnation AND n.control_epoch>=COALESCE((o.request#>>'{snapshot,fence,control_epoch}')::bigint,0)) OR EXISTS(SELECT 1 FROM companion_separate_starts s WHERE s.owner_id=o.owner_id AND s.blocker_operation_id=o.id) THEN 'superseded' ELSE $4 END WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'")
+        sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END WHERE owner_id=$1 AND id=$2 AND kind='queue_boundary'")
             .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(execution(&stored.operation)).execute(&mut **tx).await?;
         let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
             .bind(owner).fetch_one(&mut **tx).await?;
@@ -677,14 +677,15 @@ impl PostgresCompanionRepository {
             incarnation,
         )
         .await?;
-        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
-            .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
+        let busy =
+            Self::has_active_execution(&mut tx, actor.owner_id, incarnation)
+                .await?;
         if busy {
             return Err(CompanionError::Conflict("receiver_busy"));
         }
         Self::prune_connected_history(&mut tx, actor.owner_id).await?;
-        let counts: (i64,i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE execution IN ('pending','authorized','unknown')) FROM companion_connected_operations WHERE owner_id=$1")
-            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        let counts =
+            Self::connected_operation_counts(&mut tx, actor.owner_id).await?;
         if counts.0 >= 4096 || counts.1 >= 64 {
             return Err(CompanionError::Capacity);
         }

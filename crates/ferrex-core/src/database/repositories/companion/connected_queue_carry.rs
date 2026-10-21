@@ -195,7 +195,7 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("queue_changed"));
         }
-        let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
+        let unresolved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
             .bind(actor.owner_id).bind(origin).fetch_one(&mut **tx).await?;
         if unresolved {
             return Err(CompanionError::Conflict(

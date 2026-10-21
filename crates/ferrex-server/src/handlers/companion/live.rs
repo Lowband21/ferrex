@@ -131,6 +131,17 @@ async fn serve(
         receiver: presence.clone(),
     };
     let connection = Uuid::new_v4();
+    if repository
+        .begin_live_playback_publications(
+            actor,
+            presence.incarnation,
+            connection,
+        )
+        .await
+        .is_err()
+    {
+        return;
+    }
     let (mut outgoing, mut closed) =
         hub.attach_versioned(connection, run_id, target, version);
     let (mut sink, mut input) = socket.split();
@@ -157,7 +168,7 @@ async fn serve(
                         let mut admitted_control = false;
                         match &mut message {
                             ClientMessage::Publish { state: playback } => {
-                                let projected = tokio::time::timeout(Duration::from_millis(750), repository.project_live_playback_state(actor, presence.incarnation, playback.clone())).await;
+                                let projected = tokio::time::timeout(Duration::from_millis(750), repository.project_live_playback_state_for_connection(actor, presence.incarnation, connection, playback.clone())).await;
                                 match projected {
                                     Ok(Ok(projected)) => *playback = projected,
                                     // Failed publication cannot pause working offline output.

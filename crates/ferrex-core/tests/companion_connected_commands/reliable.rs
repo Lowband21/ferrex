@@ -574,6 +574,24 @@ async fn reliable_cold_closure_retires_legacy_unknown_without_erasing_effect_his
     assert_eq!(historical.source_execution_id, Some(permit.execution_id));
     assert!(historical.source_failed_before_effect.is_none());
     assert!(historical.observed.is_none());
+    // Reproduce a historical outcome index refresh independently of positive
+    // closure. Current admission/status must still agree that authority retired.
+    sqlx::query("UPDATE companion_connected_operations SET execution='unknown' WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(request.operation_id).execute(&pool).await?;
+    let retained: String = sqlx::query_scalar("SELECT execution FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
+    assert_eq!(retained, "unknown");
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old_incarnation).fetch_one(&pool).await?;
+    assert_eq!(
+        active, 0,
+        "retained effect uncertainty is not execution authority"
+    );
+    let current = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert!(current.blocker.is_none());
     f.repo
         .submit_connected_command(f.controller, &f.corpus, play)
         .await?;
@@ -1343,6 +1361,34 @@ async fn reliable_legacy_unknown_allows_only_explicit_separate_start_without_cla
     );
     assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
     separate.acknowledge_previous_output_may_continue = true;
+    // A failed replacement admission must not leave consent/retirement committed
+    // separately from the new operation. This target fails after withdrawal.
+    let historical: serde_json::Value = sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM companion_connected_operations o WHERE owner_id=$1")
+        .bind(f.owner).fetch_one(&pool).await?;
+    let mut rejected = separate.clone();
+    rejected.command.action = Action::PlaySelected {
+        target: StartTarget::OrdinaryMedia {
+            media_id: MediaID::Movie(MovieID(Uuid::now_v7())),
+            intent: OrdinaryViewingStartIntent::Resume,
+        },
+        placement: Placement::Now,
+    };
+    assert!(
+        f.repo
+            .submit_separate_connected_playback(controller, &f.corpus, rejected)
+            .await
+            .is_err()
+    );
+    let after: serde_json::Value = sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(o) ORDER BY id) FROM companion_connected_operations o WHERE owner_id=$1")
+        .bind(f.owner).fetch_one(&pool).await?;
+    assert_eq!(
+        after, historical,
+        "failed admission rolls back prior authority changes"
+    );
+    let consent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_separate_starts WHERE owner_id=$1 AND operation_id=$2)")
+        .bind(f.owner).bind(command.operation_id).fetch_one(&pool).await?;
+    assert!(!consent);
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
     let admitted = f
         .repo
         .submit_separate_connected_playback(

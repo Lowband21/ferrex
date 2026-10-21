@@ -145,7 +145,7 @@ impl PostgresCompanionRepository {
         // A restarted receiver must not bypass an outstanding ownership move.
         // Inspect both immutable endpoint identities, including retired receiver
         // incarnations; terminal transfer history does not reserve the device.
-        let transferring: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND kind IN ('transfer','transfer_compensation') AND execution IN ('pending','authorized','unknown') AND receiver_client_device_id=$2)")
+        let transferring: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND kind IN ('transfer','transfer_compensation') AND execution IN ('pending','authorized','unknown') AND receiver_client_device_id=$2)")
             .bind(actor.owner_id).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
         if transferring {
             return Err(CompanionError::Conflict("receiver_busy"));

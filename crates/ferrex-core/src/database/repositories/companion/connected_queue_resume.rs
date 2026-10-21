@@ -318,21 +318,25 @@ impl PostgresCompanionRepository {
             &request.action,
         )
         .await?;
-        let active: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companion_connected_operations WHERE owner_id=$1 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
+        let active: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companion_active_execution_claims WHERE owner_id=$1 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
             .bind(actor.owner_id).fetch_all(&mut *tx).await?;
         for id in active {
             let mut old =
                 Self::load_command(&mut tx, actor.owner_id, id).await?;
             self.refresh_command(&mut tx, actor, &mut old).await?;
         }
-        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
-            .bind(actor.owner_id).bind(receiver.incarnation).fetch_one(&mut *tx).await?;
+        let busy = Self::has_active_execution(
+            &mut tx,
+            actor.owner_id,
+            receiver.incarnation,
+        )
+        .await?;
         if busy {
             return Err(CompanionError::Conflict("receiver_busy"));
         }
         Self::prune_connected_history(&mut tx, actor.owner_id).await?;
-        let (count,active): (i64,i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE execution IN ('pending','authorized','unknown')) FROM companion_connected_operations WHERE owner_id=$1")
-            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        let (count, active) =
+            Self::connected_operation_counts(&mut tx, actor.owner_id).await?;
         if count >= MAX_OPERATIONS || active >= MAX_ACTIVE {
             return Err(CompanionError::Capacity);
         }

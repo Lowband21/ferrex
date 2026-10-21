@@ -32,10 +32,17 @@ impl PostgresCompanionRepository {
             if saved != serde_json::to_value(&request)? {
                 return Err(CompanionError::Conflict("command_id_reused"));
             }
+            let receipt = self
+                .submit_connected_command_on(
+                    &mut tx,
+                    actor,
+                    corpus,
+                    request.command,
+                    Some(RELIABLE_TRANSFER_VERSION),
+                )
+                .await?;
             Self::finish(tx, actor).await?;
-            return self
-                .submit_connected_command(actor, corpus, request.command)
-                .await;
+            return Ok(receipt);
         }
         Self::prune_reliable_history(&mut tx, actor.owner_id).await?;
         rules::boundary::fresh_id(
@@ -119,8 +126,16 @@ impl PostgresCompanionRepository {
             .bind(actor.owner_id).bind(previous).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO companion_separate_starts(owner_id,operation_id,blocker_operation_id,previous_incarnation,request) VALUES($1,$2,$3,$4,$5)")
             .bind(actor.owner_id).bind(request.command.operation_id).bind(request.blocker_operation_id).bind(previous).bind(serde_json::to_value(&request)?).execute(&mut *tx).await?;
+        let receipt = self
+            .submit_connected_command_on(
+                &mut tx,
+                actor,
+                corpus,
+                request.command,
+                Some(RELIABLE_TRANSFER_VERSION),
+            )
+            .await?;
         Self::finish(tx, actor).await?;
-        self.submit_connected_command(actor, corpus, request.command)
-            .await
+        Ok(receipt)
     }
 }

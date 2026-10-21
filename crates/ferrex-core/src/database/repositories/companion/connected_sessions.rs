@@ -253,6 +253,52 @@ impl PostgresCompanionRepository {
         &self,
         actor: CompanionActor,
         incarnation: Uuid,
+        state: crate::api::types::companion::live::PlaybackState,
+    ) -> Result<crate::api::types::companion::live::PlaybackState> {
+        self.project_live_playback_state_on(actor, incarnation, None, state)
+            .await
+    }
+
+    /// Server-owned transport identity; no public request can choose or resume
+    /// another connection's publication baseline. Reconnect is not output closure.
+    pub async fn begin_live_playback_publications(
+        &self,
+        actor: CompanionActor,
+        incarnation: Uuid,
+        connection: Uuid,
+    ) -> Result<()> {
+        if connection.is_nil() {
+            return Err(CompanionError::Invalid("invalid_connection"));
+        }
+        let mut tx = self.connected_command_tx(actor).await?;
+        Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
+        sqlx::query("UPDATE companion_receivers SET live_publication_connection=$3,live_observation_sequence=0,live_output_generation=0 WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).bind(connection).execute(&mut *tx).await?;
+        Self::finish(tx, actor).await?;
+        Ok(())
+    }
+
+    pub async fn project_live_playback_state_for_connection(
+        &self,
+        actor: CompanionActor,
+        incarnation: Uuid,
+        connection: Uuid,
+        state: crate::api::types::companion::live::PlaybackState,
+    ) -> Result<crate::api::types::companion::live::PlaybackState> {
+        self.project_live_playback_state_on(
+            actor,
+            incarnation,
+            Some(connection),
+            state,
+        )
+        .await
+    }
+
+    async fn project_live_playback_state_on(
+        &self,
+        actor: CompanionActor,
+        incarnation: Uuid,
+        connection: Option<Uuid>,
         mut state: crate::api::types::companion::live::PlaybackState,
     ) -> Result<crate::api::types::companion::live::PlaybackState> {
         let mut tx = self.connected_command_tx(actor).await?;
@@ -268,6 +314,20 @@ impl PostgresCompanionRepository {
         if !state.valid() {
             return Err(CompanionError::Invalid("invalid_request"));
         }
+        let (current_connection, sequence, generation): (Option<Uuid>, i64, i64) = sqlx::query_as("SELECT live_publication_connection,live_observation_sequence,live_output_generation FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
+        if connection != current_connection {
+            return Err(CompanionError::Conflict(
+                "publication_connection_changed",
+            ));
+        }
+        if state.sequence > i64::MAX as u64
+            || state.generation > i64::MAX as u64
+            || state.sequence <= sequence as u64
+            || state.generation < generation as u64
+        {
+            return Err(CompanionError::Conflict("stale_native_observation"));
+        }
         self.connected_context(
             &mut tx,
             actor.owner_id,
@@ -276,6 +336,8 @@ impl PostgresCompanionRepository {
         )
         .await?;
         state.control_epoch = epoch as u64;
+        sqlx::query("UPDATE companion_receivers SET live_observation_sequence=$3,live_output_generation=$4 WHERE owner_id=$1 AND incarnation=$2")
+            .bind(actor.owner_id).bind(incarnation).bind(state.sequence as i64).bind(state.generation as i64).execute(&mut *tx).await?;
         state.session = if let Some(context) = &state.context {
             let queue =
                 Self::queue_preflight(&mut tx, actor.owner_id, incarnation)
@@ -288,12 +350,20 @@ impl PostgresCompanionRepository {
                 queue.snapshot().revision,
             )
             .await?;
+            Self::record_session_timeline(
+                &mut tx,
+                actor.owner_id,
+                &session,
+                state.state,
+                state.position.as_ref(),
+            )
+            .await?;
             Some(PlaybackSessionFence {
                 id: session.id,
                 ownership_revision: session.ownership_revision,
             })
         } else {
-            sqlx::query("DELETE FROM companion_active_sessions a WHERE a.owner_id=$1 AND a.incarnation=$2 AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=a.owner_id AND o.incarnation=a.incarnation AND o.execution IN ('pending','authorized','unknown'))")
+            sqlx::query("DELETE FROM companion_active_sessions a WHERE a.owner_id=$1 AND a.incarnation=$2 AND NOT EXISTS(SELECT 1 FROM companion_active_execution_claims o WHERE o.owner_id=a.owner_id AND o.incarnation=a.incarnation AND o.execution IN ('pending','authorized','unknown'))")
                 .bind(actor.owner_id).bind(incarnation).execute(&mut *tx).await?;
             Self::own_playback_authority_on(
                 &mut tx,
@@ -362,8 +432,8 @@ impl PostgresCompanionRepository {
             crate::api::types::companion::live::Control::Play
                 | crate::api::types::companion::live::Control::Seek { .. }
         ) {
-            let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND kind IN ('transfer','transfer_compensation') AND execution IN ('pending','authorized','unknown'))")
-                .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
+            let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) AND kind IN ('transfer','transfer_compensation') AND execution IN ('pending','authorized','unknown'))")
+                .bind(actor.owner_id).bind(incarnation).bind(client).fetch_one(&mut *tx).await?;
             if busy {
                 return Err(CompanionError::Conflict("handoff_in_progress"));
             }
@@ -397,27 +467,28 @@ impl PostgresCompanionRepository {
     ) -> Result<ReceiverPlaybackAuthority> {
         let epoch: i64 = sqlx::query_scalar("SELECT control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
             .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
-        let active = sqlx::query("SELECT s.id,s.ownership_revision,s.context FROM companion_active_sessions a JOIN companion_playback_sessions s ON s.owner_id=a.owner_id AND s.id=a.session_id AND s.owner_incarnation=a.incarnation WHERE a.owner_id=$1 AND a.incarnation=$2")
-            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?;
-        let (session, context) = if let Some(active) = active {
-            (
-                Some(PlaybackSessionFence {
-                    id: active.try_get("id")?,
-                    ownership_revision: active
-                        .try_get::<i64, _>("ownership_revision")?
-                        as u64,
-                }),
-                Some(serde_json::from_value(active.try_get("context")?)?),
-            )
-        } else {
-            (None, None)
-        };
+        let active =
+            Self::active_playback_session_on(tx, owner, incarnation).await?;
+        let session = active.as_ref().map(|s| PlaybackSessionFence {
+            id: s.id,
+            ownership_revision: s.ownership_revision,
+        });
+        let context = active.map(|s| s.context);
         Ok(ReceiverPlaybackAuthority {
             incarnation,
             control_epoch: epoch as u64,
             session,
             context,
         })
+    }
+    pub(in super::super) async fn active_playback_session_on(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        incarnation: Uuid,
+    ) -> Result<Option<PlaybackSession>> {
+        let row = sqlx::query("SELECT s.* FROM companion_active_sessions a JOIN companion_playback_sessions s ON s.owner_id=a.owner_id AND s.id=a.session_id AND s.owner_incarnation=a.incarnation WHERE a.owner_id=$1 AND a.incarnation=$2")
+            .bind(owner).bind(incarnation).fetch_optional(&mut **tx).await?;
+        row.map(session).transpose()
     }
     pub(in super::super) async fn project_connected_session(
         tx: &mut Tx<'_>,
@@ -428,7 +499,7 @@ impl PostgresCompanionRepository {
         if let Some(context) = &snapshot.context {
             let queue =
                 Self::queue_preflight(tx, owner, receiver.incarnation).await?;
-            Self::ensure_playback_session(
+            let session = Self::ensure_playback_session(
                 tx,
                 owner,
                 receiver,
@@ -436,8 +507,16 @@ impl PostgresCompanionRepository {
                 queue.snapshot().revision,
             )
             .await?;
+            Self::record_session_timeline(
+                tx,
+                owner,
+                &session,
+                snapshot.state,
+                snapshot.position.as_ref(),
+            )
+            .await?;
         } else {
-            sqlx::query("DELETE FROM companion_active_sessions a WHERE a.owner_id=$1 AND a.incarnation=$2 AND NOT EXISTS(SELECT 1 FROM companion_connected_operations o WHERE o.owner_id=a.owner_id AND o.incarnation=a.incarnation AND o.execution IN ('pending','authorized','unknown'))")
+            sqlx::query("DELETE FROM companion_active_sessions a WHERE a.owner_id=$1 AND a.incarnation=$2 AND NOT EXISTS(SELECT 1 FROM companion_active_execution_claims o WHERE o.owner_id=a.owner_id AND o.incarnation=a.incarnation AND o.execution IN ('pending','authorized','unknown'))")
                 .bind(owner).bind(receiver.incarnation).execute(&mut **tx).await?;
         }
         Ok(())

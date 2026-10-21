@@ -421,7 +421,7 @@ impl PostgresCompanionRepository {
         stored: &StoredCommand,
     ) -> Result<()> {
         let id = stored.operation.receipt().operation_id;
-        sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN EXISTS(SELECT 1 FROM companion_executor_closures c WHERE c.owner_id=o.owner_id AND c.previous_incarnation=o.incarnation) OR EXISTS(SELECT 1 FROM companion_native_closures n WHERE n.owner_id=o.owner_id AND n.incarnation=o.incarnation AND n.control_epoch>=COALESCE((o.document#>>'{request,expected,fence,control_epoch}')::bigint,0)) OR EXISTS(SELECT 1 FROM companion_separate_starts s WHERE s.owner_id=o.owner_id AND s.blocker_operation_id=o.id) THEN 'superseded' ELSE $4 END,delivered=$5 WHERE owner_id=$1 AND id=$2")
+        sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN companion_execution_authority_retired(o) THEN 'superseded' ELSE $4 END,delivered=$5 WHERE owner_id=$1 AND id=$2")
             .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(execution_name(stored.operation.receipt().execution)).bind(stored.delivered).execute(&mut **tx).await?;
         let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
             .bind(owner).fetch_one(&mut **tx).await?;
@@ -587,24 +587,42 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::Conflict("unsupported_protocol"));
         }
         let mut tx = self.connected_command_tx(actor).await?;
-        // A historical immutable request reconciles before current expiry/CAS.
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
-            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut *tx).await?;
-        if exists {
-            let mut stored = Self::load_command(
+        let receipt = self
+            .submit_connected_command_on(
                 &mut tx,
-                actor.owner_id,
-                request.operation_id,
+                actor,
+                corpus,
+                request,
+                reliable_transfer_version,
             )
             .await?;
+        Self::finish(tx, actor).await?;
+        Ok(receipt)
+    }
+    /// Shared admission boundary for ordinary and explicitly separate starts.
+    /// The caller owns the account transaction, including consent/retirement.
+    pub(in super::super) async fn submit_connected_command_on(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        request: SubmitCommand,
+        reliable_transfer_version: Option<u16>,
+    ) -> Result<CommandReceipt> {
+        // A historical immutable request reconciles before current expiry/CAS.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
+            .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut **tx).await?;
+        if exists {
+            let mut stored =
+                Self::load_command(tx, actor.owner_id, request.operation_id)
+                    .await?;
             if stored.controller != actor.auth_session_id {
                 return Err(CompanionError::NotFound);
             }
-            Self::command_content(&mut tx, actor.owner_id, &stored).await?;
+            Self::command_content(tx, actor.owner_id, &stored).await?;
             stored.operation.replay(&request).map_err(admission)?;
-            self.refresh_command(&mut tx, actor, &mut stored).await?;
+            self.refresh_command(tx, actor, &mut stored).await?;
             let receipt = stored.operation.receipt().clone();
-            Self::finish(tx, actor).await?;
             return Ok(receipt);
         }
         let queue_command = Self::is_connected_queue_action(&request.action);
@@ -666,74 +684,66 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Invalid("operation_id_time_mismatch"));
         }
-        let grant = self
-            .connected_grant_on(&mut tx, actor, request.grant_id)
-            .await?;
+        let grant =
+            self.connected_grant_on(tx, actor, request.grant_id).await?;
         if grant.revision != request.grant_revision
             || grant.target_incarnation != request.expected.fence.incarnation
         {
             return Err(CompanionError::Conflict("selection_changed"));
         }
         let receiver =
-            Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
+            Self::receiver(tx, actor.owner_id, grant.target_incarnation)
                 .await?;
         // Immutable acceptance-time identities, captured before mode/watch locks.
         let controller_identity =
-            Self::authority(&mut tx, actor.owner_id, actor.auth_session_id)
-                .await?;
+            Self::authority(tx, actor.owner_id, actor.auth_session_id).await?;
         let receiver_identity =
-            Self::authority(&mut tx, actor.owner_id, receiver.auth_session_id)
+            Self::authority(tx, actor.owner_id, receiver.auth_session_id)
                 .await?;
         if receiver_identity.device != receiver.device_session_id
             || receiver_identity.client != receiver.client_device_id
         {
             return Err(CompanionError::NotFound);
         }
-        let snapshot = Self::snapshot_on(
-            &mut tx,
-            actor.owner_id,
-            grant.target_incarnation,
-        )
-        .await?;
+        let snapshot =
+            Self::snapshot_on(tx, actor.owner_id, grant.target_incarnation)
+                .await?;
         // Account-wide active work is bounded by MAX_ACTIVE. Reconcile retired
         // incarnations too, so never-executable pending rows cannot pin quota.
-        let pending: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companion_connected_operations WHERE owner_id=$1 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
-            .bind(actor.owner_id).fetch_all(&mut *tx).await?;
+        let pending: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM companion_active_execution_claims WHERE owner_id=$1 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
+            .bind(actor.owner_id).fetch_all(&mut **tx).await?;
         for id in pending {
-            let mut old =
-                Self::load_command(&mut tx, actor.owner_id, id).await?;
-            self.refresh_command(&mut tx, actor, &mut old).await?;
+            let mut old = Self::load_command(tx, actor.owner_id, id).await?;
+            self.refresh_command(tx, actor, &mut old).await?;
         }
-        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) AND execution IN ('pending','authorized','unknown'))")
-            .bind(actor.owner_id).bind(grant.target_incarnation).bind(receiver.client_device_id).fetch_one(&mut *tx).await?;
+        let busy = Self::has_active_execution(
+            tx,
+            actor.owner_id,
+            receiver.incarnation,
+        )
+        .await?;
         if busy && !queue_command {
             return Err(Self::connected_busy_error(
-                &mut tx,
+                tx,
                 actor,
                 &receiver,
                 reliable_transfer_version == Some(RELIABLE_TRANSFER_VERSION),
             )
             .await?);
         }
-        Self::prune_connected_history(&mut tx, actor.owner_id).await?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1")
-            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
-        let active: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1 AND execution IN ('pending','authorized','unknown')")
-            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        Self::prune_connected_history(tx, actor.owner_id).await?;
+        let (count, active) =
+            Self::connected_operation_counts(tx, actor.owner_id).await?;
         if count >= MAX_OPERATIONS || (!queue_command && active >= MAX_ACTIVE) {
             return Err(CompanionError::Capacity);
         }
         // Establish queue evidence before the first durable operation is stored.
         // Registration and live control never enter this path.
-        Self::load_connected_queue(
-            &mut tx,
-            actor.owner_id,
-            receiver.incarnation,
-        )
-        .await?;
+        Self::load_connected_queue(tx, actor.owner_id, receiver.incarnation)
+            .await?;
         let now_return = if selected_start {
             self.capture_connected_now_return(
-                &mut tx,
+                tx,
                 corpus,
                 &receiver,
                 &snapshot,
@@ -745,10 +755,8 @@ impl PostgresCompanionRepository {
         };
         let next_episode = if request.action == Action::NextEpisode {
             Some(
-                Self::capture_connected_next_episode(
-                    &mut tx, corpus, &snapshot,
-                )
-                .await?,
+                Self::capture_connected_next_episode(tx, corpus, &snapshot)
+                    .await?,
             )
         } else {
             None
@@ -774,7 +782,7 @@ impl PostgresCompanionRepository {
             }
             Some(
                 self.capture_idle_channel_selection(
-                    &mut tx,
+                    tx,
                     actor,
                     corpus,
                     &receiver,
@@ -814,11 +822,11 @@ impl PostgresCompanionRepository {
                     return Err(CompanionError::Conflict("context_changed"));
                 }
                 self.selected_source_authority(
-                    &mut tx, actor, corpus, &receiver, &snapshot,
+                    tx, actor, corpus, &receiver, &snapshot,
                 )
                 .await?;
                 Self::typed_queue_target(
-                    &mut tx,
+                    tx,
                     corpus,
                     selected_target.as_ref().ok_or(
                         CompanionError::Conflict(
@@ -832,7 +840,7 @@ impl PostgresCompanionRepository {
                     return Err(CompanionError::Conflict("unsupported_action"));
                 }
                 Self::idle_selected_authority(
-                    &mut tx,
+                    tx,
                     actor,
                     corpus,
                     &receiver,
@@ -845,12 +853,12 @@ impl PostgresCompanionRepository {
             // Selection captured after complete-source preflight above.
         } else if channel_next {
             self.preflight_connected_channel_next(
-                &mut tx, actor, corpus, &receiver, &snapshot, None,
+                tx, actor, corpus, &receiver, &snapshot, None,
             )
             .await?;
         } else if queue_command && snapshot.context.is_none() {
             self.idle_connected_queue_authority(
-                &mut tx, actor, corpus, &receiver, &snapshot,
+                tx, actor, corpus, &receiver, &snapshot,
             )
             .await?;
         } else if queue_command
@@ -863,7 +871,7 @@ impl PostgresCompanionRepository {
             )
         {
             self.connected_context(
-                &mut tx,
+                tx,
                 actor.owner_id,
                 &receiver,
                 snapshot.context.as_ref(),
@@ -871,7 +879,7 @@ impl PostgresCompanionRepository {
             .await?;
         } else {
             self.connected_control_authority(
-                &mut tx,
+                tx,
                 actor,
                 corpus,
                 &receiver,
@@ -881,7 +889,7 @@ impl PostgresCompanionRepository {
             )
             .await?;
         }
-        let now = Self::now(&mut tx).await?;
+        let now = Self::now(tx).await?;
         let mut operation = ConnectedOperation::accept(
             request.clone(),
             &snapshot,
@@ -904,7 +912,7 @@ impl PostgresCompanionRepository {
         }
         if queue_command {
             let (revision, entry_id) = Self::apply_connected_queue_action(
-                &mut tx,
+                tx,
                 corpus,
                 receiver.incarnation,
                 &request,
@@ -919,7 +927,7 @@ impl PostgresCompanionRepository {
         sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$17,$10,$11,1,$12,$13,$14,$15,$16)")
             .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(receiver.auth_session_id).bind(receiver.incarnation).bind(grant.grant_id)
             .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS))
-            .bind(corpus.server_id()).bind(controller_identity.device).bind(controller_identity.client).bind(receiver_identity.device).bind(receiver_identity.client).bind(execution_name(operation.receipt().execution)).execute(&mut *tx).await?;
+            .bind(corpus.server_id()).bind(controller_identity.device).bind(controller_identity.client).bind(receiver_identity.device).bind(receiver_identity.client).bind(execution_name(operation.receipt().execution)).execute(&mut **tx).await?;
         let stored = StoredCommand {
             controller: actor.auth_session_id,
             receiver: receiver.auth_session_id,
@@ -928,9 +936,8 @@ impl PostgresCompanionRepository {
             delivered: false,
             operation,
         };
-        Self::save_command(&mut tx, actor.owner_id, &stored).await?;
+        Self::save_command(tx, actor.owner_id, &stored).await?;
         let receipt = stored.operation.receipt().clone();
-        Self::finish(tx, actor).await?;
         Ok(receipt)
     }
     pub async fn connected_command_receipt(
@@ -958,7 +965,7 @@ impl PostgresCompanionRepository {
             .map_err(|_| CompanionError::Invalid("invalid_event_cursor"))?;
         let mut tx = self.connected_command_tx(actor).await?;
         Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
-        let ids: Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
+        let ids: Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
             .bind(actor.owner_id).bind(incarnation).fetch_all(&mut *tx).await?;
         for id in ids {
             let mut command =
@@ -1558,7 +1565,7 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         incarnation: Uuid,
     ) -> Result<()> {
-        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
+        let ids:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='command' AND execution IN ('pending','authorized','unknown') ORDER BY id")
             .bind(owner).bind(incarnation).fetch_all(&mut **tx).await?;
         for id in ids {
             let mut stored = Self::load_command(tx, owner, id).await?;

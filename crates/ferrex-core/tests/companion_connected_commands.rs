@@ -2,6 +2,9 @@
 #[path = "companion_connected_commands/reliable.rs"]
 mod reliable;
 
+#[path = "companion_connected_commands/consolidation.rs"]
+mod consolidation;
+
 #[path = "companion_connected_commands/boundary.rs"]
 mod boundary;
 #[path = "companion_connected_commands/channel_controls.rs"]

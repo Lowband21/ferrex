@@ -442,6 +442,12 @@ mod separate_start;
 #[path = "connected_closure_reconciliation.rs"]
 mod closure_reconciliation;
 
+#[path = "connected_authority.rs"]
+mod authority;
+
+#[path = "connected_session_projection.rs"]
+mod session_projection;
+
 impl PostgresCompanionRepository {
     pub(in super::super) async fn connected_busy_error(
         tx: &mut Tx<'_>,
@@ -454,36 +460,13 @@ impl PostgresCompanionRepository {
         if !recovery_details && !negotiated {
             return Ok(CompanionError::Conflict("receiver_busy"));
         }
-        let row = sqlx::query("SELECT id,incarnation,receiver_client_device_id,document FROM companion_connected_operations WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) AND execution IN ('pending','authorized','unknown') ORDER BY id LIMIT 1")
-            .bind(actor.owner_id).bind(receiver.incarnation).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
-        let incarnation: Uuid = row.try_get("incarnation")?;
-        let document: Value = row.try_get("document")?;
-        let sequence = document
-            .pointer("/receipt/sequence")
-            .and_then(Value::as_u64)
-            .ok_or(CompanionError::Conflict("blocker_receipt_unavailable"))?;
-        let recovery = if incarnation != receiver.incarnation {
-            PlaybackRecoveryAction::ChooseFreshPlayback
-        } else if document
-            .pointer("/receipt/destination_incarnation")
-            .and_then(Value::as_str)
-            == Some(incarnation.to_string().as_str())
-        {
-            PlaybackRecoveryAction::WaitForDestinationClosure
-        } else {
-            PlaybackRecoveryAction::WaitForSourceClosure
-        };
+        let blocker =
+            Self::active_execution_blocker_on(tx, actor.owner_id, receiver)
+                .await?
+                .ok_or(CompanionError::Conflict("receiver_state_changed"))?;
         Ok(CompanionError::PlaybackBlocked {
             code: "receiver_busy",
-            blocker: PlaybackBlocker {
-                operation_id: Some(row.try_get("id")?),
-                expected_sequence: Some(sequence),
-                client_device_id: Some(
-                    row.try_get("receiver_client_device_id")?,
-                ),
-                incarnation: Some(incarnation),
-                recovery_actions: vec![recovery],
-            },
+            blocker,
         })
     }
 }

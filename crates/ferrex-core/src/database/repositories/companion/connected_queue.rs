@@ -166,7 +166,7 @@ impl PostgresCompanionRepository {
     ) -> Result<QueueSnapshot> {
         let queue = Self::load_connected_queue(tx, owner, incarnation).await?;
         let mut snapshot = queue.snapshot();
-        let loading: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND kind='queue_boundary' AND execution IN ('pending','authorized','unknown'))")
+        let loading: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2 AND kind='queue_boundary' AND execution IN ('pending','authorized','unknown'))")
             .bind(owner).bind(incarnation).fetch_one(&mut **tx).await?;
         snapshot.boundary_pending |= loading;
         let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut **tx, owner).await.map_err(super::commands::domain_error)?;

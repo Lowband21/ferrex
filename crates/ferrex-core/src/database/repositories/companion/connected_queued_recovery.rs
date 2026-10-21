@@ -370,8 +370,12 @@ impl PostgresCompanionRepository {
                 Self::save_command(&mut tx, actor.owner_id, &old).await?;
             }
         }
-        let busy: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
-            .bind(actor.owner_id).bind(receiver.incarnation).fetch_one(&mut *tx).await?;
+        let busy = Self::has_active_execution(
+            &mut tx,
+            actor.owner_id,
+            receiver.incarnation,
+        )
+        .await?;
         if busy {
             return Err(CompanionError::Conflict("receiver_busy"));
         }
@@ -404,8 +408,8 @@ impl PostgresCompanionRepository {
         )
         .await?;
         Self::prune_connected_history(&mut tx, actor.owner_id).await?;
-        let (count,active):(i64,i64)=sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE execution IN ('pending','authorized','unknown')) FROM companion_connected_operations WHERE owner_id=$1")
-            .bind(actor.owner_id).fetch_one(&mut *tx).await?;
+        let (count, active) =
+            Self::connected_operation_counts(&mut tx, actor.owner_id).await?;
         if count > MAX_OPERATIONS || active > MAX_ACTIVE {
             return Err(CompanionError::Capacity);
         }
