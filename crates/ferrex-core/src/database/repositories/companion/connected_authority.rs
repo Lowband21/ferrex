@@ -8,7 +8,7 @@ impl PostgresCompanionRepository {
         owner: Uuid,
         receiver: &ReceiverRow,
     ) -> Result<Option<PlaybackBlocker>> {
-        let row = sqlx::query("SELECT id,incarnation,receiver_client_device_id,document FROM companion_active_execution_claims WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) ORDER BY id LIMIT 1")
+        let row = sqlx::query("SELECT id,incarnation,receiver_client_device_id,receiver_device_session_id,document FROM companion_active_execution_claims WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) ORDER BY id LIMIT 1")
             .bind(owner).bind(receiver.incarnation).bind(receiver.client_device_id)
             .fetch_optional(&mut **tx).await?;
         let Some(row) = row else { return Ok(None) };
@@ -18,7 +18,13 @@ impl PostgresCompanionRepository {
             .pointer("/receipt/sequence")
             .and_then(Value::as_u64)
             .ok_or(CompanionError::Conflict("blocker_receipt_unavailable"))?;
-        let recovery = if incarnation != receiver.incarnation {
+        let previous = Self::receiver(tx, owner, incarnation).await?;
+        let separate = row
+            .try_get::<Option<Uuid>, _>("receiver_device_session_id")?
+            == Some(previous.device_session_id)
+            && Self::can_start_separately_on(tx, owner, receiver, &previous)
+                .await?;
+        let recovery = if separate {
             PlaybackRecoveryAction::ChooseFreshPlayback
         } else if document
             .pointer("/receipt/destination_incarnation")
@@ -36,6 +42,47 @@ impl PostgresCompanionRepository {
             incarnation: Some(incarnation),
             recovery_actions: vec![recovery],
         }))
+    }
+
+    /// Eligibility for a new authorized start, never permission to read or resume
+    /// an old operation. Stable account/device identity plus explicit consent
+    /// permits retiring a stale enrollment's authority; a live other enrollment
+    /// remains protected. Reads and mutation admission use exactly these facts.
+    pub(in super::super) async fn can_start_separately_on(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+        current: &ReceiverRow,
+        previous: &ReceiverRow,
+    ) -> Result<bool> {
+        if current.incarnation == previous.incarnation
+            || current.client_device_id != previous.client_device_id
+            || Self::presence(tx, owner, current).await?.state
+                != PresenceState::Fresh
+        {
+            return Ok(false);
+        }
+        if current.device_session_id == previous.device_session_id {
+            if previous.is_current {
+                return Ok(false);
+            }
+        } else if Self::presence(tx, owner, previous).await?.state
+            == PresenceState::Fresh
+        {
+            return Ok(false);
+        }
+        let snapshot =
+            match Self::snapshot_on(tx, owner, current.incarnation).await {
+                Ok(snapshot) => snapshot,
+                Err(CompanionError::NotFound | CompanionError::Conflict(_)) => {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            };
+        if snapshot.context.is_some() || snapshot.state != RuntimeState::Idle {
+            return Ok(false);
+        }
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2) AND NOT EXISTS(SELECT 1 FROM companion_active_execution_claims WHERE owner_id=$1 AND incarnation=$2)")
+            .bind(owner).bind(current.incarnation).fetch_one(&mut **tx).await?)
     }
 
     pub(in super::super) async fn has_active_execution(

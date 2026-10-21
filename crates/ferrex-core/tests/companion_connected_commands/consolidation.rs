@@ -206,6 +206,8 @@ async fn consolidated_live_publication_fences_stale_callbacks_before_session_pro
     assert_eq!(unchanged.timeline, original.timeline);
     let mut next = state;
     next.sequence += 1;
+    next.generation += 1;
+    let native_generation = next.generation;
     next.state = RuntimeState::Paused;
     f.repo
         .project_live_playback_state(f.receiver, f.incarnation, next)
@@ -214,7 +216,7 @@ async fn consolidated_live_publication_fences_stale_callbacks_before_session_pro
         .repo
         .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
         .await?;
-    assert_eq!(newer.timeline.unwrap().rate_ppm, 0);
+    assert_eq!(newer.timeline.as_ref().unwrap().rate_ppm, 0);
     // A reconstructed publisher may restart its sequence within the same native
     // process incarnation. The server socket, not the media timeline or durable
     // publication counter, scopes that fresh sequence space.
@@ -226,10 +228,32 @@ async fn consolidated_live_publication_fences_stale_callbacks_before_session_pro
             old_connection,
         )
         .await?;
-    let mut reset = PlaybackState::idle(1, 1);
+    let mut reset = PlaybackState::idle(1, native_generation);
     reset.context = f.snapshot.context.clone();
     reset.position = f.snapshot.position.clone();
     reset.state = RuntimeState::Paused;
+    let mut backwards = reset.clone();
+    backwards.generation -= 1;
+    backwards.context = None;
+    backwards.position = None;
+    backwards.state = RuntimeState::Idle;
+    assert!(matches!(
+        f.repo
+            .project_live_playback_state_for_connection(
+                f.receiver,
+                f.incarnation,
+                old_connection,
+                backwards.clone(),
+            )
+            .await,
+        Err(CompanionError::Conflict("stale_native_observation"))
+    ));
+    let protected = f
+        .repo
+        .connected_session_projection(f.controller, &f.corpus, f.grant.grant_id)
+        .await?;
+    assert_eq!(protected.session, newer.session);
+    assert_eq!(protected.timeline, newer.timeline);
     f.repo
         .project_live_playback_state_for_connection(
             f.receiver,
@@ -257,6 +281,19 @@ async fn consolidated_live_publication_fences_stale_callbacks_before_session_pro
             .await,
         Err(CompanionError::Conflict("publication_connection_changed"))
     ));
+    // The replacement socket still cannot reset generation. Rejection does not
+    // consume sequence 1, so its actual current generation can publish at once.
+    assert!(matches!(
+        f.repo
+            .project_live_playback_state_for_connection(
+                f.receiver,
+                f.incarnation,
+                replacement,
+                backwards,
+            )
+            .await,
+        Err(CompanionError::Conflict("stale_native_observation"))
+    ));
     f.repo
         .project_live_playback_state_for_connection(
             f.receiver,
@@ -265,6 +302,9 @@ async fn consolidated_live_publication_fences_stale_callbacks_before_session_pro
             reset,
         )
         .await?;
+    let high_water: i64 = sqlx::query_scalar("SELECT live_output_generation FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(f.incarnation).fetch_one(&pool).await?;
+    assert_eq!(high_water as u64, native_generation);
     let resumed = f
         .repo
         .own_connected_playback_authority(f.receiver, f.incarnation)

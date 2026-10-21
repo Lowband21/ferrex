@@ -260,7 +260,9 @@ impl PostgresCompanionRepository {
     }
 
     /// Server-owned transport identity; no public request can choose or resume
-    /// another connection's publication baseline. Reconnect is not output closure.
+    /// another connection's publication baseline. Reconnect resets transport
+    /// sequence only: native generation belongs to the receiver incarnation and
+    /// its high-water must survive socket replacement. It is not output closure.
     pub async fn begin_live_playback_publications(
         &self,
         actor: CompanionActor,
@@ -272,7 +274,7 @@ impl PostgresCompanionRepository {
         }
         let mut tx = self.connected_command_tx(actor).await?;
         Self::connected_own_receiver(&mut tx, actor, incarnation).await?;
-        sqlx::query("UPDATE companion_receivers SET live_publication_connection=$3,live_observation_sequence=0,live_output_generation=0 WHERE owner_id=$1 AND incarnation=$2")
+        sqlx::query("UPDATE companion_receivers SET live_publication_connection=$3,live_observation_sequence=0 WHERE owner_id=$1 AND incarnation=$2")
             .bind(actor.owner_id).bind(incarnation).bind(connection).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
         Ok(())

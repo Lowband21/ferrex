@@ -76,14 +76,12 @@ impl PostgresCompanionRepository {
                 "fresh_empty_runtime_required",
             ));
         }
-        let blocker = sqlx::query("SELECT incarnation,receiver_client_device_id,receiver_device_session_id,kind,execution,document FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+        let blocker = sqlx::query("SELECT incarnation,receiver_client_device_id,receiver_device_session_id,kind,execution,document FROM companion_active_execution_claims WHERE owner_id=$1 AND id=$2")
             .bind(actor.owner_id).bind(request.blocker_operation_id).fetch_optional(&mut *tx).await?.ok_or(CompanionError::NotFound)?;
         let previous: Uuid = blocker.try_get("incarnation")?;
         if previous == receiver.incarnation
             || blocker.try_get::<Uuid, _>("receiver_client_device_id")?
                 != receiver.client_device_id
-            || blocker.try_get::<Uuid, _>("receiver_device_session_id")?
-                != receiver.device_session_id
             || !matches!(
                 blocker.try_get::<String, _>("execution")?.as_str(),
                 "pending" | "authorized" | "unknown"
@@ -95,10 +93,25 @@ impl PostgresCompanionRepository {
         }
         let previous_row =
             Self::receiver(&mut tx, actor.owner_id, previous).await?;
-        if previous_row.is_current {
+        if blocker.try_get::<Option<Uuid>, _>("receiver_device_session_id")?
+            != Some(previous_row.device_session_id)
+        {
             return Err(CompanionError::Conflict(
-                "separate_playback_requires_new_incarnation",
+                "separate_playback_blocker_changed",
             ));
+        }
+        if !Self::can_start_separately_on(
+            &mut tx,
+            actor.owner_id,
+            &receiver,
+            &previous_row,
+        )
+        .await?
+        {
+            return Err(Self::connected_busy_error(
+                &mut tx, actor, &receiver, true,
+            )
+            .await?);
         }
         if blocker.try_get::<String, _>("kind")? == "transfer" {
             Self::withdraw_transfer_for_separate_start(
