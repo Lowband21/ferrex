@@ -9,12 +9,10 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-#[cfg(any(target_os = "macos", feature = "mpv-vulkan-composited"))]
 use std::sync::Arc;
-#[cfg(target_os = "macos")]
 use std::sync::Mutex;
 
 use crate::companion_receiver::{
@@ -35,6 +33,7 @@ mod companion_controls;
 #[cfg(test)]
 pub(crate) mod companion_controls;
 mod companion_start;
+pub(crate) mod silent_preparation;
 
 #[cfg(feature = "mpv-vulkan-composited")]
 use crate::vulkan_compositor::{
@@ -311,6 +310,7 @@ impl AbsoluteSeekCoalescer {
 
 /// Native-window libmpv provider adapted to the Ferrex playback contract.
 pub(crate) struct MpvPlaybackAdapter {
+    background_teardown: bool,
     worker: Option<MpvWorker>,
     companion_worker_join:
         Option<crate::companion_receiver::worker_join::WorkerJoinObserver>,
@@ -474,14 +474,16 @@ impl MpvPlaybackAdapter {
             Arc<MpvVulkanCompositorBroker>,
         >,
     ) -> Result<Self, PlaybackError> {
-        Self::open_for_target_impl(
+        let mut adapter = Self::open_for_target_impl(
             None,
             Duration::ZERO,
             generation,
             target,
             #[cfg(feature = "mpv-vulkan-composited")]
             compositor,
-        )
+        )?;
+        adapter.background_teardown = true;
+        Ok(adapter)
     }
 
     fn open_for_target_impl(
@@ -696,6 +698,7 @@ impl MpvPlaybackAdapter {
         let mut adapter = Self {
             worker: Some(worker),
             companion_worker_join: None,
+            background_teardown: false,
             #[cfg(feature = "mpv-vulkan-composited")]
             compositor_lease,
             snapshot,
@@ -755,6 +758,28 @@ impl MpvPlaybackAdapter {
                 .values()
                 .any(|action| matches!(action, PendingAction::Load))
             && self.companion_drain_failure.is_none()
+    }
+
+    /// Run only on the background empty-runtime constructor. Initial native
+    /// pause observations and mixer replies must settle before its local fence
+    /// is captured; otherwise startup can obsolete the newly returned ticket.
+    pub(crate) fn finish_empty_configuration(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<(), ReceiverRejection> {
+        loop {
+            self.poll_events();
+            if !self.is_empty_companion_runtime() {
+                return Err(ReceiverRejection::Unavailable);
+            }
+            if self.mapper.pause_observed && self.pending.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(ReceiverRejection::Expired);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[cfg(all(
@@ -1431,7 +1456,20 @@ impl MpvPlaybackAdapter {
         source: &PlaybackSource,
         start: Duration,
     ) -> Result<MpvRequestId, PlaybackError> {
-        let command = build_load_command(source, start)?;
+        self.submit_load_request_with_preferences(
+            source,
+            start,
+            &Default::default(),
+        )
+    }
+    fn submit_load_request_with_preferences(
+        &mut self,
+        source: &PlaybackSource,
+        start: Duration,
+        preferences: &crate::companion_receiver::selected_start::NativeStartPreferences,
+    ) -> Result<MpvRequestId, PlaybackError> {
+        let command =
+            build_load_command_with_preferences(source, start, preferences)?;
         self.invalidate_native_output_refresh();
         self.mapper.reset_for_load();
         // A replacement file must not expose selectable identities from the
@@ -1881,6 +1919,7 @@ impl MpvPlaybackAdapter {
             && node_bool(change.value.as_ref()).is_some_and(|paused| {
                 paused != self.mapper.paused
                     && self.companion_pause_expected != Some(paused)
+                    && !self.companion_start_expects_pause(paused)
             })
         {
             self.invalidate_companion_start();
@@ -1955,14 +1994,14 @@ impl MpvPlaybackAdapter {
             return Ok(());
         };
 
-        // mpv's macOS VO synchronously dispatches parts of teardown to the
-        // AppKit main queue. PlaybackSession::shutdown is called from Iced's
-        // AppKit callback, so waiting for the owner here can deadlock both
-        // threads. Move the worker to a named reaper and return immediately;
-        // the event loop can then service the native teardown dispatch.
-        #[cfg(target_os = "macos")]
+        // A receiver Stop/Back must keep Iced serviceable while native teardown
+        // joins. The reaper alone publishes the actual worker-join witness.
+        // macOS also needs this for synchronous AppKit VO teardown dispatch.
+        if self.background_teardown
+            || self.companion_worker_join.is_some()
+            || cfg!(target_os = "macos")
         {
-            let result = reap_macos_worker(
+            let result = reap_native_worker(
                 worker,
                 self.companion_worker_join.take(),
                 #[cfg(feature = "mpv-vulkan-composited")]
@@ -1973,7 +2012,6 @@ impl MpvPlaybackAdapter {
             return result;
         }
 
-        #[cfg(not(target_os = "macos"))]
         {
             let mut worker = worker;
             let report = worker.shutdown().map_err(|error| {
@@ -2084,12 +2122,11 @@ impl MpvPlaybackAdapter {
     }
 }
 
-/// State retained by the macOS reaper until the libmpv owner has stopped.
+/// State retained by the native reaper until the libmpv owner has stopped.
 ///
 /// The compositor lease deliberately follows the worker: it owns the Vulkan
 /// graph backing raw pointers held by libmpv's render context.
-#[cfg(target_os = "macos")]
-struct MacosMpvReaperState {
+struct NativeMpvReaperState {
     worker: MpvWorker,
     companion_worker_join:
         Option<crate::companion_receiver::worker_join::WorkerJoinObserver>,
@@ -2097,13 +2134,12 @@ struct MacosMpvReaperState {
     compositor_lease: Option<MpvVulkanSessionLease>,
 }
 
-/// Hand a macOS libmpv owner to a background reaper without ever dropping the
-/// worker on AppKit's main thread. The extra `Arc<Mutex<Option<_>>>` matters on
+/// Hand a libmpv owner to a background reaper without dropping its blocking
+/// worker on the UI thread. The extra `Arc<Mutex<Option<_>>>` matters on
 /// the rare thread-spawn failure path: `Builder::spawn` consumes and drops its
 /// closure on the caller, so capturing the worker directly would invoke its
 /// blocking `Drop` exactly where it is unsafe.
-#[cfg(target_os = "macos")]
-fn reap_macos_worker(
+fn reap_native_worker(
     worker: MpvWorker,
     companion_worker_join: Option<
         crate::companion_receiver::worker_join::WorkerJoinObserver,
@@ -2112,7 +2148,7 @@ fn reap_macos_worker(
         MpvVulkanSessionLease,
     >,
 ) -> Result<(), PlaybackError> {
-    let state = Arc::new(Mutex::new(Some(MacosMpvReaperState {
+    let state = Arc::new(Mutex::new(Some(NativeMpvReaperState {
         worker,
         companion_worker_join,
         #[cfg(feature = "mpv-vulkan-composited")]
@@ -2120,13 +2156,13 @@ fn reap_macos_worker(
     })));
     let reaper_state = Arc::clone(&state);
     let spawn = std::thread::Builder::new()
-        .name("ferrex-libmpv-appkit-reaper".to_string())
+        .name("ferrex-libmpv-native-reaper".to_string())
         .spawn(move || {
             let mut state = reaper_state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take()
-                .expect("macOS mpv reaper owns one teardown state");
+                .expect("native mpv reaper owns one teardown state");
             let result = state.worker.shutdown();
             if result.is_ok() && let Some(observer) = state.companion_worker_join.take() {
                 observer.complete();
@@ -2134,15 +2170,15 @@ fn reap_macos_worker(
             match result {
                 Ok(report) if report.timed_out => {
                     log::warn!(
-                        "libmpv macOS stop drain reached its shutdown deadline"
+                        "libmpv native stop drain reached its shutdown deadline"
                     );
                 }
                 Ok(_) => {
-                    log::debug!("libmpv macOS reaper completed native teardown");
+                    log::debug!("libmpv native reaper completed native teardown");
                 }
                 Err(error) => {
                     log::error!(
-                        "libmpv macOS reaper could not complete ordered shutdown: {error}"
+                        "libmpv native reaper could not complete ordered shutdown: {error}"
                     );
                 }
             }
@@ -2158,17 +2194,17 @@ fn reap_macos_worker(
 
         // `MpvWorker::drop` is intentionally blocking. If no reaper thread can
         // be created, leaking this already-shutting-down handle and its Vulkan
-        // lifetime lease is preferable to freezing AppKit or invalidating raw
+        // lifetime lease is preferable to freezing Iced or invalidating raw
         // pointers still held by the render context. The owner receives the
         // shutdown request and may still finish native teardown once this
         // callback returns.
         std::mem::forget(state);
 
         let detail = begin_error.map_or_else(
-            || format!("could not start the macOS libmpv reaper: {error}"),
+            || format!("could not start the native libmpv reaper: {error}"),
             |begin_error| {
                 format!(
-                    "could not start the macOS libmpv reaper ({error}) or begin ordered shutdown ({begin_error})"
+                    "could not start the native libmpv reaper ({error}) or begin ordered shutdown ({begin_error})"
                 )
             },
         );
@@ -2187,6 +2223,7 @@ impl Drop for MpvPlaybackAdapter {
 #[derive(Debug, Default)]
 struct MpvEventMapper {
     paused: bool,
+    pause_observed: bool,
     buffering: bool,
     paused_for_cache: bool,
     cache_underrun: bool,
@@ -2404,6 +2441,7 @@ impl MpvEventMapper {
             "pause" => {
                 if let Some(paused) = node_bool(change.value.as_ref()) {
                     self.paused = paused;
+                    self.pause_observed = true;
                     if self.file_loaded && !self.terminal {
                         return vec![PlaybackEvent::StateChanged(
                             self.normal_state(),
@@ -2851,7 +2889,41 @@ fn build_load_command(
     source: &PlaybackSource,
     start: Duration,
 ) -> Result<MpvNode, PlaybackError> {
+    build_load_command_with_preferences(source, start, &Default::default())
+}
+fn build_load_command_with_preferences(
+    source: &PlaybackSource,
+    start: Duration,
+    preferences: &crate::companion_receiver::selected_start::NativeStartPreferences,
+) -> Result<MpvNode, PlaybackError> {
     let mut options = Vec::new();
+    options.push((
+        "pause".into(),
+        MpvNode::String(if preferences.paused { "yes" } else { "no" }.into()),
+    ));
+    for (name, language) in [
+        ("alang", &preferences.audio_language),
+        ("slang", &preferences.subtitle_language),
+    ] {
+        if let Some(language) = language {
+            if language.is_empty()
+                || language.len() > 35
+                || !language
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return Err(mpv_error(
+                    PlaybackErrorKind::InvalidSource,
+                    "invalid semantic track language",
+                    false,
+                ));
+            }
+            options.push((name.into(), MpvNode::String(language.clone())));
+        }
+    }
+    if preferences.subtitles_disabled {
+        options.push(("sid".into(), MpvNode::String("no".into())));
+    }
     if start > Duration::ZERO {
         options.push((
             "start".to_string(),

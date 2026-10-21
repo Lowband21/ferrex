@@ -782,6 +782,7 @@ fn selected_retirement_keeps_submitted_receipt_fence_and_actual_allocated_author
 fn selected_target_no_load_fact_survives_reason_changes_and_cannot_be_downgraded()
  {
     let mut snapshot = Snapshot {
+        native_stops: None,
         transfers: None,
         transfer_cursor: None,
         scope: scope(),

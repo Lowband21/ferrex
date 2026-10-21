@@ -267,6 +267,26 @@ impl LiveHub {
         }
     }
     pub fn receive(&self, id: Uuid, message: ClientMessage) -> bool {
+        self.receive_inner(id, message, false)
+    }
+    /// Only the handler's successful authoritative repository admission may
+    /// select this path. The marker is server-local, never a client DTO field.
+    pub(crate) fn receive_admitted_control(
+        &self,
+        id: Uuid,
+        message: ClientMessage,
+    ) -> bool {
+        if !matches!(message, ClientMessage::Control { .. }) {
+            return false;
+        }
+        self.receive_inner(id, message, true)
+    }
+    fn receive_inner(
+        &self,
+        id: Uuid,
+        message: ClientMessage,
+        repository_admitted: bool,
+    ) -> bool {
         let mut hub = self.0.lock().unwrap();
         let Some(peer) = hub.peers.get(&id) else {
             return false;
@@ -394,14 +414,22 @@ impl LiveHub {
                     });
                     return true;
                 }
-                if hub.peers[&receiver].state.as_ref().is_none_or(|state| {
-                    action.generation().is_some_and(|g| g != state.generation)
-                        || session
-                            .as_ref()
-                            .is_some_and(|f| state.session.as_ref() != Some(f))
-                        || hub.peers[&id].protocol_version != VERSION
-                            && control_epoch != state.control_epoch
-                }) {
+                // Prepare commits logical ownership before the next native
+                // publication. An authoritatively admitted v2 Stop must reach
+                // that exact receiver even while this relay cache is stale.
+                // All other controls retain the original cached-frame fences.
+                if !(repository_admitted && matches!(action, Control::Stop))
+                    && hub.peers[&receiver].state.as_ref().is_none_or(|state| {
+                        action
+                            .generation()
+                            .is_some_and(|g| g != state.generation)
+                            || session.as_ref().is_some_and(|f| {
+                                state.session.as_ref() != Some(f)
+                            })
+                            || hub.peers[&id].protocol_version != VERSION
+                                && control_epoch != state.control_epoch
+                    })
+                {
                     peer.send(ServerMessage::Result {
                         id: command,
                         outcome: ControlOutcome::Rejected,
@@ -541,6 +569,128 @@ impl Hub {
                     state_sequence,
                 });
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_core::api::types::companion::connected::PlaybackSessionFence;
+
+    #[test]
+    fn admitted_stop_reaches_new_owner_before_empty_runtime_cache_publication()
+    {
+        let frames: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../mobile/android/app/src/test/resources/companion/live-server-states-v1.json")).unwrap();
+        let ServerMessage::State {
+            target,
+            state: mut old,
+        } = serde_json::from_value(frames[0].clone()).unwrap()
+        else {
+            unreachable!()
+        };
+        let current = PlaybackSessionFence {
+            id: Uuid::now_v7(),
+            ownership_revision: 2,
+        };
+        old.session = Some(PlaybackSessionFence {
+            ownership_revision: 1,
+            ..current.clone()
+        });
+        old.control_epoch = 1;
+        for cache in [None, Some(PlaybackState::idle(1, 3)), Some(old)] {
+            let hub = LiveHub::default();
+            let receiver = Uuid::now_v7();
+            let controller = Uuid::now_v7();
+            let (mut native, _) = hub.attach_versioned(
+                receiver,
+                Uuid::now_v7(),
+                target.clone(),
+                2,
+            );
+            let mut remote = target.clone();
+            remote.key.client_device_id = Uuid::now_v7();
+            let (mut results, _) =
+                hub.attach_versioned(controller, Uuid::now_v7(), remote, 2);
+            if let Some(state) = cache {
+                assert!(
+                    hub.receive(receiver, ClientMessage::Publish { state })
+                );
+            }
+            while native.try_recv().is_ok() {}
+            while results.try_recv().is_ok() {}
+            let command = |id, sequence, action| ClientMessage::Control {
+                id,
+                sequence,
+                target: target.key.clone(),
+                incarnation: target.receiver.incarnation,
+                action,
+                session: Some(current.clone()),
+                control_epoch: 2,
+            };
+            // Even after repository admission, ordinary controls retain cached
+            // fences, and raw Stop does not gain the trusted admission marker.
+            assert!(hub.receive_admitted_control(
+                controller,
+                command(Uuid::now_v7(), 1, Control::Pause)
+            ));
+            assert!(matches!(
+                results.try_recv().unwrap(),
+                ServerMessage::Result {
+                    outcome: ControlOutcome::Rejected,
+                    ..
+                }
+            ));
+            assert!(hub.receive(
+                controller,
+                command(Uuid::now_v7(), 2, Control::Stop)
+            ));
+            assert!(matches!(
+                results.try_recv().unwrap(),
+                ServerMessage::Result {
+                    outcome: ControlOutcome::Rejected,
+                    ..
+                }
+            ));
+            assert!(native.try_recv().is_err());
+            let id = Uuid::now_v7();
+            assert!(hub.receive_admitted_control(
+                controller,
+                command(id, 3, Control::Stop)
+            ));
+            let ServerMessage::Execute {
+                id: sent,
+                incarnation,
+                expires_at,
+                action: Control::Stop,
+                session,
+                control_epoch,
+                ..
+            } = native.try_recv().unwrap()
+            else {
+                panic!("exact owner Stop")
+            };
+            assert_eq!(sent, id);
+            assert_eq!(incarnation, target.receiver.incarnation);
+            assert_eq!(session, Some(current.clone()));
+            assert_eq!(control_epoch, 2);
+            let now = chrono::Utc::now();
+            assert!(
+                expires_at > now
+                    && expires_at
+                        <= now
+                            + chrono::Duration::milliseconds(
+                                COMMAND_MILLIS as i64
+                            )
+            );
+            assert!(hub.receive_admitted_control(
+                controller,
+                command(id, 3, Control::Stop)
+            ));
+            assert!(
+                native.try_recv().is_err(),
+                "admission never replays an input"
+            );
         }
     }
 }

@@ -31,6 +31,10 @@ pub(crate) fn tick(state: &mut State) -> Task<DomainMessage> {
             .as_ref()
             .map(|t| t.receiver.incarnation),
     );
+    receiver.process_lifetime(
+        state.live_target.process_lease.clone(),
+        state.live_target.reliable_protocol(),
+    );
     let task = receiver
         .tick(
             state.is_authenticated,
@@ -72,6 +76,35 @@ pub(crate) fn pump(state: &mut State) -> Task<DomainMessage> {
     else {
         return Task::none();
     };
+    if let Some(authority) = receiver.take_stopped_authority() {
+        crate::live_target::accept_native_stop_authority(state, authority);
+    }
+    if let Some(error) = receiver.take_failure() {
+        let message = match error.code.as_deref() {
+            Some("destination_readiness_required") => {
+                "Waiting for the other device to prepare playback."
+            }
+            Some("destination_closure_required") => {
+                "The other device may still be playing. Stop it before restoring playback here."
+            }
+            Some("source_closure_required" | "source_execution_unresolved") => {
+                "The source may still be playing. Reconnect it to finish the move, or choose a separate playback session."
+            }
+            Some("session_owner_changed" | "session_fence_required") => {
+                "Playback moved to another session. Refresh the selected device."
+            }
+            Some("receiver_busy") => {
+                "This device has an unresolved playback operation. Open its recovery options."
+            }
+            Some("reliable_receiver_upgrade_required") => {
+                "Update the other device to move playback reliably."
+            }
+            _ => {
+                "Remote playback could not finish. Its outcome is retained; check the selected device before starting again."
+            }
+        };
+        state.domains.ui.state.error_message = Some(message.into());
+    }
     let mut tasks = Vec::new();
     if !state.endpoint.retiring {
         let capability_current = state

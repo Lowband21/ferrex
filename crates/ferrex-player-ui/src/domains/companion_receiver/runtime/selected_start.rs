@@ -158,8 +158,8 @@ impl Runtime {
         player: &mut PlayerDomainState,
     ) -> Result<Task<Message>, Driver> {
         let prepared: Result<_, DriverError> = (|| {
-            let allocation = player
-                .allocate_empty_companion_runtime()
+            let allocation = self
+                .empty_native_runtime(player)
                 .map_err(|_| DriverError::Unavailable)?;
             let native = player
                 .read_empty_companion_runtime(&allocation)
@@ -181,6 +181,8 @@ impl Runtime {
             Err(_) => {
                 if let Some(proof) = retained {
                     self.selected_closed = Some((received, proof));
+                } else {
+                    self.selected_acknowledged = Some(received);
                 }
                 self.status = RuntimeStatus::NeedsRecovery;
                 return Err(driver);
@@ -189,6 +191,8 @@ impl Runtime {
         let Some(api) = self.source_api.clone() else {
             if let Some(proof) = retained {
                 self.selected_closed = Some((received, proof));
+            } else {
+                self.selected_acknowledged = Some(received);
             }
             self.status = RuntimeStatus::NeedsRecovery;
             return Err(driver);
@@ -262,7 +266,7 @@ impl Runtime {
             let allocation = if player.video_opt.is_some() {
                 player.capture_empty_companion_runtime()
             } else {
-                player.allocate_empty_companion_runtime()
+                self.empty_native_runtime(player)
             };
             match allocation {
                 Ok(allocation) => self.idle_allocation = Some(allocation),

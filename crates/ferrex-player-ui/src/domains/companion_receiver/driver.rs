@@ -242,6 +242,8 @@ pub struct PendingObservedReport {
 }
 #[derive(Debug)]
 pub struct Driver {
+    process_lease: Option<Arc<super::process_lifetime::ProcessLease>>,
+    reliable_enabled: bool,
     session: CompanionSession,
     identity: ReceiverIdentity,
     fence: EffectFence,
@@ -260,6 +262,93 @@ pub struct Driver {
     closing_owner: Option<NativeOwnerIdentity>,
 }
 impl Driver {
+    pub async fn report_native_stop(
+        &mut self,
+        proof: &RetiredExecutor,
+        expected: ReceiverFence,
+        snapshot: ReceiverSnapshot,
+    ) -> Result<(ReceiverPlaybackAuthority, AcknowledgedEpoch), DriverError>
+    {
+        self.current()?;
+        if !self.reliable_enabled
+            || proof.scope() != &self.durable.scope
+            || !proof.native_quiescence().worker_joined()
+            || proof.native_owner().generation().get()
+                != expected.local_generation
+        {
+            return Err(DriverError::Fenced);
+        }
+        let executor = proof.executor_instance_id();
+        let request = self
+            .durable
+            .native_stops
+            .as_ref()
+            .and_then(|m| m.get(&executor))
+            .map(|r| r.request.request.clone())
+            .unwrap_or_else(|| StoppedReceiverPlayback {
+                version: 1,
+                request_id: Uuid::now_v7(),
+                issued_at: chrono::Utc::now(),
+                expected,
+                snapshot,
+                closed_executor: RetiredExecutorQuiescence {
+                    witness_id: proof.witness_id(),
+                    executor_instance_id: executor,
+                    dispatch_barrier: proof.dispatch_barrier(),
+                    drained_through: proof.drained_through(),
+                },
+            });
+        let prepared = self
+            .session
+            .connected_stopped(self.identity.incarnation, &request)
+            .map_err(DriverError::Transport)?;
+        if self
+            .durable
+            .native_stops
+            .as_ref()
+            .and_then(|m| m.get(&executor))
+            .is_none()
+        {
+            self.write(Transition::NativeStopPrepared(StoredRequest {
+                request: request.clone(),
+                bytes: prepared.body().ok_or(DriverError::Invalid)?.to_vec(),
+            }))
+            .await?;
+        }
+        let authority =
+            prepared.send().await.map_err(DriverError::Transport)?;
+        self.write(Transition::NativeStopped {
+            executor,
+            authority: authority.clone(),
+        })
+        .await?;
+        self.active = None;
+        self.active_transfer = None;
+        self.recovered.retain(|id| {
+            self.durable.records.get(id).is_some_and(|r| {
+                r.delivery.receipt.expected.fence.local_generation
+                    > request.expected.local_generation
+            })
+        });
+        self.recovered_transfers.retain(|id| {
+            self.durable
+                .transfers
+                .as_ref()
+                .and_then(|m| m.get(id))
+                .and_then(|r| r.endpoint_expected())
+                .is_some_and(|e| {
+                    e.fence.local_generation > request.expected.local_generation
+                })
+        });
+        let ack = AcknowledgedEpoch {
+            run: self.identity.run_id,
+            incarnation: self.identity.incarnation,
+            epoch: authority.control_epoch,
+            local_gate: self.fence.local_gate(),
+            snapshot_sequence: Some(request.snapshot.sequence),
+        };
+        Ok((authority, ack))
+    }
     pub async fn open(
         receiver: &Receiver,
         root: PathBuf,
@@ -283,7 +372,9 @@ impl Driver {
             .records
             .iter()
             .filter(|(_, record)| {
-                !record
+                !durable.native_generation_retired(
+                    record.delivery.receipt.expected.fence.local_generation,
+                ) && !record
                     .receipt
                     .as_ref()
                     .is_some_and(|receipt| terminal(receipt.execution))
@@ -294,10 +385,16 @@ impl Driver {
             .transfers
             .iter()
             .flat_map(|r| r.iter())
-            .filter(|(_, r)| !transfer::transfer_terminal(r.receipt.state))
+            .filter(|(_, r)| {
+                !r.endpoint_expected().is_some_and(|e| {
+                    durable.native_generation_retired(e.fence.local_generation)
+                }) && !transfer::transfer_terminal(r.receipt.state)
+            })
             .map(|(id, _)| *id)
             .collect();
         Ok(Self {
+            process_lease: None,
+            reliable_enabled: false,
             session: receiver.session.clone(),
             identity: receiver.identity.clone(),
             fence: receiver.effect_fence.clone(),
@@ -367,7 +464,9 @@ impl Driver {
                 .records
                 .iter()
                 .filter(|(_, r)| {
-                    r.replacement_target_known()
+                    !self.durable.native_generation_retired(
+                        r.delivery.receipt.expected.fence.local_generation,
+                    ) && r.replacement_target_known()
                         && r.replacement
                             .as_ref()
                             .is_some_and(|r| r.normal_receipt.is_none())
@@ -383,7 +482,10 @@ impl Driver {
                 .iter()
                 .flat_map(|r| r.iter())
                 .filter(|(_, r)| {
-                    r.role == TransferEndpointRole::Source
+                    !r.endpoint_expected().is_some_and(|e| {
+                        self.durable
+                            .native_generation_retired(e.fence.local_generation)
+                    }) && r.role == TransferEndpointRole::Source
                         && r.receipt.ownership_committed
                         && r.normal_receipt.is_none()
                 })
@@ -652,6 +754,18 @@ impl Driver {
         snapshot: &ReceiverSnapshot,
     ) -> Result<(), DriverError> {
         self.current()?;
+        if let Some(lease) = self.process_lease.as_ref() {
+            if let Some(mut record) =
+                lease.registered(self.identity.incarnation)
+            {
+                record.expected = snapshot.fence.clone();
+                let lease = lease.clone();
+                tokio::task::spawn_blocking(move || lease.register(record))
+                    .await
+                    .map_err(|_| DriverError::Unavailable)?
+                    .map_err(|_| DriverError::Unavailable)?;
+            }
+        }
         self.session
             .connected_publish(self.identity.incarnation, snapshot)
             .map_err(DriverError::Transport)?
@@ -662,6 +776,181 @@ impl Driver {
     }
     pub fn snapshot(&self) -> &Snapshot {
         &self.durable
+    }
+    pub fn reliable_enabled(&self) -> bool {
+        self.reliable_enabled
+    }
+    pub async fn enable_reliable_process(
+        &mut self,
+        lease: Arc<super::process_lifetime::ProcessLease>,
+        expected: ReceiverFence,
+    ) -> Result<(), DriverError> {
+        let caps = self
+            .session
+            .connected_reliable_capabilities()
+            .map_err(DriverError::Transport)?
+            .send()
+            .await
+            .map_err(DriverError::Transport)?;
+        if caps.reliable_transfer_version != Some(RELIABLE_TRANSFER_VERSION) {
+            return Ok(());
+        }
+        self.current()?;
+        let registration = lease
+            .registered(self.identity.incarnation)
+            .unwrap_or_else(|| super::process_lifetime::RegisteredExecutor {
+                request_id: Uuid::now_v7(),
+                issued_at: chrono::Utc::now(),
+                origin: self.identity.credentials.origin.clone(),
+                account_id: self.identity.credentials.account_id,
+                client_device_id: self.identity.client_device_id,
+                incarnation: self.identity.incarnation,
+                executor_instance_id: lease
+                    .executor_id(self.identity.incarnation),
+                expected,
+            });
+        let persist = registration.clone();
+        let owned = lease.clone();
+        tokio::task::spawn_blocking(move || owned.register(persist))
+            .await
+            .map_err(|_| DriverError::Unavailable)?
+            .map_err(|_| DriverError::Unavailable)?;
+        let request = RegisterReceiverExecutor {
+            request_id: registration.request_id,
+            issued_at: registration.issued_at,
+            executor_instance_id: registration.executor_instance_id,
+            reliable_transfer_version: RELIABLE_TRANSFER_VERSION,
+        };
+        self.session
+            .connected_register_executor(self.identity.incarnation, &request)
+            .map_err(DriverError::Transport)?
+            .send()
+            .await
+            .map_err(DriverError::Transport)?;
+        self.current()?;
+        for predecessor in lease.predecessors(
+            &self.identity.credentials.origin,
+            self.identity.credentials.account_id,
+            self.identity.client_device_id,
+        ) {
+            let previous_incarnation = predecessor.incarnation;
+            let owned = lease.clone();
+            let current_incarnation = self.identity.incarnation;
+            let to_prepare = predecessor.clone();
+            let pending = tokio::task::spawn_blocking(move || {
+                owned.prepare_closure(current_incarnation, &to_prepare)
+            })
+            .await
+            .map_err(|_| DriverError::Unavailable)?
+            .map_err(|_| DriverError::Unavailable)?;
+            let facts = if pending.current_incarnation
+                == self.identity.incarnation
+                && pending.replaces.is_none()
+            {
+                let prepared = self
+                    .session
+                    .connected_close_previous_executor(
+                        pending.current_incarnation,
+                        &pending.request,
+                    )
+                    .map_err(DriverError::Transport)?;
+                if prepared.body() != Some(pending.bytes.as_slice()) {
+                    return Err(DriverError::Invalid);
+                }
+                prepared.send().await.map_err(DriverError::Transport)?
+            } else {
+                let owned = lease.clone();
+                let saved = pending.clone();
+                let incarnation = self.identity.incarnation;
+                let reconciliation = tokio::task::spawn_blocking(move || {
+                    owned.prepare_reconciliation(incarnation, &saved)
+                })
+                .await
+                .map_err(|_| DriverError::Unavailable)?
+                .map_err(|_| DriverError::Unavailable)?;
+                let prepared = self
+                    .session
+                    .connected_reconcile_previous_executor(
+                        reconciliation.incarnation,
+                        &reconciliation.request,
+                    )
+                    .map_err(DriverError::Transport)?;
+                if prepared.body() != Some(reconciliation.bytes.as_slice()) {
+                    return Err(DriverError::Invalid);
+                }
+                let reply =
+                    prepared.send().await.map_err(DriverError::Transport)?;
+                match reply {
+                    ExecutorClosureReconciliation::Facts { facts } => facts,
+                    reply @ ExecutorClosureReconciliation::Fenced { .. } => {
+                        let owned = lease.clone();
+                        let saved = pending.clone();
+                        tokio::task::spawn_blocking(move || {
+                            owned.acknowledge_fenced_attempt(&saved, &reply)
+                        })
+                        .await
+                        .map_err(|_| DriverError::Unavailable)?
+                        .map_err(|_| DriverError::Invalid)?;
+                        let owned = lease.clone();
+                        let incarnation = self.identity.incarnation;
+                        let replacement =
+                            tokio::task::spawn_blocking(move || {
+                                owned.prepare_closure(incarnation, &predecessor)
+                            })
+                            .await
+                            .map_err(|_| DriverError::Unavailable)?
+                            .map_err(|_| DriverError::Unavailable)?;
+                        let owned = lease.clone();
+                        let reconciliation =
+                            tokio::task::spawn_blocking(move || {
+                                owned.prepare_reconciliation(
+                                    incarnation,
+                                    &replacement,
+                                )
+                            })
+                            .await
+                            .map_err(|_| DriverError::Unavailable)?
+                            .map_err(|_| DriverError::Unavailable)?;
+                        let prepared = self
+                            .session
+                            .connected_reconcile_previous_executor(
+                                reconciliation.incarnation,
+                                &reconciliation.request,
+                            )
+                            .map_err(DriverError::Transport)?;
+                        if prepared.body()
+                            != Some(reconciliation.bytes.as_slice())
+                        {
+                            return Err(DriverError::Invalid);
+                        }
+                        match prepared
+                            .send()
+                            .await
+                            .map_err(DriverError::Transport)?
+                        {
+                            ExecutorClosureReconciliation::Facts { facts } => {
+                                facts
+                            }
+                            _ => return Err(DriverError::RecoveryRequired),
+                        }
+                    }
+                }
+            };
+            if !facts.authority_retired || !facts.requires_fresh_selection {
+                return Err(DriverError::Invalid);
+            }
+            let owned = lease.clone();
+            tokio::task::spawn_blocking(move || {
+                owned.acknowledge_closure(previous_incarnation)
+            })
+            .await
+            .map_err(|_| DriverError::Unavailable)?
+            .map_err(|_| DriverError::Unavailable)?;
+            self.current()?;
+        }
+        self.process_lease = Some(lease);
+        self.reliable_enabled = true;
+        Ok(())
     }
     pub(super) fn has_no_original_executor(&self) -> bool {
         self.durable.executor.is_none()
@@ -694,6 +983,11 @@ impl Driver {
             .iter()
             .flat_map(|records| records.iter())
             .filter(|(_, record)| {
+                if self.durable.native_generation_retired(
+                    record.submitted.request.expected.fence.local_generation,
+                ) {
+                    return false;
+                }
                 record.receipt.as_ref().is_none_or(|receipt| {
                     if receipt.eof_accepted && record.normal_receipt.is_none() {
                         return true;
@@ -711,31 +1005,60 @@ impl Driver {
             .collect()
     }
     pub fn has_unresolved_recovery(&self) -> bool {
-        self.durable.records.values().any(|r| {
-            r.replacement_target_known()
-                && r.replacement
-                    .as_ref()
-                    .is_some_and(|r| r.normal_receipt.is_none())
-        }) || self
-            .durable
-            .transfers
-            .iter()
-            .flat_map(|r| r.values())
-            .any(|r| {
-                r.role == TransferEndpointRole::Source
-                    && r.receipt.ownership_committed
-                    && r.normal_receipt.is_none()
+        self.durable
+            .records
+            .values()
+            .filter(|r| {
+                !self.durable.native_generation_retired(
+                    r.delivery.receipt.expected.fence.local_generation,
+                )
             })
+            .any(|r| {
+                r.replacement_target_known()
+                    && r.replacement
+                        .as_ref()
+                        .is_some_and(|r| r.normal_receipt.is_none())
+            })
+            || self
+                .durable
+                .transfers
+                .iter()
+                .flat_map(|r| r.values())
+                .filter(|r| {
+                    !r.endpoint_expected().is_some_and(|e| {
+                        self.durable
+                            .native_generation_retired(e.fence.local_generation)
+                    })
+                })
+                .any(|r| {
+                    r.role == TransferEndpointRole::Source
+                        && r.receipt.ownership_committed
+                        && r.normal_receipt.is_none()
+                })
             || !self.recovered_transfers.is_empty()
             || self
                 .durable
                 .transfers
                 .iter()
                 .flat_map(|r| r.values())
+                .filter(|r| {
+                    !r.endpoint_expected().is_some_and(|e| {
+                        self.durable
+                            .native_generation_retired(e.fence.local_generation)
+                    })
+                })
                 .any(|r| {
-                    r.unknown
-                        && !r.retirement_complete()
-                        && !transfer::transfer_terminal(r.receipt.state)
+                    (r.source_return_dispatch.is_some()
+                        && r.receipt
+                            .reliable
+                            .as_ref()
+                            .and_then(|f| f.compensation.as_ref())
+                            .is_some_and(|c| {
+                                c.state != CompensationState::Observed
+                            }))
+                        || r.unknown
+                            && !r.retirement_complete()
+                            && !transfer::transfer_terminal(r.receipt.state)
                 })
             || !self.recovery_boundaries().is_empty()
             || !self.recovered.is_empty()

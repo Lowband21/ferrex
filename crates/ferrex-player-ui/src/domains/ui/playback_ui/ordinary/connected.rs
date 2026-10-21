@@ -4,7 +4,7 @@ use crate::companion_receiver_root::normal::{
     self, Ack, Boundary, Owner, Purpose, Response,
 };
 use crate::domains::companion_receiver::{
-    driver::{PausedSource, PausedTransferSource},
+    driver::{PausedSource, TransferCheckpoint},
     journal::NormalObservationReceipt,
     runtime::{EofInput, SourceObservationInput},
 };
@@ -144,7 +144,7 @@ pub(crate) fn stage_source(
 }
 pub(crate) fn stage_transfer(
     state: &mut State,
-    source: &PausedTransferSource,
+    source: &dyn TransferCheckpoint,
 ) -> Option<SourceObservationInput> {
     let context = source.snapshot().context.clone()?;
     let position = source.snapshot().position.as_ref()?;

@@ -19,11 +19,17 @@ mod controls;
 mod eof;
 pub use eof::NativeEofBoundary;
 pub(crate) mod selected_start;
+#[cfg(feature = "mpv")]
+pub use crate::mpv_adapter::silent_preparation::{
+    SilentMediaReadiness, prepare_silent_media_blocking,
+};
 pub use selected_start::{
     AllocatedNativeRuntime, ConfirmedNativeChannelStart, ConfirmedNativeStart,
-    EmptyRuntimeReadback, NativeChannelStartReadback, NativeStartReadback,
-    PendingNativeChannelStart, PendingNativeStart,
+    EmptyRuntimeReadback, NativeChannelStartReadback, NativeStartPreferences,
+    NativeStartReadback, PendingNativeChannelStart, PendingNativeStart,
 };
+#[cfg(all(feature = "mpv", target_os = "linux"))]
+pub use selected_start::{EmptyNativeRuntimeBuild, PreparedEmptyNativeRuntime};
 mod quiescence;
 pub(crate) mod worker_join;
 pub use quiescence::{

@@ -338,7 +338,7 @@ impl Runtime {
             source.released = true;
             let allocation = match self.queue_allocation.take() {
                 Some(allocation) => allocation,
-                None => match player.allocate_empty_companion_runtime() {
+                None => match self.empty_native_runtime(player) {
                     Ok(allocation) => allocation,
                     Err(_) => {
                         self.eof_source = Some(source);
@@ -429,7 +429,7 @@ impl Runtime {
             // load another item. Join a real empty allocation in that case;
             // waiting for a nonexistent successor would block all later polls.
             let allocation = if player.native_owner_identity().is_none() {
-                match player.allocate_empty_companion_runtime() {
+                match self.empty_native_runtime(player) {
                     Ok(allocation) => Some(allocation),
                     Err(_) => {
                         source.cleanup_blocked = true;
@@ -517,7 +517,7 @@ impl Runtime {
                 source.released = true;
             }
             let allocation = if player.native_owner_identity().is_none() {
-                match player.allocate_empty_companion_runtime() {
+                match self.empty_native_runtime(player) {
                     Ok(allocation) => Some(allocation),
                     Err(_) => {
                         source.cleanup_blocked = true;

@@ -33,6 +33,8 @@ pub struct Coordinator {
     live_incarnation: Option<Uuid>,
     next_bootstrap: Instant,
     durable_requested: bool,
+    process_lease: Option<Arc<super::process_lifetime::ProcessLease>>,
+    reliable_connection: bool,
 }
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -86,6 +88,8 @@ impl Coordinator {
             live_incarnation: None,
             next_bootstrap: Instant::now(),
             durable_requested: false,
+            process_lease: None,
+            reliable_connection: false,
         }
     }
     pub fn status(&self) -> RuntimeStatus {
@@ -102,10 +106,51 @@ impl Coordinator {
     pub fn live_presence(&mut self, incarnation: Option<Uuid>) {
         self.live_incarnation = incarnation;
     }
+    pub fn live_control_epoch_current(&self, epoch: u64) -> bool {
+        self.runtime
+            .as_ref()
+            .is_none_or(|r| r.live_control_epoch_current(epoch))
+    }
+    pub fn project_live_snapshot(
+        &mut self,
+        player: &mut PlayerDomainState,
+        context: Option<PlaybackContext>,
+    ) -> Option<ferrex_core::api::types::companion::connected::ReceiverSnapshot>
+    {
+        self.runtime
+            .as_mut()?
+            .project_live_snapshot(player, context)
+    }
+    pub fn take_stopped_authority(&mut self) -> Option<ferrex_core::api::types::companion::connected::ReceiverPlaybackAuthority>{
+        self.runtime
+            .as_mut()
+            .and_then(Runtime::take_stopped_authority)
+    }
+    pub fn process_lifetime(
+        &mut self,
+        lease: Option<Arc<super::process_lifetime::ProcessLease>>,
+        reliable: bool,
+    ) {
+        self.process_lease = lease;
+        self.reliable_connection = reliable;
+        if reliable && self.process_lease.is_some() {
+            self.durable_requested = true;
+        }
+    }
+    pub fn take_failure(
+        &mut self,
+    ) -> Option<ferrex_player_api::companion::CompanionError> {
+        self.runtime.as_mut().and_then(Runtime::take_failure)
+    }
     pub fn input_requires_transfer_resolution(&mut self) -> bool {
         self.runtime
             .as_mut()
             .is_some_and(Runtime::input_requires_transfer_resolution)
+    }
+    pub fn request_transfer_stop(&mut self, player: &mut PlayerDomainState) {
+        if let Some(runtime) = self.runtime.as_mut() {
+            runtime.request_transfer_stop(player);
+        }
     }
     pub fn wake(&mut self) {
         self.durable_requested = true;
@@ -177,7 +222,7 @@ impl Coordinator {
     }
     pub fn transfer_source_observation_needed(
         &self,
-    ) -> Option<&super::driver::PausedTransferSource> {
+    ) -> Option<&dyn super::driver::TransferCheckpoint> {
         self.runtime
             .as_ref()
             .and_then(Runtime::transfer_source_observation_needed)
@@ -370,6 +415,10 @@ impl Coordinator {
             self.revoke(player);
         }
         if let Some(runtime) = self.runtime.as_mut() {
+            runtime.process_lifetime(
+                self.process_lease.clone(),
+                self.reliable_connection,
+            );
             if self.live_incarnation.is_some_and(|incarnation| {
                 incarnation != runtime.identity().incarnation
             }) && runtime.status() != RuntimeStatus::Revoked

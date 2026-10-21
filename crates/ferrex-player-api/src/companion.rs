@@ -49,12 +49,16 @@ pub enum Failure {
     InvalidResponse,
 }
 /// Deliberately contains no server body, URL, bearer, or underlying HTTP error.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompanionError {
     pub failure: Failure,
     pub delivery: Delivery,
     pub status: Option<u16>,
     pub retry_after_seconds: Option<u32>,
+    pub code: Option<String>,
+    pub blocker:
+        Option<ferrex_core::api::types::companion::connected::PlaybackBlocker>,
+    pub remote_delivery: Option<Delivery>,
 }
 impl CompanionError {
     fn new(failure: Failure, delivery: Delivery) -> Self {
@@ -63,6 +67,9 @@ impl CompanionError {
             delivery,
             status: None,
             retry_after_seconds: None,
+            code: None,
+            blocker: None,
+            remote_delivery: None,
         }
     }
 }
@@ -200,15 +207,64 @@ impl<T: DeserializeOwned> PreparedCompanion<T> {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u32>().ok())
                 .map(|v| v.min(3600));
+            let mut details = Vec::new();
+            // Retain only bounded typed fields; never retain a server message,
+            // response body, URL or credential in the transport error.
+            while let Ok(Some(chunk)) = response.chunk().await {
+                if details.len() + chunk.len() > 4096 {
+                    details.clear();
+                    break;
+                }
+                details.extend_from_slice(&chunk);
+            }
+            p.check(after)?;
+            let typed =
+                serde_json::from_slice::<serde_json::Value>(&details).ok();
+            let code = typed
+                .as_ref()
+                .and_then(|v| v.pointer("/error/code"))
+                .and_then(|v| v.as_str())
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 96
+                        && s.bytes().all(|c| {
+                            c.is_ascii_lowercase()
+                                || c.is_ascii_digit()
+                                || c == b'_'
+                        })
+                })
+                .map(str::to_owned);
+            let blocker = typed
+                .as_ref()
+                .and_then(|v| v.pointer("/error/blocker"))
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let remote_delivery = typed
+                .as_ref()
+                .and_then(|v| v.pointer("/error/delivery"))
+                .and_then(|v| v.as_str())
+                .and_then(|v| match v {
+                    "uncertain" => Some(Delivery::Uncertain),
+                    "rejected" => Some(Delivery::Rejected),
+                    _ => None,
+                });
             return Err(CompanionError {
                 failure: if status.is_redirection() {
                     Failure::RedirectRefused
                 } else {
                     Failure::Http
                 },
-                delivery,
+                delivery: if mutation
+                    && remote_delivery == Some(Delivery::Uncertain)
+                {
+                    Delivery::Uncertain
+                } else {
+                    delivery
+                },
                 status: Some(status.as_u16()),
                 retry_after_seconds: retry,
+                code,
+                blocker,
+                remote_delivery,
             });
         }
         if response

@@ -1903,3 +1903,76 @@ async fn reliable_precommit_restart_restores_empty_queue_without_fabricated_carr
     );
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_stop_keeps_authoritative_fences_before_receiver_executor_opt_in(
+    pool: PgPool,
+) -> Result<()> {
+    let f = fixture(&pool).await?;
+    let authority = f
+        .repo
+        .own_connected_playback_authority(f.receiver, f.incarnation)
+        .await?;
+    let session = authority.session.unwrap();
+    let client = match f.snapshot.context.as_ref().unwrap() {
+        PlaybackContext::Ordinary { binding } => binding.device_id,
+        _ => unreachable!(),
+    };
+    let stop = ferrex_core::api::types::companion::live::Control::Stop;
+    assert!(
+        f.repo
+            .admit_live_playback_control(
+                f.controller,
+                client,
+                f.incarnation,
+                None,
+                authority.control_epoch,
+                &stop
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        f.repo
+            .admit_live_playback_control(
+                f.controller,
+                client,
+                f.incarnation,
+                Some(PlaybackSessionFence {
+                    id: Uuid::now_v7(),
+                    ownership_revision: session.ownership_revision
+                }),
+                authority.control_epoch,
+                &stop
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        f.repo
+            .admit_live_playback_control(
+                f.controller,
+                client,
+                f.incarnation,
+                Some(session.clone()),
+                authority.control_epoch + 1,
+                &stop
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        f.repo
+            .admit_live_playback_control(
+                f.controller,
+                client,
+                f.incarnation,
+                Some(session.clone()),
+                authority.control_epoch,
+                &stop
+            )
+            .await?,
+        Some(session)
+    );
+    Ok(())
+}

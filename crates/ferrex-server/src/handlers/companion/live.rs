@@ -154,6 +154,7 @@ async fn serve(
                         if repository.capabilities(actor).await.is_err() { break; }
                         let Ok(mut message) = serde_json::from_str::<ClientMessage>(&text) else { break };
                         last_input = Instant::now();
+                        let mut admitted_control = false;
                         match &mut message {
                             ClientMessage::Publish { state: playback } => {
                                 let projected = tokio::time::timeout(Duration::from_millis(750), repository.project_live_playback_state(actor, presence.incarnation, playback.clone())).await;
@@ -170,6 +171,7 @@ async fn serve(
                                     hub.reject_control(connection, *id, *sequence);
                                     continue;
                                 }
+                                admitted_control = true;
                             }
                             ClientMessage::Result { id, outcome: ControlOutcome::Observed, .. } => {
                                 if let Some(epoch) = hub.stop_result_epoch(connection, *id) {
@@ -178,7 +180,9 @@ async fn serve(
                             }
                             _ => {}
                         }
-                        if !hub.receive(connection, message) { break; }
+                        let received = if admitted_control { hub.receive_admitted_control(connection, message) }
+                            else { hub.receive(connection, message) };
+                        if !received { break; }
                     }
                     Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => last_input = Instant::now(),
                     _ => break,

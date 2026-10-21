@@ -87,6 +87,7 @@ fn setup() -> (Snapshot, SubmitQueueBoundary, Vec<u8>) {
         _ => unreachable!(),
     };
     let snapshot = Snapshot {
+        native_stops: None,
         epoch: None,
         scope: Scope {
             origin: "http://fixture.invalid".into(),

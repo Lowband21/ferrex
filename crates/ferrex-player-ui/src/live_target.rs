@@ -1,4 +1,7 @@
 //! One live control surface on the existing desktop player update loop.
+use crate::domains::companion_receiver::process_lifetime::{
+    self, ProcessLease,
+};
 use crate::{common::messages::DomainMessage, state::State};
 use ferrex_core::api::types::companion::{
     connected::*,
@@ -23,6 +26,24 @@ use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub enum Message {
+    Authority {
+        run: Uuid,
+        endpoint: Uuid,
+        incarnation: Uuid,
+        result: Result<
+            ReceiverPlaybackAuthority,
+            ferrex_player_api::companion::CompanionError,
+        >,
+    },
+    ProcessLease {
+        run: Uuid,
+        endpoint: Uuid,
+        lease: Arc<ProcessLease>,
+    },
+    ProcessLeaseUnavailable {
+        run: Uuid,
+        endpoint: Uuid,
+    },
     Wire {
         run: Uuid,
         endpoint: Uuid,
@@ -38,6 +59,13 @@ pub enum Message {
 }
 #[derive(Debug)]
 pub struct Owner {
+    pub process_lease: Option<Arc<ProcessLease>>,
+    process_root: Option<std::path::PathBuf>,
+    reliable: bool,
+    authority: Option<ReceiverPlaybackAuthority>,
+    authority_reading: bool,
+    next_authority: Instant,
+    stop_pending: bool,
     api: ApiClient,
     run: Uuid,
     tx: mpsc::Sender<ClientMessage>,
@@ -69,9 +97,20 @@ struct DeferredInput {
     generation: Option<u64>,
 }
 impl Owner {
+    pub fn reliable_protocol(&self) -> bool {
+        self.reliable
+    }
     pub fn new(api: ApiClient) -> Self {
         let (tx, rx) = mpsc::channel(128);
         Self {
+            process_lease: None,
+            process_root: dirs::data_local_dir()
+                .map(|root| root.join("ferrex-player/receiver-process/v1")),
+            reliable: false,
+            authority: None,
+            authority_reading: false,
+            next_authority: Instant::now(),
+            stop_pending: false,
             api,
             run: Uuid::new_v4(),
             tx,
@@ -97,6 +136,7 @@ impl Owner {
 }
 #[derive(Clone)]
 struct Connection {
+    process_root: Option<std::path::PathBuf>,
     run: Uuid,
     endpoint: Uuid,
     api: ApiClient,
@@ -115,6 +155,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     }
     let owner = &state.live_target;
     let data = Connection {
+        process_root: owner.process_root.clone(),
         run: owner.run,
         endpoint: state.endpoint.generation,
         api: owner.api.clone(),
@@ -126,16 +167,30 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         iced::stream::channel(128, async move |mut output| {
             let mut outgoing = data.rx.lock().await;
             let mut backoff = 1u64;
+            let mut protocol_version = 2u16;
             loop {
+                let Some(root) = data.process_root.clone() else { return; };
+                let lease = tokio::task::spawn_blocking(move || process_lifetime::acquire(root)).await;
+                let lease = match lease {
+                    Ok(Ok(lease)) => lease,
+                    _ => {
+                        if output.send(Message::ProcessLeaseUnavailable { run: data.run, endpoint: data.endpoint }).await.is_err() { return; }
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        continue;
+                    }
+                };
+                let process_run_id = lease.process_run_id();
+                if output.send(Message::ProcessLease { run: data.run, endpoint: data.endpoint, lease }).await.is_err() { return; }
                 while outgoing.try_recv().is_ok() {} // no old command/result crosses a connection
                 data.overflow.store(false, std::sync::atomic::Ordering::Release);
                 let mut ping_started = Instant::now();
+                let mut welcomed = false;
                 let connection = match data.api.companion_session().await {
                     Ok(session) => ferrex_player_api::companion::live::connect(session).await.ok(),
                     Err(_) => None,
                 };
                 if let Some((mut sender, mut receiver)) = connection {
-                    if sender.send(&ClientMessage::Hello { version: live::VERSION, platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced, run_id: data.run }).await.is_ok() {
+                    if sender.send(&ClientMessage::Hello { version: protocol_version, platform: ferrex_core::api::types::companion::ReceiverPlatform::Iced, run_id: if protocol_version == 2 { process_run_id } else { data.run } }).await.is_ok() {
                         let mut pulse = tokio::time::interval(Duration::from_secs(10));
                         loop {
                             if data.overflow.load(std::sync::atomic::Ordering::Acquire) { break; }
@@ -149,7 +204,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                                         return;
                                     },
                                     Ok(message) => {
-                                        if matches!(&message, ServerMessage::Welcome { .. }) { backoff = 1; }
+                                        if let ServerMessage::Welcome { version, .. } = &message { backoff = 1; welcomed = true; protocol_version = *version; }
                                         if output.send(Message::Wire { run: data.run, endpoint: data.endpoint, received: Instant::now(), round_trip: ping_started.elapsed(), message }).await.is_err() { return; }
                                     }
                                     Err(_) => break,
@@ -163,6 +218,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                         }
                     }
                 }
+                if !welcomed && protocol_version == 2 { protocol_version = 1; }
                 if output.send(Message::Disconnected { run: data.run, endpoint: data.endpoint }).await.is_err() { return; }
                 tokio::time::sleep(Duration::from_millis(backoff * 1000 + (data.run.as_u128() % 250) as u64)).await;
                 backoff = (backoff * 2).min(30);
@@ -181,11 +237,49 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
         return Task::none();
     }
     let (message, received, round_trip) = match message {
+        Message::Tick => return refresh_authority(state),
+        Message::Authority {
+            run,
+            endpoint,
+            incarnation,
+            result,
+        } if run == state.live_target.run
+            && endpoint == state.endpoint.generation
+            && state
+                .live_target
+                .target
+                .as_ref()
+                .is_some_and(|t| t.receiver.incarnation == incarnation) =>
+        {
+            state.live_target.authority_reading = false;
+            state.live_target.authority = result.ok();
+            return Task::none();
+        }
+        Message::ProcessLease {
+            run,
+            endpoint,
+            lease,
+        } if run == state.live_target.run
+            && endpoint == state.endpoint.generation =>
+        {
+            state.live_target.process_lease = Some(lease);
+            return Task::none();
+        }
+        Message::ProcessLeaseUnavailable { run, endpoint }
+            if run == state.live_target.run
+                && endpoint == state.endpoint.generation =>
+        {
+            state.domains.ui.state.error_message = Some("Another Ferrex process owns playback on this device. Close it before enabling remote playback here.".into());
+            return Task::none();
+        }
         Message::Disconnected { run, endpoint }
             if run == state.live_target.run
                 && endpoint == state.endpoint.generation =>
         {
             state.live_target.target = None;
+            state.live_target.authority = None;
+            state.live_target.authority_reading = false;
+            state.live_target.reliable = false;
             state.live_target.pending.clear();
             state
                 .live_target
@@ -208,10 +302,12 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
     };
     match message {
         ServerMessage::Welcome {
+            version,
             target,
             server_time,
             ..
         } => {
+            state.live_target.reliable = version == 2;
             state.live_target.clock = Some((
                 server_time
                     + chrono::Duration::from_std(round_trip)
@@ -220,6 +316,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             ));
             state.live_target.target = Some(target);
             state.live_target.sent_at = Instant::now() - Duration::from_secs(1);
+            return refresh_authority(state);
         }
         ServerMessage::Pong { server_time } => {
             state.live_target.clock = Some((
@@ -234,6 +331,8 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             incarnation,
             expires_at,
             action,
+            session,
+            control_epoch,
             ..
         } => {
             state
@@ -243,6 +342,17 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             if state.live_target.seen.iter().any(|(known, _)| *known == id) {
                 return Task::none();
             }
+            // Prepare may already own a server session while its authorized
+            // decoder is still empty. Stop can close that exact idle owner;
+            // ordinary controls still require the published native context.
+            let stop_empty = matches!(action, Control::Stop)
+                && session.is_some()
+                && state
+                    .domains
+                    .player
+                    .state
+                    .capture_empty_companion_runtime()
+                    .is_ok();
             let owner = &state.live_target;
             let remaining = owner
                 .clock
@@ -256,19 +366,40 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
                 .min(Duration::from_secs(5));
             let player = &state.domains.player.state;
             let snapshot = player.playback_snapshot();
-            let valid = owner
-                .target
-                .as_ref()
-                .is_some_and(|t| t.receiver.incarnation == incarnation)
-                && !remaining.is_zero()
-                && action.valid()
-                && action.generation().is_none_or(|g| {
-                    snapshot.is_some_and(|s| s.generation.get() == g)
-                })
-                && player.has_internal_session()
-                && snapshot.is_some()
-                && owner.pending.len() < live::MAX_PENDING
-                && owner.seen.len() < 256;
+            let valid =
+                owner
+                    .target
+                    .as_ref()
+                    .is_some_and(|t| t.receiver.incarnation == incarnation)
+                    && !remaining.is_zero()
+                    && (!owner.reliable
+                        || matches!(action, Control::Stop)
+                        || state
+                            .domains
+                            .ui
+                            .state
+                            .companion_receiver
+                            .as_ref()
+                            .is_none_or(|r| {
+                                r.live_control_epoch_current(control_epoch)
+                            }))
+                    && (!owner.reliable
+                        || owner.authority.as_ref().is_some_and(|a| {
+                            a.incarnation == incarnation
+                            && a.control_epoch == control_epoch
+                            && a.session == session
+                            && (stop_empty || a.context
+                                == crate::companion_receiver_root::inputs(state)
+                                    .0)
+                        }))
+                    && action.valid()
+                    && action.generation().is_none_or(|g| {
+                        snapshot.is_some_and(|s| s.generation.get() == g)
+                    })
+                    && player.has_internal_session()
+                    && snapshot.is_some()
+                    && owner.pending.len() < live::MAX_PENDING
+                    && owner.seen.len() < 256;
             if !valid {
                 owner.send(ClientMessage::Result {
                     id,
@@ -279,6 +410,7 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
             }
             let snapshot = snapshot.unwrap();
             let input = match &action {
+                Control::Stop => Some(PlayerMessage::Stop),
                 Control::Play => Some(PlayerMessage::Play),
                 Control::Pause => Some(PlayerMessage::Pause),
                 Control::Seek { position_ms, .. }
@@ -373,6 +505,46 @@ pub fn update(state: &mut State, message: Message) -> Task<DomainMessage> {
     Task::none()
 }
 
+fn refresh_authority(state: &mut State) -> Task<DomainMessage> {
+    let owner = &mut state.live_target;
+    if !owner.reliable
+        || owner.authority_reading
+        || Instant::now() < owner.next_authority
+    {
+        return Task::none();
+    }
+    let Some(incarnation) =
+        owner.target.as_ref().map(|t| t.receiver.incarnation)
+    else {
+        return Task::none();
+    };
+    owner.authority_reading = true;
+    owner.next_authority = Instant::now() + Duration::from_secs(1);
+    let run = owner.run;
+    let endpoint = state.endpoint.generation;
+    let api = owner.api.clone();
+    Task::perform(
+        async move {
+            let result = match api.companion_session().await {
+                Ok(session) => {
+                    match session.connected_own_authority(incarnation) {
+                        Ok(request) => request.send().await,
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            Message::Authority {
+                run,
+                endpoint,
+                incarnation,
+                result,
+            }
+        },
+        |message| DomainMessage::LiveTarget(message),
+    )
+}
+
 fn ordinary_input(input: &PlayerMessage) -> bool {
     matches!(
         input,
@@ -457,6 +629,36 @@ pub fn defer_input(state: &mut State, input: &DomainMessage) -> bool {
     use crate::domains::ui::{
         messages::UiMessage, playback_ui::PlaybackMessage,
     };
+    if matches!(
+        input,
+        DomainMessage::Player(
+            PlayerMessage::Stop
+                | PlayerMessage::StopForNavigation
+                | PlayerMessage::NavigateBack
+                | PlayerMessage::NavigateHome
+        )
+    ) {
+        // Stop/navigation closes output and cannot introduce duplicate playback.
+        // Fence the transfer synchronously, then let its sole driver join and
+        // retain factual closure asynchronously. Never replay queued inputs
+        // after this new explicit intent.
+        state.live_target.deferred.clear();
+        state.live_target.stop_pending |= state.live_target.reliable
+            && state.domains.player.state.native_owner_identity().is_some();
+        if let Some(receiver) =
+            state.domains.ui.state.companion_receiver.as_mut()
+        {
+            receiver.request_transfer_stop(&mut state.domains.player.state);
+        }
+        if let Some(id) = state.live_target.dispatching {
+            if let Some(pending) =
+                state.live_target.pending.iter_mut().find(|p| p.id == id)
+            {
+                pending.dispatched = true;
+            }
+        }
+        return false;
+    }
     let (changes_source, generation_bound) = match input {
         DomainMessage::Player(player) if ordinary_input(player) => {
             if matches!(player, PlayerMessage::MouseMoved(_))
@@ -585,7 +787,38 @@ pub fn publish(state: &mut State) {
     if !state.is_authenticated || state.live_target.target.is_none() {
         return;
     }
+    if state.live_target.stop_pending {
+        let mut expired = Vec::new();
+        state.live_target.pending.retain(|p| {
+            if Instant::now() >= p.deadline {
+                expired.push(p.id);
+                false
+            } else {
+                true
+            }
+        });
+        for id in expired {
+            state.live_target.send(ClientMessage::Result {
+                id,
+                outcome: ControlOutcome::Expired,
+                state_sequence: None,
+            });
+        }
+        return;
+    }
     let context = crate::companion_receiver_root::inputs(state).0;
+    let authoritative = if state.live_target.reliable {
+        state.domains.ui.state.companion_receiver.as_mut().and_then(
+            |receiver| {
+                receiver.project_live_snapshot(
+                    &mut state.domains.player.state,
+                    context.clone(),
+                )
+            },
+        )
+    } else {
+        None
+    };
     let player = &state.domains.player.state;
     let raw = player.playback_snapshot();
     let owner = &mut state.live_target;
@@ -593,6 +826,12 @@ pub fn publish(state: &mut State) {
         owner.last.sequence,
         player.playback_generation.get().max(1),
     );
+    if owner.reliable {
+        if let Some(authority) = owner.authority.as_ref() {
+            snapshot.session = authority.session.clone();
+            snapshot.control_epoch = authority.control_epoch;
+        }
+    }
     if let Some(raw) = raw {
         snapshot.context = context;
         snapshot.generation = raw.generation.get().max(1);
@@ -676,10 +915,34 @@ pub fn publish(state: &mut State) {
             actions,
         };
     }
+    if let Some(projected) = authoritative {
+        if let Some(authority) = owner.authority.as_mut() {
+            if authority.context == projected.context {
+                authority.control_epoch = projected.fence.control_epoch;
+            }
+        }
+        snapshot.generation = projected.fence.local_generation;
+        snapshot.control_epoch = projected.fence.control_epoch;
+        snapshot.context = projected.context;
+        snapshot.state = projected.state;
+        snapshot.position = projected.position;
+        snapshot.volume = projected.volume;
+        snapshot.audio_tracks = projected.audio_tracks;
+        snapshot.subtitle_tracks = projected.subtitle_tracks;
+        snapshot.selected_audio = projected.selected_audio;
+        snapshot.selected_subtitle = projected.selected_subtitle;
+        snapshot.capabilities = projected.capabilities;
+    }
     let mut completed = Vec::new();
     owner.pending.retain(|pending| {
         let observed = pending.dispatched
             && match &pending.action {
+                Control::Stop => {
+                    snapshot.state == RuntimeState::Idle
+                        && owner.authority.as_ref().is_some_and(|a| {
+                            a.session.is_none() && a.context.is_none()
+                        })
+                }
                 Control::Play => snapshot.state == RuntimeState::Playing,
                 Control::Pause => snapshot.state == RuntimeState::Paused,
                 Control::SetVolume { level } => snapshot
@@ -769,6 +1032,22 @@ pub fn revoke(state: &mut State) {
     let api = state.live_target.api.clone();
     state.live_target = Owner::new(api);
 }
+pub fn accept_native_stop_authority(
+    state: &mut State,
+    authority: ReceiverPlaybackAuthority,
+) {
+    if state
+        .live_target
+        .target
+        .as_ref()
+        .is_some_and(|t| t.receiver.incarnation == authority.incarnation)
+    {
+        state.live_target.authority = Some(authority);
+        state.live_target.stop_pending = false;
+        state.live_target.next_authority = Instant::now();
+        state.live_target.sent_at = Instant::now() - Duration::from_secs(1);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -780,6 +1059,42 @@ mod tests {
         PlaybackCapabilities, PlaybackSnapshot, PlaybackTarget,
         SessionGeneration,
     };
+
+    #[tokio::test]
+    async fn stop_discards_deferred_seek_and_expired_input_never_replays() {
+        let mut app = State::new("http://127.0.0.1:9".into());
+        app.live_target.deferred.push_back(DeferredInput {
+            input: DomainMessage::Player(PlayerMessage::SeekTo(
+                Duration::from_secs(18),
+            )),
+            origin: None,
+            deadline: Instant::now() - Duration::from_secs(1),
+            generation: None,
+        });
+        drop(drain_inputs(&mut app));
+        assert!(app.live_target.deferred.is_empty());
+        assert!(
+            !app.domains.player.state.seeking,
+            "an expired seek cannot execute after a transfer resolves"
+        );
+        app.live_target.deferred.push_back(DeferredInput {
+            input: DomainMessage::Player(PlayerMessage::Pause),
+            origin: None,
+            deadline: Instant::now() + Duration::from_secs(5),
+            generation: None,
+        });
+        assert!(
+            !defer_input(
+                &mut app,
+                &DomainMessage::Player(PlayerMessage::NavigateBack)
+            ),
+            "Back must reach the ordinary player/navigation reducer immediately"
+        );
+        assert!(
+            app.live_target.deferred.is_empty(),
+            "old controls cannot run after Stop/Back"
+        );
+    }
 
     fn wire(state: &State, message: ServerMessage) -> DomainMessage {
         DomainMessage::LiveTarget(Message::Wire {
@@ -848,6 +1163,8 @@ mod tests {
         let input = wire(
             &app,
             ServerMessage::Execute {
+                session: None,
+                control_epoch: 0,
                 id: request,
                 controller_id: Uuid::new_v4(),
                 incarnation: target.receiver.incarnation,
@@ -917,6 +1234,132 @@ mod tests {
         assert!(
             app.live_target.target.is_none(),
             "an old account callback cannot restore live authority"
+        );
+    }
+    #[cfg(all(feature = "mpv", target_os = "linux"))]
+    #[tokio::test]
+    #[ignore = "requires linked libmpv; uses an empty disposable decoder"]
+    async fn idle_native_stop_keeps_authority_fences_and_joins_actual_worker() {
+        use ferrex_core::{
+            api::types::channels::{
+                CanonicalMediaKey, CanonicalProvider, ChannelProgressPolicy,
+            },
+            player_prelude::{MediaID, MovieID},
+        };
+        use ferrex_player_playback::{
+            channel_mode::OrdinaryViewingBinding, contract::BackendRequest,
+        };
+        let mut app = State::new("http://127.0.0.1:9".into());
+        app.is_authenticated = true;
+        app.live_target.reliable = true;
+        let incarnation = Uuid::new_v4();
+        app.live_target.target = Some(Target {
+            key: live::TargetKey {
+                server_id: Uuid::new_v4(),
+                account_id: Uuid::new_v4(),
+                client_device_id: Uuid::new_v4(),
+            },
+            receiver: ReceiverPresence {
+                incarnation,
+                device_session_id: Uuid::new_v4(),
+                client_device_id: Uuid::new_v4(),
+                device_name: "Disposable empty receiver".into(),
+                platform: ReceiverPlatform::Iced,
+                sequence: 1,
+                expires_at: chrono::Utc::now() + chrono::Duration::seconds(30),
+                state: PresenceState::Fresh,
+            },
+        });
+        let session = PlaybackSessionFence {
+            id: Uuid::new_v4(),
+            ownership_revision: 1,
+        };
+        app.live_target.authority = Some(ReceiverPlaybackAuthority {
+            incarnation,
+            control_epoch: 9,
+            session: Some(session.clone()),
+            context: Some(PlaybackContext::Ordinary {
+                binding: OrdinaryViewingBinding {
+                    version: 1,
+                    viewing_id: Uuid::new_v4(),
+                    media_id: MediaID::Movie(MovieID::new_uuid()),
+                    canonical_media_key: CanonicalMediaKey::Movie {
+                        provider: CanonicalProvider::Tmdb,
+                        movie_id: 550,
+                    },
+                    device_id: Uuid::new_v4(),
+                    delivery_id: Uuid::new_v4(),
+                    server_generation: 1,
+                    revision: 1,
+                    progress_policy: ChannelProgressPolicy::Ordinary,
+                },
+            }),
+        });
+        app.live_target.clock = Some((chrono::Utc::now(), Instant::now()));
+        app.domains.player.state.backend_request =
+            BackendRequest::Exact(PlaybackTarget::MPV_NATIVE_WINDOW);
+        let request = app
+            .domains
+            .player
+            .state
+            .reserve_empty_companion_runtime()
+            .unwrap();
+        let built = tokio::task::spawn_blocking(move || request.build())
+            .await
+            .unwrap()
+            .unwrap();
+        app.domains
+            .player
+            .state
+            .install_empty_companion_runtime(built)
+            .unwrap();
+        let owner = app.domains.player.state.native_owner_identity().unwrap();
+        assert!(crate::companion_receiver_root::inputs(&app).0.is_none());
+        for (epoch, accepted) in [(8, false), (9, true)] {
+            let id = Uuid::new_v4();
+            let event = wire(
+                &app,
+                ServerMessage::Execute {
+                    id,
+                    controller_id: Uuid::new_v4(),
+                    incarnation,
+                    expires_at: chrono::Utc::now()
+                        + chrono::Duration::seconds(5),
+                    session: Some(session.clone()),
+                    control_epoch: epoch,
+                    action: Control::Stop,
+                },
+            );
+            drop(crate::update::update(&mut app, event));
+            assert_eq!(
+                app.live_target
+                    .pending
+                    .iter()
+                    .any(|p| p.id == id && p.dispatched),
+                accepted
+            );
+            if !accepted {
+                assert!(app.domains.player.state.has_internal_session());
+            }
+        }
+        assert!(!app.domains.player.state.has_internal_session());
+        let until = Instant::now() + Duration::from_secs(5);
+        while app
+            .domains
+            .player
+            .state
+            .take_companion_worker_join(owner)
+            .is_none()
+        {
+            assert!(
+                Instant::now() < until,
+                "Stop must join the real empty owner"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            app.live_target.stop_pending,
+            "native join alone cannot claim the server Stop acknowledgement"
         );
     }
 }

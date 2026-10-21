@@ -293,6 +293,43 @@ async fn unauthorized_is_one_request_without_refresh_or_resend() {
     assert_eq!(client.get_token().await.unwrap().access_token, "initial");
     assert!(!format!("{e:?} {e}").contains("private server echo"));
 }
+
+#[tokio::test]
+async fn typed_move_blocker_preserves_unknown_delivery_without_retaining_private_body()
+ {
+    let operation = Uuid::new_v4();
+    let http = Http::new(move |_| {
+        Reply::raw(409, json!({"error": {
+        "code": "destination_closure_required", "delivery": "uncertain", "message": "private fixture echo",
+        "blocker": {"operation_id": operation, "client_device_id": null, "incarnation": null,
+            "recovery_actions": ["wait_for_destination_closure"]}
+    }}).to_string())
+    });
+    let (_, session) = http.session().await;
+    let error = session
+        .register(&registration())
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("destination_closure_required"));
+    assert_eq!(
+        error.delivery,
+        Delivery::Uncertain,
+        "a 409 cannot downgrade a server-declared unknown effect"
+    );
+    assert_eq!(error.remote_delivery, Some(Delivery::Uncertain));
+    assert_eq!(
+        error.blocker.as_ref().unwrap().operation_id,
+        Some(operation)
+    );
+    assert_eq!(
+        http.seen().len(),
+        1,
+        "typed recovery never retries a rejected/unknown mutation"
+    );
+    assert!(!format!("{error:?}").contains("private fixture echo"));
+}
 #[tokio::test]
 async fn dropped_ack_is_uncertain_and_never_automatically_replayed() {
     let http = Http::new(|_| {

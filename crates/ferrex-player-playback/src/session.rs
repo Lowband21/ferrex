@@ -477,6 +477,22 @@ impl PlaybackSession {
         start: Duration,
         deadline: std::time::Instant,
     ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
+        self.submit_companion_start_with_preferences(
+            correlation,
+            source,
+            start,
+            deadline,
+            Default::default(),
+        )
+    }
+    pub(crate) fn submit_companion_start_with_preferences(
+        &mut self,
+        correlation: uuid::Uuid,
+        source: &crate::contract::PlaybackSource,
+        start: Duration,
+        deadline: std::time::Instant,
+        preferences: crate::companion_receiver::selected_start::NativeStartPreferences,
+    ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
         use crate::companion_receiver::ReceiverRejection;
         if self.companion_retirement.is_some() {
             return Err(ReceiverRejection::Unavailable);
@@ -495,17 +511,19 @@ impl PlaybackSession {
                 if let Some(presentation) = adapter.presentation.as_ref() {
                     presentation.begin_media_load();
                 }
-                adapter.submit_companion_start(
+                adapter.submit_companion_start_with_preferences(
                     correlation,
                     source,
                     start,
                     deadline,
+                    preferences,
                 )?;
                 self.companion_revision = Some(next);
                 Ok(())
             }
             _ => {
-                let _ = (correlation, source, start, deadline, next);
+                let _ =
+                    (correlation, source, start, deadline, next, preferences);
                 Err(ReceiverRejection::Unsupported)
             }
         }

@@ -3546,7 +3546,7 @@ pub(crate) fn stage_connected_source(
 }
 pub(crate) fn stage_connected_transfer(
     state: &mut State,
-    source: &crate::domains::companion_receiver::driver::PausedTransferSource,
+    source: &dyn crate::domains::companion_receiver::driver::TransferCheckpoint,
 ) -> Option<crate::domains::companion_receiver::runtime::SourceObservationInput>
 {
     freeze_connected(

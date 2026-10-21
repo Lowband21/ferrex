@@ -61,6 +61,12 @@ pub struct SnapshotProjector {
     boundary_reporters_bound: bool,
 }
 impl SnapshotProjector {
+    pub fn latest(&self) -> Option<&ReceiverSnapshot> {
+        self.last.as_ref()
+    }
+    pub fn control_epoch(&self) -> u64 {
+        self.epoch
+    }
     pub(super) fn bind_boundary_reporters(&mut self) {
         self.boundary_reporters_bound = true;
     }
@@ -118,6 +124,24 @@ impl SnapshotProjector {
         }
         self.remote_stamp =
             Some(pending.native_binding().local_control_stamp());
+        Ok(())
+    }
+    pub fn expect_transfer_source(
+        &mut self,
+        pending: &super::driver::PendingTransferSource,
+    ) -> Result<(), DriverError> {
+        self.expect_native_transfer(pending.run_id(), pending.native_binding())
+    }
+    pub(super) fn expect_native_transfer(
+        &mut self,
+        run: uuid::Uuid,
+        binding: &ferrex_player_playback::companion_receiver::NativeBinding,
+    ) -> Result<(), DriverError> {
+        self.gate.check(run, self.gate.local_gate())?;
+        if run != self.identity.run_id {
+            return Err(DriverError::Fenced);
+        }
+        self.remote_stamp = Some(binding.local_control_stamp());
         Ok(())
     }
     pub fn project(
@@ -374,7 +398,23 @@ impl SnapshotProjector {
                     duration_ms: raw.duration.map(millis).transpose()?,
                 })
             })
-            .transpose()?;
+            .transpose()?
+            .or(if raw.state == PlaybackState::Paused {
+                raw.last_position_sequence
+                    .map(|sequence| -> Result<ConfirmedPosition, DriverError> {
+                        Ok(ConfirmedPosition {
+                            event_sequence: sequence.get(),
+                            position_ms: millis(raw.position)?,
+                            duration_ms: raw
+                                .duration
+                                .map(millis)
+                                .transpose()?,
+                        })
+                    })
+                    .transpose()?
+            } else {
+                None
+            });
         let mut actions = vec![
             ActionKind::Play,
             ActionKind::Pause,

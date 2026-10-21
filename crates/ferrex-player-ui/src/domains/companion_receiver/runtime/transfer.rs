@@ -16,6 +16,33 @@ pub struct TransferSourceIdle {
 }
 #[derive(Debug)]
 pub(super) enum TransferWork {
+    ReplacementPending(PendingTransferReplacement),
+    ReplacementPaused(PausedTransferReplacement),
+    ReplacementClosing {
+        source: PausedTransferReplacement,
+        input: SourceObservationInput,
+        closing: ClosingNativeExecutor,
+        pending: PendingExecutorRetirement,
+    },
+    ReplacementClosed {
+        received: ReceivedTransfer,
+        proof: RetiredExecutor,
+        binding: ferrex_player_playback::companion_receiver::NativeBinding,
+        replaced: ClosedTransferDestination,
+        bytes: Vec<u8>,
+        released: bool,
+    },
+    ReplacementReady {
+        received: ReceivedTransfer,
+        replaced: ClosedTransferDestination,
+        bytes: Vec<u8>,
+    },
+    SourceReturnAllocated {
+        operation: Uuid,
+        proof: RetiredExecutor,
+        allocation: AllocatedNativeRuntime,
+    },
+    SourceWaiting(ReceivedTransfer),
     SourcePending(PendingTransferSource),
     SourcePaused(PausedTransferSource),
     SourceClosing {
@@ -50,6 +77,32 @@ pub(super) enum TransferWork {
 }
 #[derive(Debug)]
 pub(super) enum TransferIo {
+    ReplacementAuthorized(
+        Result<TransferReplacementAuthorization, DriverError>,
+    ),
+    ReplacementClosed {
+        source: PausedTransferReplacement,
+        input: SourceObservationInput,
+        result: Result<RetiredExecutor, DriverError>,
+    },
+    ReplacementRotated {
+        received: ReceivedTransfer,
+        proof: RetiredExecutor,
+        allocation: AllocatedNativeRuntime,
+        replaced: ClosedTransferDestination,
+        bytes: Vec<u8>,
+        result: Result<(), DriverError>,
+    },
+    SourceReturnRotated {
+        operation: Uuid,
+        proof: RetiredExecutor,
+        allocation: AllocatedNativeRuntime,
+        result: Result<(), DriverError>,
+    },
+    DestinationReadiness {
+        received: ReceivedTransfer,
+        result: Result<TransferReceipt, DriverError>,
+    },
     Acknowledged(Result<ReceivedTransfer, DriverError>),
     SourceAuthorized(Result<TransferSourceDecision, DriverError>),
     DestinationBound {
@@ -110,6 +163,57 @@ pub(super) enum TransferIo {
     Facts(Result<TransferReceipt, DriverError>),
 }
 impl Runtime {
+    /// A stop cannot wait behind a remote outcome. Retain its durable unknown
+    /// effect and prevent any later authorization completion from loading media.
+    /// The ordinary Stop path supplies the real worker shutdown/join witness.
+    pub fn request_transfer_stop(&mut self, player: &mut PlayerDomainState) {
+        if self.reliable_connection && self.stop_expected.is_none() {
+            if let Some(owner) = player.native_owner_identity() {
+                self.stop_expected =
+                    self.projector.as_ref().map(|p| ReceiverFence {
+                        incarnation: self.identity().incarnation,
+                        control_epoch: p.control_epoch(),
+                        local_generation: owner.generation().get(),
+                    });
+            }
+        }
+        let transferring = self.input_requires_transfer_resolution();
+        if !transferring && self.stop_expected.is_none() {
+            return;
+        }
+        self.transfer_stop_requested = transferring;
+        self.local_intent(player);
+        self.retire_stopped_transfer_work(player);
+    }
+    fn retire_stopped_transfer_work(&mut self, player: &mut PlayerDomainState) {
+        if let Some(work) = self.transfer_work.take() {
+            match work {
+                TransferWork::SourcePending(p) => p.abandon(player),
+                TransferWork::ReplacementPending(p) => p.abandon(player),
+                TransferWork::DestinationPending(p) => p.abandon(player),
+                TransferWork::SourceWatching { proof, .. }
+                | TransferWork::DestinationClosed { proof, .. }
+                | TransferWork::DestinationAllocated { proof, .. }
+                | TransferWork::SourceReturnAllocated { proof, .. }
+                | TransferWork::ReplacementClosed { proof, .. } => {
+                    if player.native_owner_identity()
+                        == Some(proof.native_owner())
+                    {
+                        self.local_closed = Some(proof);
+                    } else if let Err(proof) =
+                        self.retain_closed_executor(proof)
+                    {
+                        self.retired_executor = Some(proof);
+                        self.retirement_hard_refusal = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.transfer_queue.clear();
+        self.transfer_checkpoint = None;
+        self.transfer_input_waiting = false;
+    }
     /// All inputs which resume or mutate the transferring source share this gate.
     /// While IO owns the driver, the pending flag keeps later inputs behind it.
     pub fn input_requires_transfer_resolution(&mut self) -> bool {
@@ -135,9 +239,10 @@ impl Runtime {
     }
     pub fn transfer_source_observation_needed(
         &self,
-    ) -> Option<&PausedTransferSource> {
+    ) -> Option<&dyn TransferCheckpoint> {
         match self.transfer_work.as_ref()? {
             TransferWork::SourcePaused(source) => Some(source),
+            TransferWork::ReplacementPaused(source) => Some(source),
             _ => None,
         }
     }
@@ -245,18 +350,42 @@ impl Runtime {
         {
             return;
         }
-        if let Some(record) = driver.transfer_record(operation).filter(|r| {
-            r.normal_receipt.is_none()
-                && (r.receipt.ownership_committed
-                    || (r.receipt.state == TransferState::Cancelled
-                        && r.receipt.source_ownership_verified_at_close))
-        }) && let (Some(request), Some(bytes)) =
-            (&record.source_quiesced, &record.normal_request_bytes)
+        let Some(record) = driver
+            .transfer_record(operation)
+            .filter(|r| r.normal_receipt.is_none())
+        else {
+            return;
+        };
+        let observation = if record.role == TransferEndpointRole::Destination
+            && record
+                .receipt
+                .reliable
+                .as_ref()
+                .is_some_and(|f| f.destination_ready)
+        {
+            record
+                .destination_readiness
+                .as_ref()
+                .and_then(|r| r.request.replaced.as_ref())
+                .map(|r| r.heartbeat.clone())
+        } else if record.receipt.ownership_committed
+            || record.receipt.state == TransferState::Cancelled
+                && record.receipt.source_ownership_verified_at_close
+        {
+            record
+                .source_quiesced
+                .as_ref()
+                .map(|r| r.request.heartbeat.clone())
+        } else {
+            None
+        };
+        if let (Some(observation), Some(bytes)) =
+            (observation, record.normal_request_bytes.as_ref())
         {
             self.accepted_transfer_source = Some(AcceptedTransferSource {
                 operation,
                 scope: driver.snapshot().scope.clone(),
-                observation: request.request.heartbeat.clone(),
+                observation,
                 normal_request_bytes: bytes.clone(),
             });
             self.normal_packets_offered.insert((2, operation));
@@ -288,6 +417,365 @@ impl Runtime {
                 return Err(driver);
             }
             match work {
+                TransferWork::ReplacementPending(pending) => {
+                    let Some(projector) = self.projector.as_mut() else {
+                        pending.abandon(player);
+                        self.status = RuntimeStatus::NeedsRecovery;
+                        return Err(driver);
+                    };
+                    match driver.observe_transfer_replacement(
+                        pending, player, projector,
+                    ) {
+                        TransferReplacementReadback::Pending(p) => {
+                            self.transfer_work =
+                                Some(TransferWork::ReplacementPending(p))
+                        }
+                        TransferReplacementReadback::Paused(p) => {
+                            self.transfer_work =
+                                Some(TransferWork::ReplacementPaused(p))
+                        }
+                        TransferReplacementReadback::Unknown(operation) => {
+                            return Ok(task(run, async move {
+                                let result = match driver
+                                    .mark_transfer_unknown(operation)
+                                    .await
+                                {
+                                    Ok(()) => {
+                                        driver
+                                            .reconcile_transfer(operation)
+                                            .await
+                                    }
+                                    Err(e) => Err(e),
+                                };
+                                (
+                                    driver,
+                                    IoOutcome::Transfer(Box::new(
+                                        TransferIo::Facts(result),
+                                    )),
+                                )
+                            }));
+                        }
+                    }
+                }
+                TransferWork::ReplacementPaused(source) => {
+                    let Some(input) = self.transfer_checkpoint.take() else {
+                        self.transfer_work =
+                            Some(TransferWork::ReplacementPaused(source));
+                        return Err(driver);
+                    };
+                    match driver
+                        .begin_native_boundary(source.native_owner())
+                        .and_then(|closing| {
+                            player
+                                .retire_companion_executor()
+                                .map(|pending| (closing, pending))
+                                .map_err(|_| DriverError::Fenced)
+                        }) {
+                        Ok((closing, pending)) => {
+                            self.transfer_work =
+                                Some(TransferWork::ReplacementClosing {
+                                    source,
+                                    input,
+                                    closing,
+                                    pending,
+                                })
+                        }
+                        Err(_) => {
+                            self.transfer_work =
+                                Some(TransferWork::ReplacementPaused(source));
+                            self.transfer_checkpoint = Some(input);
+                            self.status = RuntimeStatus::NeedsRecovery;
+                        }
+                    }
+                }
+                TransferWork::ReplacementClosing {
+                    source,
+                    input,
+                    closing,
+                    pending,
+                } => match player.read_executor_retirement(pending) {
+                    ExecutorRetirementReadback::Pending(pending) => {
+                        self.transfer_work =
+                            Some(TransferWork::ReplacementClosing {
+                                source,
+                                input,
+                                closing,
+                                pending,
+                            })
+                    }
+                    ExecutorRetirementReadback::Quiescent(native) => {
+                        self.transfer_join_running = true;
+                        return Ok(task(run, async move {
+                            let result = driver
+                                .close_native_boundary(closing, native)
+                                .await;
+                            (
+                                driver,
+                                IoOutcome::Transfer(Box::new(
+                                    TransferIo::ReplacementClosed {
+                                        source,
+                                        input,
+                                        result,
+                                    },
+                                )),
+                            )
+                        }));
+                    }
+                    _ => {
+                        self.retirement_hard_refusal = true;
+                        self.status = RuntimeStatus::NeedsRecovery;
+                    }
+                },
+                TransferWork::ReplacementClosed {
+                    received,
+                    proof,
+                    binding,
+                    replaced,
+                    bytes,
+                    mut released,
+                } => {
+                    if !released {
+                        if !player.release_closed_companion_source(
+                            &binding,
+                            proof.native_quiescence(),
+                        ) {
+                            self.transfer_work =
+                                Some(TransferWork::ReplacementClosed {
+                                    received,
+                                    proof,
+                                    binding,
+                                    replaced,
+                                    bytes,
+                                    released,
+                                });
+                            self.status = RuntimeStatus::NeedsRecovery;
+                            return Err(driver);
+                        }
+                        released = true;
+                    }
+                    if let Ok(allocation) = self.empty_native_runtime(player) {
+                        return Ok(task(run, async move {
+                            let result = driver
+                                .rotate_native_executor(
+                                    &proof,
+                                    allocation.owner(),
+                                )
+                                .await;
+                            (
+                                driver,
+                                IoOutcome::Transfer(Box::new(
+                                    TransferIo::ReplacementRotated {
+                                        received,
+                                        proof,
+                                        allocation,
+                                        replaced,
+                                        bytes,
+                                        result,
+                                    },
+                                )),
+                            )
+                        }));
+                    }
+                    self.transfer_work =
+                        Some(TransferWork::ReplacementClosed {
+                            received,
+                            proof,
+                            binding,
+                            replaced,
+                            bytes,
+                            released,
+                        });
+                    self.status = RuntimeStatus::NeedsRecovery;
+                }
+                TransferWork::ReplacementReady {
+                    received,
+                    replaced,
+                    bytes,
+                } => {
+                    let projected = self
+                        .idle_allocation
+                        .as_ref()
+                        .ok_or(DriverError::Unavailable)
+                        .and_then(|allocation| {
+                            if driver.native_owner() != Some(allocation.owner())
+                            {
+                                return Err(DriverError::Fenced);
+                            }
+                            let kind = driver
+                                .transfer_record(received.operation())
+                                .and_then(|r| {
+                                    r.delivery
+                                        .request
+                                        .source
+                                        .expected
+                                        .context
+                                        .as_ref()
+                                })
+                                .ok_or(DriverError::Invalid)?
+                                .kind();
+                            let native = player
+                                .read_empty_companion_runtime(allocation)
+                                .map_err(|_| DriverError::Fenced)?;
+                            self.projector
+                                .as_mut()
+                                .ok_or(DriverError::Unavailable)?
+                                .project_empty(native, &[kind])
+                        });
+                    if let (Ok(projected), Some(api)) =
+                        (projected, self.source_api.clone())
+                    {
+                        return Ok(task(run, async move {
+                            let result = driver
+                                .prepare_transfer_readiness(
+                                    &received,
+                                    projected.snapshot().clone(),
+                                    api,
+                                    Some(replaced),
+                                    Some(bytes),
+                                )
+                                .await;
+                            (
+                                driver,
+                                IoOutcome::Transfer(Box::new(
+                                    TransferIo::DestinationReadiness {
+                                        received,
+                                        result,
+                                    },
+                                )),
+                            )
+                        }));
+                    }
+                    self.transfer_work = Some(TransferWork::ReplacementReady {
+                        received,
+                        replaced,
+                        bytes,
+                    });
+                    self.status = RuntimeStatus::NeedsRecovery;
+                }
+
+                TransferWork::SourceReturnAllocated {
+                    operation,
+                    proof,
+                    allocation,
+                } => {
+                    let projected = player
+                        .read_empty_companion_runtime(&allocation)
+                        .map_err(|_| DriverError::Fenced)
+                        .and_then(|native| {
+                            let kind = driver
+                                .transfer_record(operation)
+                                .and_then(|r| {
+                                    r.delivery
+                                        .request
+                                        .source
+                                        .expected
+                                        .context
+                                        .as_ref()
+                                })
+                                .ok_or(DriverError::Invalid)?
+                                .kind();
+                            self.projector
+                                .as_mut()
+                                .ok_or(DriverError::Unavailable)?
+                                .project_empty(native, &[kind])
+                        });
+                    if let (Ok(projected), Some(api)) =
+                        (projected, self.source_api.clone())
+                    {
+                        return Ok(task(run, async move {
+                            let result = driver
+                                .prepare_transfer_source_return(
+                                    operation, allocation, projected,
+                                )
+                                .await;
+                            let result = match result {
+                                Ok(TransferDestinationPreparation::Load(a)) => {
+                                    let source = driver
+                                        .resolve_transfer_source(&a, api)
+                                        .await;
+                                    Ok((
+                                        TransferDestinationPreparation::Load(a),
+                                        Some(source),
+                                    ))
+                                }
+                                Ok(facts) => Ok((facts, None)),
+                                Err(error) => Err(error),
+                            };
+                            (
+                                driver,
+                                IoOutcome::Transfer(Box::new(
+                                    TransferIo::DestinationPrepared {
+                                        proof,
+                                        result,
+                                    },
+                                )),
+                            )
+                        }));
+                    }
+                    self.transfer_work =
+                        Some(TransferWork::SourceReturnAllocated {
+                            operation,
+                            proof,
+                            allocation,
+                        });
+                    self.status = RuntimeStatus::NeedsRecovery;
+                }
+                TransferWork::SourceWaiting(received) => {
+                    let operation = received.operation();
+                    let ready = driver
+                        .transfer_record(operation)
+                        .and_then(|r| r.receipt.reliable.as_ref())
+                        .is_some_and(|facts| facts.destination_ready);
+                    if ready {
+                        let projected = player
+                            .companion_readback()
+                            .map_err(|_| DriverError::Unavailable)
+                            .and_then(|native| {
+                                self.projector
+                                    .as_mut()
+                                    .ok_or(DriverError::Unavailable)?
+                                    .project(
+                                        native,
+                                        context
+                                            .clone()
+                                            .ok_or(DriverError::Unavailable)?,
+                                    )
+                            });
+                        if let (Ok(projected), Some(owner)) =
+                            (projected, player.native_owner_identity())
+                        {
+                            return Ok(task(run, async move {
+                                let result = driver
+                                    .authorize_transfer_source(
+                                        received, projected, owner,
+                                    )
+                                    .await;
+                                (
+                                    driver,
+                                    IoOutcome::Transfer(Box::new(
+                                        TransferIo::SourceAuthorized(result),
+                                    )),
+                                )
+                            }));
+                        }
+                    }
+                    self.transfer_work =
+                        Some(TransferWork::SourceWaiting(received));
+                    if Instant::now() >= self.next_transfer_read {
+                        self.next_transfer_read =
+                            Instant::now() + Duration::from_millis(500);
+                        return Ok(task(run, async move {
+                            let result =
+                                driver.reconcile_transfer(operation).await;
+                            (
+                                driver,
+                                IoOutcome::Transfer(Box::new(
+                                    TransferIo::Facts(result),
+                                )),
+                            )
+                        }));
+                    }
+                }
                 TransferWork::SourcePending(pending) => {
                     let Some(projector) = self.projector.as_mut() else {
                         pending.abandon(player);
@@ -455,6 +943,51 @@ impl Runtime {
                             )
                         }));
                     }
+                    let restore = !self.transfer_input_waiting && self.stop_expected.is_none() && driver.transfer_record(operation).is_some_and(|r|
+                        r.source_return.is_none() && r.normal_receipt.is_some() && r.receipt.reliable.as_ref().is_some_and(|f| f.compensation.is_none())
+                        && (r.receipt.target_failed_before_effect.is_some() || r.receipt.reason.as_deref() == Some("executor_authority_retired_effect_history_preserved")));
+                    if restore {
+                        if !released {
+                            released = player.release_closed_companion_source(
+                                &binding,
+                                proof.native_quiescence(),
+                            );
+                        }
+                        if released {
+                            if let Ok(allocation) =
+                                self.empty_native_runtime(player)
+                            {
+                                return Ok(task(run, async move {
+                                    let result = driver
+                                        .rotate_native_executor(
+                                            &proof,
+                                            allocation.owner(),
+                                        )
+                                        .await;
+                                    (
+                                        driver,
+                                        IoOutcome::Transfer(Box::new(
+                                            TransferIo::SourceReturnRotated {
+                                                operation,
+                                                proof,
+                                                allocation,
+                                                result,
+                                            },
+                                        )),
+                                    )
+                                }));
+                            }
+                            self.transfer_work =
+                                Some(TransferWork::SourceWatching {
+                                    operation,
+                                    proof,
+                                    binding,
+                                    released,
+                                });
+                            self.status = RuntimeStatus::NeedsRecovery;
+                            return Err(driver);
+                        }
+                    }
                     let completed =
                         driver.transfer_record(operation).is_some_and(|r| {
                             matches!(
@@ -487,7 +1020,7 @@ impl Runtime {
                             }
                             released = true;
                         }
-                        match player.allocate_empty_companion_runtime() {
+                        match self.empty_native_runtime(player) {
                             Ok(allocation) => {
                                 return Ok(task(run, async move {
                                     let result = driver
@@ -550,6 +1083,72 @@ impl Runtime {
                     }
                 }
                 TransferWork::DestinationWaiting(received) => {
+                    let needs_readiness = driver
+                        .transfer_record(received.operation())
+                        .is_some_and(|r| {
+                            r.delivery.request.version
+                                == RELIABLE_TRANSFER_VERSION
+                                && r.destination_readiness.is_none()
+                                && r.receipt
+                                    .reliable
+                                    .as_ref()
+                                    .is_some_and(|f| !f.destination_ready)
+                        });
+                    if needs_readiness {
+                        let projected = self
+                            .idle_allocation
+                            .as_ref()
+                            .ok_or(DriverError::Unavailable)
+                            .and_then(|allocation| {
+                                let kind = driver
+                                    .transfer_record(received.operation())
+                                    .and_then(|r| {
+                                        r.delivery
+                                            .request
+                                            .source
+                                            .expected
+                                            .context
+                                            .as_ref()
+                                    })
+                                    .ok_or(DriverError::Invalid)?
+                                    .kind();
+                                let native = player
+                                    .read_empty_companion_runtime(allocation)
+                                    .map_err(|_| DriverError::Fenced)?;
+                                self.projector
+                                    .as_mut()
+                                    .ok_or(DriverError::Unavailable)?
+                                    .project_empty(native, &[kind])
+                            });
+                        if let (Ok(projected), Some(api)) =
+                            (projected, self.source_api.clone())
+                        {
+                            return Ok(task(run, async move {
+                                let result = driver
+                                    .prepare_transfer_readiness(
+                                        &received,
+                                        projected.snapshot().clone(),
+                                        api,
+                                        None,
+                                        None,
+                                    )
+                                    .await;
+                                (
+                                    driver,
+                                    IoOutcome::Transfer(Box::new(
+                                        TransferIo::DestinationReadiness {
+                                            received,
+                                            result,
+                                        },
+                                    )),
+                                )
+                            }));
+                        }
+                        self.transfer_work =
+                            Some(TransferWork::DestinationWaiting(received));
+                        self.status = RuntimeStatus::NeedsRecovery;
+                        return Err(driver);
+                    }
                     let ready = driver
                         .transfer_record(received.operation())
                         .is_some_and(|r| {
@@ -590,10 +1189,18 @@ impl Runtime {
                         return Err(driver);
                     }
                     let owner = allocation.owner();
+                    let replaced = driver
+                        .transfer_record(received.operation())
+                        .and_then(|r| r.destination_readiness.as_ref())
+                        .is_some_and(|r| r.request.replaced.is_some());
                     return Ok(task(run, async move {
-                        let result = driver
-                            .bind_transfer_endpoint(&received, owner)
-                            .await;
+                        let result = if replaced {
+                            Ok(())
+                        } else {
+                            driver
+                                .bind_transfer_endpoint(&received, owner)
+                                .await
+                        };
                         (
                             driver,
                             IoOutcome::Transfer(Box::new(
@@ -661,20 +1268,19 @@ impl Runtime {
                     }
                     released = true;
                     self.idle_allocation = None;
-                    let allocation =
-                        match player.allocate_empty_companion_runtime() {
-                            Ok(a) => a,
-                            Err(_) => {
-                                self.transfer_work =
-                                    Some(TransferWork::DestinationClosed {
-                                        received,
-                                        proof,
-                                        released,
-                                    });
-                                self.status = RuntimeStatus::NeedsRecovery;
-                                return Err(driver);
-                            }
-                        };
+                    let allocation = match self.empty_native_runtime(player) {
+                        Ok(a) => a,
+                        Err(_) => {
+                            self.transfer_work =
+                                Some(TransferWork::DestinationClosed {
+                                    received,
+                                    proof,
+                                    released,
+                                });
+                            self.status = RuntimeStatus::NeedsRecovery;
+                            return Err(driver);
+                        }
+                    };
                     return Ok(task(run, async move {
                         let result = driver
                             .rotate_native_executor(&proof, allocation.owner())
@@ -832,27 +1438,63 @@ impl Runtime {
         player: &mut PlayerDomainState,
         context: Option<PlaybackContext>,
     ) -> Task<Message> {
+        let error = match &outcome {
+            TransferIo::Acknowledged(Err(e))
+            | TransferIo::SourceAuthorized(Err(e))
+            | TransferIo::Facts(Err(e))
+            | TransferIo::SourceAcknowledged(Err(e)) => Some(e),
+            TransferIo::ReplacementAuthorized(Err(e)) => Some(e),
+            TransferIo::DestinationReadiness { result: Err(e), .. }
+            | TransferIo::DestinationBound { result: Err(e), .. }
+            | TransferIo::SourceClosed { result: Err(e), .. }
+            | TransferIo::SourceReported { result: Err(e), .. }
+            | TransferIo::SourceReopened { result: Err(e), .. }
+            | TransferIo::SourceRotated { result: Err(e), .. }
+            | TransferIo::SourceReturnRotated { result: Err(e), .. }
+            | TransferIo::DestinationClosed { result: Err(e), .. }
+            | TransferIo::DestinationRotated { result: Err(e), .. }
+            | TransferIo::DestinationPrepared { result: Err(e), .. } => Some(e),
+            TransferIo::ReplacementClosed { result: Err(e), .. }
+            | TransferIo::ReplacementRotated { result: Err(e), .. } => Some(e),
+            TransferIo::Reported(r) => r.result.as_ref().err(),
+            TransferIo::Failed(r) => r.result.as_ref().err(),
+            _ => None,
+        };
+        if let Some(DriverError::Transport(error)) = error {
+            self.last_failure = Some(error.clone());
+        }
         let run = self.identity().run_id;
-        if self.status == RuntimeStatus::Revoked
+        if self.transfer_stop_requested
+            || self.status == RuntimeStatus::Revoked
             || self.receiver.check_current().is_err()
         {
             match outcome {
                 TransferIo::SourceClosed { result, .. }
-                | TransferIo::DestinationClosed { result, .. } => {
+                | TransferIo::DestinationClosed { result, .. }
+                | TransferIo::ReplacementClosed { result, .. } => {
                     self.transfer_join_running = false;
                     match result {
+                        Ok(proof) if self.transfer_stop_requested => {
+                            self.local_closed = Some(proof)
+                        }
                         Ok(proof) => self.retired_executor = Some(proof),
                         Err(_) => self.retirement_hard_refusal = true,
                     }
                 }
                 TransferIo::SourceReported { proof, .. } => {
                     self.transfer_join_running = false;
-                    self.retired_executor = Some(proof);
+                    if self.transfer_stop_requested {
+                        self.local_closed = Some(proof);
+                    } else {
+                        self.retired_executor = Some(proof);
+                    }
                 }
                 TransferIo::SourceReopened { proof, .. }
                 | TransferIo::SourceRotated { proof, .. }
                 | TransferIo::DestinationPrepared { proof, .. }
-                | TransferIo::DestinationRotated { proof, .. } => {
+                | TransferIo::DestinationRotated { proof, .. }
+                | TransferIo::SourceReturnRotated { proof, .. }
+                | TransferIo::ReplacementRotated { proof, .. } => {
                     if let Err(proof) = self.retain_closed_executor(proof) {
                         self.retired_executor = Some(proof);
                         self.retirement_hard_refusal = true;
@@ -860,18 +1502,119 @@ impl Runtime {
                 }
                 _ => {}
             }
-            if self.status != RuntimeStatus::Revoked {
+            if self.transfer_stop_requested {
+                self.retire_stopped_transfer_work(player);
+                self.transfer_admission = false;
+                // This is still an unknown historical effect; no receipt here
+                // is interpreted as permission to resume or load another source.
+                self.status = RuntimeStatus::NeedsRecovery;
+            } else if self.status != RuntimeStatus::Revoked {
                 self.status = RuntimeStatus::Unavailable;
             }
             self.driver = Some(driver);
             return Task::none();
         }
         match outcome {
+            TransferIo::ReplacementAuthorized(Ok(authorization)) => {
+                let result = self
+                    .projector
+                    .as_mut()
+                    .ok_or(DriverError::Unavailable)
+                    .and_then(|projector| {
+                        driver.dispatch_transfer_replacement(
+                            authorization,
+                            player,
+                            projector,
+                        )
+                    });
+                match result {
+                    Ok(pending) => {
+                        self.transfer_work =
+                            Some(TransferWork::ReplacementPending(pending))
+                    }
+                    Err(_) => self.status = RuntimeStatus::NeedsRecovery,
+                }
+            }
+            TransferIo::ReplacementClosed {
+                source,
+                input,
+                result: Ok(proof),
+            } => {
+                self.transfer_join_running = false;
+                let replaced = ClosedTransferDestination {
+                    snapshot: source.snapshot().clone(),
+                    closed_executor: RetiredExecutorQuiescence {
+                        witness_id: proof.witness_id(),
+                        executor_instance_id: proof.executor_instance_id(),
+                        dispatch_barrier: proof.dispatch_barrier(),
+                        drained_through: proof.drained_through(),
+                    },
+                    heartbeat: input.observation,
+                };
+                let binding = source.native_binding().clone();
+                self.transfer_work = Some(TransferWork::ReplacementClosed {
+                    received: source.into_received(),
+                    proof,
+                    binding,
+                    replaced,
+                    bytes: input.normal_request_bytes,
+                    released: false,
+                });
+            }
+            TransferIo::ReplacementRotated {
+                received,
+                proof,
+                allocation,
+                replaced,
+                bytes,
+                result,
+            } => {
+                self.idle_allocation = Some(allocation);
+                self.transfer_work = Some(TransferWork::ReplacementReady {
+                    received,
+                    replaced,
+                    bytes,
+                });
+                if let Err(proof) = self.retain_closed_executor(proof) {
+                    self.retired_executor = Some(proof);
+                    self.retirement_hard_refusal = true;
+                }
+                if result.is_err() {
+                    self.status = RuntimeStatus::NeedsRecovery;
+                }
+            }
+            TransferIo::SourceReturnRotated {
+                operation,
+                proof,
+                allocation,
+                result,
+            } => {
+                self.transfer_work =
+                    Some(TransferWork::SourceReturnAllocated {
+                        operation,
+                        proof,
+                        allocation,
+                    });
+                if result.is_err() {
+                    self.status = RuntimeStatus::NeedsRecovery;
+                }
+            }
             TransferIo::Acknowledged(Ok(received)) => {
                 let source = driver
                     .transfer_record(received.operation())
                     .is_some_and(|r| r.role == TransferEndpointRole::Source);
                 if source {
+                    if driver.transfer_record(received.operation()).is_some_and(
+                        |r| {
+                            r.delivery.request.version
+                                == RELIABLE_TRANSFER_VERSION
+                        },
+                    ) {
+                        self.transfer_work =
+                            Some(TransferWork::SourceWaiting(received));
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
                     let projected = player
                         .companion_readback()
                         .map_err(|_| DriverError::Unavailable)
@@ -902,9 +1645,60 @@ impl Runtime {
                         });
                     }
                     self.status = RuntimeStatus::NeedsRecovery;
+                } else if driver
+                    .transfer_record(received.operation())
+                    .is_some_and(|r| {
+                        r.delivery.request.version == RELIABLE_TRANSFER_VERSION
+                            && r.delivery
+                                .request
+                                .destination
+                                .expected
+                                .context
+                                .is_some()
+                    })
+                {
+                    let projected = player
+                        .companion_readback()
+                        .map_err(|_| DriverError::Unavailable)
+                        .and_then(|native| {
+                            self.projector
+                                .as_mut()
+                                .ok_or(DriverError::Unavailable)?
+                                .project(
+                                    native,
+                                    context.ok_or(DriverError::Unavailable)?,
+                                )
+                        });
+                    if let (Ok(projected), Some(owner)) =
+                        (projected, player.native_owner_identity())
+                    {
+                        return task(run, async move {
+                            let result = driver
+                                .authorize_transfer_replacement(
+                                    received, projected, owner,
+                                )
+                                .await;
+                            (
+                                driver,
+                                IoOutcome::Transfer(Box::new(
+                                    TransferIo::ReplacementAuthorized(result),
+                                )),
+                            )
+                        });
+                    }
+                    self.status = RuntimeStatus::NeedsRecovery;
                 } else {
                     self.transfer_work =
                         Some(TransferWork::DestinationWaiting(received));
+                }
+            }
+            TransferIo::DestinationReadiness { received, result } => {
+                self.publish_transfer_checkpoint(&driver, received.operation());
+                self.transfer_work =
+                    Some(TransferWork::DestinationWaiting(received));
+                match result {
+                    Ok(receipt) => self.transfer_receipt = Some(receipt),
+                    Err(_) => self.status = RuntimeStatus::NeedsRecovery,
                 }
             }
             TransferIo::SourceAuthorized(Ok(
@@ -927,6 +1721,9 @@ impl Runtime {
                         authorization,
                         player,
                         &current,
+                        self.projector
+                            .as_mut()
+                            .ok_or(DriverError::Unavailable)?,
                     )
                 }) {
                     Ok(p) => {
@@ -1184,7 +1981,10 @@ impl Runtime {
             TransferIo::Facts(Ok(receipt)) => {
                 if matches!(
                     self.transfer_work,
-                    Some(TransferWork::DestinationWaiting(_))
+                    Some(
+                        TransferWork::DestinationWaiting(_)
+                            | TransferWork::SourceWaiting(_)
+                    )
                 ) && matches!(
                     receipt.state,
                     TransferState::Cancelled
@@ -1195,8 +1995,29 @@ impl Runtime {
                     self.status = RuntimeStatus::Ready;
                 }
                 self.publish_transfer_checkpoint(&driver, receipt.operation_id);
-                if self.transfer_unconfirmed.as_ref().is_some_and(|held|receipt.state==TransferState::DestinationStarted && receipt.destination_execution_id==Some(held.witness.correlation()) && matches!(receipt.observed.as_ref(),Some(ObservedEffect::Started {context,..}) if *context==held.witness.context())) {
-                    let held=self.transfer_unconfirmed.take().unwrap();self.status=if self.commit_native_started(held.witness,held.initial,player) {RuntimeStatus::Ready} else {RuntimeStatus::NeedsRecovery};
+                if self.transfer_unconfirmed.as_ref().is_some_and(|held| {
+                    super::super::driver::transfer_start_observed(
+                        &receipt,
+                        &held.witness,
+                        receipt
+                            .reliable
+                            .as_ref()
+                            .and_then(|f| f.compensation.as_ref())
+                            .is_some_and(|c| {
+                                c.execution_id == held.witness.correlation()
+                            }),
+                    )
+                }) {
+                    let held = self.transfer_unconfirmed.take().unwrap();
+                    self.status = if self.commit_native_started(
+                        held.witness,
+                        held.initial,
+                        player,
+                    ) {
+                        RuntimeStatus::Ready
+                    } else {
+                        RuntimeStatus::NeedsRecovery
+                    };
                 }
                 self.transfer_receipt = Some(receipt);
             }

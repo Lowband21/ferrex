@@ -85,14 +85,33 @@ fn idle_reenrollment_boundary_is_consumed_and_local_birth_cannot_reopen_it() {
 fn passive_positions_and_checkpoint_revisions_do_not_supersede_but_control_does()
  {
     let (mut state, mut snapshot) = fixture();
+    let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
+        state.identified_playback.as_ref()
+    else {
+        unreachable!()
+    };
+    let binding = binding.clone();
+    state.ordinary_observations.insert(
+        binding.delivery_id,
+        crate::channel_mode::OrdinaryObservationQueue::with_viewing_revision(
+            binding.clone(),
+            binding.revision,
+        )
+        .unwrap(),
+    );
     let captured = state.capture_companion_binding(&snapshot, Some(1)).unwrap();
     snapshot.position = Duration::from_secs(11);
     snapshot.last_sequence = Some(EventSequence::new(3));
-    if let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
-        state.identified_playback.as_mut()
-    {
-        binding.revision += 1;
-    }
+    // Passive SDK acknowledgement advances its row CAS, never the immutable
+    // delivery binding. Exercise the same queue revision producer used natively.
+    state.ordinary_observations.insert(
+        binding.delivery_id,
+        crate::channel_mode::OrdinaryObservationQueue::with_viewing_revision(
+            binding.clone(),
+            binding.revision + 1,
+        )
+        .unwrap(),
+    );
     let current = state.capture_companion_binding(&snapshot, Some(1)).unwrap();
     assert!(captured.admits(&current));
     assert!(

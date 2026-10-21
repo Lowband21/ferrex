@@ -14,6 +14,9 @@ pub(super) struct StartProbe {
     terminal: bool,
     frame: Option<PlaybackSnapshot>,
     query: Option<MpvRequestId>,
+    paused: bool,
+    pause_query: Option<MpvRequestId>,
+    position_query: Option<MpvRequestId>,
     invalid: bool,
     returned: bool,
 }
@@ -37,12 +40,33 @@ impl StartProbe {
     }
 }
 impl MpvPlaybackAdapter {
+    pub(super) fn companion_start_expects_pause(&self, paused: bool) -> bool {
+        self.companion_start.as_ref().is_some_and(|probe| {
+            !probe.invalid && !probe.returned && probe.paused == paused
+        })
+    }
     pub(crate) fn submit_companion_start(
         &mut self,
         correlation: Uuid,
         source: &PlaybackSource,
         start: Duration,
         deadline: Instant,
+    ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
+        self.submit_companion_start_with_preferences(
+            correlation,
+            source,
+            start,
+            deadline,
+            Default::default(),
+        )
+    }
+    pub(crate) fn submit_companion_start_with_preferences(
+        &mut self,
+        correlation: Uuid,
+        source: &PlaybackSource,
+        start: Duration,
+        deadline: Instant,
+        preferences: crate::companion_receiver::selected_start::NativeStartPreferences,
     ) -> Result<(), crate::companion_receiver::ReceiverRejection> {
         use crate::companion_receiver::ReceiverRejection;
         self.poll_events();
@@ -56,7 +80,11 @@ impl MpvPlaybackAdapter {
             return Err(ReceiverRejection::Unavailable);
         }
         self.redactor.replace_source(source);
-        let request = match self.submit_load_request(source, start) {
+        let request = match self.submit_load_request_with_preferences(
+            source,
+            start,
+            &preferences,
+        ) {
             Ok(request) => request,
             Err(_) => {
                 // The existing worker can time out after queue admission,
@@ -77,6 +105,9 @@ impl MpvPlaybackAdapter {
             terminal: false,
             frame: None,
             query: None,
+            paused: preferences.paused,
+            pause_query: None,
+            position_query: None,
             invalid: false,
             returned: false,
         });
@@ -128,6 +159,68 @@ impl MpvPlaybackAdapter {
         &mut self,
         reply: &MpvAsyncReply,
     ) {
+        if self
+            .companion_start
+            .as_ref()
+            .is_some_and(|p| p.pause_query == Some(reply.id))
+        {
+            let valid =
+                matches!(reply.result.as_ref(), Ok(Some(MpvNode::Bool(true))))
+                    && !reply.cancellation_requested;
+            if !valid {
+                self.invalidate_companion_start();
+                return;
+            }
+            self.record(PlaybackEvent::StateChanged(PlaybackState::Paused));
+            let query = self.worker().and_then(|w| {
+                w.get_property_async("time-pos", MpvFormat::Double).map_err(
+                    |e| {
+                        worker_error(
+                            PlaybackErrorKind::Command,
+                            "paused start readback failed",
+                            e,
+                        )
+                    },
+                )
+            });
+            match query {
+                Ok(query) => {
+                    self.companion_outstanding.insert(query);
+                    self.companion_start.as_mut().unwrap().position_query =
+                        Some(query);
+                }
+                Err(_) => self.invalidate_companion_start(),
+            }
+            return;
+        }
+        if self
+            .companion_start
+            .as_ref()
+            .is_some_and(|p| p.position_query == Some(reply.id))
+        {
+            let position = match reply.result.as_ref() {
+                Ok(Some(MpvNode::Double(seconds)))
+                    if !reply.cancellation_requested =>
+                {
+                    Duration::try_from_secs_f64(*seconds).ok()
+                }
+                _ => None,
+            };
+            if let Some(position) = position {
+                self.record(PlaybackEvent::PositionChanged(position));
+                let probe = self.companion_start.take().unwrap();
+                self.companion_start_result = Some((
+                    probe.correlation,
+                    Ok(EngineStartedWitness {
+                        correlation: probe.correlation,
+                        snapshot: self.snapshot.clone(),
+                    }),
+                ));
+            } else {
+                self.invalidate_companion_start();
+            }
+            return;
+        }
         let Some(probe) = self.companion_start.as_mut() else {
             return;
         };
@@ -147,6 +240,30 @@ impl MpvPlaybackAdapter {
                 && probe.terminal
                 && let Some(frame) = probe.frame.take()
             {
+                if probe.paused {
+                    let query = self.worker().and_then(|w| {
+                        w.get_property_async("pause", MpvFormat::Flag).map_err(
+                            |e| {
+                                worker_error(
+                                    PlaybackErrorKind::Command,
+                                    "paused start readback failed",
+                                    e,
+                                )
+                            },
+                        )
+                    });
+                    match query {
+                        Ok(query) => {
+                            self.companion_outstanding.insert(query);
+                            self.companion_start
+                                .as_mut()
+                                .unwrap()
+                                .pause_query = Some(query);
+                        }
+                        Err(_) => self.invalidate_companion_start(),
+                    }
+                    return;
+                }
                 let correlation = probe.correlation;
                 self.companion_start_result = Some((
                     correlation,
@@ -238,7 +355,7 @@ impl MpvPlaybackAdapter {
     }
 }
 
-fn same_source(expected: &str, observed: &str) -> bool {
+pub(super) fn same_source(expected: &str, observed: &str) -> bool {
     expected == observed
         // mpv exposes local file URIs as decoded filesystem paths. Network
         // sources retain exact URI equality, including their authorization.
@@ -269,6 +386,9 @@ mod tests {
             terminal: false,
             frame: None,
             query: Some(MpvRequestId::new(11)),
+            paused: false,
+            pause_query: None,
+            position_query: None,
             invalid: false,
             returned: false,
         });

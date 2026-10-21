@@ -340,10 +340,17 @@ impl PostgresCompanionRepository {
         } else {
             None
         };
-        if reliable && (control_epoch != epoch as u64 || expected != actual) {
+        let require_fence = reliable
+            || matches!(
+                action,
+                crate::api::types::companion::live::Control::Stop
+            );
+        if require_fence
+            && (control_epoch != epoch as u64 || expected != actual)
+        {
             return Err(CompanionError::Conflict("session_owner_changed"));
         }
-        if reliable && expected.is_none() {
+        if require_fence && expected.is_none() {
             let playing: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_active_sessions WHERE owner_id=$1 AND incarnation=$2)")
                 .bind(actor.owner_id).bind(incarnation).fetch_one(&mut *tx).await?;
             if playing {

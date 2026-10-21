@@ -3,6 +3,20 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_preflight: Option<TransferPreflightDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_dispatch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_return: Option<StoredRequest<RestoreTransferSource>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_return_permit: Option<TransferSourceReturnPermit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_return_executor: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_return_dispatch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_return_observation: Option<StoredRequest<ObservedCommand>>,
     pub delivery: TransferDelivery,
     pub role: TransferEndpointRole,
     pub receipt: TransferReceipt,
@@ -15,6 +29,8 @@ pub struct TransferRecord {
     pub normal_request_bytes: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_receipt: Option<NormalObservationReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_readiness: Option<StoredRequest<ReadyTransferDestination>>,
     pub destination_preparation:
         Option<StoredRequest<PrepareTransferDestination>>,
     pub destination_permit: Option<TransferDestinationPermit>,
@@ -29,6 +45,30 @@ pub struct TransferRecord {
 }
 #[derive(Debug, Clone)]
 pub enum TransferTransition {
+    ReplacementPreflight {
+        operation: Uuid,
+        descriptor: TransferPreflightDescriptor,
+    },
+    ReplacementDispatch(Uuid),
+    DestinationAcknowledged {
+        operation: Uuid,
+        receipt: NormalObservationReceipt,
+    },
+    SourceReturnPrepared {
+        operation: Uuid,
+        request: StoredRequest<RestoreTransferSource>,
+    },
+    SourceReturnPermit(TransferSourceReturnPermit),
+    SourceReturnDispatch(Uuid),
+    SourceReturnObservation {
+        operation: Uuid,
+        request: StoredRequest<ObservedCommand>,
+    },
+    DestinationReadiness {
+        operation: Uuid,
+        request: StoredRequest<ReadyTransferDestination>,
+        normal_request_bytes: Option<Vec<u8>>,
+    },
     SourceAcknowledged {
         operation: Uuid,
         receipt: NormalObservationReceipt,
@@ -83,6 +123,9 @@ impl TransferRecord {
                 .is_some_and(|f| f.receipt.destination_execution_id.is_some())
     }
     pub fn endpoint_expected(&self) -> Option<ExpectedPlayback> {
+        if let Some(permit) = &self.source_return_permit {
+            return Some(permit.expected.clone());
+        }
         match self.role {
             TransferEndpointRole::Source => {
                 Some(self.source_authorization.as_ref().map_or_else(
@@ -108,6 +151,9 @@ impl TransferRecord {
         }
     }
     pub fn endpoint_execution(&self) -> Option<Uuid> {
+        if let Some(permit) = &self.source_return_permit {
+            return Some(permit.execution_id);
+        }
         match self.role {
             TransferEndpointRole::Source => self
                 .source_permit
@@ -145,7 +191,9 @@ impl Snapshot {
         record: &TransferRecord,
     ) -> Option<&ExecutorRecord> {
         let expected = record.endpoint_expected()?;
-        let instance = if record.role == TransferEndpointRole::Destination
+        let instance = if let Some(instance) = record.source_return_executor {
+            instance
+        } else if record.role == TransferEndpointRole::Destination
             && record.target_runtime_known()
         {
             record.target_executor_instance_id?
@@ -197,6 +245,184 @@ pub(super) fn apply_transfer(
     t: TransferTransition,
 ) -> Result<(), JournalError> {
     match t {
+        TransferTransition::ReplacementPreflight {
+            operation,
+            descriptor,
+        } => {
+            let r = record(snapshot, operation)?;
+            if r.role != TransferEndpointRole::Destination
+                || !r.delivered
+                || r.delivery.request.version != RELIABLE_TRANSFER_VERSION
+                || r.delivery.request.destination.expected.context.is_none()
+                || r.replacement_preflight.is_some()
+                || descriptor.operation_id != operation
+                || descriptor.preparation_id.is_nil()
+            {
+                return Err(JournalError::Conflict);
+            }
+            r.replacement_preflight = Some(descriptor);
+        }
+        TransferTransition::ReplacementDispatch(operation) => {
+            let executor = snapshot
+                .executor
+                .as_mut()
+                .filter(|e| e.closed_at.is_none())
+                .ok_or(JournalError::Conflict)?;
+            let sequence = executor
+                .dispatch_sequence
+                .checked_add(1)
+                .ok_or(JournalError::Capacity)?;
+            let r = snapshot
+                .transfers
+                .as_mut()
+                .and_then(|m| m.get_mut(&operation))
+                .ok_or(JournalError::Invalid)?;
+            if r.replacement_preflight.is_none()
+                || r.replacement_dispatch.is_some()
+                || r.endpoint_executor_instance_id != Some(executor.instance_id)
+            {
+                return Err(JournalError::Conflict);
+            }
+            r.replacement_dispatch = Some(sequence);
+            executor.dispatch_sequence = sequence;
+        }
+        TransferTransition::DestinationAcknowledged { operation, receipt } => {
+            let r = record(snapshot, operation)?;
+            let replaced = r
+                .destination_readiness
+                .as_ref()
+                .and_then(|s| s.request.replaced.as_ref())
+                .ok_or(JournalError::Conflict)?;
+            if !super::queue_boundary::normal_receipt_matches(
+                &replaced.heartbeat,
+                &receipt,
+            ) {
+                return Err(JournalError::Conflict);
+            }
+            r.normal_receipt = Some(receipt);
+        }
+        TransferTransition::SourceReturnPrepared { operation, request } => {
+            validate_bytes(&request)?;
+            let r = record(snapshot, operation)?;
+            if r.role != TransferEndpointRole::Source
+                || r.source_return.is_some()
+                || r.source_quiesced.is_none()
+                || r.receipt.reliable.is_none()
+                || request.request.expected_sequence != r.receipt.sequence
+                || request.request.runtime.context.is_some()
+                || request.request.runtime.state != RuntimeState::Idle
+            {
+                return Err(JournalError::Conflict);
+            }
+            r.source_return = Some(request);
+        }
+        TransferTransition::SourceReturnPermit(permit) => {
+            let executor = snapshot
+                .executor
+                .as_ref()
+                .filter(|e| {
+                    e.closed_at.is_none()
+                        && e.local_generation
+                            == permit.expected.fence.local_generation
+                })
+                .ok_or(JournalError::Conflict)?
+                .instance_id;
+            let r = record(snapshot, permit.operation_id)?;
+            if r.source_return_permit.is_some()
+                || r.source_return.as_ref().is_none_or(|s| {
+                    s.request.runtime.expected() != permit.expected
+                })
+                || permit.execution_id.is_nil()
+                || permit.successor_operation_id.is_nil()
+            {
+                return Err(JournalError::Conflict);
+            }
+            r.source_return_executor = Some(executor);
+            r.source_return_permit = Some(permit);
+        }
+        TransferTransition::SourceReturnDispatch(operation) => {
+            let executor = snapshot
+                .executor
+                .as_mut()
+                .filter(|e| e.closed_at.is_none())
+                .ok_or(JournalError::Conflict)?;
+            let sequence = executor
+                .dispatch_sequence
+                .checked_add(1)
+                .ok_or(JournalError::Capacity)?;
+            let r = snapshot
+                .transfers
+                .as_mut()
+                .and_then(|m| m.get_mut(&operation))
+                .ok_or(JournalError::Invalid)?;
+            if r.source_return_permit.is_none()
+                || r.source_return_dispatch.is_some()
+                || r.source_return_executor != Some(executor.instance_id)
+            {
+                return Err(JournalError::Conflict);
+            }
+            r.source_return_dispatch = Some(sequence);
+            executor.dispatch_sequence = sequence;
+        }
+        TransferTransition::SourceReturnObservation { operation, request } => {
+            validate_bytes(&request)?;
+            let r = record(snapshot, operation)?;
+            if r.source_return_dispatch.is_none()
+                || r.source_return_observation.is_some()
+                || r.source_return_permit.as_ref().is_none_or(|p| {
+                    p.execution_id != request.request.execution_id
+                })
+            {
+                return Err(JournalError::Conflict);
+            }
+            r.source_return_observation = Some(request);
+        }
+        TransferTransition::DestinationReadiness {
+            operation,
+            request,
+            normal_request_bytes,
+        } => {
+            validate_bytes(&request)?;
+            let r = record(snapshot, operation)?;
+            let expected = &r.delivery.request.destination.expected;
+            let replaced_valid =
+                if let Some(replaced) = request.request.replaced.as_ref() {
+                    r.replacement_preflight.as_ref().is_some_and(|p| {
+                        p.preparation_id == request.request.preparation_id
+                    }) && r.replacement_dispatch.is_some()
+                        && normal_request_bytes
+                            .as_ref()
+                            .is_some_and(|b| !b.is_empty())
+                        && request.request.runtime.fence.local_generation
+                            > replaced.snapshot.fence.local_generation
+                        && replaced.snapshot.state == RuntimeState::Paused
+                        && replaced.snapshot.position.is_some()
+                        && super::context_compatible(
+                            expected.context.as_ref(),
+                            replaced.snapshot.context.as_ref(),
+                        )
+                } else {
+                    expected.context.is_none()
+                        && request.request.runtime.fence == expected.fence
+                };
+            if r.role != TransferEndpointRole::Destination
+                || !r.delivered
+                || r.delivery.request.version != RELIABLE_TRANSFER_VERSION
+                || r.destination_readiness.is_some()
+                || request.request.runtime.context.is_some()
+                || !replaced_valid
+                || request.request.runtime.fence.incarnation
+                    != expected.fence.incarnation
+                || request.request.runtime.fence.control_epoch
+                    != expected.fence.control_epoch
+            {
+                return Err(JournalError::Conflict);
+            }
+            r.destination_readiness = Some(request);
+            if normal_request_bytes.is_some() {
+                r.normal_request_bytes = normal_request_bytes;
+            }
+        }
         TransferTransition::SourceAcknowledged { operation, receipt } => {
             let r = record(snapshot, operation)?;
             let source =
@@ -245,7 +471,9 @@ pub(super) fn apply_transfer(
                 };
                 if event.sequence <= previous
                     || event.sequence > page.next_sequence
-                    || request.version != 1
+                    || !(request.version == 1
+                        || request.version == RELIABLE_TRANSFER_VERSION
+                            && receipt.reliable.is_some())
                     || request.operation_id != receipt.operation_id
                     || receipt.version != 1
                     || receipt.operation_id.is_nil()
@@ -292,6 +520,13 @@ pub(super) fn apply_transfer(
                         .insert(
                             receipt.operation_id,
                             TransferRecord {
+                                replacement_preflight: None,
+                                replacement_dispatch: None,
+                                source_return: None,
+                                source_return_permit: None,
+                                source_return_executor: None,
+                                source_return_dispatch: None,
+                                source_return_observation: None,
                                 role,
                                 receipt: receipt.clone(),
                                 delivery,
@@ -303,6 +538,7 @@ pub(super) fn apply_transfer(
                                 source_quiesced: None,
                                 normal_request_bytes: None,
                                 normal_receipt: None,
+                                destination_readiness: None,
                                 destination_preparation: None,
                                 destination_permit: None,
                                 target_executor_instance_id: None,

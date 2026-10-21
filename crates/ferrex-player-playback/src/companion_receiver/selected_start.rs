@@ -7,7 +7,20 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+#[cfg(all(feature = "mpv", target_os = "linux"))]
+mod async_runtime;
 mod channel;
+#[cfg(all(feature = "mpv", target_os = "linux"))]
+pub use async_runtime::{EmptyNativeRuntimeBuild, PreparedEmptyNativeRuntime};
+/// Semantic preferences apply before media can produce output. Native track IDs
+/// and device volume deliberately remain local to the destination.
+#[derive(Debug, Clone, Default)]
+pub struct NativeStartPreferences {
+    pub paused: bool,
+    pub audio_language: Option<String>,
+    pub subtitle_language: Option<String>,
+    pub subtitles_disabled: bool,
+}
 pub use channel::{
     ConfirmedNativeChannelStart, NativeChannelStartReadback,
     PendingNativeChannelStart,
@@ -107,6 +120,26 @@ impl PlayerDomainState {
         resume: Duration,
         deadline: Instant,
     ) -> Result<PendingNativeStart, ReceiverRejection> {
+        self.submit_companion_ordinary_start_with_preferences(
+            ticket,
+            correlation,
+            binding,
+            source,
+            resume,
+            deadline,
+            NativeStartPreferences::default(),
+        )
+    }
+    pub fn submit_companion_ordinary_start_with_preferences(
+        &mut self,
+        ticket: AllocatedNativeRuntime,
+        correlation: Uuid,
+        binding: OrdinaryViewingBinding,
+        source: PlaybackSource,
+        resume: Duration,
+        deadline: Instant,
+        preferences: NativeStartPreferences,
+    ) -> Result<PendingNativeStart, ReceiverRejection> {
         self.read_empty_companion_runtime(&ticket)?;
         if correlation.is_nil()
             || Instant::now() >= deadline
@@ -125,12 +158,16 @@ impl PlayerDomainState {
         {
             return Err(ReceiverRejection::InvalidCorrelation);
         }
-        self.video_opt.as_mut().unwrap().submit_companion_start(
-            correlation,
-            &source,
-            resume,
-            deadline,
-        )?;
+        self.video_opt
+            .as_mut()
+            .unwrap()
+            .submit_companion_start_with_preferences(
+                correlation,
+                &source,
+                resume,
+                deadline,
+                preferences,
+            )?;
         self.current_media_id = Some(binding.media_id);
         self.companion_start_unconfirmed = true;
         self.set_playback_source(source);
@@ -283,8 +320,12 @@ impl PlayerDomainState {
                 self.mpv_vulkan_compositor.clone(),
             )
             .map_err(|_| ReceiverRejection::Unavailable)?;
-            let session =
+            let mut session =
                 PlaybackSession::from_mpv(adapter, self.backend_request, plan);
+            // Empty generation rotation stays on this device's mixer settings.
+            // Source track language/state preferences never carry volume.
+            session.set_volume(self.volume);
+            session.set_muted(self.is_muted);
             if !session.is_empty_companion_runtime() {
                 return Err(ReceiverRejection::Unavailable);
             }

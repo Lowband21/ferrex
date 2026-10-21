@@ -243,7 +243,7 @@ impl Runtime {
             }
             let allocation = match closed.allocation.take() {
                 Some(allocation) => allocation,
-                None => match player.allocate_empty_companion_runtime() {
+                None => match self.empty_native_runtime(player) {
                     Ok(allocation) => allocation,
                     Err(_) => {
                         self.source_closed = Some(closed);

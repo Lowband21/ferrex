@@ -417,6 +417,7 @@ pub(crate) mod tests {
         let source =
             PlaybackSource::new(url::Url::parse("file:///fixture").unwrap());
         MpvPlaybackAdapter {
+            background_teardown: false,
             worker: None,
             companion_worker_join: None,
             #[cfg(feature = "mpv-vulkan-composited")]

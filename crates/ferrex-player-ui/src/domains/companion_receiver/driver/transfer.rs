@@ -1,6 +1,11 @@
 //! Paired source and destination authority never become ordinary command permits.
 use super::super::journal::{TransferRecord, TransferTransition as T};
 use super::*;
+mod replacement;
+pub use replacement::*;
+
+#[cfg(all(test, feature = "mpv"))]
+mod native_tests;
 
 #[derive(Debug)]
 pub struct ReceivedTransfer {
@@ -27,6 +32,12 @@ pub struct PendingTransferSource {
     native: PendingNativeControl,
 }
 impl PendingTransferSource {
+    pub fn native_binding(&self) -> &NativeBinding {
+        self.native.binding()
+    }
+    pub fn run_id(&self) -> Uuid {
+        self.authorization.run
+    }
     pub fn abandon(self, player: &mut PlayerDomainState) {
         player.abandon_companion_control(self.native);
     }
@@ -50,6 +61,26 @@ impl PausedTransferSource {
         self.authorization.owner
     }
 }
+pub trait TransferCheckpoint: std::fmt::Debug {
+    fn operation(&self) -> Uuid;
+    fn snapshot(&self) -> &ReceiverSnapshot;
+    fn native_binding(&self) -> &NativeBinding;
+    fn native_owner(&self) -> NativeOwnerIdentity;
+}
+impl TransferCheckpoint for PausedTransferSource {
+    fn operation(&self) -> Uuid {
+        self.operation()
+    }
+    fn snapshot(&self) -> &ReceiverSnapshot {
+        self.snapshot()
+    }
+    fn native_binding(&self) -> &NativeBinding {
+        self.native_binding()
+    }
+    fn native_owner(&self) -> NativeOwnerIdentity {
+        self.native_owner()
+    }
+}
 #[derive(Debug)]
 pub enum TransferSourceDecision {
     Pause(TransferSourceAuthorization),
@@ -63,16 +94,264 @@ pub enum TransferSourceReadback {
 }
 
 impl Driver {
+    pub async fn prepare_transfer_source_return(
+        &mut self,
+        operation: Uuid,
+        allocation: AllocatedNativeRuntime,
+        projected: ProjectedEmptyRuntime,
+    ) -> Result<TransferDestinationPreparation, DriverError> {
+        self.current()?;
+        let run = self.identity.run_id;
+        let epoch = self.fence.local_gate();
+        let record = self
+            .transfer_record(operation)
+            .ok_or(DriverError::Invalid)?;
+        if record.role != TransferEndpointRole::Source
+            || record.source_return.is_some()
+            || record.source_quiesced.is_none()
+            || projected.native.owner() != allocation.owner()
+            || self.live_owner != Some(allocation.owner())
+            || record
+                .receipt
+                .reliable
+                .as_ref()
+                .is_none_or(|f| f.compensation.is_some())
+        {
+            return Err(DriverError::Fenced);
+        }
+        let request = RestoreTransferSource {
+            request_id: Uuid::now_v7(),
+            issued_at: chrono::Utc::now(),
+            expected_sequence: record.receipt.sequence,
+            runtime: projected.snapshot,
+        };
+        let prepared = self
+            .session
+            .connected_restore_transfer_source(operation, &request)
+            .map_err(DriverError::Transport)?;
+        self.write(Transition::Transfer(T::SourceReturnPrepared {
+            operation,
+            request: StoredRequest {
+                request: request.clone(),
+                bytes: prepared.body().ok_or(DriverError::Invalid)?.to_vec(),
+            },
+        }))
+        .await?;
+        self.current()?;
+        self.fence.check(run, epoch)?;
+        let reply = prepared.send().await.map_err(DriverError::Transport)?;
+        let (receipt, permit) = match reply {
+            TransferSourceReturnReply::Prepare { receipt, permit } => {
+                (receipt, permit)
+            }
+            TransferSourceReturnReply::Facts { receipt } => {
+                self.write(Transition::Transfer(T::Receipt(receipt.clone())))
+                    .await?;
+                return Ok(TransferDestinationPreparation::Facts {
+                    allocation,
+                    receipt,
+                });
+            }
+        };
+        if permit.operation_id != operation
+            || permit.expected != request.runtime.expected()
+            || receipt
+                .reliable
+                .as_ref()
+                .and_then(|f| f.compensation.as_ref())
+                .is_none_or(|c| {
+                    c.execution_id != permit.execution_id
+                        || c.operation_id != permit.successor_operation_id
+                        || c.state != CompensationState::Authorized
+                })
+        {
+            return Err(DriverError::Invalid);
+        }
+        let (context, initial, resume) =
+            super::selected_start::admit_prepared_context(
+                &permit.prepared,
+                self.identity.client_device_id,
+            )?;
+        let deadline = self.transfer_deadline(permit.expires_at)?;
+        self.write(Transition::Transfer(T::SourceReturnPermit(permit.clone())))
+            .await?;
+        self.write(Transition::Transfer(T::Receipt(receipt)))
+            .await?;
+        self.current()?;
+        self.fence.check(run, epoch)?;
+        self.write(Transition::Transfer(T::SourceReturnDispatch(operation)))
+            .await?;
+        self.current()?;
+        self.fence.check(run, epoch)?;
+        self.active_transfer = Some(operation);
+        Ok(TransferDestinationPreparation::Load(
+            TransferDestinationAuthorization {
+                permit: TransferStartPermit::SourceReturn(permit),
+                allocation,
+                context,
+                initial,
+                resume,
+                run,
+                epoch,
+                deadline,
+            },
+        ))
+    }
+    pub async fn prepare_transfer_readiness(
+        &mut self,
+        received: &ReceivedTransfer,
+        runtime: ReceiverSnapshot,
+        api: Arc<dyn ferrex_player_api::services::api::ApiService>,
+        replaced: Option<ClosedTransferDestination>,
+        normal_request_bytes: Option<Vec<u8>>,
+    ) -> Result<TransferReceipt, DriverError> {
+        self.current()?;
+        let run = self.identity.run_id;
+        let epoch = self.fence.local_gate();
+        let record = self
+            .transfer_record(received.operation)
+            .ok_or(DriverError::Invalid)?;
+        if received.run != run
+            || record.role != TransferEndpointRole::Destination
+            || record.delivery.request.version != RELIABLE_TRANSFER_VERSION
+            || !record.delivered
+            || runtime.context.is_some()
+            || runtime.state != RuntimeState::Idle
+            || if let Some(closed) = replaced.as_ref() {
+                !compatible(
+                    &record.delivery.request.destination.expected,
+                    &closed.snapshot,
+                ) || runtime.fence.incarnation
+                    != closed.snapshot.fence.incarnation
+                    || runtime.fence.control_epoch
+                        != closed.snapshot.fence.control_epoch
+                    || runtime.fence.local_generation
+                        <= closed.snapshot.fence.local_generation
+            } else {
+                !compatible(
+                    &record.delivery.request.destination.expected,
+                    &runtime,
+                )
+            }
+        {
+            return Err(DriverError::Fenced);
+        }
+        // A first readiness POST requires fresh actual media preparation. Stored
+        // metadata never reconstructs a decoder witness after restart.
+        if record.destination_readiness.is_some() {
+            return self.reconcile_transfer(received.operation).await;
+        }
+        let descriptor = self
+            .session
+            .connected_transfer_preflight(received.operation)
+            .map_err(DriverError::Transport)?
+            .send()
+            .await
+            .map_err(DriverError::Transport)?;
+        let deadline = self.transfer_deadline(descriptor.expires_at)?;
+        let file = descriptor.file_id;
+        if descriptor.version != 1
+            || descriptor.operation_id != received.operation
+            || descriptor.preparation_id.is_nil()
+            || descriptor.ticket_path != format!("/api/v1/stream/{file}/ticket")
+            || descriptor.stream_path != format!("/api/v1/stream/{file}")
+            || self
+                .transfer_record(received.operation)
+                .and_then(|r| {
+                    r.delivery.request.source.expected.context.as_ref()
+                })
+                .is_none_or(|c| c.media_id() != descriptor.media_id)
+            || url::Url::parse(api.base_url())
+                .map_err(|_| DriverError::Fenced)?
+                .origin()
+                .ascii_serialization()
+                != self.identity.credentials.origin
+        {
+            return Err(DriverError::Fenced);
+        }
+        let token = api.get_token().await.ok_or(DriverError::Fenced)?;
+        if token.session_id != Some(self.identity.credentials.auth_session_id)
+            || token.user_id != Some(self.identity.credentials.account_id)
+            || token.device_session_id
+                != Some(self.identity.credentials.device_session_id)
+        {
+            return Err(DriverError::Fenced);
+        }
+        let source =
+            ferrex_player_playback::update::resolve_playback_stream_source(
+                api.clone(),
+                api.base_url().to_owned(),
+                descriptor.file_id,
+            )
+            .await
+            .map_err(|_| DriverError::Unavailable)?;
+        self.current()?;
+        self.fence.check(run, epoch)?;
+        #[cfg(feature = "mpv")]
+        {
+            let preferences = ferrex_player_playback::companion_receiver::NativeStartPreferences {
+                paused: true, audio_language: descriptor.track_preferences.audio_language,
+                subtitle_language: descriptor.track_preferences.subtitle_language,
+                subtitles_disabled: descriptor.track_preferences.subtitles_disabled,
+            };
+            let readiness = tokio::task::spawn_blocking(move || ferrex_player_playback::companion_receiver::prepare_silent_media_blocking(source, descriptor.preparation_id, preferences, deadline))
+                .await.map_err(|_| DriverError::Unavailable)?.map_err(|_| DriverError::Unavailable)?;
+            self.current()?;
+            self.fence.check(run, epoch)?;
+            if !readiness.is_current() {
+                return Err(DriverError::Expired);
+            }
+            let request = ReadyTransferDestination {
+                request_id: Uuid::now_v7(),
+                issued_at: chrono::Utc::now(),
+                preparation_id: readiness.preparation_id(),
+                runtime,
+                replaced,
+            };
+            let prepared = self
+                .session
+                .connected_destination_ready(received.operation, &request)
+                .map_err(DriverError::Transport)?;
+            self.write(Transition::Transfer(T::DestinationReadiness {
+                operation: received.operation,
+                normal_request_bytes,
+                request: StoredRequest {
+                    request,
+                    bytes: prepared
+                        .body()
+                        .ok_or(DriverError::Invalid)?
+                        .to_vec(),
+                },
+            }))
+            .await?;
+            self.current()?;
+            self.fence.check(run, epoch)?;
+            let receipt =
+                prepared.send().await.map_err(DriverError::Transport)?;
+            self.write(Transition::Transfer(T::Receipt(receipt.clone())))
+                .await?;
+            Ok(receipt)
+        }
+        #[cfg(not(feature = "mpv"))]
+        {
+            let _ = (source, runtime, deadline, replaced, normal_request_bytes);
+            Err(DriverError::Unavailable)
+        }
+    }
     pub async fn acknowledge_transfer_checkpoint(
         &mut self,
         operation: Uuid,
         receipt: journal::NormalObservationReceipt,
     ) -> Result<(), DriverError> {
-        self.write(Transition::Transfer(T::SourceAcknowledged {
-            operation,
-            receipt,
-        }))
-        .await
+        let transition = if self
+            .transfer_record(operation)
+            .is_some_and(|r| r.role == TransferEndpointRole::Destination)
+        {
+            T::DestinationAcknowledged { operation, receipt }
+        } else {
+            T::SourceAcknowledged { operation, receipt }
+        };
+        self.write(Transition::Transfer(transition)).await
     }
     pub fn active_transfer(&self) -> Option<Uuid> {
         self.active_transfer
@@ -296,6 +575,7 @@ impl Driver {
         authorization: TransferSourceAuthorization,
         player: &mut PlayerDomainState,
         current: &ProjectedSnapshot,
+        projector: &mut SnapshotProjector,
     ) -> Result<PendingTransferSource, DriverError> {
         self.current()?;
         self.fence.check(authorization.run, authorization.epoch)?;
@@ -317,10 +597,18 @@ impl Driver {
                 authorization.deadline,
             )
             .map_err(|_| DriverError::Unknown)?;
-        Ok(PendingTransferSource {
+        let pending = PendingTransferSource {
             authorization,
             native,
-        })
+        };
+        // Submission advances the actual session revision. Register that exact
+        // revision before any passive or correlated projection can see it.
+        // No failure here makes the already-submitted pause safe to replay.
+        if let Err(error) = projector.expect_transfer_source(&pending) {
+            pending.abandon(player);
+            return Err(error);
+        }
+        Ok(pending)
     }
     pub fn observe_transfer_source(
         &self,
@@ -388,7 +676,7 @@ impl Driver {
     }
     pub fn admits_transfer_checkpoint(
         &self,
-        source: &PausedTransferSource,
+        source: &dyn TransferCheckpoint,
         observation: &IdentifiedObservation,
     ) -> bool {
         transfer_checkpoint_matches(
@@ -807,8 +1095,42 @@ use ferrex_player_playback::{
     contract::PlaybackSource,
 };
 #[derive(Debug)]
+enum TransferStartPermit {
+    Destination(TransferDestinationPermit),
+    SourceReturn(TransferSourceReturnPermit),
+}
+impl TransferStartPermit {
+    fn operation(&self) -> Uuid {
+        match self {
+            Self::Destination(p) => p.operation_id,
+            Self::SourceReturn(p) => p.operation_id,
+        }
+    }
+    fn execution(&self) -> Uuid {
+        match self {
+            Self::Destination(p) => p.execution_id,
+            Self::SourceReturn(p) => p.execution_id,
+        }
+    }
+    fn expected(&self) -> &ExpectedPlayback {
+        match self {
+            Self::Destination(p) => &p.expected,
+            Self::SourceReturn(p) => &p.expected,
+        }
+    }
+    fn reliable(&self) -> Option<&ReliableTransferFacts> {
+        match self {
+            Self::Destination(p) => p.reliable.as_ref(),
+            Self::SourceReturn(p) => Some(&p.reliable),
+        }
+    }
+    fn source_return(&self) -> bool {
+        matches!(self, Self::SourceReturn(_))
+    }
+}
+#[derive(Debug)]
 pub struct TransferDestinationAuthorization {
-    permit: TransferDestinationPermit,
+    permit: TransferStartPermit,
     allocation: AllocatedNativeRuntime,
     context: PlaybackContext,
     initial: u64,
@@ -819,7 +1141,7 @@ pub struct TransferDestinationAuthorization {
 }
 impl TransferDestinationAuthorization {
     pub fn operation(&self) -> Uuid {
-        self.permit.operation_id
+        self.permit.operation()
     }
 }
 #[derive(Debug)]
@@ -837,7 +1159,7 @@ enum TransferNativePending {
 }
 #[derive(Debug)]
 pub struct PendingTransferDestination {
-    permit: TransferDestinationPermit,
+    permit: TransferStartPermit,
     native: TransferNativePending,
     context: PlaybackContext,
     initial: u64,
@@ -864,6 +1186,7 @@ pub enum TransferDestinationReadback {
 }
 #[derive(Debug)]
 pub struct TransferStartedReport {
+    source_return: bool,
     witness: SelectedNativeWitness,
     initial: u64,
     operation: Uuid,
@@ -907,6 +1230,9 @@ impl Driver {
             || r.unknown
             || r.destination_preparation.is_some()
             || r.delivery.request.destination.expected.context.is_some()
+                && r.destination_readiness
+                    .as_ref()
+                    .is_none_or(|p| p.request.replaced.is_none())
             || allocation.owner() != projected.native.owner()
             || self.live_owner != Some(allocation.owner())
         {
@@ -1008,7 +1334,7 @@ impl Driver {
         self.active_transfer = Some(received.operation);
         Ok(TransferDestinationPreparation::Load(
             TransferDestinationAuthorization {
-                permit,
+                permit: TransferStartPermit::Destination(permit),
                 allocation,
                 context,
                 initial,
@@ -1041,36 +1367,45 @@ impl Driver {
     ) -> Result<PendingTransferDestination, DriverError> {
         self.current()?;
         self.fence.check(authorization.run, authorization.epoch)?;
-        if self.active_transfer != Some(authorization.permit.operation_id)
+        if self.active_transfer != Some(authorization.permit.operation())
             || Instant::now() >= authorization.deadline
         {
             return Err(DriverError::Fenced);
         }
         let resume = Duration::from_millis(authorization.resume);
+        let preferences = authorization.permit.reliable().map(|facts|
+            ferrex_player_playback::companion_receiver::NativeStartPreferences {
+                paused: facts.desired_state == RuntimeState::Paused,
+                audio_language: facts.track_preferences.audio_language.clone(),
+                subtitle_language: facts.track_preferences.subtitle_language.clone(),
+                subtitles_disabled: facts.track_preferences.subtitles_disabled,
+            }).unwrap_or_default();
         let native = match &authorization.context {
             PlaybackContext::Ordinary { binding } => {
                 TransferNativePending::Ordinary(
                     player
-                        .submit_companion_ordinary_start(
+                        .submit_companion_ordinary_start_with_preferences(
                             authorization.allocation,
-                            authorization.permit.execution_id,
+                            authorization.permit.execution(),
                             binding.clone(),
                             source,
                             resume,
                             authorization.deadline,
+                            preferences,
                         )
                         .map_err(|_| DriverError::Unknown)?,
                 )
             }
             context => TransferNativePending::Channel(
                 player
-                    .submit_companion_channel_start(
+                    .submit_companion_channel_start_with_preferences(
                         authorization.allocation,
-                        authorization.permit.execution_id,
+                        authorization.permit.execution(),
                         super::selected_start::native_channel_context(context)?,
                         source,
                         resume,
                         authorization.deadline,
+                        preferences,
                     )
                     .map_err(|_| DriverError::Unknown)?,
             ),
@@ -1090,7 +1425,7 @@ impl Driver {
         player: &mut PlayerDomainState,
         projector: &mut SnapshotProjector,
     ) -> TransferDestinationReadback {
-        let operation = pending.permit.operation_id;
+        let operation = pending.permit.operation();
         if self.current().is_err()
             || self.fence.check(pending.run, pending.epoch).is_err()
         {
@@ -1114,7 +1449,7 @@ impl Driver {
                 }
                 NativeStartReadback::Started(witness) => {
                     let snapshot = projector
-                        .project_started(&witness, &pending.permit.expected);
+                        .project_started(&witness, pending.permit.expected());
                     (SelectedNativeWitness::Ordinary(witness), snapshot)
                 }
             },
@@ -1136,7 +1471,7 @@ impl Driver {
                     let snapshot = projector.project_channel_started(
                         &witness,
                         pending.context.clone(),
-                        &pending.permit.expected,
+                        pending.permit.expected(),
                     );
                     (
                         SelectedNativeWitness::Channel {
@@ -1150,13 +1485,13 @@ impl Driver {
         };
         let captured = (|| {
             let snapshot = snapshot?;
-            if witness.correlation() != pending.permit.execution_id
+            if witness.correlation() != pending.permit.execution()
                 || witness.context() != pending.context
             {
                 return Err(DriverError::Invalid);
             }
             let request = ObservedCommand {
-                execution_id: pending.permit.execution_id,
+                execution_id: pending.permit.execution(),
                 progress: None,
                 effect: ObservedEffect::Started {
                     context: witness.context(),
@@ -1164,11 +1499,17 @@ impl Driver {
                 },
                 snapshot,
             };
-            let prepared = self
-                .session
-                .connected_observed_transfer(operation, &request)
-                .map_err(DriverError::Transport)?;
+            let source_return = pending.permit.source_return();
+            let prepared = if source_return {
+                self.session
+                    .connected_transfer_source_returned(operation, &request)
+            } else {
+                self.session
+                    .connected_observed_transfer(operation, &request)
+            }
+            .map_err(DriverError::Transport)?;
             Ok(TransferStartedReport {
+                source_return,
                 witness,
                 initial: pending.initial,
                 operation,
@@ -1187,16 +1528,51 @@ impl Driver {
         &mut self,
         report: TransferStartedReport,
     ) -> TransferReportReturn {
-        let result=async {
-            self.current()?;self.fence.check(report.run,report.epoch)?;
-            self.write(Transition::Transfer(T::Observation {operation:report.operation,request:StoredRequest {request:report.request,bytes:report.prepared.body().ok_or(DriverError::Invalid)?.to_vec()}})).await?;
-            self.current()?;self.fence.check(report.run,report.epoch)?;
-            let receipt=match report.prepared.send().await {Ok(r)=>r,Err(e)=>{self.mark_transfer_unknown(report.operation).await?;return Err(DriverError::Transport(e));}};
-            self.write(Transition::Transfer(T::Receipt(receipt.clone()))).await?;
-            if receipt.state!=TransferState::DestinationStarted || !receipt.ownership_committed || receipt.destination_execution_id!=Some(report.witness.correlation())
-                || !matches!(receipt.observed.as_ref(),Some(ObservedEffect::Started {context,..}) if *context==report.witness.context()) {return Err(DriverError::Invalid);}
-            self.active_transfer=None;Ok(receipt)
-        }.await;
+        let result = async {
+            self.current()?;
+            self.fence.check(report.run, report.epoch)?;
+            let stored = StoredRequest {
+                request: report.request,
+                bytes: report
+                    .prepared
+                    .body()
+                    .ok_or(DriverError::Invalid)?
+                    .to_vec(),
+            };
+            let transition = if report.source_return {
+                T::SourceReturnObservation {
+                    operation: report.operation,
+                    request: stored,
+                }
+            } else {
+                T::Observation {
+                    operation: report.operation,
+                    request: stored,
+                }
+            };
+            self.write(Transition::Transfer(transition)).await?;
+            self.current()?;
+            self.fence.check(report.run, report.epoch)?;
+            let receipt = match report.prepared.send().await {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    self.mark_transfer_unknown(report.operation).await?;
+                    return Err(DriverError::Transport(error));
+                }
+            };
+            self.write(Transition::Transfer(T::Receipt(receipt.clone())))
+                .await?;
+            if !transfer_start_observed(
+                &receipt,
+                &report.witness,
+                report.source_return,
+            ) {
+                return Err(DriverError::Invalid);
+            }
+            self.active_transfer = None;
+            Ok(receipt)
+        }
+        .await;
         TransferReportReturn {
             witness: report.witness,
             initial: report.initial,
@@ -1214,30 +1590,39 @@ impl Driver {
         {
             return Err(DriverError::Fenced);
         }
-        let stored = self
+        let record = self
             .transfer_record(operation)
-            .and_then(|r| r.observation.as_ref())
             .ok_or(DriverError::Invalid)?;
+        let source_return = record
+            .source_return_permit
+            .as_ref()
+            .is_some_and(|p| p.execution_id == witness.correlation());
+        let stored = if source_return {
+            record.source_return_observation.as_ref()
+        } else {
+            record.observation.as_ref()
+        }
+        .ok_or(DriverError::Invalid)?;
         if stored.request.execution_id != witness.correlation()
             || !matches!(&stored.request.effect, ObservedEffect::Started {context,..} if *context==witness.context())
         {
             return Err(DriverError::Fenced);
         }
-        let prepared = self
-            .session
-            .connected_observed_transfer(operation, &stored.request)
-            .map_err(DriverError::Transport)?;
+        let prepared = if source_return {
+            self.session
+                .connected_transfer_source_returned(operation, &stored.request)
+        } else {
+            self.session
+                .connected_observed_transfer(operation, &stored.request)
+        }
+        .map_err(DriverError::Transport)?;
         if prepared.body() != Some(stored.bytes.as_slice()) {
             return Err(DriverError::Invalid);
         }
         let receipt = prepared.send().await.map_err(DriverError::Transport)?;
         self.write(Transition::Transfer(T::Receipt(receipt.clone())))
             .await?;
-        if receipt.state != TransferState::DestinationStarted
-            || !receipt.ownership_committed
-            || receipt.destination_execution_id != Some(witness.correlation())
-            || !matches!(&receipt.observed, Some(ObservedEffect::Started {context,..}) if *context==witness.context())
-        {
+        if !transfer_start_observed(&receipt, witness, source_return) {
             return Err(DriverError::Invalid);
         }
         self.active_transfer = None;
@@ -1250,9 +1635,13 @@ impl Driver {
         let result = async {
             self.current()?;
             self.fence.check(authorization.run, authorization.epoch)?;
-            let operation = authorization.permit.operation_id;
+            let operation = authorization.permit.operation();
+            if authorization.permit.source_return() {
+                self.mark_transfer_unknown(operation).await?;
+                return Err(DriverError::Unknown);
+            }
             let request = ReportFailure {
-                execution_id: authorization.permit.execution_id,
+                execution_id: authorization.permit.execution(),
                 kind: FailureKind::BeforeEffect,
             };
             let prepared = self
@@ -1282,8 +1671,9 @@ impl Driver {
             if !receipt.ownership_committed
                 || receipt.target_failed_before_effect.as_ref().is_none_or(
                     |f| {
-                        f.execution_id != authorization.permit.execution_id
-                            || f.expected != authorization.permit.expected.fence
+                        f.execution_id != authorization.permit.execution()
+                            || f.expected
+                                != authorization.permit.expected().fence
                     },
                 )
             {
@@ -1335,5 +1725,25 @@ fn transferred_context_matches(
                 && old.ticket.directive_id != new.ticket.directive_id
         }
         _ => false,
+    }
+}
+
+pub(crate) fn transfer_start_observed(
+    receipt: &TransferReceipt,
+    witness: &SelectedNativeWitness,
+    source_return: bool,
+) -> bool {
+    if source_return {
+        receipt.reliable.as_ref().is_some_and(|f| {
+            f.compensation.as_ref().is_some_and(|c| {
+                c.execution_id == witness.correlation()
+                    && c.state == CompensationState::Observed
+            }) && f.session.context == witness.context()
+        })
+    } else {
+        receipt.state == TransferState::DestinationStarted
+            && receipt.ownership_committed
+            && receipt.destination_execution_id == Some(witness.correlation())
+            && matches!(&receipt.observed, Some(ObservedEffect::Started { context, .. }) if *context == witness.context())
     }
 }

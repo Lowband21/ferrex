@@ -1,5 +1,76 @@
 use super::*;
 #[tokio::test]
+async fn stop_joins_borrowed_transfer_driver_without_clearing_historical_effect()
+ {
+    let receiver =
+        super::super::driver::tests::receiver("http://fixture.invalid".into())
+            .await;
+    let temporary = tempfile::tempdir().unwrap();
+    let mut runtime =
+        Runtime::open(receiver, temporary.path().join("receiver"))
+            .await
+            .unwrap();
+    let permit = super::super::driver::tests::historical_permit(
+        runtime.driver.as_mut().unwrap(),
+    )
+    .await;
+    runtime
+        .driver
+        .as_mut()
+        .unwrap()
+        .mark_unknown(permit.operation_id)
+        .await
+        .unwrap();
+    let before = runtime.driver.as_ref().unwrap().snapshot().records
+        [&permit.operation_id]
+        .clone();
+    runtime.transfer_admission = true;
+    let driver = runtime.driver.take().unwrap();
+    let old_gate = runtime.receiver.effect_fence().local_gate();
+    let mut player = PlayerDomainState::default();
+    runtime.request_transfer_stop(&mut player);
+    assert!(
+        runtime
+            .receiver
+            .effect_fence()
+            .check(runtime.identity().run_id, old_gate)
+            .is_err(),
+        "Stop fences authorizations even while an HTTP task owns the only driver"
+    );
+    assert!(
+        runtime.driver.is_none(),
+        "Stop must not manufacture a second executor"
+    );
+    let completed = Message::Completed(Completion {
+        run: runtime.identity().run_id,
+        value: Arc::new(Mutex::new(Some((
+            driver,
+            IoOutcome::Transfer(Box::new(
+                transfer::TransferIo::SourceAuthorized(Err(
+                    DriverError::Unknown,
+                )),
+            )),
+        )))),
+    });
+    drop(runtime.update(completed, &mut player, None));
+    let driver = runtime.driver.take().unwrap();
+    assert_eq!(
+        driver.snapshot().records[&permit.operation_id],
+        before,
+        "cancelled input does not erase an already-dispatched unknown effect"
+    );
+    assert!(driver.snapshot().records[&permit.operation_id].unknown);
+    assert!(
+        player.video_opt.is_none(),
+        "late transfer completion cannot allocate or load"
+    );
+    assert!(
+        !runtime.input_requires_transfer_resolution(),
+        "navigation no longer queues behind stopped work"
+    );
+    driver.close().await.unwrap();
+}
+#[tokio::test]
 async fn companion_receiver_runtime_duplicate_root_completion_is_consumed_once()
 {
     let receiver =

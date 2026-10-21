@@ -175,7 +175,14 @@ pub struct ReenrollmentOrigin {
     pub cas: Option<ReenrollmentCas>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NativeStopRecord {
+    pub request: StoredRequest<StoppedReceiverPlayback>,
+    pub authority: Option<ReceiverPlaybackAuthority>,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_stops: Option<BTreeMap<Uuid, NativeStopRecord>>,
     pub epoch: Option<EpochRecord>,
     pub scope: Scope,
     pub version: u64,
@@ -202,6 +209,14 @@ pub struct Snapshot {
     pub reenrollment: Option<ReenrollmentOrigin>,
 }
 impl Snapshot {
+    pub fn native_generation_retired(&self, generation: u64) -> bool {
+        self.native_stops.iter().flat_map(|m| m.values()).any(|r| {
+            r.authority.is_some()
+                && r.request.request.expected.local_generation >= generation
+                && Some(r.request.request.expected.incarnation)
+                    == self.scope.incarnation
+        })
+    }
     pub fn record_count(&self) -> usize {
         self.records.len()
             + self.boundaries.as_ref().map_or(0, BTreeMap::len)
@@ -235,6 +250,11 @@ impl Snapshot {
 }
 #[derive(Debug, Clone)]
 pub enum Transition {
+    NativeStopPrepared(StoredRequest<StoppedReceiverPlayback>),
+    NativeStopped {
+        executor: Uuid,
+        authority: ReceiverPlaybackAuthority,
+    },
     Transfer(TransferTransition),
     Replacement(ReplacementTransition),
     Boundary(BoundaryTransition),
@@ -601,6 +621,7 @@ impl Store {
             fs::create_dir(&directory)
                 .map_err(|_| JournalError::Unavailable)?;
             let snapshot = Snapshot {
+                native_stops: None,
                 epoch: None,
                 scope,
                 version: 0,
@@ -735,6 +756,7 @@ impl Store {
             fs::create_dir(&directory)
                 .map_err(|_| JournalError::Unavailable)?;
             let snapshot = Snapshot {
+                native_stops: None,
                 scope,
                 version: 0,
                 cursor: 0,
@@ -845,6 +867,7 @@ impl Store {
             fs::create_dir(&directory)
                 .map_err(|_| JournalError::Unavailable)?;
             let snapshot = Snapshot {
+                native_stops: None,
                 scope,
                 version: 0,
                 cursor: 0,
@@ -908,6 +931,73 @@ fn apply(
     transition: Transition,
 ) -> Result<(), JournalError> {
     match transition {
+        Transition::NativeStopPrepared(request) => {
+            validate_bytes(&request)?;
+            let r = &request.request;
+            let proof = &r.closed_executor;
+            let executor = snapshot
+                .executor
+                .as_ref()
+                .filter(|e| e.instance_id == proof.executor_instance_id)
+                .or_else(|| {
+                    snapshot
+                        .closed_executors
+                        .as_ref()?
+                        .get(&proof.executor_instance_id)
+                })
+                .ok_or(JournalError::Conflict)?;
+            if Some(r.expected.incarnation) != snapshot.scope.incarnation
+                || executor.local_generation != r.expected.local_generation
+                || executor.closed_at != Some(proof.dispatch_barrier)
+                || executor.dispatch_sequence != proof.drained_through
+                || proof.dispatch_barrier != proof.drained_through
+                || r.snapshot.fence.local_generation
+                    <= r.expected.local_generation
+                || r.snapshot.fence.control_epoch
+                    != r.expected
+                        .control_epoch
+                        .checked_add(1)
+                        .ok_or(JournalError::Capacity)?
+                || r.snapshot.state != RuntimeState::Idle
+                || r.snapshot.context.is_some()
+            {
+                return Err(JournalError::Conflict);
+            }
+            let stops = snapshot.native_stops.get_or_insert_with(BTreeMap::new);
+            if let Some(old) = stops.get(&proof.executor_instance_id) {
+                if old.request != request {
+                    return Err(JournalError::Conflict);
+                }
+            } else {
+                stops.insert(
+                    proof.executor_instance_id,
+                    NativeStopRecord {
+                        request,
+                        authority: None,
+                    },
+                );
+            }
+        }
+        Transition::NativeStopped {
+            executor,
+            authority,
+        } => {
+            let record = snapshot
+                .native_stops
+                .as_mut()
+                .and_then(|m| m.get_mut(&executor))
+                .ok_or(JournalError::Conflict)?;
+            if authority.incarnation
+                != record.request.request.expected.incarnation
+                || authority.session.is_some()
+                || authority.context.is_some()
+                || authority.control_epoch
+                    != record.request.request.snapshot.fence.control_epoch
+            {
+                return Err(JournalError::Conflict);
+            }
+            record.authority = Some(authority);
+        }
         Transition::Transfer(t) => transfer::apply_transfer(snapshot, t)?,
         Transition::Replacement(t) => {
             replacement::apply_replacement(snapshot, t)?

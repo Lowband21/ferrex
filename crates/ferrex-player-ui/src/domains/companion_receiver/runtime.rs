@@ -40,6 +40,15 @@ pub enum CommandRetirement {
 }
 #[derive(Debug)]
 pub struct Runtime {
+    native_allocation_requested: bool,
+    native_allocation_refused: bool,
+    process_lease: Option<Arc<super::process_lifetime::ProcessLease>>,
+    process_ready: bool,
+    reliable_connection: bool,
+    next_process_registration: Instant,
+    last_failure: Option<ferrex_player_api::companion::CompanionError>,
+    stop_expected: Option<ReceiverFence>,
+    stopped_authority: Option<ReceiverPlaybackAuthority>,
     receiver: Receiver,
     driver: Option<Driver>,
     projector: Option<SnapshotProjector>,
@@ -56,6 +65,7 @@ pub struct Runtime {
     recovery_read_cursor: usize,
     transfer_join_running: bool,
     transfer_input_waiting: bool,
+    transfer_stop_requested: bool,
     transfer_admission: bool,
     pending: Option<PendingExecution>,
     status: RuntimeStatus,
@@ -159,6 +169,14 @@ pub struct Completion {
 }
 #[derive(Debug)]
 enum IoOutcome {
+    #[cfg(all(feature = "mpv", target_os = "linux"))]
+    NativeAllocated(Result<ferrex_player_playback::companion_receiver::PreparedEmptyNativeRuntime, ferrex_player_playback::companion_receiver::ReceiverRejection>),
+    NativeStopped {
+        proof: RetiredExecutor,
+        result:
+            Result<(ReceiverPlaybackAuthority, AcknowledgedEpoch), DriverError>,
+    },
+    ProcessReady(Result<(), DriverError>),
     WorkerClosed(Result<RetiredExecutor, DriverError>),
     WorkerRotated {
         proof: RetiredExecutor,
@@ -253,6 +271,15 @@ impl Runtime {
         };
         let now = Instant::now();
         Self {
+            native_allocation_requested: false,
+            native_allocation_refused: false,
+            process_lease: None,
+            process_ready: false,
+            reliable_connection: false,
+            next_process_registration: now,
+            last_failure: None,
+            stop_expected: None,
+            stopped_authority: None,
             receiver,
             driver: Some(driver),
             projector: None,
@@ -269,6 +296,7 @@ impl Runtime {
             recovery_read_cursor: 0,
             transfer_join_running: false,
             transfer_input_waiting: false,
+            transfer_stop_requested: false,
             transfer_admission: false,
             pending: None,
             status,
@@ -391,6 +419,104 @@ impl Runtime {
     pub fn status(&self) -> RuntimeStatus {
         self.status
     }
+    pub(super) fn empty_native_runtime(
+        &mut self,
+        player: &mut PlayerDomainState,
+    ) -> Result<
+        AllocatedNativeRuntime,
+        ferrex_player_playback::companion_receiver::ReceiverRejection,
+    > {
+        #[cfg(all(feature = "mpv", target_os = "linux"))]
+        {
+            if let Ok(allocation) = player.capture_empty_companion_runtime() {
+                return Ok(allocation);
+            }
+            if player.native_owner_identity().is_none()
+                && !self.native_allocation_refused
+            {
+                self.native_allocation_requested = true;
+            }
+            Err(ferrex_player_playback::companion_receiver::ReceiverRejection::Unavailable)
+        }
+        #[cfg(not(all(feature = "mpv", target_os = "linux")))]
+        {
+            player.allocate_empty_companion_runtime()
+        }
+    }
+    pub fn live_control_epoch_current(&self, epoch: u64) -> bool {
+        !self.local_intent_pending
+            && self.stop_expected.is_none()
+            && self
+                .projector
+                .as_ref()
+                .is_some_and(|p| p.control_epoch() == epoch)
+    }
+    pub fn project_live_snapshot(
+        &mut self,
+        player: &mut PlayerDomainState,
+        context: Option<PlaybackContext>,
+    ) -> Option<ReceiverSnapshot> {
+        let projector = self.projector.as_mut()?;
+        // A getter witness may already be sealed while waiting for the next
+        // tick. A later passive frame cannot replace that correlated sample.
+        if self.pending.is_some()
+            || self.pending_selected.is_some()
+            || self.pending_queue_start.is_some()
+            || matches!(
+                self.transfer_work,
+                Some(
+                    transfer::TransferWork::SourcePending(_)
+                        | transfer::TransferWork::ReplacementPending(_)
+                        | transfer::TransferWork::DestinationPending(_)
+                )
+            )
+        {
+            return projector.latest().cloned();
+        }
+        let projected = if let Some(context) = context {
+            projector
+                .project(player.companion_readback().ok()?, context)
+                .map(|p| p.snapshot().clone())
+        } else if let Some(allocation) = self.idle_allocation.as_ref() {
+            projector
+                .project_empty(
+                    player.read_empty_companion_runtime(allocation).ok()?,
+                    self.idle_capabilities.as_deref().unwrap_or(&[]),
+                )
+                .map(|p| p.snapshot().clone())
+        } else {
+            return None;
+        };
+        match projected {
+            Ok(snapshot) => Some(snapshot),
+            Err(DriverError::EpochSynchronizationRequired) => {
+                if !self.local_intent_pending {
+                    self.receiver.effect_fence().invalidate();
+                    self.local_intent_pending = true;
+                }
+                None
+            }
+            Err(_) => None,
+        }
+    }
+    pub fn take_stopped_authority(
+        &mut self,
+    ) -> Option<ReceiverPlaybackAuthority> {
+        self.stopped_authority.take()
+    }
+    pub fn process_lifetime(
+        &mut self,
+        lease: Option<Arc<super::process_lifetime::ProcessLease>>,
+        reliable: bool,
+    ) {
+        self.process_lease = lease;
+        self.reliable_connection = reliable;
+    }
+    pub fn take_failure(
+        &mut self,
+    ) -> Option<ferrex_player_api::companion::CompanionError> {
+        self.last_failure.take()
+    }
     /// Foundation calls this only after installing every normal SDK producer,
     /// acknowledgement and original EOF continuation hook in its real root.
     pub fn normal_boundary_reporters_installed(
@@ -441,10 +567,16 @@ impl Runtime {
         if let Some(work) = self.transfer_work.take() {
             match work {
                 transfer::TransferWork::SourcePending(p) => p.abandon(player),
+                transfer::TransferWork::ReplacementPending(p) => {
+                    p.abandon(player)
+                }
                 transfer::TransferWork::DestinationPending(p) => {
                     p.abandon(player)
                 }
                 transfer::TransferWork::SourceClosing { pending, .. }
+                | transfer::TransferWork::ReplacementClosing {
+                    pending, ..
+                }
                 | transfer::TransferWork::DestinationClosing {
                     pending, ..
                 } => {
@@ -455,7 +587,11 @@ impl Runtime {
                 | transfer::TransferWork::DestinationClosed { proof, .. }
                 | transfer::TransferWork::DestinationAllocated {
                     proof, ..
-                } => {
+                }
+                | transfer::TransferWork::SourceReturnAllocated {
+                    proof, ..
+                }
+                | transfer::TransferWork::ReplacementClosed { proof, .. } => {
                     if player.native_owner_identity()
                         == Some(proof.native_owner())
                         || player.native_owner_identity().is_none()
@@ -1111,6 +1247,7 @@ impl Runtime {
     pub fn local_intent(&mut self, player: &mut PlayerDomainState) {
         self.local_intent_pending = true;
         self.local_allocation_blocked = false;
+        self.native_allocation_refused = false;
         self.receiver.effect_fence().invalidate();
         player.invalidate_companion_execution();
     }
@@ -1228,9 +1365,73 @@ impl Runtime {
             return Task::none();
         };
         player.retain_companion_worker_join(driver.native_owner());
-        if let Some(proof) = self.local_closed.take() {
+        if self.reliable_connection && !self.process_ready {
+            if Instant::now() < self.next_process_registration {
+                self.driver = Some(driver);
+                return Task::none();
+            }
+            let Some(lease) = self.process_lease.clone() else {
+                self.driver = Some(driver);
+                return Task::none();
+            };
+            self.next_process_registration =
+                Instant::now() + Duration::from_secs(5);
+            let expected = ReceiverFence {
+                incarnation: self.identity().incarnation,
+                control_epoch: self
+                    .projector
+                    .as_ref()
+                    .map_or(0, SnapshotProjector::control_epoch),
+                local_generation: player.playback_generation.get().max(1),
+            };
+            let run = self.identity().run_id;
+            return task(run, async move {
+                let result =
+                    driver.enable_reliable_process(lease, expected).await;
+                (driver, IoOutcome::ProcessReady(result))
+            });
+        }
+        #[cfg(all(feature = "mpv", target_os = "linux"))]
+        if self.native_allocation_requested {
+            self.native_allocation_requested = false;
+            let run = self.identity().run_id;
+            if let Ok(request) = player.reserve_empty_companion_runtime() {
+                return task(run, async move {
+                    // This is an empty decoder with no playback authority. A
+                    // timed-out/obsolete build is never installed or loaded.
+                    let built =
+                        tokio::task::spawn_blocking(move || request.build());
+                    let result = match tokio::time::timeout(Duration::from_secs(5), built).await {
+                        Ok(Ok(result)) => result,
+                        _ => Err(ferrex_player_playback::companion_receiver::ReceiverRejection::Expired),
+                    };
+                    (driver, IoOutcome::NativeAllocated(result))
+                });
+            }
+        }
+        if let Some(mut proof) = self.local_closed.take() {
+            if (self.transfer_stop_requested || self.stop_expected.is_some())
+                && !proof.native_quiescence().worker_joined()
+            {
+                // Stop may follow an earlier command-drain boundary. That old
+                // quiescence is not proof that its output worker has stopped.
+                let Some(joined) =
+                    player.take_companion_worker_join(proof.native_owner())
+                else {
+                    self.local_closed = Some(proof);
+                    self.driver = Some(driver);
+                    return Task::none();
+                };
+                if proof.adopt_worker_join(joined).is_err() {
+                    self.local_closed = Some(proof);
+                    self.driver = Some(driver);
+                    self.retirement_hard_refusal = true;
+                    return Task::none();
+                }
+            }
             if self.local_allocation_blocked
                 && player.native_owner_identity().is_none()
+                && player.current_media_id.is_some()
             {
                 self.local_closed = Some(proof);
                 return self.wait_closed_native(driver);
@@ -1239,12 +1440,12 @@ impl Runtime {
                 .ordinary_observations
                 .values()
                 .any(|q| q.pending().is_some());
-            if pending_sdk {
+            if pending_sdk && self.stop_expected.is_none() {
                 self.local_closed = Some(proof);
                 return self.wait_closed_native(driver);
             }
             if player.native_owner_identity().is_none() {
-                match player.allocate_empty_companion_runtime() {
+                match self.empty_native_runtime(player) {
                     Ok(allocation) => self.idle_allocation = Some(allocation),
                     Err(_) => {
                         self.local_allocation_blocked = true;
@@ -1262,6 +1463,46 @@ impl Runtime {
             };
             let run = self.identity().run_id;
             self.local_allocation_blocked = false;
+            if let Some(expected) = self.stop_expected.clone() {
+                let projected = self
+                    .idle_allocation
+                    .as_ref()
+                    .ok_or(DriverError::Unavailable)
+                    .and_then(|allocation| {
+                        let native = player
+                            .read_empty_companion_runtime(allocation)
+                            .map_err(|_| DriverError::Fenced)?;
+                        self.projector
+                            .as_mut()
+                            .ok_or(DriverError::Unavailable)?
+                            .project_empty(
+                                native,
+                                &[
+                                    ContextKind::Ordinary,
+                                    ContextKind::FiniteChannel,
+                                    ContextKind::PersonalChannel,
+                                ],
+                            )
+                    });
+                let Ok(projected) = projected else {
+                    self.local_closed = Some(proof);
+                    self.driver = Some(driver);
+                    return Task::none();
+                };
+                let mut snapshot = projected.snapshot().clone();
+                let Some(epoch) = expected.control_epoch.checked_add(1) else {
+                    self.local_closed = Some(proof);
+                    self.driver = Some(driver);
+                    return Task::none();
+                };
+                snapshot.fence.control_epoch = epoch;
+                return task(run, async move {
+                    let result = driver
+                        .report_native_stop(&proof, expected, snapshot)
+                        .await;
+                    (driver, IoOutcome::NativeStopped { proof, result })
+                });
+            }
             return task(run, async move {
                 let result = driver.rotate_native_executor(&proof, next).await;
                 (driver, IoOutcome::WorkerRotated { proof, result })
@@ -1517,6 +1758,16 @@ impl Runtime {
         {
             return Task::none();
         }
+        if matches!(
+            &message,
+            Message::RetryPresence
+                | Message::RetrySelectedAllocation
+                | Message::RetryQueueAllocation
+                | Message::RetryTransferAllocation
+                | Message::RetrySourceAllocation
+        ) {
+            self.native_allocation_refused = false;
+        }
         match message {
             Message::RetryTransferAllocation => {
                 if self.status!=RuntimeStatus::Revoked && matches!(self.transfer_work,Some(transfer::TransferWork::SourceWatching {released:true,..}|transfer::TransferWork::DestinationClosed {..}|transfer::TransferWork::DestinationAllocated {..})) {self.status=RuntimeStatus::Ready;}
@@ -1655,7 +1906,11 @@ impl Runtime {
                     owner == Some(held.witness.owner())
                         && driver
                             .transfer_record(operation)
-                            .and_then(|r| r.observation.as_ref())
+                            .and_then(|r| {
+                                r.source_return_observation
+                                    .as_ref()
+                                    .or(r.observation.as_ref())
+                            })
                             .is_some_and(|o| {
                                 o.request.execution_id
                                     == held.witness.correlation()
@@ -1748,6 +2003,75 @@ impl Runtime {
                     return Task::none();
                 };
                 let mut outcome = match outcome {
+                    #[cfg(all(feature = "mpv", target_os = "linux"))]
+                    IoOutcome::NativeAllocated(result) => {
+                        if self.status != RuntimeStatus::Revoked {
+                            let result = result.and_then(|prepared| {
+                                player.install_empty_companion_runtime(prepared)
+                            });
+                            match result {
+                                Ok(allocation) => {
+                                    self.idle_allocation = Some(allocation);
+                                    self.status = RuntimeStatus::Ready;
+                                    self.local_allocation_blocked = false;
+                                    if let Some(source) =
+                                        self.eof_source.as_mut()
+                                    {
+                                        source.cleanup_blocked = false;
+                                    }
+                                }
+                                Err(ferrex_player_playback::companion_receiver::ReceiverRejection::BindingChanged) => {
+                                    // A newer local intent owns this state. Its
+                                    // obsolete empty build has no authority and
+                                    // cannot make that newer intent unavailable.
+                                    self.status = RuntimeStatus::Ready;
+                                }
+                                Err(_) => {
+                                    self.native_allocation_refused = true;
+                                    self.status = RuntimeStatus::Unavailable;
+                                }
+                            }
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
+                    IoOutcome::NativeStopped { proof, result } => {
+                        match result {
+                            Ok((authority, ack)) => {
+                                if self.projector.as_mut().is_some_and(|p| {
+                                    p.acknowledge_epoch(ack).is_ok()
+                                }) {
+                                    self.stop_expected = None;
+                                    self.local_intent_pending = false;
+                                    self.transfer_stop_requested = false;
+                                    self.transfer_admission = false;
+                                    self.transfer_input_waiting = false;
+                                    self.stopped_authority = Some(authority);
+                                    self.status = RuntimeStatus::Ready;
+                                } else {
+                                    self.status = RuntimeStatus::NeedsRecovery;
+                                }
+                            }
+                            Err(DriverError::Transport(error)) => {
+                                self.last_failure = Some(error);
+                                self.status = RuntimeStatus::NeedsRecovery;
+                            }
+                            Err(_) => {
+                                self.status = RuntimeStatus::NeedsRecovery
+                            }
+                        }
+                        self.local_closed = Some(proof);
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
+                    IoOutcome::ProcessReady(result) => {
+                        self.process_ready = result.is_ok();
+                        if let Err(DriverError::Transport(error)) = result {
+                            self.last_failure = Some(error);
+                        }
+                        self.driver = Some(driver);
+                        return Task::none();
+                    }
                     IoOutcome::WorkerClosed(result) => {
                         match result {
                             Ok(proof)
@@ -1770,6 +2094,8 @@ impl Runtime {
                         return Task::none();
                     }
                     IoOutcome::WorkerRotated { proof, result } => {
+                        let stopped_worker_joined = result.is_ok()
+                            && proof.native_quiescence().worker_joined();
                         if let Err(proof) = self.retain_closed_executor(proof) {
                             self.local_closed = Some(proof);
                             self.retirement_hard_refusal = true;
@@ -1780,6 +2106,15 @@ impl Runtime {
                             } else {
                                 RuntimeStatus::NeedsRecovery
                             };
+                        }
+                        if stopped_worker_joined {
+                            // The sole Driver has joined every earlier transfer
+                            // completion and the old native worker is gone. A
+                            // new generation may admit a fresh explicit intent;
+                            // durable unknown effects remain in the journal.
+                            self.transfer_stop_requested = false;
+                            self.transfer_admission = false;
+                            self.transfer_input_waiting = false;
                         }
                         self.driver = Some(driver);
                         return Task::none();

@@ -677,6 +677,7 @@ where
     if matches!(
         &message,
         PlayerMessage::PlayPersonalChannelDirective { .. }
+            | PlayerMessage::Pause
             | PlayerMessage::PlayIdentifiedOrdinary { .. }
             | PlayerMessage::PlayChannelDirective { .. }
             | PlayerMessage::PlayMedia(_)
@@ -788,6 +789,12 @@ where
                 _ => {}
             }
             suspend_channel_control(state);
+            if matches!(command, ChannelCommand::Exit { .. }) {
+                // The checkpoint was captured above. Explicit Stop/Back must
+                // close native output before the channel HTTP receipt returns.
+                state.stop_native_playback();
+                clear_stopped_selection(state);
+            }
             return DomainUpdateResult::task(bound_channel_command_task::<P>(
                 state, command,
             ));
@@ -2904,6 +2911,18 @@ fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
     sequence_tasks([progress, P::ordinary_viewing_recovery(binding)])
 }
 
+fn clear_stopped_selection(state: &mut PlayerDomainState) {
+    // Keep the already-enqueued normal observation reporters and immutable
+    // request bytes. A stopped native selection must not block creation of the
+    // empty successor runtime while those independent writes are in flight.
+    state.current_media = None;
+    state.current_media_id = None;
+    state.identified_playback = None;
+    state.pending_identified_playback = None;
+    state.pending_channel_ticket = None;
+    state.playback_context = PlaybackContext::default();
+}
+
 fn reported_progress_task<P: PlaybackUpdatePort + 'static>(
     media_id: MediaID,
     position: f64,
@@ -2986,6 +3005,7 @@ fn begin_ordinary_exit<P: PlaybackUpdatePort + 'static>(
     state.is_resolving_stream_url = false;
     state.is_loading_video = false;
     close_video(state);
+    clear_stopped_selection(state);
     state.clear_external_playback();
     Task::batch([
         identified,
@@ -5895,7 +5915,8 @@ mod tests {
             )),
             PlayerMessage::SeekRelease,
         ] {
-            assert!(record_update(&mut state, &mut ui, message).is_empty());
+            let records = record_update(&mut state, &mut ui, message);
+            assert!(records.is_empty(), "unexpected cancelled-drag output: {records:?}");
             assert!(!state.dragging);
             assert_eq!(state.last_valid_position, 0.0);
             assert_eq!(state.playback_attempt, attempt);

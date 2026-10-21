@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub mod driver;
 mod enrollment;
 pub mod journal;
+pub(crate) mod process_lifetime;
 pub mod projection;
 pub mod runtime;
 pub mod shell;

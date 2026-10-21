@@ -3,6 +3,183 @@ use super::*;
 use ferrex_core::api::types::companion::connected::*;
 const ROOT: &str = "/api/v1/companion/connected";
 impl CompanionSession {
+    pub fn connected_reconcile_previous_executor(
+        &self,
+        incarnation: Uuid,
+        request: &ReconcileExecutorClosure,
+    ) -> Result<PreparedCompanion<ExecutorClosureReconciliation>> {
+        self.connected_write(
+            Method::POST,
+            format!(
+                "{ROOT}/receivers/{incarnation}/reconcile-previous-executor"
+            ),
+            request,
+        )
+    }
+    pub fn connected_separate_start(
+        &self,
+        request: &SubmitSeparatePlayback,
+    ) -> Result<PreparedCompanion<CommandReceipt>> {
+        if !request.acknowledge_previous_output_may_continue
+            || request.blocker_operation_id.is_nil()
+            || request.expected_blocker_sequence == 0
+            || !matches!(
+                request.command.action,
+                Action::PlaySelected {
+                    placement: Placement::Now,
+                    ..
+                }
+            )
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/separate-starts"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", request.command.operation_id))
+    }
+    pub fn connected_own_authority(
+        &self,
+        incarnation: Uuid,
+    ) -> Result<PreparedCompanion<ReceiverPlaybackAuthority>> {
+        self.read(format!("{ROOT}/receivers/{incarnation}/authority"))
+            .map(|p| p.expect_id("/incarnation", incarnation))
+    }
+    pub fn connected_stopped(
+        &self,
+        incarnation: Uuid,
+        request: &StoppedReceiverPlayback,
+    ) -> Result<PreparedCompanion<ReceiverPlaybackAuthority>> {
+        if request.expected.incarnation != incarnation
+            || request.snapshot.fence.incarnation != incarnation
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/receivers/{incarnation}/stopped"),
+            request,
+        )
+        .map(|p| p.expect_id("/incarnation", incarnation))
+    }
+    pub fn connected_reliable_capabilities(
+        &self,
+    ) -> Result<PreparedCompanion<ConnectedServiceCapabilities>> {
+        self.read(format!("{ROOT}/capabilities?reliable_transfer_version=2"))
+    }
+    pub fn connected_transfer_preflight(
+        &self,
+        operation: Uuid,
+    ) -> Result<PreparedCompanion<TransferPreflightDescriptor>> {
+        self.read(format!("{ROOT}/transfers/{operation}/preflight"))
+            .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_register_executor(
+        &self,
+        incarnation: Uuid,
+        request: &RegisterReceiverExecutor,
+    ) -> Result<PreparedCompanion<RegisterReceiverExecutor>> {
+        if incarnation.is_nil()
+            || request.executor_instance_id.is_nil()
+            || request.reliable_transfer_version != RELIABLE_TRANSFER_VERSION
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/receivers/{incarnation}/executor"),
+            request,
+        )
+        .map(|p| {
+            p.expect_id("/request_id", request.request_id).expect_id(
+                "/executor_instance_id",
+                request.executor_instance_id,
+            )
+        })
+    }
+    pub fn connected_playback_session(
+        &self,
+        grant: Uuid,
+    ) -> Result<PreparedCompanion<Option<PlaybackSession>>> {
+        self.read(format!("{ROOT}/grants/{grant}/session"))
+            .map(|p| p.optional())
+    }
+    pub fn connected_submit_move(
+        &self,
+        request: &SubmitReliableTransfer,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(Method::POST, format!("{ROOT}/moves"), request)
+            .map(|p| {
+                p.expect_id("/operation_id", request.transfer.operation_id)
+            })
+    }
+    pub fn connected_destination_ready(
+        &self,
+        operation: Uuid,
+        request: &ReadyTransferDestination,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/destination-ready"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", operation))
+    }
+    pub fn connected_close_previous_executor(
+        &self,
+        incarnation: Uuid,
+        request: &ClosePreviousExecutor,
+    ) -> Result<PreparedCompanion<ExecutorClosureFacts>> {
+        if incarnation.is_nil()
+            || request.previous_incarnation == incarnation
+            || request.previous_incarnation != request.expected.incarnation
+        {
+            return Err(CompanionError::new(
+                Failure::InvalidRequest,
+                Delivery::NotDispatched,
+            ));
+        }
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/receivers/{incarnation}/close-previous-executor"),
+            request,
+        )
+    }
+    pub fn connected_restore_transfer_source(
+        &self,
+        operation: Uuid,
+        request: &RestoreTransferSource,
+    ) -> Result<PreparedCompanion<TransferSourceReturnReply>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/restore-source"),
+            request,
+        )
+        .map(|p| p.expect_id("/receipt/operation_id", operation))
+    }
+    pub fn connected_transfer_source_returned(
+        &self,
+        operation: Uuid,
+        request: &ObservedCommand,
+    ) -> Result<PreparedCompanion<TransferReceipt>> {
+        self.connected_write(
+            Method::POST,
+            format!("{ROOT}/transfers/{operation}/source-returned"),
+            request,
+        )
+        .map(|p| p.expect_id("/operation_id", operation))
+    }
     fn connected_write<T: DeserializeOwned>(
         &self,
         method: Method,

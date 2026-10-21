@@ -30,6 +30,7 @@ async fn transfer_lost_prepare_cannot_use_original_empty_executor_or_erase_targe
         destination_placement: Placement::Now,
     };
     let mut receipt = TransferReceipt {
+        reliable: None,
         version: 1,
         operation_id: operation,
         destination_operation_id,

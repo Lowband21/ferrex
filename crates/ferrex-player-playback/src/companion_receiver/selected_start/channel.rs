@@ -63,6 +63,26 @@ impl PlayerDomainState {
         resume: Duration,
         deadline: Instant,
     ) -> Result<PendingNativeChannelStart, ReceiverRejection> {
+        self.submit_companion_channel_start_with_preferences(
+            ticket,
+            correlation,
+            context,
+            source,
+            resume,
+            deadline,
+            NativeStartPreferences::default(),
+        )
+    }
+    pub fn submit_companion_channel_start_with_preferences(
+        &mut self,
+        ticket: AllocatedNativeRuntime,
+        correlation: Uuid,
+        context: ReceiverPlaybackContext,
+        source: PlaybackSource,
+        resume: Duration,
+        deadline: Instant,
+        preferences: NativeStartPreferences,
+    ) -> Result<PendingNativeChannelStart, ReceiverRejection> {
         self.read_empty_companion_runtime(&ticket)?;
         let media = media(&context).ok_or(ReceiverRejection::Unsupported)?;
         if correlation.is_nil()
@@ -75,12 +95,16 @@ impl PlayerDomainState {
         {
             return Err(ReceiverRejection::InvalidCorrelation);
         }
-        self.video_opt.as_mut().unwrap().submit_companion_start(
-            correlation,
-            &source,
-            resume,
-            deadline,
-        )?;
+        self.video_opt
+            .as_mut()
+            .unwrap()
+            .submit_companion_start_with_preferences(
+                correlation,
+                &source,
+                resume,
+                deadline,
+                preferences,
+            )?;
         self.current_media_id = Some(media);
         self.set_playback_source(source);
         self.companion_start_unconfirmed = true;
