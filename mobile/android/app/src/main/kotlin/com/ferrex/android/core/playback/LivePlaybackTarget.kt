@@ -60,9 +60,13 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
         if (request.id in seen) return
         if (!active || deadline <= now() || requests.size >= 64 || seen.size >= 256) { result(request.id, LiveOutcome.Rejected, null); return }
         val ownership = authority()
-        if ((request.session != null || request.controlEpoch != 0L) &&
-            (ownership == null || ownership.incarnation != request.incarnation || ownership.session != request.session ||
-                ownership.controlEpoch != request.controlEpoch || request.action != LiveControl.Stop && !transferContextCompatible(ownership.context, host.context?.toReceiverWireContext()))) {
+        fun authorityCurrent(): Boolean = if (request.session == null && request.controlEpoch == 0L) true else {
+            val current = authority()
+            current != null && current.incarnation == request.incarnation && current.session == request.session &&
+                current.controlEpoch == request.controlEpoch && (request.action == LiveControl.Stop ||
+                transferContextCompatible(current.context, host.context?.toReceiverWireContext()))
+        }
+        if (!authorityCurrent()) {
             result(request.id, LiveOutcome.Rejected, null); return
         }
         if (request.action == LiveControl.Stop) {
@@ -103,43 +107,40 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
         val connection = connectionGeneration
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val admitted = CompletableDeferred<Boolean>()
-                var appliedPlayer: ExoPlayer? = null
-                var seekAfter = 0L
-                host.dispatchOrdinary(expectedGeneration,
-                    changesSource = action != LiveControl.Pause && action !is LiveControl.Volume && action !is LiveControl.Muted,
-                    stillCurrent = { isActive && active && connection == connectionGeneration && now() < deadline && (expectedGeneration == null || host.player === player) },
-                    completed = { admitted.complete(it) }) {
-                    val player = host.player as? ExoPlayer ?: return@dispatchOrdinary
-                    appliedPlayer = player
-                    when (action) {
-                        LiveControl.Play -> if (host.context != null) player.play()
-                        LiveControl.Pause -> player.pause()
-                        LiveControl.Stop -> error("Stop uses the priority native closure path")
-                        is LiveControl.Seek -> {
-                            seekAfter = host.receiverActualPositions.retained(host.nativeGeneration)?.eventSequence ?: 0
-                            player.seekTo(action.positionMs)
-                        }
-                        is LiveControl.Volume -> host.setVolume(action.level / 1000f)
-                        is LiveControl.Muted -> host.setMuted(action.muted)
-                        is LiveControl.Audio, is LiveControl.Subtitle -> {
-                            val type = if (action is LiveControl.Audio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
-                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(type)
-                                .setTrackTypeDisabled(type, track == null).apply { if (track != null) addOverride(track) }.build()
-                        }
+                val admitted = CompletableDeferred<PlaybackControlResult>()
+                val seekAfter = host.receiverActualPositions.retained(generation)?.eventSequence ?: 0
+                val control = when (action) {
+                    LiveControl.Play -> PlaybackControl.SetPlaying(true)
+                    LiveControl.Pause -> PlaybackControl.SetPlaying(false)
+                    LiveControl.Stop -> error("Stop uses the priority native closure path")
+                    is LiveControl.Seek -> PlaybackControl.Seek(action.positionMs)
+                    is LiveControl.Volume -> PlaybackControl.Volume(action.level / 1000f)
+                    is LiveControl.Muted -> PlaybackControl.Muted(action.muted)
+                    is LiveControl.Audio, is LiveControl.Subtitle -> {
+                        val type = if (action is LiveControl.Audio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+                        PlaybackControl.Tracks(player.trackSelectionParameters.buildUpon().clearOverridesOfType(type)
+                            .setTrackTypeDisabled(type, track == null).apply { if (track != null) addOverride(track) }.build())
                     }
                 }
-                if (withTimeoutOrNull((deadline - now()).coerceAtLeast(1)) { admitted.await() } != true) {
-                    if (connection == connectionGeneration) result(request.id, if (now() >= deadline) LiveOutcome.Expired else LiveOutcome.Rejected, null)
+                host.dispatchControl(control, expectedGeneration ?: generation,
+                    stillCurrent = { isActive && active && connection == connectionGeneration && now() < deadline && authorityCurrent() },
+                    completed = { admitted.complete(it) })
+                val dispatch = withTimeoutOrNull((deadline - now()).coerceAtLeast(1)) { admitted.await() }
+                if (dispatch != PlaybackControlResult.Applied) {
+                    if (connection == connectionGeneration) result(request.id,
+                        if (dispatch == PlaybackControlResult.Rejected && now() < deadline) LiveOutcome.Rejected else LiveOutcome.Expired, null)
                     return@launch
                 }
-                val applied = appliedPlayer ?: run { result(request.id, LiveOutcome.Rejected, null); return@launch }
+                val applied = player
+                if (host.player !== applied || host.nativeGeneration != generation || !authorityCurrent()) {
+                    result(request.id, LiveOutcome.Rejected, null); return@launch
+                }
                 val barrier = Media3NativeQueue.after(applied)
                 barrier.join()
                 while (isActive && connection == connectionGeneration && now() < deadline && host.player === applied) {
                     sample()
                     val state = emit()
-                    if (expectedGeneration != null && host.nativeGeneration != generation) { result(request.id, LiveOutcome.Rejected, null); return@launch }
+                    if (host.nativeGeneration != generation || !authorityCurrent()) { result(request.id, LiveOutcome.Rejected, null); return@launch }
                     val observed = when (action) {
                         LiveControl.Play -> state.state == RuntimeState.Playing
                         LiveControl.Pause -> state.state == RuntimeState.Paused
@@ -154,7 +155,9 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
                     delay(20)
                 }
                 if (connection == connectionGeneration) result(request.id, LiveOutcome.Expired, null)
-            } finally { requests.remove(request.id) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { if (connection == connectionGeneration) result(request.id, LiveOutcome.Expired, null) }
+            finally { requests.remove(request.id) }
         }
         requests[request.id] = job
         job.start()

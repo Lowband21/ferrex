@@ -20,7 +20,7 @@ import java.lang.reflect.Proxy
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
-class PlaybackNativeReceiverTest {
+class PlaybackRuntimeControlTest {
     private val dispatcher = StandardTestDispatcher()
     private val context = object : PlaybackContext { override val kind = PlaybackContextKind.PersonalChannel }
     private val route = PlaybackRouteContract("file", "episode", BrowseMediaType.Episode, 0.0, false, "source")
@@ -76,7 +76,7 @@ class PlaybackNativeReceiverTest {
                 override val durationMs = 100000L
                 override val playing get() = play
                 override fun prepare(playback: PreparedPlayback) { preparations += playback; play = playback.playWhenReady; events.changed() }
-                override fun listen(events: SessionPlayer.Events) { this@PlaybackNativeReceiverTest.events = events }
+                override fun listen(events: SessionPlayer.Events) { this@PlaybackRuntimeControlTest.events = events }
                 override fun release() {}
             }
         })
@@ -132,60 +132,78 @@ class PlaybackNativeReceiverTest {
         assertFalse(sourceChanged)
     }
 
-    @Test fun passiveSnapshotsKeepControlsEligibleAndDispatchNeverClaimsObservation() = runtimeTest {
+    @Test fun allInputsUseNativeRuntimeAndSubmissionDoesNotClaimObservation() = runtimeTest {
         launch(); runCurrent()
-        val receiver = PlaybackNativeReceiver(host)
-        val before = receiver.snapshots.value!!.eventSequence
+        val before = host.currentEngineSnapshot()!!
+        var result: PlaybackControlResult? = null
+        assertTrue(host.dispatchControl(PlaybackControl.SetPlaying(false), completed = { result = it }))
+        assertEquals(PlaybackControlResult.Applied, result)
+        assertFalse(play)
+        // The native event is a separate fact from successful setter submission.
+        assertEquals(before.eventSequence, host.currentEngineSnapshot()!!.eventSequence)
         events.changed()
-        assertTrue(receiver.snapshots.value!!.eventSequence > before)
-        assertEquals(NativeDispatchResult.Dispatched, receiver.execute("execution", "operation", host.launchId, context,
-            NativePlaybackAction.SetPlaying(false)) { current })
-        assertFalse(play)
-        assertEquals(NativeDispatchResult.AlreadyConsumed, receiver.execute("another-execution", "operation", host.launchId, context,
-            NativePlaybackAction.SetPlaying(true)) { current })
-        assertEquals(1, setters)
-        assertFalse(play)
+        assertTrue(host.currentEngineSnapshot()!!.eventSequence > before.eventSequence)
+        assertFalse(host.currentEngineSnapshot()!!.playing)
     }
 
-    @Test fun finalAuthorityCheckAndGenerationMismatchCannotTouchTheEngine() = runtimeTest {
+    @Test fun staleGenerationAndRevokedAuthorityCannotTouchTheEngine() = runtimeTest {
         launch(); runCurrent()
-        val receiver = PlaybackNativeReceiver(host)
-        var checks = 0
-        assertEquals(NativeDispatchResult.Rejected, receiver.execute("e", "o", host.launchId, context,
-            NativePlaybackAction.SetPlaying(false)) { ++checks == 1 })
-        assertEquals(NativeDispatchResult.Rejected, receiver.execute("e2", "o2", host.launchId - 1, context,
-            NativePlaybackAction.SetPlaying(false)) { true })
+        assertFalse(host.dispatchControl(PlaybackControl.SetPlaying(false), host.nativeGeneration - 1))
+        assertFalse(host.dispatchControl(PlaybackControl.SetPlaying(false), stillCurrent = { false }))
         assertEquals(0, setters)
-        current = false // Before the asynchronous revocation collector has run.
-        assertNull(receiver.currentSnapshot())
+        current = false
+        assertFalse(host.dispatchControl(PlaybackControl.SetPlaying(false)))
+        assertNull(host.currentEngineSnapshot())
     }
 
-    @Test fun setterFailureRemainsConsumedAndRequestedSeekCannotBeConfirmed() = runtimeTest {
+    @Test fun failedSetterReportsUnknownEffectWithoutInventingPlaybackObservation() = runtimeTest {
         launch(); runCurrent()
-        val receiver = PlaybackNativeReceiver(host)
         throwOnSet = true
-        assertThrows(IllegalStateException::class.java) {
-            receiver.execute("e", "o", host.launchId, context, NativePlaybackAction.SetPlaying(false)) { true }
-        }
-        throwOnSet = false
-        assertEquals(NativeDispatchResult.AlreadyConsumed, receiver.execute("e", "o", host.launchId, context,
-            NativePlaybackAction.SetPlaying(false)) { true })
-        assertEquals(NativeDispatchResult.Unsupported, receiver.execute("seek-e", "seek-o", host.launchId, context,
-            NativePlaybackAction.Seek(80000)) { true })
+        var result: PlaybackControlResult? = null
+        assertTrue(host.dispatchControl(PlaybackControl.SetPlaying(false), completed = { result = it }))
+        assertEquals(PlaybackControlResult.EffectUnknown, result)
         assertEquals(1, setters)
+        assertTrue(host.currentEngineSnapshot()!!.playing)
         assertEquals(0, ends)
     }
 
     @Test fun muteUsesPlayerVolumeAndRestoresItsActualPreviousValue() = runtimeTest {
         launch(); runCurrent()
-        val receiver = PlaybackNativeReceiver(host)
-        assertEquals(NativeDispatchResult.Dispatched, receiver.execute("mute-e", "mute-o", host.launchId, context,
-            NativePlaybackAction.SetMuted(true)) { true })
+        assertTrue(host.dispatchControl(PlaybackControl.Muted(true)))
         assertEquals(0f, volume)
-        assertTrue(receiver.snapshots.value!!.muted)
-        receiver.execute("unmute-e", "unmute-o", host.launchId, context, NativePlaybackAction.SetMuted(false)) { true }
+        assertTrue(host.currentEngineSnapshot()!!.muted)
+        assertTrue(host.dispatchControl(PlaybackControl.Muted(false)))
         assertEquals(0.6f, volume)
-        assertFalse(receiver.snapshots.value!!.muted)
+        assertFalse(host.currentEngineSnapshot()!!.muted)
+    }
+
+    @Test fun waitingInputCannotFollowAReplacementGeneration() = runtimeTest {
+        launch(); runCurrent()
+        var needsResolution = true
+        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        host.transferResolutionRequired = { needsResolution }
+        host.resolveTransferForInput = { resolution.await() }
+        var result: PlaybackControlResult? = null
+        host.dispatchControl(PlaybackControl.SetPlaying(true), completed = { result = it }); runCurrent()
+        needsResolution = false
+        host.finish(authorized = false); launch(); runCurrent()
+        resolution.complete(true); runCurrent()
+        assertEquals(PlaybackControlResult.Rejected, result)
+        assertEquals(0, setters)
+    }
+
+    @Test fun priorityStopRejectsQueuedInputAndLateResolutionCannotRestartPlayback() = runtimeTest {
+        launch(); runCurrent()
+        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        host.transferResolutionRequired = { true }
+        host.resolveTransferForInput = { resolution.await() }
+        var result: PlaybackControlResult? = null
+        host.dispatchControl(PlaybackControl.SetPlaying(true), completed = { result = it }); runCurrent()
+        host.stopImmediately()
+        resolution.complete(true); runCurrent()
+        assertEquals(PlaybackControlResult.Rejected, result)
+        assertNull(host.player)
+        assertEquals(0, setters)
     }
 
     @Test fun retainedScreenPlayerCannotReplayACompletedTicketOrActAfterReplacement() = runtimeTest {

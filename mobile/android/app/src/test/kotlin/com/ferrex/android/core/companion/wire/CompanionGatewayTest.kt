@@ -508,7 +508,7 @@ class CompanionGatewayTest {
         } finally { scope.cancel(); server.shutdown() }
     }
 
-    @Test fun coldUnknownBlocksOriginalIncarnationUntilExplicitRetiredFactsWithoutReplayOrTargetChoice() = runBlocking {
+    @Test fun coldUnknownRetainsHistoryWhileServerAloneAdmitsNewPlaybackWithoutReplayingOriginal() = runBlocking {
         val server = MockWebServer(); server.start()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val calls = CopyOnWriteArrayList<RecordedRequest>()
@@ -521,16 +521,19 @@ class CompanionGatewayTest {
             journal.transition(old, original.operationId, CompanionJournalPhase.Uncertain)
             val facts = RetiredCommandFacts(1, wireId(90), RecoveredEndpoint.Controller, true, true,
                 CommandReceipt(1, original.operationId, 2, original.issuedAt, original.expiresAt, original.expected, original.action, Execution.Unknown, wireId(80), null, null), true)
+            val blocker = PlaybackBlocker(original.operationId, wireId(92), wireId(22), listOf(PlaybackRecoveryAction.WaitForDestinationClosure), 2)
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     calls += request
                     return when (request.path) {
                         "/api/v1/companion/capabilities" -> reply(presence(base.toString()))
-                        "/api/v1/companion/connected/capabilities" -> reply(service())
+                        "/api/v1/companion/connected/capabilities" -> reply(service().copy(actions = listOf(ActionKind.PlaySelected)))
                         "/api/v1/companion/targets" -> reply(listOf(target()))
                         "/api/v1/companion/grants" -> reply(selected())
-                        "/api/v1/companion/connected/grants" -> reply(connected())
-                        "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot().copy(capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.Pause))))
+                        "/api/v1/companion/connected/grants" -> reply(connected().copy(actions = listOf(ActionKind.PlaySelected)))
+                        "/api/v1/companion/connected/grants/${wireId(71).value}/state" -> reply(snapshot().copy(capabilities = ReceiverCapabilities(listOf(ContextKind.Ordinary), listOf(ActionKind.PlaySelected))))
+                        "/api/v1/companion/connected/commands" -> MockResponse().setResponseCode(409).setBody(
+                            """{"error":{"code":"receiver_busy","delivery":"rejected","blocker":${connectedJson.encodeToString(blocker)}}}""")
                         "/api/v1/companion/connected/commands/${original.operationId.value}/recovery?original_auth_session_id=${wireId(90).value}" -> reply(facts)
                         else -> MockResponse().setResponseCode(404)
                     }
@@ -543,13 +546,20 @@ class CompanionGatewayTest {
             assertNull(gateway.controller.state.value.destination)
             assertTrue(gateway.chooseDestination(ReceiverKey(wireId(60).value, wireId(22).value)))
             eventually { gateway.controller.state.value.observation != null }
-            assertFalse(CompanionController.canRequest(gateway.controller.state.value, CompanionCommand.Pause, 1000))
-            assertTrue(gateway.request(CompanionCommand.Pause).isCompletedExceptionally)
-            assertTrue(calls.none { it.path == "/api/v1/companion/connected/commands" })
+            val play = CompanionCommand.PlayItem(CompanionStartTarget.Movie(wireId(101).value, CompanionStartIntent.Resume), com.ferrex.android.core.companion.Placement.Now)
+            assertTrue(CompanionController.canRequest(gateway.controller.state.value, play, 1000))
+            assertTrue(calls.none { it.method == "POST" && it.path == "/api/v1/companion/connected/commands" })
+            val rejected = gateway.request(play).get(5, TimeUnit.SECONDS)
+            assertEquals(CompanionOperationStatus.Rejected, rejected.status)
+            assertEquals("receiver_busy", rejected.failure!!.reasonCode)
+            assertEquals(blocker, rejected.failure!!.blocker)
+            val submitted = connectedJson.decodeFromString<SubmitCommand>(calls.single { it.path == "/api/v1/companion/connected/commands" }.body.clone().readUtf8())
+            assertNotEquals(original.operationId, submitted.operationId)
             assertTrue(gateway.reconcileHistory())
             assertEquals(facts, gateway.state.value.history.single().retiredFacts)
             assertEquals(CompanionJournalPhase.Retired, gateway.state.value.history.single().phase)
             assertTrue(calls.filter { it.path!!.contains("/commands/") }.all { it.method == "GET" && it.path!!.contains("/recovery?") })
+            assertEquals(1, calls.count { it.method == "POST" && it.path == "/api/v1/companion/connected/commands" })
             assertEquals(DestinationStatus.Selected, gateway.controller.state.value.destinationStatus)
             assertEquals(CompanionPlaybackStatus.Playing, gateway.controller.state.value.observation!!.status)
         } finally { scope.cancel(); server.shutdown() }

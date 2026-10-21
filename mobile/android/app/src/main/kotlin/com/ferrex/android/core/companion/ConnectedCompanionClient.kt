@@ -92,6 +92,8 @@ class ConnectedCompanionClient(
     private val journal: CompanionCommandJournal,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     val reliablePlaybackRequested: Boolean = false,
+    val playbackSessionRequested: Boolean = false,
+    private val monotonicMicros: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos() / 1_000 },
 ) {
     val authority: CompanionAuthority get() = binding.authority
     fun isCurrent(): Boolean = binding.current()
@@ -106,15 +108,27 @@ class ConnectedCompanionClient(
     @Volatile private var capabilities: ConnectedServiceCapabilities? = null
     @Volatile private var liveVersion = 0
     @Volatile private var httpDowngraded = false
+    @Volatile private var sessionDowngraded = false
     fun liveProtocol(version: Int) { liveVersion = version }
     /** Controller HTTP negotiation is independent of this phone's native executor and live connection. */
     fun reliableControllerAvailable() = reliablePlaybackRequested && !httpDowngraded && capabilities?.reliableTransferVersion == 2
     /** Native/live receiver paths retain their additional socket protocol gate. */
     fun reliableAvailable() = reliableControllerAvailable() && liveVersion == 2
+    fun sessionProjectionAvailable() = playbackSessionRequested && !sessionDowngraded && capabilities?.playbackSessionVersion == 1
 
     suspend fun capabilities(): CompanionHttpResult<ConnectedServiceCapabilities> {
-        capabilities = null
-        var result = get<ConnectedServiceCapabilities>("$CONNECTED/capabilities" + if (reliablePlaybackRequested && !httpDowngraded) "?reliable_transfer_version=2" else "")
+        fun path(session: Boolean): String {
+            val query = buildList {
+                if (reliablePlaybackRequested && !httpDowngraded) add("reliable_transfer_version=2")
+                if (session) add("playback_session_version=1")
+            }
+            return "$CONNECTED/capabilities" + if (query.isEmpty()) "" else query.joinToString("&", prefix = "?")
+        }
+        var result = get<ConnectedServiceCapabilities>(path(playbackSessionRequested && !sessionDowngraded))
+        if (playbackSessionRequested && !sessionDowngraded && result is CompanionHttpResult.Failure && result.status in setOf(400, 404)) {
+            sessionDowngraded = true
+            result = get<ConnectedServiceCapabilities>(path(false))
+        }
         if (reliablePlaybackRequested && result is CompanionHttpResult.Failure && result.status in setOf(400, 404)) {
             httpDowngraded = true
             result = get<ConnectedServiceCapabilities>("$CONNECTED/capabilities")
@@ -152,8 +166,61 @@ class ConnectedCompanionClient(
     suspend fun connect(request: ConnectSelection): CompanionHttpResult<ConnectedGrant> = post("$CONNECTED/grants", connectedJson.encodeToString(request)) {
         it.selectionGrantId == request.selectionGrantId
     }
-    suspend fun state(grant: ConnectedGrant, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverSnapshot?> = getBounded("$CONNECTED/grants/${grant.grantId.value}/state", timeoutMillis) {
-        it == null || runCatching { it.validate(); it.fence.incarnation == grant.targetIncarnation }.getOrDefault(false)
+    suspend fun state(grant: ConnectedGrant, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverSnapshot?> {
+        if (sessionProjectionAvailable()) return when (val read = selectedPlayback(grant, timeoutMillis)) {
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(read.value.projection.observation)
+            is CompanionHttpResult.Failure -> read
+        }
+        return getBounded("$CONNECTED/grants/${grant.grantId.value}/state", timeoutMillis) {
+            it == null || runCatching { it.validate(); it.fence.incarnation == grant.targetIncarnation }.getOrDefault(false)
+        }
+    }
+
+    /** The new-client read supplies state, ownership, active authority and timeline in one transaction. */
+    suspend fun playback(grant: ConnectedGrant, timeoutMillis: Long = 5_000): CompanionHttpResult<CompanionPlaybackRead> {
+        if (sessionProjectionAvailable()) return when (val read = selectedPlayback(grant, timeoutMillis)) {
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(CompanionPlaybackRead(
+                read.value.projection.observation, read.value.projection.session, read.value))
+            is CompanionHttpResult.Failure -> read
+        }
+        val observed = state(grant, timeoutMillis)
+        if (observed is CompanionHttpResult.Failure) return observed
+        val session = if (capabilities?.reliableTransferVersion == 2) {
+            when (val read = playbackSession(grant, timeoutMillis)) {
+                is CompanionHttpResult.Success -> read.value
+                is CompanionHttpResult.Failure -> return read
+            }
+        } else null
+        return CompanionHttpResult.Success(CompanionPlaybackRead((observed as CompanionHttpResult.Success).value, session))
+    }
+
+    suspend fun selectedPlayback(grant: ConnectedGrant, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceivedSessionPlayback> {
+        if (!sessionProjectionAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
+        return readPlaybackProjection("$CONNECTED/grants/${grant.grantId.value}/playback?playback_session_version=1", timeoutMillis) {
+            it.output.incarnation == grant.targetIncarnation
+        }
+    }
+
+    suspend fun receiverPlayback(receiver: ReceiverKey, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceivedSessionPlayback> {
+        if (!sessionProjectionAvailable() || !ownBoundary(receiver)) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
+        return readPlaybackProjection("$CONNECTED/receivers/${receiver.incarnation}/playback?playback_session_version=1", timeoutMillis) {
+            it.output.incarnation.value == receiver.incarnation && it.output.clientDeviceId.value == authority.controllerClientDeviceId
+        }
+    }
+
+    private suspend fun readPlaybackProjection(path: String, timeoutMillis: Long,
+        matches: (SessionPlaybackProjection) -> Boolean): CompanionHttpResult<ReceivedSessionPlayback> {
+        val sent = monotonicMicros()
+        val result = getBounded<SessionPlaybackProjection>(path, timeoutMillis) {
+            runCatching { it.validate(); require(matches(it)) }.isSuccess
+        }
+        val arrived = monotonicMicros()
+        return when (result) {
+            is CompanionHttpResult.Success -> if (sent >= 0 && arrived >= sent)
+                CompanionHttpResult.Success(ReceivedSessionPlayback(result.value, sent, arrived))
+                else failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly)
+            is CompanionHttpResult.Failure -> result
+        }
     }
 
     suspend fun queue(grant: ConnectedGrant): CompanionHttpResult<QueueSnapshot> = get("$CONNECTED/grants/${grant.grantId.value}/queue") {
@@ -754,6 +821,10 @@ class ConnectedCompanionClient(
         } catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
     }
     suspend fun playbackSession(grant: ConnectedGrant, timeoutMillis: Long = 5_000): CompanionHttpResult<PlaybackSession?> {
+        if (sessionProjectionAvailable()) return when (val read = selectedPlayback(grant, timeoutMillis)) {
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(read.value.projection.session)
+            is CompanionHttpResult.Failure -> read
+        }
         if (capabilities?.reliableTransferVersion != 2) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
         return getBounded("$CONNECTED/grants/${grant.grantId.value}/session", timeoutMillis) { session ->
             session == null || runCatching { session.validate(); require(session.ownerIncarnation == grant.targetIncarnation) }.isSuccess
@@ -767,6 +838,10 @@ class ConnectedCompanionClient(
         }
     }
     suspend fun receiverAuthority(receiver: ReceiverKey, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverPlaybackAuthority> {
+        if (sessionProjectionAvailable()) return when (val read = receiverPlayback(receiver, timeoutMillis)) {
+            is CompanionHttpResult.Success -> CompanionHttpResult.Success(read.value.projection.authority())
+            is CompanionHttpResult.Failure -> read
+        }
         if (!ownBoundary(receiver) || !reliableAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
         return getBounded("$CONNECTED/receivers/${receiver.incarnation}/authority", timeoutMillis) {
             it.incarnation.value == receiver.incarnation && it.controlEpoch >= 0 &&
@@ -1626,16 +1701,8 @@ class ConnectedCompanionClient(
         if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         if (capabilities?.commandLifecycle != true || ActionKind.PlaySelected !in (capabilities?.actions ?: emptyList()))
             return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
-        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
-        try { withContext(io) { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.DispatchIntent) } }
-        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
-        val result = try {
-            post<CommandReceipt>("$CONNECTED/channel-recoveries", prepared.body) { matches(prepared.original.command, it) }
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable + io) { runCatching { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.Uncertain) } }
-            throw cancelled
-        }
-        return record(prepared.original.command.operationId, result)
+        val path = "$CONNECTED/channel-recoveries"
+        return submitPreparedCommand(prepared.authority, prepared.original.command, prepared.body, prepared.consumed, path)
     }
     /** Actual bracketed displayed queue is factual input; server alone owns the opaque return locator. */
     suspend fun prepareQueueReturnResume(intent: SubmitQueueReturnResume, receiver: ReceiverKey,
@@ -1682,17 +1749,8 @@ class ConnectedCompanionClient(
         if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         if (capabilities?.commandLifecycle != true || capabilities?.queue != true || ActionKind.PlaySelected !in (capabilities?.actions ?: emptyList()))
             return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
-        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
-        try { withContext(io) { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.DispatchIntent) } }
-        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
-        val result = try {
-            val endpoint = if (prepared.acceptedHead) "queue-playback-resumes" else "queue-return-resumes"
-            post<CommandReceipt>("$CONNECTED/$endpoint", prepared.body) { matches(prepared.original.command, it) }
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable + io) { runCatching { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.Uncertain) } }
-            throw cancelled
-        }
-        return record(prepared.original.command.operationId, result)
+        val path = "$CONNECTED/" + if (prepared.acceptedHead) "queue-playback-resumes" else "queue-return-resumes"
+        return submitPreparedCommand(prepared.authority, prepared.original.command, prepared.body, prepared.consumed, path)
     }
     suspend fun prepareQueuedPlaybackRecovery(intent: SubmitQueuedPlaybackRecovery, origin: CompanionQueuedPlaybackRecoveryOrigin,
         receiver: ReceiverKey, queue: QueueSnapshot): CompanionHttpResult<PreparedQueuedPlaybackRecovery> =
@@ -1729,16 +1787,8 @@ class ConnectedCompanionClient(
     }
     suspend fun submitTransferRecovery(prepared: PreparedTransferRecovery): CompanionHttpResult<CommandReceipt> {
         if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
-        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
-        try { withContext(io) { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.DispatchIntent) } }
-        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
-        val result = try {
-            post<CommandReceipt>("$CONNECTED/transfer-recoveries", prepared.body) { matches(prepared.original.command, it) }
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable + io) { runCatching { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.Uncertain) } }
-            throw cancelled
-        }
-        return record(prepared.original.command.operationId, result)
+        val path = "$CONNECTED/transfer-recoveries"
+        return submitPreparedCommand(prepared.authority, prepared.original.command, prepared.body, prepared.consumed, path)
     }
     suspend fun preparePlaybackRecovery(intent: SubmitPlaybackRecovery, origin: CompanionPlaybackRecoveryOrigin,
         receiver: ReceiverKey, queue: QueueSnapshot): CompanionHttpResult<PreparedPlaybackRecovery> = withContext(io) {
@@ -1772,16 +1822,8 @@ class ConnectedCompanionClient(
     }
     suspend fun submitPlaybackRecovery(prepared: PreparedPlaybackRecovery): CompanionHttpResult<CommandReceipt> {
         if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
-        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
-        try { withContext(io) { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.DispatchIntent) } }
-        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
-        val result = try {
-            post<CommandReceipt>("$CONNECTED/playback-recoveries", prepared.body) { matches(prepared.original.command, it) }
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable + io) { runCatching { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.Uncertain) } }
-            throw cancelled
-        }
-        return record(prepared.original.command.operationId, result)
+        val path = "$CONNECTED/playback-recoveries"
+        return submitPreparedCommand(prepared.authority, prepared.original.command, prepared.body, prepared.consumed, path)
     }
     /** Explicit actual old queue CAS plus empty destination; no merge or implicit scope adoption. */
     suspend fun prepareRetiredQueuedPlaybackRecovery(intent: SubmitQueuedPlaybackRecovery, origin: CompanionQueuedPlaybackRecoveryOrigin,
@@ -1820,16 +1862,8 @@ class ConnectedCompanionClient(
     suspend fun submitQueuedPlaybackRecovery(prepared: PreparedQueuedPlaybackRecovery): CompanionHttpResult<CommandReceipt> {
         if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         if (!ordinaryStartAllowed() || capabilities?.queue != true) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
-        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
-        try { withContext(io) { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.DispatchIntent) } }
-        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
-        val result = try {
-            post<CommandReceipt>("$CONNECTED/queued-playback-recoveries", prepared.body) { matches(prepared.original.command, it) }
-        } catch (cancelled: CancellationException) {
-            withContext(NonCancellable + io) { runCatching { journal.transition(authority, prepared.original.command.operationId, CompanionJournalPhase.Uncertain) } }
-            throw cancelled
-        }
-        return record(prepared.original.command.operationId, result)
+        val path = "$CONNECTED/queued-playback-recoveries"
+        return submitPreparedCommand(prepared.authority, prepared.original.command, prepared.body, prepared.consumed, path)
     }
     suspend fun submit(prepared: PreparedConnectedCommand): CompanionHttpResult<CommandReceipt> {
         if (!binding.current() || prepared.authority != binding.authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
@@ -1839,23 +1873,28 @@ class ConnectedCompanionClient(
         }
         val reliableController = reliablePlaybackRequested && !httpDowngraded && advertised.reliableTransferVersion == 2
         if (prepared.separate != null && !reliableController) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
-        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
-        try {
-            withContext(io) { journal.transition(binding.authority, prepared.operationId, CompanionJournalPhase.DispatchIntent) }
-        } catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
-        val result: CompanionHttpResult<CommandReceipt>
-        try {
-            val path = when {
-                prepared.separate != null -> "$CONNECTED/separate-starts"
-                reliableController -> "$CONNECTED/commands?reliable_transfer_version=2"
-                else -> "$CONNECTED/commands"
-            }
-            result = post(path, prepared.body) { receipt -> matches(prepared.request, receipt) }
+        val path = when {
+            prepared.separate != null -> "$CONNECTED/separate-starts"
+            reliableController -> "$CONNECTED/commands?reliable_transfer_version=2"
+            else -> "$CONNECTED/commands"
+        }
+        return submitPreparedCommand(prepared.authority, prepared.request, prepared.body, prepared.consumed, path)
+    }
+
+    /** Shared durable delivery lifecycle for every prepared selected start and repair adapter. */
+    private suspend fun submitPreparedCommand(capturedAuthority: CompanionAuthority, original: SubmitCommand,
+        body: String, consumed: AtomicBoolean, path: String): CompanionHttpResult<CommandReceipt> {
+        if (!binding.current() || capturedAuthority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
+        try { withContext(io) { journal.transition(authority, original.operationId, CompanionJournalPhase.DispatchIntent) } }
+        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+        val result = try {
+            post<CommandReceipt>(path, body) { matches(original, it) }
         } catch (cancelled: CancellationException) {
-            withContext(NonCancellable + io) { runCatching { journal.transition(binding.authority, prepared.operationId, CompanionJournalPhase.Uncertain) } }
+            withContext(NonCancellable + io) { runCatching { journal.transition(authority, original.operationId, CompanionJournalPhase.Uncertain) } }
             throw cancelled
         }
-        return record(prepared.operationId, result)
+        return record(original.operationId, result)
     }
 
     /** Cold reconstruction produces facts only. Nothing reads or sends automatically in a constructor. */

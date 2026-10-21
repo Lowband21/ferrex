@@ -1,0 +1,58 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.ferrex.android.core.playback
+
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionParameters
+
+/** Inputs from screens, platform media controls and remote delivery share these native semantics. */
+internal sealed interface PlaybackControl {
+    data class SetPlaying(val playing: Boolean) : PlaybackControl
+    data class Seek(val positionMs: Long, val mediaItemIndex: Int? = null) : PlaybackControl
+    data object SeekBack : PlaybackControl
+    data object SeekForward : PlaybackControl
+    data class Volume(val level: Float) : PlaybackControl
+    data class Muted(val muted: Boolean) : PlaybackControl
+    data class Tracks(val parameters: TrackSelectionParameters) : PlaybackControl
+
+    val changesSource: Boolean get() = when (this) {
+        is SetPlaying -> playing
+        is Volume, is Muted -> false
+        else -> true
+    }
+
+    fun supportedBy(player: Player): Boolean {
+        val command = when (this) {
+            is SetPlaying -> Player.COMMAND_PLAY_PAUSE
+            is Seek -> Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM
+            SeekBack -> Player.COMMAND_SEEK_BACK
+            SeekForward -> Player.COMMAND_SEEK_FORWARD
+            is Volume, is Muted -> Player.COMMAND_SET_VOLUME
+            is Tracks -> Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS
+        }
+        if (!player.isCommandAvailable(command)) return false
+        return when (this) {
+            is Seek -> positionMs >= 0 && (mediaItemIndex == null || mediaItemIndex == player.currentMediaItemIndex) &&
+                (player.duration <= 0 || positionMs <= player.duration)
+            is Volume -> level.isFinite() && level in 0f..1f
+            is Muted -> player.isCommandAvailable(Player.COMMAND_GET_VOLUME)
+            else -> true
+        }
+    }
+
+    /** A setter is submission only. The caller separately establishes native observation. */
+    fun applyTo(player: Player, volume: (Float) -> Unit = { player.volume = it }, muted: (Boolean) -> Unit = {}) {
+        when (this) {
+            is SetPlaying -> player.playWhenReady = playing
+            is Seek -> player.seekTo(positionMs)
+            SeekBack -> player.seekBack()
+            SeekForward -> player.seekForward()
+            is Volume -> volume(level)
+            is Muted -> muted(this.muted)
+            is Tracks -> player.trackSelectionParameters = parameters
+        }
+    }
+}
+
+/** Admission and setter delivery are distinct from actual playback observation. */
+internal enum class PlaybackControlResult { Applied, Rejected, EffectUnknown }

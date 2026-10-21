@@ -113,7 +113,7 @@ internal class LiveCompanionController(
                 localGeneration = actual.generation, contextKind = kind, logicalSession = actual.session).let { live -> if (durable == null) live else live.copy(
                     sessionRevision = durable.sessionRevision, controlEpoch = if (actual.session != null) actual.controlEpoch else durable.controlEpoch, next = durable.next,
                     queueRevision = durable.queueRevision, oneOffs = durable.oneOffs, continuation = durable.continuation,
-                    queueBoundaryPending = durable.queueBoundaryPending) }
+                    queueBoundaryPending = durable.queueBoundaryPending, sessionPlayback = durable.sessionPlayback) }
         } else null
         controller.publishLive(mapped, chosen, connectionId, observation)
     }

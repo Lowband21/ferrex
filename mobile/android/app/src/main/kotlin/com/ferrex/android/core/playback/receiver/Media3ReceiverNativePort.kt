@@ -5,6 +5,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.PlaybackControl
 import com.ferrex.android.core.playback.PlaybackRouteContract
 import com.ferrex.android.core.playback.ChannelRuntimeControllerBinding
 import com.ferrex.android.core.channels.ChannelResult
@@ -409,7 +410,7 @@ internal class Media3ReceiverNativePort(
                 if (ready == null || host.player !== player || player.playbackState != Player.STATE_READY) return@withContext null
                 if (startState != null) {
                     if (!beforeEffectCurrent() || host.nativeGeneration != expected.fence.localGeneration) return@withContext null
-                    player.playWhenReady = startState.playing
+                    if (!host.applyAuthorizedControl(PlaybackControl.SetPlaying(startState.playing), expected.fence.localGeneration, beforeEffectCurrent)) return@withContext null
                     if (withTimeoutOrNull(3_000) { combine(host.engine, host.updates) { _, _ -> Unit }.first {
                             host.player !== player || host.nativeGeneration != expected.fence.localGeneration ||
                                 (if (startState.playing) player.isPlaying else !player.isPlaying && !player.playWhenReady)

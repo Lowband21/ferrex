@@ -15,7 +15,6 @@ class ConnectedOperationTransport(
     private val capture: (CompanionOperation) -> SubmitCommand?,
 ) : CompanionOperationTransport {
     private val reading = ConcurrentHashMap.newKeySet<String>()
-    private val originals = ConcurrentHashMap<String, PreparedConnectedCommand>()
     override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
         if (operation.command is CompanionCommand.Transfer) {
             if (transfer == null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)) else transfer.submit(operation, complete)
@@ -24,88 +23,55 @@ class ConnectedOperationTransport(
         // Capture synchronously once. A later readback must never call this factory again.
         val request = runCatching { capture(operation) }.getOrNull()
         if (operation.authority != client.authority || request == null || request.operationId.value != operation.id) {
-            complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
+            complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected, failure = companionProblem("playback_changed"))); return
         }
         serviceScope.launch {
-            val separate = (operation.command as? CompanionCommand.PlayItem)?.separatePlayback
-            if (separate != null) {
-                val intent = SubmitSeparatePlayback(request, separate.blockerOperationId, separate.blockerSequence, true)
-                val result = when (val prepared = client.prepareSeparatePlayback(intent, separate)) {
-                    is CompanionHttpResult.Success -> client.submit(prepared.value)
-                    is CompanionHttpResult.Failure -> prepared
-                }
-                deliver(operation.id, result, complete, false); return@launch
-            }
-            val playbackRecovery = (operation.command as? CompanionCommand.PlayItem)?.playbackRecovery
-            if (playbackRecovery != null) {
-                val origin = playbackRecovery.origin
-                val intent = SubmitPlaybackRecovery(request, origin.operationId, origin.sequence, playbackRecovery.queue.revision, playbackRecovery.retiredQueueRevision)
-                val result = when (val prepared = client.preparePlaybackRecovery(intent, origin, operation.selection.target.key, playbackRecovery.queue)) {
-                    is CompanionHttpResult.Success -> client.submitPlaybackRecovery(prepared.value)
-                    is CompanionHttpResult.Failure -> prepared
-                }
-                deliver(operation.id, result, complete, false); return@launch
-            }
-            val transferRecovery = (operation.command as? CompanionCommand.PlayItem)?.transferRecovery
-            if (transferRecovery != null) {
-                val origin = transferRecovery.origin
-                val intent = SubmitTransferRecovery(request, origin.operationId, origin.sequence, transferRecovery.queue.revision, transferRecovery.retiredQueueRevision)
-                val result = when (val prepared = client.prepareTransferRecovery(intent, origin, operation.selection.target.key, transferRecovery.queue)) {
-                    is CompanionHttpResult.Success -> client.submitTransferRecovery(prepared.value)
-                    is CompanionHttpResult.Failure -> prepared
-                }
-                deliver(operation.id, result, complete, false); return@launch
-            }
-            val queuedRecovery = (operation.command as? CompanionCommand.PlayItem)?.queuedRecovery
-            if (queuedRecovery != null) {
-                val queue = queuedRecovery.queue; val origin = queuedRecovery.origin
-                val intent = SubmitQueuedPlaybackRecovery(request, origin.operationId, origin.sequence, queue.revision, queuedRecovery.retiredQueueRevision)
-                val prepared = if (queuedRecovery.retiredQueueRevision == null) client.prepareQueuedPlaybackRecovery(intent, origin, operation.selection.target.key, queue)
-                    else client.prepareRetiredQueuedPlaybackRecovery(intent, origin, operation.selection.target.key, queue)
-                val result = when (prepared) {
-                    is CompanionHttpResult.Success -> client.submitQueuedPlaybackRecovery(prepared.value)
-                    is CompanionHttpResult.Failure -> prepared
-                }
-                deliver(operation.id, result, complete, false)
-                return@launch
-            }
-            val queueReturn = (operation.command as? CompanionCommand.PlayItem)?.queueReturn
-            if (queueReturn != null) {
-                val intent = SubmitQueueReturnResume(request, operation.expectedQueueRevision ?: run {
-                    complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch
-                }, queueReturn.retiredWaiting?.locator())
-                val prepared = if (queueReturn.retiredWaiting != null) client.prepareRetiredQueuePlaybackResume(intent, queueReturn.retiredWaiting, operation.selection.target.key, queueReturn.queue)
-                    else if (queueReturn.acceptedHead) client.prepareQueuePlaybackResume(intent, operation.selection.target.key, queueReturn.queue)
-                    else client.prepareQueueReturnResume(intent, operation.selection.target.key, queueReturn.queue)
-                val result = when (prepared) {
-                    is CompanionHttpResult.Success -> client.submitQueueReturnResume(prepared.value)
-                    is CompanionHttpResult.Failure -> prepared
-                }
-                deliver(operation.id, result, complete, false)
-                return@launch
-            }
-            val origin = (operation.command as? CompanionCommand.PlayItem)?.recovery
-            if (origin != null) {
-                val intent = SubmitChannelRecovery(request, origin.operationId, origin.sequence, operation.expectedQueueRevision ?: run {
-                    complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch
-                })
-                val preparedRecovery = client.prepareChannelRecovery(intent, origin, operation.selection.target.key)
-                val result = when (preparedRecovery) {
-                    is CompanionHttpResult.Success -> client.submitChannelRecovery(preparedRecovery.value)
-                    is CompanionHttpResult.Failure -> preparedRecovery
-                }
-                deliver(operation.id, result, complete, readback = false)
-                return@launch
-            }
-            val prepared = client.prepare(request, operation.selection.target.key)
-            if (prepared !is CompanionHttpResult.Success) {
-                deliver(operation.id, prepared as CompanionHttpResult.Failure, complete, readback = false); return@launch
-            }
-            originals[operation.id] = prepared.value
-            val result = client.submit(prepared.value)
-            deliver(operation.id, result, complete, readback = false)
-        }.invokeOnCompletion { error -> if (error != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) }
+            deliver(operation.id, submitCommand(operation, request), complete, readback = false)
+        }.invokeOnCompletion { error -> if (error != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown,
+            failure = companionProblem("connection_lost", uncertain = true))) }
     }
+
+    /** Content/queue adapters prepare their specific consent; all starts share delivery and reconciliation. */
+    private suspend fun submitCommand(operation: CompanionOperation, request: SubmitCommand): CompanionHttpResult<CommandReceipt> {
+        val play = operation.command as? CompanionCommand.PlayItem
+        val receiver = operation.selection.target.key
+        play?.separatePlayback?.let { frame ->
+            return prepared(client.prepareSeparatePlayback(SubmitSeparatePlayback(request, frame.blockerOperationId, frame.blockerSequence, true), frame), client::submit)
+        }
+        play?.playbackRecovery?.let { frame ->
+            val intent = SubmitPlaybackRecovery(request, frame.origin.operationId, frame.origin.sequence, frame.queue.revision, frame.retiredQueueRevision)
+            return prepared(client.preparePlaybackRecovery(intent, frame.origin, receiver, frame.queue), client::submitPlaybackRecovery)
+        }
+        play?.transferRecovery?.let { frame ->
+            val intent = SubmitTransferRecovery(request, frame.origin.operationId, frame.origin.sequence, frame.queue.revision, frame.retiredQueueRevision)
+            return prepared(client.prepareTransferRecovery(intent, frame.origin, receiver, frame.queue), client::submitTransferRecovery)
+        }
+        play?.queuedRecovery?.let { frame ->
+            val intent = SubmitQueuedPlaybackRecovery(request, frame.origin.operationId, frame.origin.sequence, frame.queue.revision, frame.retiredQueueRevision)
+            val preparation = if (frame.retiredQueueRevision == null) client.prepareQueuedPlaybackRecovery(intent, frame.origin, receiver, frame.queue)
+                else client.prepareRetiredQueuedPlaybackRecovery(intent, frame.origin, receiver, frame.queue)
+            return prepared(preparation, client::submitQueuedPlaybackRecovery)
+        }
+        play?.queueReturn?.let { frame ->
+            val revision = operation.expectedQueueRevision ?: return invalidCapture()
+            val intent = SubmitQueueReturnResume(request, revision, frame.retiredWaiting?.locator())
+            val preparation = if (frame.retiredWaiting != null) client.prepareRetiredQueuePlaybackResume(intent, frame.retiredWaiting, receiver, frame.queue)
+                else if (frame.acceptedHead) client.prepareQueuePlaybackResume(intent, receiver, frame.queue)
+                else client.prepareQueueReturnResume(intent, receiver, frame.queue)
+            return prepared(preparation, client::submitQueueReturnResume)
+        }
+        play?.recovery?.let { origin ->
+            val revision = operation.expectedQueueRevision ?: return invalidCapture()
+            return prepared(client.prepareChannelRecovery(SubmitChannelRecovery(request, origin.operationId, origin.sequence, revision), origin, receiver), client::submitChannelRecovery)
+        }
+        return prepared(client.prepare(request, receiver), client::submit)
+    }
+    private suspend fun <T> prepared(result: CompanionHttpResult<T>, submit: suspend (T) -> CompanionHttpResult<CommandReceipt>): CompanionHttpResult<CommandReceipt> = when (result) {
+        is CompanionHttpResult.Success -> submit(result.value)
+        is CompanionHttpResult.Failure -> result
+    }
+    private fun invalidCapture() = CompanionHttpResult.Failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched, code = "playback_changed")
+
     override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
         if (operation.command is CompanionCommand.Transfer) {
             if (transfer == null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) else transfer.readback(operation, complete)
@@ -114,12 +80,14 @@ class ConnectedOperationTransport(
         if (operation.authority.recoveryScope != client.authority.recoveryScope) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return }
         if (!reading.add(operation.id)) return
         serviceScope.launch {
-            val original = originals[operation.id]
-            val result = if (original != null) client.readback(original) else {
-                val recovered = (client.recover() as? CompanionHttpResult.Success)?.value?.singleOrNull { it.operationId.value == operation.id }
-                if (recovered == null) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return@launch }
-                client.readback(recovered)
+            // Exact durable identity is shared by normal, separate and domain-specific starts.
+            // A retained command is factual input, never permission to resubmit it.
+            val recovered = when (val read = client.recoverCommandFacts(WireUuid(operation.id))) {
+                is CompanionHttpResult.Success -> read.value
+                is CompanionHttpResult.Failure -> { deliver(operation.id, read, complete, readback = true); return@launch }
             }
+            val result = recovered?.let { client.readback(it) } ?: CompanionHttpResult.Failure(
+                CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly, code = "operation_record_unavailable")
             deliver(operation.id, result, complete, readback = true)
         }.invokeOnCompletion { error ->
             reading.remove(operation.id)
@@ -139,7 +107,6 @@ class ConnectedOperationTransport(
             is CompanionHttpResult.Failure -> if (!readback && result.delivery in setOf(CompanionDelivery.NotDispatched, CompanionDelivery.Rejected))
                 CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
         }
-        if (status in setOf(CompanionOperationStatus.Observed, CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded)) originals.remove(id)
         val uncertain = status == CompanionOperationStatus.Unknown
         val problem = when (result) {
             is CompanionHttpResult.Failure -> result.playbackProblem(uncertain)

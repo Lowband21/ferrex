@@ -69,6 +69,7 @@ class LivePlaybackConnectionTest {
         var loads = 0
         var holdSeek = false
         var settleSeek: (() -> Unit)? = null
+        var replaceOnPause: (() -> Unit)? = null
         val host = PlaybackSessionHost({ error("No legacy playback owner") }, changes, {
             val queue = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).build().also(queues::add)
             lateinit var events: SessionPlayer.Events
@@ -93,7 +94,9 @@ class LivePlaybackConnectionTest {
                 "getPlayerError" -> null
                 "play", "pause", "setPlayWhenReady" -> {
                     playing = if (method.name == "setPlayWhenReady") args!![0] as Boolean else method.name == "play"
-                    effects += if (playing) "play" else "pause"; events.changed(); if (!playing) events.paused(); null
+                    effects += if (playing) "play" else "pause"; events.changed()
+                    if (!playing) { events.paused(); replaceOnPause?.let { replaceOnPause = null; it() } }
+                    null
                 }
                 "setVolume" -> { volume = args!![0] as Float; effects += "volume:$volume"; events.changed(); null }
                 "seekTo" -> {
@@ -236,6 +239,11 @@ class LivePlaybackConnectionTest {
             awaitCondition { states().last().generation == generation }
             oldView.seekTo(99_000); assertEquals(25_500L, position)
             result(send(LiveControl.Seek(firstGeneration, 80_000)), LiveOutcome.Rejected)
+            // Replace A after its setter, before its observation. B's paused state cannot confirm A's command.
+            var replacedBeforeObservation = false
+            replaceOnPause = { replacedBeforeObservation = true; assertTrue(host.launchExecution(launch())) }
+            result(send(LiveControl.Pause), LiveOutcome.Rejected)
+            assertTrue(replacedBeforeObservation)
             result(send(LiveControl.Pause)); assertFalse(playing)
             val gate = CompletableDeferred<Boolean>()
             var transfer = true
@@ -244,11 +252,24 @@ class LivePlaybackConnectionTest {
             host.resolveTransferForInput = { resolving = true; gate.await() }
             val held = send(LiveControl.Play)
             awaitCondition { resolving && received.none { it is LiveClientMessage.Result && it.id == held } && effects.last() == "pause" }
-            // Close after socket admission, before the original transfer readback.
+            // Replace A while its generationless Play is deferred. The late input must not execute on B.
             assertFalse(host.launchExecution(launch()))
-            connection.close(); runCurrent(); transfer = false; gate.complete(true); runCurrent()
+            transfer = false
+            assertTrue(host.launchExecution(launch())); runCurrent()
+            val effectsBeforeResolution = effects.toList()
+            gate.complete(true); runCurrent()
+            result(held, LiveOutcome.Rejected)
+            assertEquals(effectsBeforeResolution, effects)
+            assertFalse(playing)
+            // A disconnected command also cannot execute when a later transfer gate opens.
+            val disconnectGate = CompletableDeferred<Boolean>()
+            transfer = true; resolving = false
+            host.resolveTransferForInput = { resolving = true; disconnectGate.await() }
+            val disconnected = send(LiveControl.Play)
+            awaitCondition { resolving && received.none { it is LiveClientMessage.Result && it.id == disconnected } }
+            connection.close(); runCurrent(); transfer = false; disconnectGate.complete(true); runCurrent()
             assertFalse("Disconnected input must never execute after its transfer gate opens", playing)
-            assertEquals(2, loads)
+            assertEquals(4, loads)
         } finally { connection.close(); target.disconnected(); host.close(); queues.forEach { it.release() }; server.close(); Dispatchers.resetMain() }
     }
 }

@@ -10,7 +10,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import android.os.Bundle
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -26,6 +25,8 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import com.ferrex.android.core.playback.PlaybackSessionHost
+import com.ferrex.android.core.playback.PlaybackControl
+import com.ferrex.android.core.playback.FencedPlaybackPlayer
 
 /** The only Android MediaSession host. Local playback remains owned while remote controls are selected. */
 class FerrexPlaybackService : MediaSessionService() {
@@ -103,38 +104,18 @@ class FerrexPlaybackService : MediaSessionService() {
         }.build()
     }
 
-    private fun mutateLocal(player: Player, changesSource: Boolean = true, effect: () -> Unit) {
-        val owner = host ?: return
-        if (!owner.notificationControlsCurrent) return
-        if (owner.player === player) owner.dispatchOrdinary(changesSource = changesSource, stillCurrent = { owner.player === player && owner.notificationControlsCurrent }, effect = effect) else effect()
-    }
-
     private fun guarded(player: Player): Player {
         require(player.applicationLooper == Looper.getMainLooper()) { "All session delegates must use the main looper" }
-        return object : ForwardingPlayer(player) {
+        return object : FencedPlaybackPlayer(player, { host?.notificationControlsCurrent == true }, { control ->
+            val owner = host
+            if (owner != null && owner.player === player) {
+                owner.dispatchControl(control, stillCurrent = { owner.player === player && owner.notificationControlsCurrent })
+            } else if (control.supportedBy(player)) {
+                control.applyTo(player) // The remote Player maps the same input into its selected session.
+            }
+        }) {
             override fun getAvailableCommands() = allowedCommands(player)
             override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
-            override fun play() = mutateLocal(player) { player.play() }
-            override fun pause() = mutateLocal(player, false) { player.pause() }
-            override fun setPlayWhenReady(playWhenReady: Boolean) {
-                mutateLocal(player, playWhenReady) { player.playWhenReady = playWhenReady }
-            }
-            override fun seekTo(positionMs: Long) {
-                if (player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) mutateLocal(player) { player.seekTo(positionMs) }
-            }
-            override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-                if (mediaItemIndex == player.currentMediaItemIndex) seekTo(positionMs)
-            }
-            override fun seekBack() = mutateLocal(player) { player.seekBack() }
-            override fun seekForward() = mutateLocal(player) { player.seekForward() }
-            override fun setTrackSelectionParameters(parameters: androidx.media3.common.TrackSelectionParameters) {
-                if (player.isCommandAvailable(Player.COMMAND_SET_TRACK_SELECTION_PARAMETERS)) mutateLocal(player) { player.trackSelectionParameters = parameters }
-            }
-            override fun setVolume(volume: Float) {
-                if (player.isCommandAvailable(Player.COMMAND_SET_VOLUME)) mutateLocal(player, false) {
-                    if (host?.player === player) host?.setVolume(volume) else player.volume = volume
-                }
-            }
         }
     }
 
@@ -167,7 +148,7 @@ class FerrexPlaybackService : MediaSessionService() {
             intent.getStringExtra(EXTRA_NONCE) == notificationNonce && owner.notificationControlsCurrent) {
             if (intent.action == ACTION_NEXT) nextAction?.let { owner.requestRemote(it, owner.controlGeneration) }
             else owner.notificationPlayer?.takeIf { it.isCommandAvailable(Player.COMMAND_PLAY_PAUSE) }?.let {
-                mutateLocal(it, intent.getBooleanExtra(EXTRA_PLAY, false)) { it.playWhenReady = intent.getBooleanExtra(EXTRA_PLAY, false) }
+                guarded(it).playWhenReady = intent.getBooleanExtra(EXTRA_PLAY, false)
             }
         }
         return START_NOT_STICKY

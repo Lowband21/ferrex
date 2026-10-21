@@ -54,6 +54,21 @@ internal class AndroidReceiverRuntimeRoot(
     private val actors = linkedMapOf<ReceiverExecutionScope, Native>()
     private val predecessors = mutableMapOf<WireUuid, Pair<ReceiverExecutorDrain, WireUuid>>()
     private var client: ConnectedCompanionClient? = null
+    private suspend fun readPlaybackAuthority(captured: ConnectedCompanionClient, receiver: ReceiverKey,
+        timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverPlaybackAuthority> {
+        if (!captured.sessionProjectionAvailable()) return captured.receiverAuthority(receiver, timeoutMillis)
+        return when (val read = captured.receiverPlayback(receiver, timeoutMillis)) {
+            is CompanionHttpResult.Success -> {
+                if (client !== captured || !captured.isCurrent()) CompanionHttpResult.Failure(
+                    CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly, code = "binding_changed")
+                else {
+                    host.retainSessionPlayback(read.value)
+                    CompanionHttpResult.Success(read.value.projection.authority())
+                }
+            }
+            is CompanionHttpResult.Failure -> read
+        }
+    }
     private var content: ChannelBinding? = null
     private var clock: CompanionServiceClock? = null
     private var service: ConnectedServiceCapabilities? = null
@@ -379,7 +394,7 @@ internal class AndroidReceiverRuntimeRoot(
         val receiver = ReceiverKey(endpoint.deviceSessionId.value, request.incarnation.value)
         val result = captured.stoppedReceiver(receiver, pending.request, deadline - now())
         val authority = (result as? CompanionHttpResult.Success)?.value ?: if (now() < deadline)
-            (captured.receiverAuthority(receiver, deadline - now()) as? CompanionHttpResult.Success)?.value else null
+            (readPlaybackAuthority(captured, receiver, deadline - now()) as? CompanionHttpResult.Success)?.value else null
         if (authority?.controlEpoch != pending.request.snapshot.fence.controlEpoch || authority.session != null || authority.context != null ||
             !current(captured, endpoint) || host.context != null || host.player != null) return false
         ownAuthority = authority; lastServerSnapshot = pending.request.snapshot; settledIntent = latestIntent
@@ -423,7 +438,7 @@ internal class AndroidReceiverRuntimeRoot(
             lease.retire(endpoint, previous.incarnation, retired)
             closedProcesses += previous.incarnation
         }
-        val authority = captured.receiverAuthority(receiver)
+        val authority = readPlaybackAuthority(captured, receiver)
         if (authority is CompanionHttpResult.Success && current(captured, endpoint)) {
             ownAuthority = authority.value; authorityChanged()
         }
@@ -555,7 +570,7 @@ internal class AndroidReceiverRuntimeRoot(
                         lastServerSnapshot = snapshot
                         if (captured.reliableAvailable()) {
                             processLease?.takeIf { it.held }?.record(endpoint, snapshot.fence)
-                            val authority = captured.receiverAuthority(ReceiverKey(endpoint.deviceSessionId.value, active.execution.incarnation.value))
+                            val authority = readPlaybackAuthority(captured, ReceiverKey(endpoint.deviceSessionId.value, active.execution.incarnation.value))
                             if (authority is CompanionHttpResult.Success && current(captured, endpoint)) {
                                 ownAuthority = authority.value; authorityChanged()
                             }

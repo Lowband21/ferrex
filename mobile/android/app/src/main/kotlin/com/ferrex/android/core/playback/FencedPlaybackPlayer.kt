@@ -7,19 +7,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters
 
 /** A retained view cannot control an expired/replaced execution, or replay a completed channel ticket. */
-internal class FencedPlaybackPlayer(player: Player, private val canControl: () -> Boolean,
-    private val beforeControl: () -> Unit = {},
-    private val dispatch: ((Boolean, () -> Unit) -> Unit)? = null,
-    private val volumeSetter: ((Float) -> Unit)? = null,
+internal open class FencedPlaybackPlayer(player: Player, private val canControl: () -> Boolean,
+    private val dispatch: (PlaybackControl) -> Unit,
 ) : ForwardingPlayer(player) {
-    private fun mutate(changesSource: Boolean = true, effect: () -> Unit) { if (canControl()) { if (dispatch != null) dispatch.invoke(changesSource) { if (canControl()) effect() } else { beforeControl(); effect() } } }
-    override fun play() = mutate { super.play() }
-    override fun pause() = mutate(false) { super.pause() }
-    override fun setPlayWhenReady(playWhenReady: Boolean) = mutate(playWhenReady) { super.setPlayWhenReady(playWhenReady) }
-    override fun seekTo(positionMs: Long) = mutate { super.seekTo(positionMs) }
-    override fun seekTo(mediaItemIndex: Int, positionMs: Long) = mutate { super.seekTo(mediaItemIndex, positionMs) }
-    override fun seekBack() = mutate { super.seekBack() }
-    override fun seekForward() = mutate { super.seekForward() }
-    override fun setVolume(volume: Float) = mutate(false) { if (volumeSetter != null) volumeSetter.invoke(volume) else super.setVolume(volume) }
-    override fun setTrackSelectionParameters(parameters: TrackSelectionParameters) = mutate { super.setTrackSelectionParameters(parameters) }
+    private fun submit(control: PlaybackControl) { if (canControl()) dispatch(control) }
+    override fun play() = submit(PlaybackControl.SetPlaying(true))
+    override fun pause() = submit(PlaybackControl.SetPlaying(false))
+    override fun setPlayWhenReady(playWhenReady: Boolean) = submit(PlaybackControl.SetPlaying(playWhenReady))
+    override fun seekTo(positionMs: Long) = submit(PlaybackControl.Seek(positionMs))
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) = submit(PlaybackControl.Seek(positionMs, mediaItemIndex))
+    override fun seekBack() = submit(PlaybackControl.SeekBack)
+    override fun seekForward() = submit(PlaybackControl.SeekForward)
+    override fun setVolume(volume: Float) = submit(PlaybackControl.Volume(volume))
+    override fun setTrackSelectionParameters(parameters: TrackSelectionParameters) = submit(PlaybackControl.Tracks(parameters))
 }

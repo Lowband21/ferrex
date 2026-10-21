@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.collectLatest
 import com.ferrex.android.ui.player.PlaybackReturnSurface
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import com.ferrex.android.core.companion.ReceivedSessionPlayback
+import com.ferrex.android.core.playback.receiver.toReceiverWireContext
 
 /** One service-owned runtime. UI attachment never creates, prepares, or disposes an engine. */
 internal class PlaybackSessionHost(
@@ -39,6 +41,9 @@ internal class PlaybackSessionHost(
     var nativeGeneration = 1L
         private set
     val receiverActualPositions = com.ferrex.android.core.playback.receiver.ReceiverActualPosition()
+    /** Server intent/clock metadata; never substituted for a native position or preparation permit. */
+    var sessionPlayback: ReceivedSessionPlayback? = null
+        private set
     var localMutationSequence = 0L
         private set
     var onLocalMutation: (generation: Long, sequence: Long) -> Unit = { _, _ -> }
@@ -230,7 +235,7 @@ internal class PlaybackSessionHost(
                 FencedPlaybackPlayer(actual, {
                     accepts(id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
                         (!session.terminalReported || dependencies.preparationSource == null)
-                }, dispatch = { changesSource, effect -> dispatchOrdinary(changesSource = changesSource, stillCurrent = { accepts(id) && session.player?.media3 === actual }, effect = effect) }, volumeSetter = ::setVolume)
+                }, dispatch = { control -> dispatchControl(control, stillCurrent = { accepts(id) && session.player?.media3 === actual }) })
             }
             onLocalPlayerChanged(player.media3)
             player.listen(object : SessionPlayer.Events {
@@ -411,6 +416,33 @@ internal class PlaybackSessionHost(
         return kotlinx.coroutines.withTimeoutOrNull(5000) { resolveTransferForInput() } == true && !transferSuspended
     }
 
+    /** All ordinary input adapters enter the same generation-bound runtime admission. */
+    fun dispatchControl(control: PlaybackControl, expectedGeneration: Long = nativeGeneration,
+        stillCurrent: () -> Boolean = { true }, completed: (PlaybackControlResult) -> Unit = {}): Boolean {
+        val captured = player
+        if (captured == null || !control.supportedBy(captured)) { completed(PlaybackControlResult.Rejected); return false }
+        var delivered = false
+        return dispatchOrdinary(expectedGeneration, control.changesSource,
+            stillCurrent = { player === captured && stillCurrent() },
+            completed = { admitted -> if (!admitted && !delivered) completed(PlaybackControlResult.Rejected) }) {
+            delivered = true
+            val outcome = try {
+                control.applyTo(captured, ::setVolume, ::setMuted)
+                PlaybackControlResult.Applied
+            } catch (_: Exception) { PlaybackControlResult.EffectUnknown }
+            completed(outcome)
+        }
+    }
+
+    /** Already-authorized lifecycle transitions use the same setters without joining their own handoff. */
+    internal fun applyAuthorizedControl(control: PlaybackControl, generation: Long, current: () -> Boolean): Boolean {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
+        val actual = player ?: return false
+        if (cleared || nativeGeneration != generation || !current() || !control.supportedBy(actual)) return false
+        control.applyTo(actual, ::setVolume, ::setMuted)
+        return true
+    }
+
     /** Main-looper admission is shared by screen, notification and live inputs.
      * Source replacement retains its separate ownership invalidation. */
     fun dispatchOrdinary(expectedGeneration: Long? = null, changesSource: Boolean = true,
@@ -441,7 +473,14 @@ internal class PlaybackSessionHost(
         check(nativeGeneration < Long.MAX_VALUE)
         nativeGeneration++
         observation = null
+        sessionPlayback = null
         receiverActualPositions.retained(nativeGeneration)
+    }
+
+    internal fun retainSessionPlayback(received: ReceivedSessionPlayback) {
+        val actual = received.projection.observation
+        sessionPlayback = received.takeIf { !cleared && actual.fence.localGeneration == nativeGeneration &&
+            actual.context == context?.toReceiverWireContext() }
     }
 
     /** Freeze public setters while a receiver queue event/query is being paired to its original scope. */
@@ -486,7 +525,10 @@ internal class PlaybackSessionHost(
         if (!actual.isCommandAvailable(Player.COMMAND_PLAY_PAUSE)) return false
         transferAfterEvent = eventSequence
         transferSuspended = true // Suppress pause/end progress before touching the engine.
-        actual.pause()
+        if (!applyAuthorizedControl(PlaybackControl.SetPlaying(false), nativeGeneration) { accepts(id) && context == expectedContext }) {
+            transferSuspended = false
+            return false
+        }
         onPlaybackChanged()
         return true
     }

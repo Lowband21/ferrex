@@ -81,6 +81,8 @@ data class CompanionObservation(
     val continuation: CompanionContinuation? = null,
     val queueBoundaryPending: Boolean = false,
     val logicalSession: com.ferrex.android.core.companion.wire.PlaybackSessionFence? = null,
+    /** Intention/output/clock facts remain separate from this actual native observation. */
+    val sessionPlayback: ReceivedSessionPlayback? = null,
 )
 
 sealed interface CompanionCommand {
