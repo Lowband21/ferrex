@@ -356,15 +356,34 @@ impl PostgresCompanionRepository {
             )
             .await?;
         }
-        self.apply_connected_domain_phase(
-            tx,
-            corpus,
-            operation.request().operation_id,
-            &selection.request,
-            Some(selection.origin_operation_id),
-            selection.negotiation,
-        )
-        .await
+        let result = self
+            .apply_connected_domain_phase(
+                tx,
+                corpus,
+                operation.request().operation_id,
+                &selection.request,
+                Some(selection.origin_operation_id),
+                selection.negotiation,
+            )
+            .await?;
+        if let PhaseOutcome::Applied {
+            prepared: Some(prepared),
+            ..
+        } = &result
+        {
+            let queue =
+                Self::queue_preflight(tx, actor.owner_id, receiver.incarnation)
+                    .await?;
+            Self::establish_explicit_recovery_session(
+                tx,
+                actor.owner_id,
+                receiver,
+                &prepared.context(),
+                queue.snapshot().revision,
+            )
+            .await?;
+        }
+        Ok(result)
     }
 
     pub(super) async fn authorize_connected_transfer_recovery(

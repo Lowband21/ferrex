@@ -19,6 +19,8 @@ mod queue;
 #[path = "connected_retirement.rs"]
 mod retirement;
 
+#[path = "connected_reliable.rs"]
+mod reliable;
 #[path = "connected_selected.rs"]
 mod selected;
 #[path = "connected_transfer.rs"]
@@ -30,6 +32,7 @@ pub(super) fn routes() -> Router<AppState> {
         .merge(retirement::routes())
         .merge(selected::routes())
         .merge(transfer::routes())
+        .merge(reliable::routes())
         .route(
             "/api/v1/companion/connected/capabilities",
             get(capabilities),
@@ -90,9 +93,18 @@ pub(super) fn routes() -> Router<AppState> {
 struct Error(CompanionError, bool, &'static str);
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
+        let blocker = match &self.0 {
+            CompanionError::PlaybackBlocked { blocker, .. } => {
+                Some(blocker.clone())
+            }
+            _ => None,
+        };
         let (status, code, uncertain) = match self.0 {
             CompanionError::Invalid(code) => {
                 (StatusCode::BAD_REQUEST, code, false)
+            }
+            CompanionError::PlaybackBlocked { code, .. } => {
+                (StatusCode::CONFLICT, code, false)
             }
             CompanionError::Conflict(code) => {
                 (StatusCode::CONFLICT, code, false)
@@ -118,7 +130,11 @@ impl IntoResponse for Error {
                 )
             }
         };
-        (status, Json(serde_json::json!({"error": {"code": code, "delivery": if uncertain { "uncertain" } else { "rejected" }}}))).into_response()
+        let mut error = serde_json::json!({"code": code, "delivery": if uncertain { "uncertain" } else { "rejected" }});
+        if let Some(blocker) = blocker {
+            error["blocker"] = serde_json::to_value(blocker).unwrap();
+        }
+        (status, Json(serde_json::json!({"error": error}))).into_response()
     }
 }
 type Result<T> = std::result::Result<Json<ApiResponse<T>>, Error>;
@@ -154,16 +170,35 @@ fn response<T: serde::Serialize>(
         .map(|value| Json(ApiResponse::success(value)))
         .map_err(|e| Error(e, mutation, operation))
 }
+#[derive(Debug, Default, serde::Deserialize)]
+struct CapabilityNegotiation {
+    reliable_transfer_version: Option<u16>,
+}
 async fn capabilities(
     State(s): State<AppState>,
     Extension(u): Extension<User>,
     Extension(c): Extension<ValidatedAuthSessionContext>,
+    Query(negotiation): Query<CapabilityNegotiation>,
 ) -> Result<ConnectedServiceCapabilities> {
-    response(
-        repo(&s).connected_capabilities(actor(u, c)).await,
-        false,
-        "capabilities",
-    )
+    if negotiation
+        .reliable_transfer_version
+        .is_some_and(|v| v != RELIABLE_TRANSFER_VERSION)
+    {
+        return response(
+            Err(CompanionError::Conflict("unsupported_protocol")),
+            false,
+            "capabilities",
+        );
+    }
+    let result = repo(&s).connected_capabilities(actor(u, c)).await.map(
+        |mut capabilities| {
+            capabilities.reliable_transfer_version = negotiation
+                .reliable_transfer_version
+                .filter(|_| capabilities.transfer);
+            capabilities
+        },
+    );
+    response(result, false, "capabilities")
 }
 async fn publish(
     State(s): State<AppState>,

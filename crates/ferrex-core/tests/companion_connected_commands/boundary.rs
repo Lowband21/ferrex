@@ -581,6 +581,12 @@ async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
 ) -> Result<()> {
     let (mut f, second, _oneoff, channel) =
         finite_oneoff_fixture(&pool).await?;
+    let session_before = f
+        .repo
+        .own_connected_playback_authority(f.receiver, f.incarnation)
+        .await?
+        .session
+        .unwrap();
     let outgoing = eof(&pool, &f).await?;
     f.repo
         .submit_connected_queue_boundary(
@@ -608,6 +614,13 @@ async fn connected_queue_eof_finite_oneoff_returns_to_retained_next_occurrence(
         .session(f.owner, channel)
         .await?;
     assert_eq!(session.cursor, 1);
+    let session_after = f
+        .repo
+        .own_connected_playback_authority(f.receiver, f.incarnation)
+        .await?
+        .session
+        .unwrap();
+    assert_eq!(session_after, session_before);
     Ok(())
 }
 

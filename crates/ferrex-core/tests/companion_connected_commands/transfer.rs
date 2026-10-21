@@ -174,7 +174,7 @@ pub(super) async fn delivered(
         .await?)
 }
 
-async fn heartbeat(
+pub(super) async fn heartbeat(
     pool: &PgPool,
     f: &Fixture,
     snapshot: &ReceiverSnapshot,
@@ -213,7 +213,7 @@ pub(super) async fn authorize_pair(
     authorize_submitted_pair(pool, f, pair, request).await
 }
 
-async fn authorize_submitted_pair(
+pub(super) async fn authorize_submitted_pair(
     pool: &PgPool,
     f: &Fixture,
     pair: &Pair,
@@ -225,6 +225,30 @@ async fn authorize_submitted_pair(
     TransferDestinationPermit,
 )> {
     delivered(f, pair, &request).await?;
+    if request.version == RELIABLE_TRANSFER_VERSION {
+        let descriptor = f
+            .repo
+            .connected_transfer_preflight(
+                pair.actor,
+                &f.corpus,
+                request.operation_id,
+            )
+            .await?;
+        f.repo
+            .ready_connected_transfer_destination(
+                pair.actor,
+                &f.corpus,
+                request.operation_id,
+                ReadyTransferDestination {
+                    request_id: Uuid::now_v7(),
+                    issued_at: Utc::now(),
+                    preparation_id: descriptor.preparation_id,
+                    runtime: pair.snapshot.clone(),
+                    replaced: None,
+                },
+            )
+            .await?;
+    }
     let TransferReply::Quiesce { permit, .. } = f
         .repo
         .authorize_connected_transfer_source(

@@ -53,8 +53,38 @@ struct StoredTransfer {
     source_delivered: bool,
     destination_delivered: bool,
 }
+#[path = "connected_transfer_compensation.rs"]
+mod compensation;
 #[path = "connected_transfer_recovery.rs"]
 mod recovery;
+#[path = "connected_transfer_reliable.rs"]
+mod reliable;
+fn transfer_blocker(
+    stored: &StoredTransfer,
+    destination: bool,
+    code: &'static str,
+    recovery_actions: Vec<PlaybackRecoveryAction>,
+) -> CompanionError {
+    let endpoint = if destination {
+        &stored.accepted.destination
+    } else {
+        &stored.accepted.source
+    };
+    CompanionError::PlaybackBlocked {
+        code,
+        blocker: PlaybackBlocker {
+            operation_id: Some(if destination {
+                stored.accepted.destination_operation_id
+            } else {
+                stored.accepted.request.operation_id
+            }),
+            expected_sequence: Some(stored.operation.receipt.sequence),
+            client_device_id: Some(endpoint.client),
+            incarnation: Some(endpoint.incarnation),
+            recovery_actions,
+        },
+    }
+}
 fn channels(context: Option<&PlaybackContext>) -> Vec<Uuid> {
     match context {
         Some(PlaybackContext::FiniteChannel { ticket, .. }) => {
@@ -113,6 +143,48 @@ fn sql_execution(
     operation: &TransferOperation,
     destination: bool,
 ) -> &'static str {
+    let endpoint_incarnation = if destination {
+        operation.receipt.destination_incarnation
+    } else {
+        operation.receipt.source_incarnation
+    };
+    if operation
+        .withdrawn_executor_incarnations
+        .contains(&endpoint_incarnation)
+    {
+        return "superseded";
+    }
+    if operation.compensation_permit.is_some() {
+        return "superseded";
+    }
+    let incarnation = if destination {
+        operation.receipt.destination_incarnation
+    } else {
+        operation.receipt.source_incarnation
+    };
+    if operation
+        .closed_executor_incarnations
+        .contains(&incarnation)
+    {
+        return "superseded";
+    }
+    // Once ownership has moved, a positively drained source has no executable
+    // authority left. Historical destination uncertainty does not reserve it.
+    if !destination
+        && operation.receipt.ownership_committed
+        && operation.source_quiescence.is_some()
+    {
+        return "superseded";
+    }
+    if !destination
+        && operation.receipt.state == TransferState::Superseded
+        && operation.source_execution_unresolved()
+        && !operation
+            .withdrawn_executor_incarnations
+            .contains(&operation.receipt.source_incarnation)
+    {
+        return "unknown";
+    }
     match operation.receipt.state {
         TransferState::Accepted | TransferState::SourcePausedObserved => {
             "pending"
@@ -272,6 +344,21 @@ impl PostgresCompanionRepository {
             sqlx::query("INSERT INTO companion_connected_events(owner_id,sequence,incarnation,operation_id) VALUES($1,$2,$3,$4)")
                 .bind(owner).bind(sequence).bind(endpoint.incarnation).bind(id).execute(&mut **tx).await?;
         }
+        if let Some(compensation) = stored
+            .operation
+            .receipt
+            .reliable
+            .as_ref()
+            .and_then(|r| r.compensation.as_ref())
+        {
+            let execution = match compensation.state {
+                CompensationState::Authorized => "authorized",
+                CompensationState::Unknown => "unknown",
+                CompensationState::Observed => "observed",
+            };
+            sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN EXISTS(SELECT 1 FROM companion_executor_closures c WHERE c.owner_id=o.owner_id AND c.previous_incarnation=o.incarnation) OR EXISTS(SELECT 1 FROM companion_native_closures n WHERE n.owner_id=o.owner_id AND n.incarnation=o.incarnation AND n.control_epoch>=COALESCE((o.request#>>'{runtime,fence,control_epoch}')::bigint,0)) THEN 'superseded' ELSE $4 END WHERE o.owner_id=$1 AND o.id=$2 AND o.kind='transfer_compensation'")
+                .bind(owner).bind(compensation.operation_id).bind(serde_json::to_value(&stored.operation)?).bind(execution).execute(&mut **tx).await?;
+        }
         Ok(())
     }
 
@@ -409,6 +496,38 @@ impl PostgresCompanionRepository {
         corpus: &AuthorizedCorpus,
         request: SubmitTransfer,
     ) -> Result<TransferReceipt> {
+        if request.version != rules::VERSION {
+            return Err(CompanionError::Conflict(
+                "reliable_move_intent_required",
+            ));
+        }
+        self.submit_transfer_intent(actor, corpus, request, None)
+            .await
+    }
+    pub async fn submit_reliable_transfer(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        intent: SubmitReliableTransfer,
+    ) -> Result<TransferReceipt> {
+        if intent.transfer.version != RELIABLE_TRANSFER_VERSION {
+            return Err(CompanionError::Conflict("unsupported_protocol"));
+        }
+        self.submit_transfer_intent(
+            actor,
+            corpus,
+            intent.transfer.clone(),
+            Some(intent),
+        )
+        .await
+    }
+    async fn submit_transfer_intent(
+        &self,
+        actor: CompanionActor,
+        corpus: &AuthorizedCorpus,
+        request: SubmitTransfer,
+        reliable_intent: Option<SubmitReliableTransfer>,
+    ) -> Result<TransferReceipt> {
         let mut tx = self.connected_command_tx(actor).await?;
         let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND id=$2)")
             .bind(actor.owner_id).bind(request.operation_id).fetch_one(&mut *tx).await?;
@@ -422,7 +541,9 @@ impl PostgresCompanionRepository {
             if stored.accepted.controller != actor.auth_session_id {
                 return Err(CompanionError::NotFound);
             }
-            if stored.accepted.request != request {
+            if stored.accepted.request != request
+                || stored.operation.reliable_intent != reliable_intent
+            {
                 return Err(CompanionError::Conflict("command_id_reused"));
             }
             Self::transfer_content(&mut tx, corpus, &stored).await?;
@@ -487,7 +608,55 @@ impl PostgresCompanionRepository {
         let destination_snapshot =
             Self::snapshot_on(&mut tx, actor.owner_id, destination.incarnation)
                 .await?;
-        if destination_snapshot.context.is_some() {
+        if let Some(intent) = &reliable_intent {
+            Self::require_reliable_executor(
+                &mut tx,
+                actor.owner_id,
+                source.incarnation,
+            )
+            .await?;
+            Self::require_reliable_executor(
+                &mut tx,
+                actor.owner_id,
+                destination.incarnation,
+            )
+            .await?;
+            match (&destination_snapshot.context, &intent.replacement) {
+                (Some(context), Some(consent)) => {
+                    if consent.expected != request.destination.expected
+                        || consent.expected_queue_revision
+                            != request.destination.expected_queue_revision
+                    {
+                        return Err(CompanionError::Conflict(
+                            "replacement_consent_changed",
+                        ));
+                    }
+                    let session = Self::ensure_playback_session(
+                        &mut tx,
+                        actor.owner_id,
+                        &destination,
+                        context,
+                        consent.expected_queue_revision,
+                    )
+                    .await?;
+                    if session.id != consent.session.id
+                        || session.ownership_revision
+                            != consent.session.ownership_revision
+                    {
+                        return Err(CompanionError::Conflict(
+                            "replacement_consent_changed",
+                        ));
+                    }
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(CompanionError::Conflict(
+                        "replacement_consent_required",
+                    ));
+                }
+            }
+        }
+        if destination_snapshot.context.is_some() && reliable_intent.is_none() {
             return Err(CompanionError::Conflict(
                 "destination_queue_policy_unresolved",
             ));
@@ -495,6 +664,36 @@ impl PostgresCompanionRepository {
         let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=ANY($2::uuid[]) AND execution IN ('pending','authorized','unknown'))")
             .bind(actor.owner_id).bind(vec![source.incarnation,destination.incarnation]).fetch_one(&mut *tx).await?;
         if busy {
+            if reliable_intent.is_some() {
+                let row = sqlx::query("SELECT id,incarnation,receiver_client_device_id,document FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=ANY($2::uuid[]) AND execution IN ('pending','authorized','unknown') ORDER BY id LIMIT 1")
+                    .bind(actor.owner_id).bind(vec![source.incarnation,destination.incarnation]).fetch_one(&mut *tx).await?;
+                let blocked: Uuid = row.try_get("incarnation")?;
+                return Err(CompanionError::PlaybackBlocked {
+                    code: "receiver_busy",
+                    blocker: PlaybackBlocker {
+                        operation_id: Some(row.try_get("id")?),
+                        expected_sequence: Some(
+                            row.try_get::<Value, _>("document")?
+                                .pointer("/receipt/sequence")
+                                .and_then(Value::as_u64)
+                                .ok_or(CompanionError::Conflict(
+                                    "blocker_receipt_unavailable",
+                                ))?,
+                        ),
+                        client_device_id: Some(
+                            row.try_get("receiver_client_device_id")?,
+                        ),
+                        incarnation: Some(blocked),
+                        recovery_actions: vec![
+                            if blocked == source.incarnation {
+                                PlaybackRecoveryAction::WaitForSourceClosure
+                            } else {
+                                PlaybackRecoveryAction::WaitForDestinationClosure
+                            },
+                        ],
+                    },
+                });
+            }
             return Err(CompanionError::Conflict("receiver_busy"));
         }
         Self::prune_connected_history(&mut tx, actor.owner_id).await?;
@@ -526,8 +725,11 @@ impl PostgresCompanionRepository {
         {
             return Err(CompanionError::Conflict("receiver_busy"));
         }
-        if !destination_queue.snapshot().entries.is_empty()
-            || destination_queue.retained_token_id().is_some()
+        if reliable_intent
+            .as_ref()
+            .is_none_or(|i| i.replacement.is_none())
+            && (!destination_queue.snapshot().entries.is_empty()
+                || destination_queue.retained_token_id().is_some())
         {
             return Err(CompanionError::Conflict(
                 "destination_queue_policy_unresolved",
@@ -580,20 +782,25 @@ impl PostgresCompanionRepository {
             )
             .await
             .map_err(domain_failure)?;
-        Self::idle_selected_authority(
-            &mut tx,
-            actor,
-            corpus,
-            &destination,
-            &destination_snapshot,
-            &Action::PlaySelected {
-                target: target(source_snapshot.context.as_ref().unwrap()),
-                placement: Placement::Now,
-            },
-        )
-        .await?;
+        if reliable_intent
+            .as_ref()
+            .is_none_or(|i| i.replacement.is_none())
+        {
+            Self::idle_selected_authority(
+                &mut tx,
+                actor,
+                corpus,
+                &destination,
+                &destination_snapshot,
+                &Action::PlaySelected {
+                    target: target(source_snapshot.context.as_ref().unwrap()),
+                    placement: Placement::Now,
+                },
+            )
+            .await?;
+        }
         let now = Self::now(&mut tx).await?;
-        let operation = TransferOperation::accept(
+        let mut operation = TransferOperation::accept(
             request.clone(),
             destination_operation_id,
             &source_snapshot,
@@ -602,6 +809,23 @@ impl PostgresCompanionRepository {
         )
         .map_err(admission)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&request)?));
+        let session = Self::ensure_playback_session(
+            &mut tx,
+            actor.owner_id,
+            &source,
+            source_snapshot
+                .context
+                .as_ref()
+                .ok_or(CompanionError::Conflict("unsupported_context"))?,
+            accepted.source_queue.snapshot().revision,
+        )
+        .await?;
+        operation.logical_session = Some(session.clone());
+        if let Some(intent) = reliable_intent {
+            operation
+                .capture_reliable_intent(intent, session, &source_snapshot)
+                .map_err(admission)?;
+        }
         let stored = StoredTransfer {
             owner: actor.owner_id,
             accepted,
@@ -756,6 +980,16 @@ impl PostgresCompanionRepository {
         }
         if !self.connected_transfers_enabled || !stored.source_delivered {
             return Err(CompanionError::Conflict("delivery_required"));
+        }
+        if stored.operation.request.version == RELIABLE_TRANSFER_VERSION
+            && stored.operation.destination_readiness.is_none()
+        {
+            return Err(transfer_blocker(
+                &stored,
+                true,
+                "destination_readiness_required",
+                vec![PlaybackRecoveryAction::WaitForDestinationClosure],
+            ));
         }
         let (source, _, expires) = self
             .transfer_pair_authority(&mut tx, actor, corpus, &stored)
@@ -915,7 +1149,15 @@ impl PostgresCompanionRepository {
                     .map(|p| (p.position_ms, p.duration_ms))
             || source_latest.state != RuntimeState::Paused
             || latest.fence
-                != stored.accepted.request.destination.expected.fence
+                != stored
+                    .operation
+                    .destination_readiness
+                    .as_ref()
+                    .map(|r| &r.runtime.fence)
+                    .unwrap_or(
+                        &stored.accepted.request.destination.expected.fence,
+                    )
+                    .clone()
             || latest.context.is_some()
         {
             return Err(CompanionError::Conflict("context_changed"));
@@ -974,6 +1216,16 @@ impl PostgresCompanionRepository {
         .await?;
         let source_revision = source_queue.snapshot().revision;
         let destination_revision = destination_queue.snapshot().revision;
+        if stored
+            .operation
+            .reliable_intent
+            .as_ref()
+            .is_some_and(|i| i.replacement.is_some())
+        {
+            destination_queue
+                .park_for_replacement(destination_revision)
+                .map_err(admission)?;
+        }
         let heartbeat = match source_witness.heartbeat {
             IdentifiedObservation::Ordinary { request } => {
                 ProgressIdentity::Ordinary {
@@ -994,6 +1246,20 @@ impl PostgresCompanionRepository {
                 }
             }
         };
+        if stored.operation.logical_session.is_none() {
+            stored.operation.logical_session = Some(
+                Self::ensure_playback_session(
+                    &mut tx,
+                    actor.owner_id,
+                    &source,
+                    source_witness.snapshot.context.as_ref().ok_or(
+                        CompanionError::Conflict("unsupported_context"),
+                    )?,
+                    source_revision,
+                )
+                .await?,
+            );
+        }
         let request = TransferRequest {
             command_id: Uuid::now_v7(),
             source_device_id: source.client_device_id,
@@ -1055,14 +1321,33 @@ impl PostgresCompanionRepository {
                 ));
             }
         };
+        let destination_transfer_revision =
+            destination_queue.snapshot().revision;
         source_queue
             .transfer_to(
                 source_revision,
                 &mut destination_queue,
-                destination_revision,
+                destination_transfer_revision,
                 successor,
             )
             .map_err(admission)?;
+        let session = stored
+            .operation
+            .logical_session
+            .as_mut()
+            .ok_or(CompanionError::Conflict("session_facts_unavailable"))?;
+        session.ownership_revision = session
+            .ownership_revision
+            .checked_add(1)
+            .ok_or(CompanionError::Capacity)?;
+        session.owner_client_device_id = destination.client_device_id;
+        session.owner_incarnation = destination.incarnation;
+        session.context = prepared.context();
+        session.queue_revision = destination_queue.snapshot().revision;
+        Self::save_playback_session(&mut tx, actor.owner_id, session).await?;
+        if let Some(facts) = &mut stored.operation.receipt.reliable {
+            facts.session = session.clone();
+        }
         let permit = stored
             .operation
             .prepare_destination(

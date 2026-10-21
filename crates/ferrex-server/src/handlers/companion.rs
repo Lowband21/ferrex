@@ -132,6 +132,9 @@ fn error(e: CompanionError) -> AppError {
         }
         CompanionError::NotFound => AppError::not_found("not_found"),
         CompanionError::Conflict(reason) => AppError::conflict(reason),
+        CompanionError::PlaybackBlocked { code, .. } => {
+            AppError::conflict(code)
+        }
         CompanionError::Capacity => AppError::rate_limited("capacity_exceeded"),
         CompanionError::Storage(_)
         | CompanionError::Encoding(_)

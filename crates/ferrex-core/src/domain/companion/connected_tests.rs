@@ -414,3 +414,6 @@ fn connected_review_elapsed_authority_cannot_mint_execution() {
     assert!(operation.receipt().execution_id.is_none());
     assert!(operation.execution_deadline.is_none());
 }
+
+#[path = "connected_transfer_tests.rs"]
+mod transfer_deadline;

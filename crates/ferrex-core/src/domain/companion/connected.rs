@@ -1163,6 +1163,7 @@ pub fn service_capabilities() -> ConnectedServiceCapabilities {
         command_lifecycle: false,
         queue: false,
         transfer: false,
+        reliable_transfer_version: None,
         max_queue_entries: MAX_QUEUE_ENTRIES,
         max_event_page: MAX_EVENT_PAGE,
         command_seconds: COMMAND_SECONDS,

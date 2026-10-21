@@ -45,14 +45,14 @@ async fn serve(
         return;
     };
     let Ok(ClientMessage::Hello {
-        version: VERSION,
+        version,
         platform,
         run_id,
     }) = serde_json::from_str(&text)
     else {
         return;
     };
-    if run_id.is_nil() {
+    if run_id.is_nil() || !matches!(version, VERSION | 2) {
         return;
     }
     let repository = repo(&state);
@@ -60,7 +60,26 @@ async fn serve(
         return;
     };
     let hub = state.companion_live();
-    let resumed = if let Some(current) = &current {
+    let persisted_resume = if version == 2 {
+        if let Some(current) = &current {
+            repository
+                .resume_connected_executor_live_run(
+                    actor,
+                    current.incarnation,
+                    run_id,
+                )
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let resumed = if persisted_resume.is_some() {
+        persisted_resume
+    } else if let Some(current) = &current {
         let key = TargetKey {
             server_id,
             account_id: actor.owner_id,
@@ -112,7 +131,8 @@ async fn serve(
         receiver: presence.clone(),
     };
     let connection = Uuid::new_v4();
-    let (mut outgoing, mut closed) = hub.attach(connection, run_id, target);
+    let (mut outgoing, mut closed) =
+        hub.attach_versioned(connection, run_id, target, version);
     let (mut sink, mut input) = socket.split();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     let mut last_input = Instant::now();
@@ -132,8 +152,32 @@ async fn serve(
                 match message {
                     Some(Ok(Message::Text(text))) => {
                         if repository.capabilities(actor).await.is_err() { break; }
-                        let Ok(message) = serde_json::from_str::<ClientMessage>(&text) else { break };
+                        let Ok(mut message) = serde_json::from_str::<ClientMessage>(&text) else { break };
                         last_input = Instant::now();
+                        match &mut message {
+                            ClientMessage::Publish { state: playback } => {
+                                let projected = tokio::time::timeout(Duration::from_millis(750), repository.project_live_playback_state(actor, presence.incarnation, playback.clone())).await;
+                                match projected {
+                                    Ok(Ok(projected)) => *playback = projected,
+                                    // Failed publication cannot pause working offline output.
+                                    _ => continue,
+                                }
+                            }
+                            ClientMessage::Control { id, sequence, target, incarnation, session, control_epoch, action } => {
+                                let allowed = tokio::time::timeout(Duration::from_millis(750), repository.admit_live_playback_control(actor,
+                                    target.client_device_id, *incarnation, session.clone(), *control_epoch, action)).await;
+                                if !matches!(allowed, Ok(Ok(_))) {
+                                    hub.reject_control(connection, *id, *sequence);
+                                    continue;
+                                }
+                            }
+                            ClientMessage::Result { id, outcome: ControlOutcome::Observed, .. } => {
+                                if let Some(epoch) = hub.stop_result_epoch(connection, *id) {
+                                    if !matches!(tokio::time::timeout(Duration::from_millis(750), repository.live_stop_closure_observed(actor, presence.incarnation, epoch)).await, Ok(Ok(true))) { continue; }
+                                }
+                            }
+                            _ => {}
+                        }
                         if !hub.receive(connection, message) { break; }
                     }
                     Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => last_input = Instant::now(),

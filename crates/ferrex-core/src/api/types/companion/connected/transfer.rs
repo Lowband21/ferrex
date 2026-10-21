@@ -60,6 +60,8 @@ pub struct TransferReceipt {
     pub observed: Option<ObservedEffect>,
     pub target_failed_before_effect: Option<ReplacementTargetBeforeEffect>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reliable: Option<ReliableTransferFacts>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +106,8 @@ pub struct TransferDestinationPermit {
     pub expires_at: DateTime<Utc>,
     pub expected: ExpectedPlayback,
     pub prepared: PreparedPlayback,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reliable: Option<ReliableTransferFacts>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

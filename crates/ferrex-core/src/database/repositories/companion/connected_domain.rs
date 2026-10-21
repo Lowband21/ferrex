@@ -11,8 +11,8 @@ use crate::database::repositories::channels::{
         DomainHookResult, DomainReceipt, FinishRequest, PlaybackIssuanceOrigin,
         PreparedDomainPlayback, ResumeRequest, RetainNoDispatchChannelRequest,
         RetainNoDispatchPlaybackRequest, RetainNoDispatchTransferRequest,
-        StartChannelRequest, SupersedeChannelReturnRequest, SuspendRequest,
-        TransferRequest,
+        ReturnTransferRequest, StartChannelRequest,
+        SupersedeChannelReturnRequest, SuspendRequest, TransferRequest,
     },
 };
 use crate::domain::content_access::AuthorizedCorpus;
@@ -211,6 +211,13 @@ continuation_phase!(
     Transfer,
     transfer_open_in_transaction,
     |r: &TransferRequest| r.retained_continuation.map(|c| c.token_id)
+);
+
+continuation_phase!(
+    ReturnTransferRequest,
+    Transfer,
+    return_transfer_in_transaction,
+    |r: &ReturnTransferRequest| r.retained_continuation.map(|c| c.token_id)
 );
 
 /// Only this first Applied branch may be joined to a newly persisted one-shot

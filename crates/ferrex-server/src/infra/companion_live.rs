@@ -18,6 +18,7 @@ struct Hub {
 }
 struct Peer {
     run: Uuid,
+    protocol_version: u16,
     target: Target,
     selected: Option<TargetKey>,
     state: Option<PlaybackState>,
@@ -36,15 +37,47 @@ struct Pending {
     controller: Uuid,
     receiver: Uuid,
     deadline: Instant,
+    stop_epoch: Option<u64>,
 }
 impl Peer {
-    fn send(&self, message: ServerMessage) {
+    fn send(&self, mut message: ServerMessage) {
+        if self.protocol_version == VERSION {
+            match &mut message {
+                ServerMessage::State { state, .. } => {
+                    state.session = None;
+                    state.control_epoch = 0;
+                }
+                ServerMessage::Execute {
+                    session,
+                    control_epoch,
+                    ..
+                } => {
+                    *session = None;
+                    *control_epoch = 0;
+                }
+                _ => {}
+            }
+        }
         if self.tx.try_send(message).is_err() {
             let _ = self.close.send(Some(Disconnect::Unavailable));
         }
     }
 }
 impl LiveHub {
+    pub fn receiver_run(&self, owner: Uuid, incarnation: Uuid) -> Option<Uuid> {
+        self.0
+            .lock()
+            .unwrap()
+            .peers
+            .values()
+            .find(|p| {
+                p.target.key.account_id == owner
+                    && p.target.receiver.incarnation == incarnation
+                    && p.protocol_version == 2
+                    && p.close.borrow().is_none()
+            })
+            .map(|p| p.run)
+    }
     pub fn remembered(
         &self,
         key: &TargetKey,
@@ -71,6 +104,18 @@ impl LiveHub {
         mpsc::Receiver<ServerMessage>,
         watch::Receiver<Option<Disconnect>>,
     ) {
+        self.attach_versioned(id, run, target, VERSION)
+    }
+    pub fn attach_versioned(
+        &self,
+        id: Uuid,
+        run: Uuid,
+        target: Target,
+        protocol_version: u16,
+    ) -> (
+        mpsc::Receiver<ServerMessage>,
+        watch::Receiver<Option<Disconnect>>,
+    ) {
         let (tx, rx) = mpsc::channel(128);
         let (close, stopped) = watch::channel(None);
         let mut hub = self.0.lock().unwrap();
@@ -87,7 +132,7 @@ impl LiveHub {
             (run, target.receiver.incarnation, Instant::now()),
         );
         tx.try_send(ServerMessage::Welcome {
-            version: VERSION,
+            version: protocol_version,
             connection_id: id,
             target: target.clone(),
             server_time: chrono::Utc::now(),
@@ -99,6 +144,7 @@ impl LiveHub {
             id,
             Peer {
                 run,
+                protocol_version,
                 target,
                 selected: None,
                 state: None,
@@ -197,6 +243,29 @@ impl LiveHub {
             subscriber.send(ServerMessage::DurableChanged);
         }
     }
+    pub fn stop_result_epoch(&self, connection: Uuid, id: Uuid) -> Option<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .pending
+            .get(&id)
+            .filter(|p| p.receiver == connection)
+            .and_then(|p| p.stop_epoch)
+    }
+    pub fn reject_control(&self, connection: Uuid, id: Uuid, sequence: u64) {
+        if let Some(peer) = self.0.lock().unwrap().peers.get_mut(&connection) {
+            peer.admitted = peer.admitted.max(sequence);
+            peer.seen.push_back(id);
+            if peer.seen.len() > 256 {
+                peer.seen.pop_front();
+            }
+            peer.send(ServerMessage::Result {
+                id,
+                outcome: ControlOutcome::Rejected,
+                state_sequence: None,
+            });
+        }
+    }
     pub fn receive(&self, id: Uuid, message: ClientMessage) -> bool {
         let mut hub = self.0.lock().unwrap();
         let Some(peer) = hub.peers.get(&id) else {
@@ -260,6 +329,8 @@ impl LiveHub {
                 target,
                 incarnation,
                 action,
+                session,
+                control_epoch,
             } => {
                 if command.is_nil()
                     || !action.valid()
@@ -312,6 +383,32 @@ impl LiveHub {
                     });
                     return true;
                 };
+                if matches!(action, Control::Stop)
+                    && (peer.protocol_version != 2
+                        || hub.peers[&receiver].protocol_version != 2)
+                {
+                    peer.send(ServerMessage::Result {
+                        id: command,
+                        outcome: ControlOutcome::Rejected,
+                        state_sequence: None,
+                    });
+                    return true;
+                }
+                if hub.peers[&receiver].state.as_ref().is_none_or(|state| {
+                    action.generation().is_some_and(|g| g != state.generation)
+                        || session
+                            .as_ref()
+                            .is_some_and(|f| state.session.as_ref() != Some(f))
+                        || hub.peers[&id].protocol_version != VERSION
+                            && control_epoch != state.control_epoch
+                }) {
+                    peer.send(ServerMessage::Result {
+                        id: command,
+                        outcome: ControlOutcome::Rejected,
+                        state_sequence: None,
+                    });
+                    return true;
+                }
                 if hub
                     .pending
                     .values()
@@ -333,6 +430,8 @@ impl LiveHub {
                         receiver,
                         deadline: Instant::now()
                             + Duration::from_millis(COMMAND_MILLIS),
+                        stop_epoch: matches!(action, Control::Stop)
+                            .then_some(control_epoch),
                     },
                 );
                 hub.peers[&receiver].send(ServerMessage::Execute {
@@ -342,6 +441,8 @@ impl LiveHub {
                     expires_at: chrono::Utc::now()
                         + chrono::Duration::milliseconds(COMMAND_MILLIS as i64),
                     action,
+                    session,
+                    control_epoch,
                 });
             }
             ClientMessage::Result {
@@ -366,6 +467,10 @@ impl LiveHub {
                 {
                     return false;
                 }
+                if outcome == ControlOutcome::Observed && pending.stop_epoch.is_some_and(|epoch| {
+                    peer.state.as_ref().is_none_or(|s| s.control_epoch <= epoch
+                        || s.context.is_some() || s.state != ferrex_core::api::types::companion::connected::RuntimeState::Idle)
+                }) { return false; }
                 let outcome = if Instant::now() >= pending.deadline {
                     ControlOutcome::Expired
                 } else {

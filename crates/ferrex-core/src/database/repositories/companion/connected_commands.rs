@@ -421,7 +421,7 @@ impl PostgresCompanionRepository {
         stored: &StoredCommand,
     ) -> Result<()> {
         let id = stored.operation.receipt().operation_id;
-        sqlx::query("UPDATE companion_connected_operations SET document=$3,execution=$4,delivered=$5 WHERE owner_id=$1 AND id=$2")
+        sqlx::query("UPDATE companion_connected_operations o SET document=$3,execution=CASE WHEN EXISTS(SELECT 1 FROM companion_executor_closures c WHERE c.owner_id=o.owner_id AND c.previous_incarnation=o.incarnation) OR EXISTS(SELECT 1 FROM companion_native_closures n WHERE n.owner_id=o.owner_id AND n.incarnation=o.incarnation AND n.control_epoch>=COALESCE((o.document#>>'{request,expected,fence,control_epoch}')::bigint,0)) OR EXISTS(SELECT 1 FROM companion_separate_starts s WHERE s.owner_id=o.owner_id AND s.blocker_operation_id=o.id) THEN 'superseded' ELSE $4 END,delivered=$5 WHERE owner_id=$1 AND id=$2")
             .bind(owner).bind(id).bind(serde_json::to_value(&stored.operation)?).bind(execution_name(stored.operation.receipt().execution)).bind(stored.delivered).execute(&mut **tx).await?;
         let sequence: i64 = sqlx::query_scalar("INSERT INTO companion_connected_sequences(owner_id,sequence) VALUES($1,1) ON CONFLICT(owner_id) DO UPDATE SET sequence=companion_connected_sequences.sequence+1 RETURNING sequence")
             .bind(owner).fetch_one(&mut **tx).await?;
@@ -687,10 +687,12 @@ impl PostgresCompanionRepository {
                 Self::load_command(&mut tx, actor.owner_id, id).await?;
             self.refresh_command(&mut tx, actor, &mut old).await?;
         }
-        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND incarnation=$2 AND execution IN ('pending','authorized','unknown'))")
-            .bind(actor.owner_id).bind(grant.target_incarnation).fetch_one(&mut *tx).await?;
+        let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_operations WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) AND execution IN ('pending','authorized','unknown'))")
+            .bind(actor.owner_id).bind(grant.target_incarnation).bind(receiver.client_device_id).fetch_one(&mut *tx).await?;
         if busy && !queue_command {
-            return Err(CompanionError::Conflict("receiver_busy"));
+            return Err(
+                Self::connected_busy_error(&mut tx, actor, &receiver).await?
+            );
         }
         Self::prune_connected_history(&mut tx, actor.owner_id).await?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1")
@@ -1367,6 +1369,35 @@ impl PostgresCompanionRepository {
                 }
             }
             if publish_status {
+                let queue = Self::queue_preflight(
+                    &mut tx,
+                    actor.owner_id,
+                    receiver.incarnation,
+                )
+                .await?;
+                let continuing = matches!(
+                    stored.operation.request().action,
+                    Action::NextEpisode | Action::NextItem | Action::NextTurn
+                ) || queue.snapshot().continuation.is_some();
+                if continuing {
+                    if let Some(context) = &report.snapshot.context {
+                        Self::continue_playback_session(
+                            &mut tx,
+                            actor.owner_id,
+                            &receiver,
+                            context,
+                            queue.snapshot().revision,
+                        )
+                        .await?;
+                    }
+                }
+                Self::project_connected_session(
+                    &mut tx,
+                    actor.owner_id,
+                    &receiver,
+                    &report.snapshot,
+                )
+                .await?;
                 sqlx::query("UPDATE companion_connected_states SET sequence=$3,snapshot=$4,updated_at=clock_timestamp() WHERE owner_id=$1 AND incarnation=$2")
                     .bind(actor.owner_id).bind(stored.incarnation).bind(report.snapshot.sequence as i64).bind(serde_json::to_value(&report.snapshot)?).execute(&mut *tx).await?;
             }

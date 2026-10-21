@@ -63,6 +63,7 @@ impl PostgresCompanionRepository {
         capabilities.command_lifecycle = !implemented.actions.is_empty();
         capabilities.queue = self.connected_queue_enabled;
         capabilities.transfer = self.connected_transfers_enabled;
+
         capabilities.contexts = implemented.contexts;
         capabilities.actions = implemented.actions;
         Ok(capabilities)
@@ -247,6 +248,13 @@ impl PostgresCompanionRepository {
                 return Ok(previous);
             }
         }
+        Self::project_connected_session(
+            &mut tx,
+            actor.owner_id,
+            &receiver,
+            snapshot,
+        )
+        .await?;
         sqlx::query("INSERT INTO companion_connected_states(owner_id,incarnation,sequence,snapshot) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,incarnation) DO UPDATE SET sequence=EXCLUDED.sequence,snapshot=EXCLUDED.snapshot,updated_at=clock_timestamp()")
             .bind(actor.owner_id).bind(incarnation).bind(snapshot.sequence as i64).bind(serde_json::to_value(&snapshot)?).execute(&mut *tx).await?;
         Self::finish(tx, actor).await?;
@@ -424,3 +432,57 @@ mod phases;
 
 #[path = "connected_boundary.rs"]
 mod boundary;
+
+#[path = "connected_sessions.rs"]
+mod sessions;
+
+#[path = "connected_separate_start.rs"]
+mod separate_start;
+
+#[path = "connected_closure_reconciliation.rs"]
+mod closure_reconciliation;
+
+impl PostgresCompanionRepository {
+    pub(in super::super) async fn connected_busy_error(
+        tx: &mut Tx<'_>,
+        actor: CompanionActor,
+        receiver: &ReceiverRow,
+    ) -> Result<CompanionError> {
+        let negotiated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_receivers r JOIN companion_receiver_executors e ON e.owner_id=r.owner_id AND e.incarnation=r.incarnation WHERE r.owner_id=$1 AND r.auth_session_id=$2 AND r.is_current AND NOT r.withdrawn)")
+            .bind(actor.owner_id).bind(actor.auth_session_id).fetch_one(&mut **tx).await?;
+        if !negotiated {
+            return Ok(CompanionError::Conflict("receiver_busy"));
+        }
+        let row = sqlx::query("SELECT id,incarnation,receiver_client_device_id,document FROM companion_connected_operations WHERE owner_id=$1 AND (incarnation=$2 OR receiver_client_device_id=$3) AND execution IN ('pending','authorized','unknown') ORDER BY id LIMIT 1")
+            .bind(actor.owner_id).bind(receiver.incarnation).bind(receiver.client_device_id).fetch_one(&mut **tx).await?;
+        let incarnation: Uuid = row.try_get("incarnation")?;
+        let document: Value = row.try_get("document")?;
+        let sequence = document
+            .pointer("/receipt/sequence")
+            .and_then(Value::as_u64)
+            .ok_or(CompanionError::Conflict("blocker_receipt_unavailable"))?;
+        let recovery = if incarnation != receiver.incarnation {
+            PlaybackRecoveryAction::ChooseFreshPlayback
+        } else if document
+            .pointer("/receipt/destination_incarnation")
+            .and_then(Value::as_str)
+            == Some(incarnation.to_string().as_str())
+        {
+            PlaybackRecoveryAction::WaitForDestinationClosure
+        } else {
+            PlaybackRecoveryAction::WaitForSourceClosure
+        };
+        Ok(CompanionError::PlaybackBlocked {
+            code: "receiver_busy",
+            blocker: PlaybackBlocker {
+                operation_id: Some(row.try_get("id")?),
+                expected_sequence: Some(sequence),
+                client_device_id: Some(
+                    row.try_get("receiver_client_device_id")?,
+                ),
+                incarnation: Some(incarnation),
+                recovery_actions: vec![recovery],
+            },
+        })
+    }
+}

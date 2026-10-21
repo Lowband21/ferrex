@@ -1,0 +1,1905 @@
+//! Actual account/domain transactions: identity, readiness, cold authority and
+//! linked compensation. All accounts and media metadata are disposable fixtures.
+use super::*;
+use transfer::Pair;
+
+async fn executor(
+    f: &Fixture,
+    actor: CompanionActor,
+    incarnation: Uuid,
+) -> Result<Uuid> {
+    let id = Uuid::now_v7();
+    f.repo
+        .register_connected_executor(
+            actor,
+            incarnation,
+            RegisterReceiverExecutor {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                executor_instance_id: id,
+                reliable_transfer_version: 2,
+            },
+        )
+        .await?;
+    Ok(id)
+}
+async fn intent(f: &Fixture, pair: &Pair) -> Result<SubmitReliableTransfer> {
+    executor(f, f.receiver, f.incarnation).await?;
+    executor(f, pair.actor, pair.incarnation).await?;
+    let source = f
+        .repo
+        .connected_playback_session(f.controller, &f.corpus, f.grant.grant_id)
+        .await?
+        .unwrap();
+    let mut transfer = transfer::transfer_request(f, pair).await?;
+    transfer.version = 2;
+    Ok(SubmitReliableTransfer {
+        transfer,
+        source_session: PlaybackSessionFence {
+            id: source.id,
+            ownership_revision: source.ownership_revision,
+        },
+        desired_state: f.snapshot.state,
+        track_preferences: SemanticTrackPreferences::from_snapshot(&f.snapshot),
+        automatic_source_resume: true,
+        replacement: None,
+    })
+}
+fn empty_after(snapshot: &ReceiverSnapshot) -> ReceiverSnapshot {
+    let mut empty = snapshot.clone();
+    empty.fence.local_generation += 1;
+    empty.sequence += 1;
+    empty.context = None;
+    empty.state = RuntimeState::Idle;
+    empty.position = None;
+    empty
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_move_requires_preflight_readiness_and_preserves_paused_session_semantics(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    f.snapshot.sequence += 1;
+    f.snapshot.state = RuntimeState::Paused;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    let initial = intent.source_session.clone();
+    let receipt = f
+        .repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    assert_eq!(receipt.state, TransferState::Accepted);
+    assert_eq!(
+        receipt.reliable.as_ref().unwrap().desired_state,
+        RuntimeState::Paused
+    );
+    assert_eq!(
+        f.repo
+            .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+            .await?,
+        receipt
+    );
+    assert!(
+        f.repo
+            .submit_connected_transfer(
+                f.controller,
+                &f.corpus,
+                intent.transfer.clone()
+            )
+            .await
+            .is_err()
+    );
+    transfer::delivered(&f, &pair, &intent.transfer).await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    assert!(matches!(
+        f.repo
+            .authorize_connected_transfer_source(
+                f.receiver,
+                &f.corpus,
+                receipt.operation_id,
+                AuthorizeTransferSource {
+                    request_id: Uuid::now_v7(),
+                    issued_at: Utc::now(),
+                    snapshot: f.snapshot.clone()
+                }
+            )
+            .await,
+        Err(CompanionError::PlaybackBlocked {
+            code: "destination_readiness_required",
+            ..
+        })
+    ));
+    assert!(
+        f.repo
+            .connected_transfer_preflight(
+                f.receiver,
+                &f.corpus,
+                receipt.operation_id
+            )
+            .await
+            .is_err()
+    );
+    let descriptor = f
+        .repo
+        .connected_transfer_preflight(
+            pair.actor,
+            &f.corpus,
+            receipt.operation_id,
+        )
+        .await?;
+    assert_eq!(
+        descriptor.media_id,
+        f.snapshot.context.as_ref().unwrap().media_id()
+    );
+    assert_eq!(
+        descriptor.ticket_path,
+        format!("/api/v1/stream/{}/ticket", descriptor.file_id)
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    assert_eq!(
+        f.repo
+            .connected_transfer_preflight(
+                pair.actor,
+                &f.corpus,
+                receipt.operation_id
+            )
+            .await?,
+        descriptor
+    );
+    let (_, _, preparation, permit) =
+        transfer::authorize_submitted_pair(&pool, &f, &pair, intent.transfer)
+            .await?;
+    let facts = permit.reliable.as_ref().unwrap();
+    assert_eq!(facts.session.id, initial.id);
+    assert_eq!(
+        facts.session.ownership_revision,
+        initial.ownership_revision + 1
+    );
+    assert_eq!(facts.session.owner_client_device_id, pair.client);
+    assert_eq!(
+        facts.track_preferences.audio_language.as_deref(),
+        Some("en")
+    );
+    let idle = ferrex_core::api::types::companion::live::PlaybackState::idle(
+        1,
+        preparation.runtime.fence.local_generation,
+    );
+    let projected = f
+        .repo
+        .project_live_playback_state(pair.actor, pair.incarnation, idle)
+        .await?;
+    let fence = PlaybackSessionFence {
+        id: facts.session.id,
+        ownership_revision: facts.session.ownership_revision,
+    };
+    assert_eq!(projected.session, Some(fence.clone()));
+    f.repo
+        .admit_live_playback_control(
+            f.controller,
+            pair.client,
+            pair.incarnation,
+            Some(fence),
+            0,
+            &ferrex_core::api::types::companion::live::Control::Stop,
+        )
+        .await?;
+    let mut observed = preparation.runtime;
+    observed.sequence += 1;
+    observed.context = Some(permit.prepared.context());
+    observed.state = RuntimeState::Playing;
+    let report = |snapshot: ReceiverSnapshot| ObservedCommand {
+        execution_id: permit.execution_id,
+        progress: None,
+        effect: ObservedEffect::Started {
+            context: permit.prepared.context(),
+            first_position: snapshot.position.clone(),
+        },
+        snapshot,
+    };
+    assert!(
+        f.repo
+            .observe_connected_transfer_destination(
+                pair.actor,
+                &f.corpus,
+                receipt.operation_id,
+                report(observed.clone())
+            )
+            .await
+            .is_err()
+    );
+    observed.state = RuntimeState::Paused;
+    let started = f
+        .repo
+        .observe_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            receipt.operation_id,
+            report(observed),
+        )
+        .await?;
+    assert_eq!(started.state, TransferState::DestinationStarted);
+    let selected = f
+        .repo
+        .connected_playback_session(
+            f.controller,
+            &f.corpus,
+            pair.grant.grant_id,
+        )
+        .await?
+        .unwrap();
+    assert_eq!(selected.id, initial.id);
+    assert_eq!(selected.ownership_revision, initial.ownership_revision + 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_positive_no_load_compensates_with_new_execution_and_exact_idempotence(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    f.repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    let (_, source, _, destination) = transfer::authorize_submitted_pair(
+        &pool,
+        &f,
+        &pair,
+        intent.transfer.clone(),
+    )
+    .await?;
+    let failed = f
+        .repo
+        .fail_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+            ReportFailure {
+                execution_id: destination.execution_id,
+                kind: FailureKind::BeforeEffect,
+            },
+        )
+        .await?;
+    let request = RestoreTransferSource {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        expected_sequence: failed.sequence,
+        runtime: empty_after(&source.snapshot),
+    };
+    let TransferSourceReturnReply::Prepare { receipt, permit } = f
+        .repo
+        .restore_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            request.clone(),
+        )
+        .await?
+    else {
+        panic!("new compensation")
+    };
+    assert_ne!(permit.execution_id, destination.execution_id);
+    assert_ne!(permit.execution_id, source.execution_id);
+    assert_eq!(permit.reliable.session.id, intent.source_session.id);
+    assert_eq!(permit.reliable.session.ownership_revision, 3);
+    assert_eq!(
+        permit.reliable.session.owner_client_device_id,
+        f.snapshot
+            .context
+            .as_ref()
+            .and_then(|c| match c {
+                PlaybackContext::Ordinary { binding } =>
+                    Some(binding.device_id),
+                _ => None,
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        f.repo
+            .restore_connected_transfer_source(
+                f.receiver,
+                &f.corpus,
+                intent.transfer.operation_id,
+                request.clone()
+            )
+            .await?,
+        TransferSourceReturnReply::Facts {
+            receipt: receipt.clone()
+        }
+    );
+    let mut stale = request.clone();
+    stale.request_id = Uuid::now_v7();
+    stale.issued_at = Utc::now();
+    assert!(
+        f.repo
+            .restore_connected_transfer_source(
+                f.receiver,
+                &f.corpus,
+                intent.transfer.operation_id,
+                stale
+            )
+            .await
+            .is_err()
+    );
+    let mut snapshot = request.runtime;
+    snapshot.sequence += 1;
+    snapshot.context = Some(permit.prepared.context());
+    snapshot.state = RuntimeState::Playing;
+    let report = ObservedCommand {
+        execution_id: permit.execution_id,
+        progress: None,
+        effect: ObservedEffect::Started {
+            context: permit.prepared.context(),
+            first_position: None,
+        },
+        snapshot,
+    };
+    let observed = f
+        .repo
+        .observe_connected_transfer_source_return(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            report.clone(),
+        )
+        .await?;
+    assert_eq!(
+        observed
+            .reliable
+            .as_ref()
+            .unwrap()
+            .compensation
+            .as_ref()
+            .unwrap()
+            .state,
+        CompensationState::Observed
+    );
+    assert_eq!(
+        f.repo
+            .observe_connected_transfer_source_return(
+                f.receiver,
+                &f.corpus,
+                intent.transfer.operation_id,
+                report
+            )
+            .await?,
+        observed
+    );
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1 AND execution IN ('pending','authorized','unknown')").bind(f.owner).fetch_one(&pool).await?;
+    assert_eq!(active, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_unknown_destination_refuses_automatic_duplicate_and_live_stale_owner(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    f.repo
+        .admit_live_playback_control(
+            f.controller,
+            f.snapshot
+                .context
+                .as_ref()
+                .and_then(|c| match c {
+                    PlaybackContext::Ordinary { binding } => {
+                        Some(binding.device_id)
+                    }
+                    _ => None,
+                })
+                .unwrap(),
+            f.incarnation,
+            Some(intent.source_session.clone()),
+            0,
+            &ferrex_core::api::types::companion::live::Control::Pause,
+        )
+        .await?;
+    f.repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    let (_, source, _, destination) = transfer::authorize_submitted_pair(
+        &pool,
+        &f,
+        &pair,
+        intent.transfer.clone(),
+    )
+    .await?;
+    let unknown = f
+        .repo
+        .fail_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+            ReportFailure {
+                execution_id: destination.execution_id,
+                kind: FailureKind::Unknown,
+            },
+        )
+        .await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let request = RestoreTransferSource {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        expected_sequence: unknown.sequence,
+        runtime: empty_after(&source.snapshot),
+    };
+    assert!(matches!(
+        f.repo
+            .restore_connected_transfer_source(
+                f.receiver,
+                &f.corpus,
+                intent.transfer.operation_id,
+                request
+            )
+            .await,
+        Err(CompanionError::PlaybackBlocked {
+            code: "destination_closure_required",
+            ..
+        })
+    ));
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    let client = source
+        .snapshot
+        .context
+        .as_ref()
+        .and_then(|c| match c {
+            PlaybackContext::Ordinary { binding } => Some(binding.device_id),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        f.repo
+            .admit_live_playback_control(
+                f.controller,
+                client,
+                f.incarnation,
+                Some(intent.source_session),
+                0,
+                &ferrex_core::api::types::companion::live::Control::Play
+            )
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_cold_closure_retires_legacy_unknown_without_erasing_effect_history(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let request = transfer::transfer_request(&f, &pair).await?;
+    f.repo
+        .submit_connected_transfer(f.controller, &f.corpus, request.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &request).await?;
+    let TransferReply::Quiesce { permit, .. } = f
+        .repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("source")
+    };
+    f.repo
+        .fail_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            ReportFailure {
+                execution_id: permit.execution_id,
+                kind: FailureKind::Unknown,
+            },
+        )
+        .await?;
+    let previous = f.snapshot.fence.clone();
+    let old_incarnation = f.incarnation;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let instance = executor(&f, f.receiver, f.incarnation).await?;
+    let media = request.source.expected.context.as_ref().unwrap().media_id();
+    let play = command(
+        &f,
+        Action::PlaySelected {
+            target: StartTarget::OrdinaryMedia {
+                media_id: media,
+                intent: OrdinaryViewingStartIntent::Resume,
+            },
+            placement: Placement::Now,
+        },
+    );
+    assert!(
+        f.repo
+            .submit_connected_command(f.controller, &f.corpus, play.clone())
+            .await
+            .is_err()
+    );
+    let close = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old_incarnation,
+        expected: previous,
+        executor_instance_id: instance,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: None,
+        },
+    };
+    let before = selected_start::retained_watch_facts(&pool, f.owner).await?;
+    let facts = f
+        .repo
+        .close_previous_connected_executor(
+            f.receiver,
+            f.incarnation,
+            close.clone(),
+        )
+        .await?;
+    assert!(
+        facts.authority_retired
+            && facts.effect_unknown
+            && facts.requires_fresh_selection
+    );
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(f.receiver, f.incarnation, close)
+            .await?,
+        facts
+    );
+    assert_eq!(
+        selected_start::retained_watch_facts(&pool, f.owner).await?,
+        before
+    );
+    let historical = f
+        .repo
+        .connected_transfer_receipt(
+            f.controller,
+            &f.corpus,
+            request.operation_id,
+        )
+        .await?;
+    assert_eq!(historical.source_execution_id, Some(permit.execution_id));
+    assert!(historical.source_failed_before_effect.is_none());
+    assert!(historical.observed.is_none());
+    f.repo
+        .submit_connected_command(f.controller, &f.corpus, play)
+        .await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_destination_closure_does_not_release_an_unknown_source(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let mut pair = transfer::pair(&mut f).await?;
+    let request = transfer::transfer_request(&f, &pair).await?;
+    f.repo
+        .submit_connected_transfer(f.controller, &f.corpus, request.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &request).await?;
+    let TransferReply::Quiesce { permit, .. } = f
+        .repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("source")
+    };
+    f.repo
+        .fail_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            ReportFailure {
+                execution_id: permit.execution_id,
+                kind: FailureKind::Unknown,
+            },
+        )
+        .await?;
+    let previous = pair.snapshot.fence.clone();
+    let target = f
+        .repo
+        .register(
+            pair.actor,
+            RegisterReceiver {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                expected_incarnation: Some(pair.incarnation),
+                platform: ReceiverPlatform::Iced,
+                protocol_version: 1,
+                supported_actions: vec![],
+            },
+        )
+        .await?;
+    let old_incarnation = pair.incarnation;
+    pair.incarnation = target.incarnation;
+    pair.snapshot.fence.incarnation = target.incarnation;
+    f.repo
+        .publish_connected_state(
+            pair.actor,
+            pair.incarnation,
+            pair.snapshot.clone(),
+        )
+        .await?;
+    let instance = executor(&f, pair.actor, pair.incarnation).await?;
+    f.repo
+        .close_previous_connected_executor(
+            pair.actor,
+            pair.incarnation,
+            ClosePreviousExecutor {
+                version: 1,
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                previous_incarnation: old_incarnation,
+                expected: previous,
+                executor_instance_id: instance,
+                proof: ExecutorClosureProof::ExclusiveProcessLock {
+                    witness_id: Uuid::now_v7(),
+                    exclusive_lock_id: Uuid::now_v7(),
+                    terminated_executor_instance_id: None,
+                },
+            },
+        )
+        .await?;
+    let source_execution: String = sqlx::query_scalar("SELECT execution FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(request.operation_id).fetch_one(&pool).await?;
+    assert_eq!(source_execution, "unknown");
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let play = command(
+        &f,
+        Action::PlaySelected {
+            target: StartTarget::OrdinaryMedia {
+                media_id: request
+                    .source
+                    .expected
+                    .context
+                    .as_ref()
+                    .unwrap()
+                    .media_id(),
+                intent: OrdinaryViewingStartIntent::Resume,
+            },
+            placement: Placement::Now,
+        },
+    );
+    assert!(
+        f.repo
+            .submit_connected_command(f.controller, &f.corpus, play)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_passive_incarnation_cannot_adopt_session_and_historical_session_cannot_control_replacement(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    let source = f.snapshot.clone();
+    let client = match source.context.as_ref().unwrap() {
+        PlaybackContext::Ordinary { binding } => binding.device_id,
+        _ => unreachable!(),
+    };
+    // A dormant historical session on the same device/incarnation is never the
+    // live target merely because its owner fields still match.
+    let fake = Uuid::now_v7();
+    sqlx::query("INSERT INTO companion_playback_sessions(owner_id,id,identity_key,owner_client_device_id,owner_incarnation,ownership_revision,context,queue_revision) VALUES($1,$2,$3,$4,$5,1,$6,1)")
+        .bind(f.owner).bind(fake).bind(format!("historical:{fake}")).bind(client).bind(f.incarnation)
+        .bind(serde_json::to_value(source.context.as_ref().unwrap())?).execute(&pool).await?;
+    assert!(
+        f.repo
+            .admit_live_playback_control(
+                f.controller,
+                client,
+                f.incarnation,
+                Some(PlaybackSessionFence {
+                    id: fake,
+                    ownership_revision: 1
+                }),
+                0,
+                &ferrex_core::api::types::companion::live::Control::Pause
+            )
+            .await
+            .is_err()
+    );
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let mut publication =
+        ferrex_core::api::types::companion::live::PlaybackState::idle(1, 1);
+    publication.state = RuntimeState::Playing;
+    publication.context = source.context;
+    publication.capabilities = source.capabilities;
+    // Even a domain-valid binding on the same stable device does not prove the
+    // prior process is dead. No closure witness has been provided here.
+    assert!(matches!(
+        f.repo
+            .project_live_playback_state(f.receiver, f.incarnation, publication)
+            .await,
+        Err(CompanionError::Conflict(
+            "previous_executor_closure_required"
+        ))
+    ));
+    let owner_incarnation: Uuid = sqlx::query_scalar("SELECT owner_incarnation FROM companion_playback_sessions WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(intent.source_session.id).fetch_one(&pool).await?;
+    assert_eq!(owner_incarnation, source.fence.incarnation);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_busy_replacement_requires_exact_consent_and_parks_displaced_facts(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let mut pair = transfer::pair(&mut f).await?;
+    let media = f.snapshot.context.as_ref().unwrap().media_id();
+    let binding = PostgresWatchStatusRepository::new(pool.clone())
+        .begin_ordinary_viewing_authorized(
+            &f.corpus,
+            pair.client,
+            &BeginOrdinaryViewingRequest {
+                command_id: Uuid::now_v7(),
+                media_id: media,
+                intent: OrdinaryViewingStartIntent::Resume,
+                resume_viewing_id: None,
+            },
+        )
+        .await?;
+    pair.snapshot.sequence += 1;
+    pair.snapshot.fence.local_generation += 1;
+    pair.snapshot.context = Some(PlaybackContext::Ordinary {
+        binding: binding.clone(),
+    });
+    pair.snapshot.state = RuntimeState::Playing;
+    pair.snapshot.position = Some(ConfirmedPosition {
+        event_sequence: 1,
+        position_ms: 17_000,
+        duration_ms: Some(100_000),
+    });
+    f.repo
+        .publish_connected_state(
+            pair.actor,
+            pair.incarnation,
+            pair.snapshot.clone(),
+        )
+        .await?;
+    let mut intent = intent(&f, &pair).await?;
+    assert!(
+        f.repo
+            .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+            .await
+            .is_err()
+    );
+    let displaced = f
+        .repo
+        .connected_playback_session(
+            f.controller,
+            &f.corpus,
+            pair.grant.grant_id,
+        )
+        .await?
+        .unwrap();
+    intent.replacement = Some(ReplacePlaybackConsent {
+        session: PlaybackSessionFence {
+            id: displaced.id,
+            ownership_revision: displaced.ownership_revision + 1,
+        },
+        expected: pair.snapshot.expected(),
+        expected_queue_revision: intent
+            .transfer
+            .destination
+            .expected_queue_revision,
+    });
+    assert!(
+        f.repo
+            .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+            .await
+            .is_err()
+    );
+    intent
+        .replacement
+        .as_mut()
+        .unwrap()
+        .session
+        .ownership_revision = displaced.ownership_revision;
+    let accepted = f
+        .repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &intent.transfer).await?;
+    let preflight = f
+        .repo
+        .connected_transfer_preflight(
+            pair.actor,
+            &f.corpus,
+            accepted.operation_id,
+        )
+        .await?;
+    let mut paused = pair.snapshot.clone();
+    paused.sequence += 1;
+    paused.state = RuntimeState::Paused;
+    paused.position.as_mut().unwrap().event_sequence += 1;
+    let empty = empty_after(&paused);
+    let ready = ReadyTransferDestination {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        preparation_id: preflight.preparation_id,
+        runtime: empty,
+        replaced: Some(ClosedTransferDestination {
+            snapshot: paused.clone(),
+            closed_executor: RetiredExecutorQuiescence {
+                witness_id: Uuid::now_v7(),
+                executor_instance_id: Uuid::now_v7(),
+                dispatch_barrier: 1,
+                drained_through: 1,
+            },
+            heartbeat: IdentifiedObservation::Ordinary {
+                request: transfer::heartbeat(&pool, &f, &paused).await?,
+            },
+        }),
+    };
+    f.repo
+        .ready_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            accepted.operation_id,
+            ready.clone(),
+        )
+        .await?;
+    let displaced_facts: (Option<Uuid>,bool,i64) = sqlx::query_as("SELECT delivery_id,playback_closed,position_ms FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2")
+        .bind(f.owner).bind(binding.viewing_id).fetch_one(&pool).await?;
+    assert_eq!(displaced_facts, (None, false, 17_000));
+    let parked: bool = sqlx::query_scalar("SELECT parked_queue IS NOT NULL AND parked_continuation IS NOT NULL FROM companion_playback_sessions WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(displaced.id).fetch_one(&pool).await?;
+    assert!(parked);
+    let TransferReply::Quiesce { permit, .. } = f
+        .repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            accepted.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("source")
+    };
+    let mut source = f.snapshot.clone();
+    source.sequence += 1;
+    source.state = RuntimeState::Paused;
+    source.position.as_mut().unwrap().event_sequence += 1;
+    f.repo
+        .observe_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            accepted.operation_id,
+            QuiescedTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                execution_id: permit.execution_id,
+                source_queue_revision: intent
+                    .transfer
+                    .source
+                    .expected_queue_revision,
+                snapshot: source.clone(),
+                closed_executor: RetiredExecutorQuiescence {
+                    witness_id: Uuid::now_v7(),
+                    executor_instance_id: Uuid::now_v7(),
+                    dispatch_barrier: 1,
+                    drained_through: 1,
+                },
+                heartbeat: IdentifiedObservation::Ordinary {
+                    request: transfer::heartbeat(&pool, &f, &source).await?,
+                },
+            },
+        )
+        .await?;
+    let preparation = PrepareTransferDestination {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        runtime: empty_after(&ready.runtime),
+    };
+    let TransferReply::Prepare { permit, .. } = f
+        .repo
+        .prepare_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            accepted.operation_id,
+            preparation,
+        )
+        .await?
+    else {
+        panic!("destination")
+    };
+    assert_eq!(
+        permit.reliable.unwrap().session.id,
+        intent.source_session.id
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_native_stop_closes_old_generation_and_revokes_automatic_resume(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    f.repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &intent.transfer).await?;
+    let descriptor = f
+        .repo
+        .connected_transfer_preflight(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+        )
+        .await?;
+    f.repo
+        .ready_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+            ReadyTransferDestination {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                preparation_id: descriptor.preparation_id,
+                runtime: pair.snapshot,
+                replaced: None,
+            },
+        )
+        .await?;
+    f.repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?;
+    let mut empty = empty_after(&f.snapshot);
+    empty.fence.control_epoch += 1;
+    let stopped = StoppedReceiverPlayback {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        expected: f.snapshot.fence.clone(),
+        snapshot: empty,
+        closed_executor: RetiredExecutorQuiescence {
+            witness_id: Uuid::now_v7(),
+            executor_instance_id: Uuid::now_v7(),
+            dispatch_barrier: 1,
+            drained_through: 1,
+        },
+    };
+    let before = watch_snapshot(&pool, f.owner).await?;
+    let authority = f
+        .repo
+        .stop_connected_receiver_playback(
+            f.receiver,
+            f.incarnation,
+            stopped.clone(),
+        )
+        .await?;
+    assert!(authority.session.is_none());
+    assert_eq!(authority.control_epoch, 1);
+    assert_eq!(
+        f.repo
+            .stop_connected_receiver_playback(
+                f.receiver,
+                f.incarnation,
+                stopped
+            )
+            .await?,
+        authority
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    let receipt = f
+        .repo
+        .connected_transfer_receipt(
+            f.controller,
+            &f.corpus,
+            intent.transfer.operation_id,
+        )
+        .await?;
+    assert_eq!(receipt.state, TransferState::Superseded);
+    let revoked: bool = sqlx::query_scalar("SELECT (document->>'automatic_resume_revoked')::boolean FROM companion_connected_operations WHERE owner_id=$1 AND id=$2")
+        .bind(f.owner).bind(intent.transfer.operation_id).fetch_one(&pool).await?;
+    assert!(revoked);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_compensation_after_proven_source_restart_uses_retired_queue_revision(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    f.repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    let (_, source, _, destination) = transfer::authorize_submitted_pair(
+        &pool,
+        &f,
+        &pair,
+        intent.transfer.clone(),
+    )
+    .await?;
+    let failed = f
+        .repo
+        .fail_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+            ReportFailure {
+                execution_id: destination.execution_id,
+                kind: FailureKind::BeforeEffect,
+            },
+        )
+        .await?;
+    let old = f.incarnation;
+    let old_executor: Uuid = sqlx::query_scalar("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let current_executor = executor(&f, f.receiver, f.incarnation).await?;
+    f.repo
+        .close_previous_connected_executor(
+            f.receiver,
+            f.incarnation,
+            ClosePreviousExecutor {
+                version: 1,
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                previous_incarnation: old,
+                expected: source.snapshot.fence,
+                executor_instance_id: current_executor,
+                proof: ExecutorClosureProof::ExclusiveProcessLock {
+                    witness_id: Uuid::now_v7(),
+                    exclusive_lock_id: Uuid::now_v7(),
+                    terminated_executor_instance_id: Some(old_executor),
+                },
+            },
+        )
+        .await?;
+    assert_eq!(
+        f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?
+            .revision,
+        1
+    );
+    let reply = f
+        .repo
+        .restore_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            RestoreTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                expected_sequence: failed.sequence,
+                runtime: empty_after(&f.snapshot),
+            },
+        )
+        .await?;
+    let TransferSourceReturnReply::Prepare { permit, .. } = reply else {
+        panic!("fresh source return")
+    };
+    assert_eq!(permit.reliable.session.id, intent.source_session.id);
+    assert_eq!(permit.reliable.session.owner_incarnation, f.incarnation);
+    assert_eq!(permit.reliable.session.ownership_revision, 3);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_legacy_unknown_allows_only_explicit_separate_start_without_claiming_output_closed(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let original_session = f
+        .repo
+        .own_connected_playback_authority(f.receiver, f.incarnation)
+        .await?
+        .session
+        .unwrap();
+    let request = transfer::transfer_request(&f, &pair).await?;
+    f.repo
+        .submit_connected_transfer(f.controller, &f.corpus, request.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &request).await?;
+    let TransferReply::Quiesce { permit, .. } = f
+        .repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("source")
+    };
+    let unknown = f
+        .repo
+        .fail_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            request.operation_id,
+            ReportFailure {
+                execution_id: permit.execution_id,
+                kind: FailureKind::Unknown,
+            },
+        )
+        .await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    executor(&f, f.receiver, f.incarnation).await?;
+    let controller = actor(&pool, f.owner).await?;
+    let enrolled = f
+        .repo
+        .register(
+            controller,
+            RegisterReceiver {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                expected_incarnation: None,
+                platform: ReceiverPlatform::AndroidPhone,
+                protocol_version: 1,
+                supported_actions: vec![],
+            },
+        )
+        .await?;
+    executor(&f, controller, enrolled.incarnation).await?;
+    let selected = f
+        .repo
+        .select(
+            controller,
+            SelectTarget {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                target_device_session_id: f.selection.target.device_session_id,
+                expected_incarnation: f.incarnation,
+            },
+        )
+        .await?;
+    let grant = f
+        .repo
+        .connect_selection(
+            controller,
+            ConnectSelection {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                selection_grant_id: selected.grant_id,
+                expected_revision: selected.revision as u64,
+            },
+        )
+        .await?;
+    assert!(matches!(
+        f.repo
+            .connected_transfer_receipt(
+                controller,
+                &f.corpus,
+                request.operation_id
+            )
+            .await,
+        Err(CompanionError::NotFound)
+    ));
+    let mut command = command(
+        &f,
+        Action::PlaySelected {
+            target: StartTarget::OrdinaryMedia {
+                media_id: request
+                    .source
+                    .expected
+                    .context
+                    .as_ref()
+                    .unwrap()
+                    .media_id(),
+                intent: OrdinaryViewingStartIntent::Resume,
+            },
+            placement: Placement::Now,
+        },
+    );
+    command.grant_id = grant.grant_id;
+    command.grant_revision = grant.revision;
+    let rejected = f
+        .repo
+        .submit_connected_command(controller, &f.corpus, command.clone())
+        .await
+        .unwrap_err();
+    let CompanionError::PlaybackBlocked {
+        code: "receiver_busy",
+        blocker,
+    } = rejected
+    else {
+        panic!("negotiated rejection facts")
+    };
+    assert_eq!(blocker.operation_id, Some(request.operation_id));
+    assert_eq!(blocker.expected_sequence, Some(unknown.sequence));
+    assert_eq!(
+        serde_json::to_value(&blocker)?["expected_sequence"],
+        unknown.sequence
+    );
+    let mut separate = SubmitSeparatePlayback {
+        command: command.clone(),
+        blocker_operation_id: request.operation_id,
+        expected_blocker_sequence: blocker.expected_sequence.unwrap(),
+        acknowledge_previous_output_may_continue: false,
+    };
+    let before = watch_snapshot(&pool, f.owner).await?;
+    assert!(
+        f.repo
+            .submit_separate_connected_playback(
+                controller,
+                &f.corpus,
+                separate.clone()
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    separate.acknowledge_previous_output_may_continue = true;
+    let admitted = f
+        .repo
+        .submit_separate_connected_playback(
+            controller,
+            &f.corpus,
+            separate.clone(),
+        )
+        .await?;
+    assert_eq!(admitted.operation_id, command.operation_id);
+    assert_eq!(admitted.execution, Execution::Pending);
+    assert_eq!(
+        f.repo
+            .submit_separate_connected_playback(controller, &f.corpus, separate)
+            .await?,
+        admitted
+    );
+    let old = f
+        .repo
+        .connected_transfer_receipt(
+            f.controller,
+            &f.corpus,
+            request.operation_id,
+        )
+        .await?;
+    assert_eq!(old.state, TransferState::Superseded);
+    assert_eq!(old.source_execution_id, Some(permit.execution_id));
+    assert!(
+        old.source_failed_before_effect.is_none() && old.observed.is_none()
+    );
+    assert_eq!(
+        old.reason.as_deref(),
+        Some("separate_playback_selected_previous_output_may_continue")
+    );
+    let closures: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_executor_closures WHERE owner_id=$1",
+    )
+    .bind(f.owner)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(closures, 0);
+    f.snapshot = empty_after(&f.snapshot);
+    let permit = authorize(&f, &command).await?;
+    let prepared = permit.prepared.unwrap();
+    let mut started = f.snapshot.clone();
+    started.sequence += 1;
+    started.context = Some(prepared.context());
+    started.state = RuntimeState::Playing;
+    f.repo
+        .observe_connected_command(
+            f.receiver,
+            &f.corpus,
+            command.operation_id,
+            ObservedCommand {
+                execution_id: permit.execution_id,
+                snapshot: started,
+                progress: None,
+                effect: ObservedEffect::Started {
+                    context: prepared.context(),
+                    first_position: None,
+                },
+            },
+        )
+        .await?;
+    let current = f
+        .repo
+        .own_connected_playback_authority(f.receiver, f.incarnation)
+        .await?
+        .session
+        .unwrap();
+    assert_ne!(current.id, original_session.id);
+    assert_eq!(current.ownership_revision, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_same_process_run_reconnect_preserves_owner_after_control_outage(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    let run = Uuid::now_v7();
+    f.repo
+        .bind_connected_executor_live_run(f.receiver, f.incarnation, run)
+        .await?;
+    sqlx::query("UPDATE companion_receivers SET expires_at=clock_timestamp()-interval '1 minute' WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(f.incarnation).execute(&pool).await?;
+    let before = watch_snapshot(&pool, f.owner).await?;
+    assert!(
+        f.repo
+            .resume_connected_executor_live_run(
+                f.receiver,
+                f.incarnation,
+                Uuid::now_v7()
+            )
+            .await?
+            .is_none()
+    );
+    let resumed = f
+        .repo
+        .resume_connected_executor_live_run(f.receiver, f.incarnation, run)
+        .await?
+        .unwrap();
+    assert_eq!(resumed.incarnation, f.incarnation);
+    let authority = f
+        .repo
+        .own_connected_playback_authority(f.receiver, f.incarnation)
+        .await?;
+    assert_eq!(authority.session, Some(intent.source_session));
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_concurrent_moves_cannot_reserve_two_destinations_for_one_owner(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let first = transfer::pair(&mut f).await?;
+    f.sibling = actor(&pool, f.owner).await?;
+    let second = transfer::pair(&mut f).await?;
+    let left = intent(&f, &first).await?;
+    executor(&f, second.actor, second.incarnation).await?;
+    let mut right = left.clone();
+    right.transfer = transfer::transfer_request(&f, &second).await?;
+    right.transfer.version = 2;
+    let results = tokio::join!(
+        f.repo
+            .submit_reliable_transfer(f.controller, &f.corpus, left),
+        f.repo
+            .submit_reliable_transfer(f.controller, &f.corpus, right)
+    );
+    assert_eq!(
+        usize::from(results.0.is_ok()) + usize::from(results.1.is_ok()),
+        1
+    );
+    let active: i64 = sqlx::query_scalar("SELECT count(*) FROM companion_connected_operations WHERE owner_id=$1 AND execution IN ('pending','authorized','unknown')")
+        .bind(f.owner).fetch_one(&pool).await?;
+    assert_eq!(active, 2);
+    let session = f
+        .repo
+        .own_connected_playback_authority(f.receiver, f.incarnation)
+        .await?
+        .session
+        .unwrap();
+    assert_eq!(session.ownership_revision, 1);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_lost_closure_ack_is_factual_from_later_same_device_incarnation(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let _intent = intent(&f, &pair).await?;
+    let old = f.incarnation;
+    let expected = f.snapshot.fence.clone();
+    let old_executor: Uuid = sqlx::query_scalar("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let middle = f.incarnation;
+    let middle_executor = executor(&f, f.receiver, middle).await?;
+    let close = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old,
+        expected,
+        executor_instance_id: middle_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    let original = f
+        .repo
+        .close_previous_connected_executor(f.receiver, middle, close.clone())
+        .await?;
+    // Original success acknowledgement was lost; this successor also restarts.
+    selected_start::restart_idle_receiver(&mut f).await?;
+    executor(&f, f.receiver, f.incarnation).await?;
+    let reconciled = f
+        .repo
+        .reconcile_connected_executor_closure(
+            f.receiver,
+            f.incarnation,
+            ReconcileExecutorClosure {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                original_endpoint_incarnation: middle,
+                original_request: close.clone(),
+                replacement: None,
+            },
+        )
+        .await?;
+    assert_eq!(
+        reconciled,
+        ExecutorClosureReconciliation::Facts {
+            facts: original.clone()
+        }
+    );
+    let before = watch_snapshot(&pool, f.owner).await?;
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                f.incarnation,
+                close.clone()
+            )
+            .await?,
+        original
+    );
+    assert_eq!(watch_snapshot(&pool, f.owner).await?, before);
+    assert!(
+        f.repo
+            .own_connected_playback_authority(f.receiver, f.incarnation)
+            .await?
+            .session
+            .is_none()
+    );
+    let mut changed = close;
+    changed.request_id = Uuid::now_v7();
+    changed.issued_at = Utc::now();
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                f.incarnation,
+                changed
+            )
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_uncommitted_retirement_is_explicitly_fenced_before_linked_replacement(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let _intent = intent(&f, &pair).await?;
+    let old = f.incarnation;
+    let expected = f.snapshot.fence.clone();
+    let old_executor: Uuid = sqlx::query_scalar("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let middle = f.incarnation;
+    let middle_executor = executor(&f, f.receiver, middle).await?;
+    let original = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old,
+        expected,
+        executor_instance_id: middle_executor,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    // The original middle process dies before its POST commits.
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let current_executor = executor(&f, f.receiver, f.incarnation).await?;
+    let reconcile = ReconcileExecutorClosure {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        original_endpoint_incarnation: middle,
+        original_request: original.clone(),
+        replacement: None,
+    };
+    let fenced = f
+        .repo
+        .reconcile_connected_executor_closure(
+            f.receiver,
+            f.incarnation,
+            reconcile.clone(),
+        )
+        .await?;
+    assert!(matches!(
+        fenced,
+        ExecutorClosureReconciliation::Fenced {
+            replacement_required: true,
+            ..
+        }
+    ));
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                middle,
+                original.clone()
+            )
+            .await
+            .is_err()
+    );
+    let closures: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM companion_executor_closures WHERE owner_id=$1",
+    )
+    .bind(f.owner)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(closures, 0);
+    let mut replacement = original.clone();
+    replacement.request_id = Uuid::now_v7();
+    replacement.issued_at = Utc::now();
+    replacement.executor_instance_id = current_executor;
+    let ExecutorClosureProof::ExclusiveProcessLock {
+        exclusive_lock_id, ..
+    } = &mut replacement.proof;
+    *exclusive_lock_id = Uuid::now_v7();
+    let request = ReconcileExecutorClosure {
+        replacement: Some(replacement),
+        ..reconcile
+    };
+    let facts = f
+        .repo
+        .reconcile_connected_executor_closure(
+            f.receiver,
+            f.incarnation,
+            request.clone(),
+        )
+        .await?;
+    assert!(matches!(facts, ExecutorClosureReconciliation::Facts { .. }));
+    assert_eq!(
+        f.repo
+            .reconcile_connected_executor_closure(
+                f.receiver,
+                f.incarnation,
+                request
+            )
+            .await?,
+        facts
+    );
+    let ExecutorClosureReconciliation::Facts { facts: expected } = facts else {
+        unreachable!()
+    };
+    assert_eq!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                f.incarnation,
+                original.clone()
+            )
+            .await?,
+        expected
+    );
+    let mut changed = original;
+    changed.request_id = Uuid::now_v7();
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                f.incarnation,
+                changed
+            )
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_whole_process_closure_covers_committed_publication_with_lost_ack(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let _intent = intent(&f, &pair).await?;
+    let old = f.incarnation;
+    let known = f.snapshot.fence.clone();
+    let old_executor: Uuid = sqlx::query_scalar("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?;
+    // Publication commits, but the caller never receives the new fence ack.
+    let newer = empty_after(&f.snapshot);
+    f.repo
+        .publish_connected_state(f.receiver, old, newer.clone())
+        .await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let executor_id = executor(&f, f.receiver, f.incarnation).await?;
+    let request = ClosePreviousExecutor {
+        version: 1,
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        previous_incarnation: old,
+        expected: known,
+        executor_instance_id: executor_id,
+        proof: ExecutorClosureProof::ExclusiveProcessLock {
+            witness_id: Uuid::now_v7(),
+            exclusive_lock_id: Uuid::now_v7(),
+            terminated_executor_instance_id: Some(old_executor),
+        },
+    };
+    let mut future = request.clone();
+    future.expected.local_generation = newer.fence.local_generation + 1;
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                f.incarnation,
+                future
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        f.repo
+            .close_previous_connected_executor(
+                f.receiver,
+                f.incarnation,
+                request
+            )
+            .await?
+            .authority_retired
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reliable_precommit_restart_restores_empty_queue_without_fabricated_carry(
+    pool: PgPool,
+) -> Result<()> {
+    let mut f = fixture(&pool).await?;
+    let pair = transfer::pair(&mut f).await?;
+    let intent = intent(&f, &pair).await?;
+    f.repo
+        .submit_reliable_transfer(f.controller, &f.corpus, intent.clone())
+        .await?;
+    transfer::delivered(&f, &pair, &intent.transfer).await?;
+    let descriptor = f
+        .repo
+        .connected_transfer_preflight(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+        )
+        .await?;
+    f.repo
+        .ready_connected_transfer_destination(
+            pair.actor,
+            &f.corpus,
+            intent.transfer.operation_id,
+            ReadyTransferDestination {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                preparation_id: descriptor.preparation_id,
+                runtime: pair.snapshot,
+                replaced: None,
+            },
+        )
+        .await?;
+    let TransferReply::Quiesce { permit, .. } = f
+        .repo
+        .authorize_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            AuthorizeTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                snapshot: f.snapshot.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("source pause")
+    };
+    let mut paused = f.snapshot.clone();
+    paused.sequence += 1;
+    paused.state = RuntimeState::Paused;
+    paused.position.as_mut().unwrap().event_sequence += 1;
+    f.repo
+        .observe_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            QuiescedTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                execution_id: permit.execution_id,
+                source_queue_revision: intent
+                    .transfer
+                    .source
+                    .expected_queue_revision,
+                snapshot: paused.clone(),
+                closed_executor: RetiredExecutorQuiescence {
+                    witness_id: Uuid::now_v7(),
+                    executor_instance_id: Uuid::now_v7(),
+                    dispatch_barrier: 1,
+                    drained_through: 1,
+                },
+                heartbeat: IdentifiedObservation::Ordinary {
+                    request: transfer::heartbeat(&pool, &f, &paused).await?,
+                },
+            },
+        )
+        .await?;
+    let old = f.incarnation;
+    let old_executor: Uuid = sqlx::query_scalar("SELECT executor_instance_id FROM companion_receiver_executors WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?;
+    let old_queue = f.repo.read_own_connected_queue(f.receiver, old).await?;
+    selected_start::restart_idle_receiver(&mut f).await?;
+    let executor_id = executor(&f, f.receiver, f.incarnation).await?;
+    f.repo
+        .close_previous_connected_executor(
+            f.receiver,
+            f.incarnation,
+            ClosePreviousExecutor {
+                version: 1,
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                previous_incarnation: old,
+                expected: paused.fence,
+                executor_instance_id: executor_id,
+                proof: ExecutorClosureProof::ExclusiveProcessLock {
+                    witness_id: Uuid::now_v7(),
+                    exclusive_lock_id: Uuid::now_v7(),
+                    terminated_executor_instance_id: Some(old_executor),
+                },
+            },
+        )
+        .await?;
+    let receipt = f
+        .repo
+        .connected_transfer_receipt(
+            f.controller,
+            &f.corpus,
+            intent.transfer.operation_id,
+        )
+        .await?;
+    assert!(
+        !receipt.ownership_committed
+            && receipt.destination_execution_id.is_none()
+    );
+    let materialized: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2)")
+        .bind(f.owner).bind(f.incarnation).fetch_one(&pool).await?;
+    assert!(
+        !materialized,
+        "no preparatory queue read may mask storage admission"
+    );
+    let runtime = empty_after(&f.snapshot);
+    let TransferSourceReturnReply::Prepare { permit, .. } = f
+        .repo
+        .restore_connected_transfer_source(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            RestoreTransferSource {
+                request_id: Uuid::now_v7(),
+                issued_at: Utc::now(),
+                expected_sequence: receipt.sequence,
+                runtime: runtime.clone(),
+            },
+        )
+        .await?
+    else {
+        panic!("fresh source return")
+    };
+    let current_queue = f
+        .repo
+        .read_own_connected_queue(f.receiver, f.incarnation)
+        .await?;
+    assert_eq!(current_queue.revision, 1);
+    assert!(
+        current_queue.entries.is_empty()
+            && current_queue.continuation.is_none()
+            && !current_queue.boundary_pending
+    );
+    let retired_revision: i64 = sqlx::query_scalar("SELECT revision FROM companion_connected_queues WHERE owner_id=$1 AND incarnation=$2")
+        .bind(f.owner).bind(old).fetch_one(&pool).await?;
+    assert_eq!(retired_revision as u64, old_queue.revision);
+    assert_eq!(permit.reliable.session.owner_incarnation, f.incarnation);
+    assert_eq!(permit.reliable.session.id, intent.source_session.id);
+    let PreparedPlayback::Ordinary {
+        resume_position_ms, ..
+    } = &permit.prepared
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        *resume_position_ms,
+        paused.position.as_ref().unwrap().position_ms
+    );
+    let mut started = runtime;
+    started.sequence += 1;
+    started.context = Some(permit.prepared.context());
+    started.state = RuntimeState::Playing;
+    started.position = Some(ConfirmedPosition {
+        event_sequence: 1,
+        position_ms: *resume_position_ms,
+        duration_ms: paused.position.as_ref().unwrap().duration_ms,
+    });
+    f.repo
+        .observe_connected_transfer_source_return(
+            f.receiver,
+            &f.corpus,
+            intent.transfer.operation_id,
+            ObservedCommand {
+                execution_id: permit.execution_id,
+                effect: ObservedEffect::Started {
+                    context: permit.prepared.context(),
+                    first_position: started.position.clone(),
+                },
+                snapshot: started.clone(),
+                progress: None,
+            },
+        )
+        .await?;
+    started.sequence += 1;
+    assert_eq!(
+        f.repo
+            .publish_connected_state(f.receiver, f.incarnation, started.clone())
+            .await?,
+        started
+    );
+    assert_eq!(
+        f.repo
+            .read_own_connected_queue(f.receiver, f.incarnation)
+            .await?,
+        current_queue
+    );
+    Ok(())
+}

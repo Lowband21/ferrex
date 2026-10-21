@@ -1,4 +1,7 @@
 //! Real PostgreSQL connected service controls; no native adapter or real account.
+#[path = "companion_connected_commands/reliable.rs"]
+mod reliable;
+
 #[path = "companion_connected_commands/boundary.rs"]
 mod boundary;
 #[path = "companion_connected_commands/channel_controls.rs"]

@@ -34,6 +34,10 @@ pub struct PlaybackState {
     pub selected_audio: Option<String>,
     pub selected_subtitle: Option<String>,
     pub capabilities: ReceiverCapabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<PlaybackSessionFence>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub control_epoch: u64,
 }
 impl PlaybackState {
     pub fn idle(sequence: u64, generation: u64) -> Self {
@@ -49,6 +53,8 @@ impl PlaybackState {
             selected_audio: None,
             selected_subtitle: None,
             capabilities: ReceiverCapabilities::default(),
+            session: None,
+            control_epoch: 0,
         }
     }
     pub fn valid(&self) -> bool {
@@ -68,6 +74,7 @@ impl PlaybackState {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
     Play,
+    Stop,
     Pause,
     Seek {
         generation: u64,
@@ -142,6 +149,10 @@ pub enum ClientMessage {
         target: TargetKey,
         incarnation: Uuid,
         action: Control,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<PlaybackSessionFence>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        control_epoch: u64,
     },
     Result {
         id: Uuid,
@@ -172,6 +183,10 @@ pub enum ServerMessage {
         incarnation: Uuid,
         expires_at: DateTime<Utc>,
         action: Control,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<PlaybackSessionFence>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        control_epoch: u64,
     },
     Result {
         id: Uuid,
@@ -187,3 +202,5 @@ pub enum ServerMessage {
     },
     Replaced,
 }
+
+fn is_zero(value: &u64) -> bool { *value == 0 }

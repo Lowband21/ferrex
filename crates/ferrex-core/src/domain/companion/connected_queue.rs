@@ -371,6 +371,15 @@ impl ConnectedQueue {
     /// Pair/current-authority and positive source quiescence belong to Services;
     /// token replacement belongs to the domain. This transition only moves the
     /// retained queue after that applied transfer, in the same transaction.
+    /// Explicit replacement archives the exact prior document in the session
+    /// repository before clearing this active queue. It does not consume tokens.
+    pub fn park_for_replacement(&mut self, revision: u64) -> Result<()> {
+        let next = self.editable(revision)?;
+        self.entries.clear();
+        self.continuation = None;
+        self.revision = next;
+        Ok(())
+    }
     pub fn transfer_to(
         &mut self,
         source_revision: u64,

@@ -322,6 +322,8 @@ pub struct ConnectedServiceCapabilities {
     pub command_lifecycle: bool,
     pub queue: bool,
     pub transfer: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reliable_transfer_version: Option<u16>,
     pub max_queue_entries: u16,
     pub max_event_page: u16,
     pub command_seconds: i64,
@@ -519,3 +521,6 @@ pub struct ReceiverEnrollment {
     pub snapshot_sequence: Option<u64>,
     pub server_time: DateTime<Utc>,
 }
+
+mod reliable;
+pub use reliable::*;
