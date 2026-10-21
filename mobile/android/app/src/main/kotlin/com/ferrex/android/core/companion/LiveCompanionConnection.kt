@@ -21,6 +21,7 @@ internal class LiveCompanionConnection(
     private val socketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket = { client, request, listener -> client.newWebSocket(request, listener) },
     private val preferReliable: Boolean = false,
     private val protocol: (Int) -> Unit = {},
+    private val negotiateProtocol: (suspend () -> Int?)? = null,
 ) : AutoCloseable {
     private val run = WireUuid(UUID.randomUUID().toString())
     @Volatile private var binding: CompanionHttpBinding? = null
@@ -55,16 +56,20 @@ internal class LiveCompanionConnection(
         if (next == null) return
         job = scope.launch {
             var backoff = 1000L
-            var tryLegacyNext = false
             while (isActive && binding === next && next.current()) {
                 val attempt = synchronized(attempts) { attempts.incrementAndGet() }
                 fun currentAttempt() = attempts.get() == attempt && binding === next && next.current()
                 val inbox = Channel<String>(128)
                 val open = java.util.concurrent.atomic.AtomicBoolean(true)
+                val requestedVersion = if (negotiateProtocol != null) {
+                    val negotiated = negotiateProtocol.invoke()
+                    if (!currentAttempt()) break
+                    if (negotiated !in 1..3) {
+                        delay(backoff); backoff = (backoff * 2).coerceAtMost(30_000); continue
+                    }
+                    requireNotNull(negotiated)
+                } else if (preferReliable) 2 else 1
                 pingStarted = now()
-                val requestedVersion = if (preferReliable && !tryLegacyNext) 2 else 1
-                val closedNormally = java.util.concurrent.atomic.AtomicBoolean(false)
-                var welcomed = false
                 val ws = socketFactory(transport, next.request("/api/v1/companion/live").build(), object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         synchronized(attempts) {
@@ -80,8 +85,8 @@ internal class LiveCompanionConnection(
                         if (currentAttempt()) report("Connection failed: status=${response?.code ?: 0} kind=${t.javaClass.simpleName}")
                         open.set(false); inbox.close()
                     }
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { closedNormally.set(true); open.set(false); inbox.close() }
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { closedNormally.set(true); open.set(false); webSocket.close(code, reason); inbox.close() }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { open.set(false); inbox.close() }
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { open.set(false); webSocket.close(code, reason); inbox.close() }
                 })
                 if (!isActive || !currentAttempt()) { ws.cancel(); inbox.cancel(); break }
                 socket = ws; lastInput = now()
@@ -102,9 +107,9 @@ internal class LiveCompanionConnection(
                         lastInput = now()
                         when (message) {
                             is LiveServerMessage.Welcome -> {
-                                if (message.version !in 1..requestedVersion || message.target.key.accountId.value != next.authority.accountId ||
+                                if (message.version !in 1..requestedVersion || requestedVersion == 3 && message.version != 3 || message.target.key.accountId.value != next.authority.accountId ||
                                     message.target.key.clientDeviceId.value != next.authority.controllerClientDeviceId) break
-                                welcomed = true; version = message.version
+                                version = message.version
                                 protocol(version)
                                 report("Receiver connection established")
                                 connection = message.connectionId; own = message.target; sequence = 0; backoff = 1000
@@ -138,9 +143,6 @@ internal class LiveCompanionConnection(
                     }
                 } finally {
                     synchronized(attempts) { attempts.compareAndSet(attempt, attempt + 1) }
-                    // A normal pre-Welcome close permits one legacy compatibility attempt.
-                    // TLS/proxy/transport failure proves no protocol version; reconnects always probe v2 again.
-                    tryLegacyNext = !welcomed && requestedVersion == 2 && closedNormally.get()
                     pulse.cancel(); inbox.cancel(); ws.cancel()
                     if (socket === ws) { socket = null; reset() }
                 }
@@ -173,7 +175,7 @@ internal class LiveCompanionConnection(
         }
         pending[id.value] = Pending(result, now(), action::class.java.simpleName)
         if (com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexLiveControl", "event=sent id=${id.value} kind=${action::class.java.simpleName}")
-        if (!send(LiveClientMessage.Control(id, ++sequence, target.key, target.receiver.incarnation, action, session.takeIf { version == 2 }, if (version == 2) controlEpoch else 0))) {
+        if (!send(LiveClientMessage.Control(id, ++sequence, target.key, target.receiver.incarnation, action, session.takeIf { version >= 2 }, if (version >= 2) controlEpoch else 0))) {
             pending.remove(id.value); result.complete(CompanionReceipt(id.value, CompanionOperationStatus.Rejected, failure = companionProblem("connection_lost")))
         } else scope.launch { delay(5000); pending.remove(id.value)?.future?.complete(CompanionReceipt(id.value, CompanionOperationStatus.Unknown, failure = companionProblem("command_expired", uncertain = true))) }
         return result
@@ -181,7 +183,10 @@ internal class LiveCompanionConnection(
     private fun send(message: LiveClientMessage): Boolean {
         val ws = socket ?: return false
         if (binding?.current() != true || ws.queueSize() > 65536) { ws.cancel(); return false }
-        return ws.send(liveJson.encodeToString(message))
+        if (message is LiveClientMessage.Publish && version == 3 && message.state.nativeObservationRevision == null) return false
+        val compatible = if (message is LiveClientMessage.Publish && version < 3)
+            message.copy(state = message.state.copy(nativeObservationRevision = null)) else message
+        return ws.send(liveJson.encodeToString(compatible))
     }
     override fun close() { bind(null) }
 }

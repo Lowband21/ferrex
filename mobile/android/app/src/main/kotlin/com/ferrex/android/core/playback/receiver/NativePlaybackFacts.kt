@@ -13,7 +13,25 @@ import kotlin.math.roundToInt
 internal data class NativePlaybackFacts(val generation: Long, val state: RuntimeState,
     val position: ConfirmedPosition?, val volume: PlayerVolume?, val audio: List<Track>,
     val subtitles: List<Track>, val selectedAudio: String?, val selectedSubtitle: String?,
-    val addresses: Map<String, ReceiverTrackAddress>, val actions: List<ActionKind>)
+    val addresses: Map<String, ReceiverTrackAddress>, val actions: List<ActionKind>,
+    val context: PlaybackContext? = null, val observationRevision: Long = 0)
+
+/** One process-local order for actual native facts, shared by every transport projection.
+ * Capture calls and transport retries do not advance it when their native facts are unchanged. */
+internal class NativePlaybackObservationOwner {
+    private var revision = 0L
+    private var last: NativePlaybackFacts? = null
+    fun stamp(facts: NativePlaybackFacts): NativePlaybackFacts {
+        // Native address objects are private lookup handles, not observed playback facts.
+        val actual = facts.copy(addresses = emptyMap(), observationRevision = 0)
+        if (actual != last) {
+            check(revision < Long.MAX_VALUE)
+            revision++
+            last = actual
+        }
+        return facts.copy(observationRevision = revision)
+    }
+}
 
 internal fun PlaybackSessionHost.captureNativePlaybackFacts(confirmed: Boolean = false): NativePlaybackFacts {
     val nativeGeneration = nativeGeneration
@@ -67,7 +85,7 @@ internal fun PlaybackSessionHost.captureNativePlaybackFacts(confirmed: Boolean =
             }
         }
     }
-    return NativePlaybackFacts(nativeGeneration, state, position,
+    return receiverNativeObservations.stamp(NativePlaybackFacts(nativeGeneration, state, position,
         actual?.volume?.takeIf { available(Player.COMMAND_GET_VOLUME) }?.let { PlayerVolume((it * 1000).roundToInt().coerceIn(0, 1000), muted) },
-        audio, subtitle, selected(audio), selected(subtitle), tracks, actions)
+        audio, subtitle, selected(audio), selected(subtitle), tracks, actions, context?.toReceiverWireContext()))
 }

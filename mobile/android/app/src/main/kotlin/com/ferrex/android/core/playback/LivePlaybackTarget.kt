@@ -18,7 +18,8 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
     private val now: () -> Long, private val publish: (LivePlaybackState) -> Unit,
     private val result: (WireUuid, LiveOutcome, Long?) -> Unit,
     private val authority: () -> ReceiverPlaybackAuthority? = { null },
-    private val stop: suspend (LiveServerMessage.Execute, Long) -> Boolean = { _, _ -> false }) {
+    private val stop: suspend (LiveServerMessage.Execute, Long) -> Boolean = { _, _ -> false },
+    private val nativeObservationEnabled: () -> Boolean = { false }) {
     private var sequence = 0L
     private var last: LivePlaybackState? = null
     private var active = false
@@ -49,9 +50,9 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
     private fun emit(force: Boolean = false): LivePlaybackState {
         val facts = host.captureNativePlaybackFacts()
         addresses = facts.addresses.mapValues { it.value.override }
-        val snapshot = LivePlaybackState(sequence, facts.generation, host.context?.takeIf { host.playbackAuthorityCurrent }?.toReceiverWireContext(), facts.state,
+        val snapshot = LivePlaybackState(sequence, facts.generation, facts.context, facts.state,
             facts.position, facts.volume, facts.audio, facts.subtitles, facts.selectedAudio, facts.selectedSubtitle,
-            ReceiverCapabilities(emptyList(), facts.actions), authority()?.session, authority()?.controlEpoch ?: 0)
+            ReceiverCapabilities(emptyList(), facts.actions), authority()?.session, authority()?.controlEpoch ?: 0, facts.observationRevision.takeIf { nativeObservationEnabled() })
         if (force || snapshot != last) { last = snapshot.copy(sequence = ++sequence); if (active) publish(requireNotNull(last)) }
         return requireNotNull(last)
     }

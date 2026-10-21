@@ -47,6 +47,8 @@ internal class AndroidReceiverRuntimeRoot(
     private val processClosures = mutableMapOf<WireUuid, ClosePreviousExecutor>()
     private val closedProcesses = mutableSetOf<WireUuid>()
     private var stopping = false
+    fun nativeObservationEnabled() = client?.nativeObservationAvailable() == true
+
     fun liveAuthority(): ReceiverPlaybackAuthority? = ownAuthority?.takeIf { authority ->
         client?.reliableAvailable() == true && authority.incarnation == liveIncarnation &&
             transferContextCompatible(authority.context, host.context?.toReceiverWireContext()) }
@@ -136,7 +138,7 @@ internal class AndroidReceiverRuntimeRoot(
                 confirmedFacts?.let { it.receiver.incarnation == execution.incarnation && it.controlEpoch == execution.controlEpoch } == true }
             val session = ServiceReceiverSession(host, execution, facts, store, scope,
                 authorityCurrent = authorityCurrent,
-                nowMillis = now, ordinary = owner, resolvePreparedRoute = resolvePreparedRoute,
+                nativeObservationEnabled = ::nativeObservationEnabled, nowMillis = now, ordinary = owner, resolvePreparedRoute = resolvePreparedRoute,
                 idleOrdinaryStartAvailable = {
                     ordinarySupported() && (host.context == null || owner?.state?.value?.let { record ->
                         record.phase == com.ferrex.android.core.playback.ordinary.OrdinaryJournalPhase.Installed &&
@@ -384,7 +386,8 @@ internal class AndroidReceiverRuntimeRoot(
             val closed = supervisor.stopCurrent(host::stopImmediately) ?: return false
             if (host.context != null || host.player != null || host.nativeGeneration <= before.fence.localGeneration || !current(captured, endpoint)) return false
             val snapshot = ReceiverSnapshot(1, ReceiverFence(request.incarnation, before.fence.controlEpoch + 1, host.nativeGeneration),
-                before.sequence + 1, null, RuntimeState.Idle, null, null, emptyList(), emptyList(), null, null, before.capabilities)
+                before.sequence + 1, null, RuntimeState.Idle, null, null, emptyList(), emptyList(), null, null, before.capabilities,
+                host.captureNativePlaybackFacts().observationRevision.takeIf { nativeObservationEnabled() })
             val issue = CompanionRequestIdentity.issue(serviceClock, now())
             PendingStop(endpoint, StoppedReceiverPlayback(1, WireUuid(issue.id), issue.issuedAt, before.fence, snapshot,
                 RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough)))
@@ -430,7 +433,7 @@ internal class AndroidReceiverRuntimeRoot(
     /** Historical closure retries must not suppress this exclusively owned runtime's factual idle state.
      * Admission remains server-fenced until original predecessor outcomes reconcile. */
     private suspend fun reconcilePreviousProcesses(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity) {
-        if (!captured.reliableAvailable() || !current(captured, endpoint)) return
+        if (!captured.reliableControllerAvailable() || !current(captured, endpoint)) return
         val lease = processLease?.takeIf { it.held } ?: return
         val facts = confirmedFacts ?: return
         val serviceClock = clock ?: return
@@ -573,11 +576,11 @@ internal class AndroidReceiverRuntimeRoot(
                 active.session.refreshPosition()
                 val snapshot = active.session.publicationSnapshot()
                 if (snapshot != null && (lastPublished?.first != active.execution || snapshot.sequence > (lastPublished?.second ?: 0))) {
-                    if (captured.reliableAvailable()) processLease?.takeIf { it.held }?.publicationIntent(endpoint, snapshot.fence)
+                    if (captured.reliableControllerAvailable()) processLease?.takeIf { it.held }?.publicationIntent(endpoint, snapshot.fence)
                     if (captured.publish(active.execution.incarnation, snapshot) is CompanionHttpResult.Success) {
                         lastPublished = active.execution to snapshot.sequence
                         lastServerSnapshot = snapshot
-                        if (captured.reliableAvailable()) {
+                        if (captured.reliableControllerAvailable()) {
                             processLease?.takeIf { it.held }?.record(endpoint, snapshot.fence)
                             val authority = readPlaybackAuthority(captured, ReceiverKey(endpoint.deviceSessionId.value, active.execution.incarnation.value))
                             if (authority is CompanionHttpResult.Success && current(captured, endpoint)) {

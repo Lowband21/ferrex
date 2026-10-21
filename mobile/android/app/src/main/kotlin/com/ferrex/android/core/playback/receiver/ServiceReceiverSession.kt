@@ -42,6 +42,7 @@ internal class ServiceReceiverSession(
     channelNextAvailable: (ContextKind) -> Boolean = { false },
     ordinaryChannelNowAvailable: (ContextKind) -> Boolean = { false },
     freshNextTargetAvailable: (Action) -> Boolean = { false },
+    nativeObservationEnabled: () -> Boolean = { false },
 ) {
     private val predecessorClosure = if (scope.predecessorClosureWitness == null) {
         require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null && channelPredecessor == null); null
@@ -91,7 +92,7 @@ internal class ServiceReceiverSession(
                 permit.executionId == closure.source_execution_id && permit.expected.context == closure.source_snapshot.context }
         }
     }
-    private val snapshots = ReceiverNativeSnapshotOwner(host, scope, facts, processScope,
+    private val snapshots = ReceiverNativeSnapshotOwner(host, scope, facts, processScope, nativeObservationEnabled = nativeObservationEnabled,
         idleOrdinaryStartAvailable = { authorityCurrent() && ordinary != null && idleOrdinaryStartAvailable() }, actualPredecessor = predecessorClosure,
         idleChannelStartAvailable = { kind -> authorityCurrent() && channels != null && idleChannelStartAvailable(kind) },
         actualEndedPredecessor = endedPredecessor?.snapshot, eofBoundaryAvailable = { authorityCurrent() &&

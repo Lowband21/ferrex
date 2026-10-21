@@ -241,7 +241,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
         Text(statusText ?: status.phoneStatus(), color = T.Muted, fontSize = 14.sp)
         explanation?.let { Text(it, color = T.Text, fontSize = 14.sp) }
         if (failure != null) {
-            Text(failure.phoneMessage(), color = T.Text, fontSize = 14.sp)
+            if (explanation == null || failure.kind != CompanionProblemKind.Unconfirmed) Text(failure.phoneMessage(), color = T.Text, fontSize = 14.sp)
             TextButton(onClick = { when (failure.recovery) {
                 CompanionRecoveryAction.CheckOriginal -> onCheck(operationId)
                 CompanionRecoveryAction.ChooseDevice -> onChooseDevice()

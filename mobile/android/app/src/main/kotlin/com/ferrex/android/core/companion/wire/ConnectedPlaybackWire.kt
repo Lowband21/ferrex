@@ -117,15 +117,18 @@ private fun validateTicket(t: ChannelPlaybackTicket) { require(t.serverGeneratio
     @SerialName("play_selected") PlaySelected, @SerialName("queue_remove") QueueRemove, @SerialName("queue_move") QueueMove, @SerialName("transfer") Transfer,
 }
 @Serializable data class ReceiverCapabilities(val contexts: List<ContextKind>, val actions: List<ActionKind>)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class ReceiverSnapshot(
     val version: Int, val fence: ReceiverFence, val sequence: Long, val context: PlaybackContext?, val state: RuntimeState,
     val position: ConfirmedPosition?, val volume: PlayerVolume?, @SerialName("audio_tracks") val audioTracks: List<Track>,
     @SerialName("subtitle_tracks") val subtitleTracks: List<Track>, @SerialName("selected_audio") val selectedAudio: String?,
     @SerialName("selected_subtitle") val selectedSubtitle: String?, val capabilities: ReceiverCapabilities,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("native_observation_revision") val nativeObservationRevision: Long? = null,
 ) {
     fun expected() = ExpectedPlayback(fence, sequence, context)
     fun validate() {
-        require(version == 1 && sequence > 0); fence.validate(); context?.validate(); position?.validate()
+        require(version == 1 && sequence > 0 && (nativeObservationRevision == null || nativeObservationRevision > 0)); fence.validate(); context?.validate(); position?.validate()
         if (context == null) require(state == RuntimeState.Idle && position == null)
         else require(state != RuntimeState.Idle && context.contextKind() in capabilities.contexts)
         require(volume == null || volume.level in 0..1000)
@@ -196,7 +199,9 @@ private fun boundedText(s: String, limit: Int) = s.isNotEmpty() && s.toByteArray
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
     @SerialName("reliable_transfer_version") val reliableTransferVersion: Int? = null,
     @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
-    @SerialName("playback_session_version") val playbackSessionVersion: Int? = null)
+    @SerialName("playback_session_version") val playbackSessionVersion: Int? = null,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("native_observation_version") val nativeObservationVersion: Int? = null)
 @Serializable data class ConnectSelection(@SerialName("request_id") val requestId: WireUuid, @SerialName("issued_at") val issuedAt: String,
     @SerialName("selection_grant_id") val selectionGrantId: WireUuid, @SerialName("expected_revision") val expectedRevision: Long)
 @Serializable data class ConnectedGrant(@SerialName("grant_id") val grantId: WireUuid, val revision: Long,

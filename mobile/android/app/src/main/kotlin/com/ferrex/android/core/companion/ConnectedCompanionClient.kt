@@ -93,6 +93,7 @@ class ConnectedCompanionClient(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     val reliablePlaybackRequested: Boolean = false,
     val playbackSessionRequested: Boolean = false,
+    val nativeObservationRequested: Boolean = false,
     private val monotonicMicros: () -> Long = { android.os.SystemClock.elapsedRealtimeNanos() / 1_000 },
 ) {
     val authority: CompanionAuthority get() = binding.authority
@@ -109,25 +110,45 @@ class ConnectedCompanionClient(
     @Volatile private var liveVersion = 0
     @Volatile private var httpDowngraded = false
     @Volatile private var sessionDowngraded = false
+    @Volatile private var nativeObservationDowngraded = false
+    @Volatile private var nativeObservationSupported = false
     fun liveProtocol(version: Int) { liveVersion = version }
     /** Controller HTTP negotiation is independent of this phone's native executor and live connection. */
     fun reliableControllerAvailable() = reliablePlaybackRequested && !httpDowngraded && capabilities?.reliableTransferVersion == 2
     /** Native/live receiver paths retain their additional socket protocol gate. */
-    fun reliableAvailable() = reliableControllerAvailable() && liveVersion == 2
+    fun reliableAvailable() = reliableControllerAvailable() && liveVersion in 2..3
     fun sessionProjectionAvailable() = playbackSessionRequested && !sessionDowngraded && capabilities?.playbackSessionVersion == 1
 
+    fun nativeObservationAvailable() = nativeObservationRequested && nativeObservationSupported
+
+    /** HTTP support belongs to this authenticated binding, not to one socket connection. */
+    suspend fun receiverSocketProtocol(): Int? {
+        if (nativeObservationAvailable()) return 3
+        val advertised = (capabilities() as? CompanionHttpResult.Success)?.value ?: return null
+        return when {
+            nativeObservationAvailable() -> 3
+            reliablePlaybackRequested && advertised.reliableTransferVersion == 2 -> 2
+            else -> 1
+        }
+    }
+
     suspend fun capabilities(): CompanionHttpResult<ConnectedServiceCapabilities> {
-        fun path(session: Boolean): String {
+        fun path(session: Boolean, native: Boolean): String {
             val query = buildList {
                 if (reliablePlaybackRequested && !httpDowngraded) add("reliable_transfer_version=2")
                 if (session) add("playback_session_version=1")
+                if (native) add("native_observation_version=1")
             }
             return "$CONNECTED/capabilities" + if (query.isEmpty()) "" else query.joinToString("&", prefix = "?")
         }
-        var result = get<ConnectedServiceCapabilities>(path(playbackSessionRequested && !sessionDowngraded))
+        var result = get<ConnectedServiceCapabilities>(path(playbackSessionRequested && !sessionDowngraded, nativeObservationRequested && !nativeObservationDowngraded))
+        if (nativeObservationRequested && !nativeObservationSupported && !nativeObservationDowngraded && result is CompanionHttpResult.Failure && (result.status in setOf(400, 404) || result.code == "unsupported_protocol")) {
+            nativeObservationDowngraded = true
+            result = get<ConnectedServiceCapabilities>(path(playbackSessionRequested && !sessionDowngraded, false))
+        }
         if (playbackSessionRequested && !sessionDowngraded && result is CompanionHttpResult.Failure && result.status in setOf(400, 404)) {
             sessionDowngraded = true
-            result = get<ConnectedServiceCapabilities>(path(false))
+            result = get<ConnectedServiceCapabilities>(path(false, false))
         }
         if (reliablePlaybackRequested && result is CompanionHttpResult.Failure && result.status in setOf(400, 404)) {
             httpDowngraded = true
@@ -135,6 +156,10 @@ class ConnectedCompanionClient(
         }
         if (result is CompanionHttpResult.Success) {
             if (result.value.version != 1) return failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly)
+            if (nativeObservationSupported && result.value.nativeObservationVersion != 1)
+                return failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly)
+            if (nativeObservationRequested && !nativeObservationDowngraded && result.value.nativeObservationVersion == 1)
+                nativeObservationSupported = true
             capabilities = result.value
         }
         return result
@@ -842,7 +867,7 @@ class ConnectedCompanionClient(
             is CompanionHttpResult.Success -> CompanionHttpResult.Success(read.value.projection.authority())
             is CompanionHttpResult.Failure -> read
         }
-        if (!ownBoundary(receiver) || !reliableAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
+        if (!ownBoundary(receiver) || !reliableControllerAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
         return getBounded("$CONNECTED/receivers/${receiver.incarnation}/authority", timeoutMillis) {
             it.incarnation.value == receiver.incarnation && it.controlEpoch >= 0 &&
                 (it.session?.ownershipRevision ?: 1) > 0 && (it.session == null || it.context != null)
@@ -948,7 +973,7 @@ class ConnectedCompanionClient(
         }
     }
     suspend fun reconcilePreviousExecutor(receiver: ReceiverKey, request: ReconcileExecutorClosure): CompanionHttpResult<ExecutorClosureReconciliation> {
-        if (!ownBoundary(receiver) || !reliableAvailable() || !boundaryIdentityValid(request.requestId, request.issuedAt) ||
+        if (!ownBoundary(receiver) || !reliableControllerAvailable() || !boundaryIdentityValid(request.requestId, request.issuedAt) ||
             request.originalRequest.previousIncarnation == request.originalEndpointIncarnation)
             return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         return post("$CONNECTED/receivers/${receiver.incarnation}/reconcile-previous-executor", connectedJson.encodeToString(request)) { result ->
@@ -1975,9 +2000,15 @@ class ConnectedCompanionClient(
     private suspend inline fun <reified T> execute(path: String, body: String?, crossinline valid: (T) -> Boolean,
         method: String = if (body == null) "GET" else "POST", queueCasRejection: Boolean = false, timeoutMillis: Long = 5_000): CompanionHttpResult<T> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        // Captured packets are immutable. Never strip stamps from an original packet to send it
+        // through a binding that did not negotiate support. A socket disconnect retains support.
+        if (body?.contains("\"native_observation_revision\"") == true && !nativeObservationAvailable())
+            return@withContext failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
         val after = if (method == "GET") CompanionDelivery.ReadOnly else CompanionDelivery.Uncertain
         try {
-            val builder = binding.request(path)
+            val negotiatedPath = if (nativeObservationAvailable() && path.startsWith(CONNECTED) && "native_observation_version=" !in path)
+                path + (if ('?' in path) "&" else "?") + "native_observation_version=1" else path
+            val builder = binding.request(negotiatedPath)
             builder.method(method, body?.toRequestBody(JSON_MEDIA))
             val request = builder.build()
             if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)

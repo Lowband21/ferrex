@@ -136,6 +136,8 @@ class AndroidReceiverRuntimeRootTest {
             assertEquals(receiver.incarnation, idle.fence.incarnation)
             assertEquals(RuntimeState.Idle, idle.state); assertNull(idle.context); assertNull(idle.position)
             assertTrue("Startup publication must precede historical reconciliation", closures.isEmpty())
+            withContext(main) { client.liveProtocol(0) }
+            assertFalse(client.reliableAvailable()) // Socket absence does not revoke factual HTTP recovery.
             withContext(main) { assertNull(host.player); assertEquals(1L, host.nativeGeneration); offset.addAndGet(6000); root.wake() }
             withTimeout(5000) { failedClosure.await() }
             withContext(main) { assertNull(host.player) }

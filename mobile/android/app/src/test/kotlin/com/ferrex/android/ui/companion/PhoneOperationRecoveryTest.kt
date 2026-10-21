@@ -98,7 +98,9 @@ class PhoneOperationRecoveryTest {
             }
             override fun readback(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
                 reads += operation.id
-                complete(CompanionReceipt(operation.id, CompanionOperationStatus.Superseded, 2,
+                complete(if (reads.size == 1) CompanionReceipt(operation.id, CompanionOperationStatus.Unknown, 2,
+                    failure = CompanionProblem(CompanionProblemKind.Unconfirmed, CompanionRecoveryAction.CheckOriginal))
+                else CompanionReceipt(operation.id, CompanionOperationStatus.Superseded, 3,
                     failure = CompanionProblem(CompanionProblemKind.Unclassified, CompanionRecoveryAction.Refresh)))
             }
         }, { 100L }, { "original-play" })
@@ -119,7 +121,16 @@ class PhoneOperationRecoveryTest {
             assertEquals(original.id, id); assertTrue(owner.readback(id))
         }, choose = {}, place = { error("A retained result cannot issue playback") }) { nodes ->
             assertTrue(nodes.any { it.text() == "Play on Desktop" })
-            assertTrue(nodes.any { it.text() == "Checking previous request" })
+            assertTrue(nodes.any { it.text() == "Previous request awaiting confirmation" })
+            nodes.single { it.text() == "Check status" && it.config.getOrNull(SemanticsActions.OnClick) != null }
+                .config[SemanticsActions.OnClick].action!!.invoke()
+        }
+        val unconfirmed = owner.state.value.retainedPlayResult(original.id)!!
+        render(unconfirmed, receiverChanged = true, check = { id -> assertTrue(owner.readback(id!!)) }, choose = {},
+            place = { error("An uncertain result cannot replay playback") }) { nodes ->
+            assertTrue(nodes.any { it.text() == "Previous playback outcome unconfirmed" })
+            assertFalse(nodes.any { it.text() == "Checking previous request" || it.text().startsWith("Playback is unconfirmed.") })
+            assertEquals(1, nodes.count { it.text().contains("The device selection changed.") })
             nodes.single { it.text() == "Check status" && it.config.getOrNull(SemanticsActions.OnClick) != null }
                 .config[SemanticsActions.OnClick].action!!.invoke()
         }
@@ -133,7 +144,7 @@ class PhoneOperationRecoveryTest {
             assertTrue(nodes.any { it.text().contains("outcome was not confirmed") && it.text().contains("not retried") })
             assertFalse(nodes.any { it.text().contains("request was rejected") || it.text() == "Updated" })
         }
-        assertEquals(listOf(original.id), reads)
+        assertEquals(listOf(original.id, original.id), reads)
         assertEquals(1, submitted.size)
         assertNull(owner.state.value.copy(authority = authority.copy(accountId = "other-account")).retainedPlayResult(original.id))
         assertNull(owner.state.value.retainedPlayResult("another-result"))

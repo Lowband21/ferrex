@@ -620,7 +620,7 @@ internal class AndroidConnectedPlaybackRoot(
             })
         livePlayback = LivePlaybackTarget(host, scope, now,
             publish = { liveConnection.publish(it) }, result = { id, outcome, sequence -> liveConnection.result(id, outcome, sequence) },
-            authority = receiverRuntime::liveAuthority, stop = receiverRuntime::stopLivePlayback)
+            authority = receiverRuntime::liveAuthority, stop = receiverRuntime::stopLivePlayback, nativeObservationEnabled = receiverRuntime::nativeObservationEnabled)
         liveConnection = LiveCompanionConnection(scope, companionHttp, now,
             if (com.ferrex.android.BuildConfig.FLAVOR == "tv") ReceiverPlatform.AndroidTv else ReceiverPlatform.AndroidPhone,
             selected = liveController::restore, event = { message ->
@@ -640,6 +640,7 @@ internal class AndroidConnectedPlaybackRoot(
             }, disconnected = {
                 livePresence = null; liveController.disconnected(); livePlayback.disconnected()
             }, execute = livePlayback::execute, preferReliable = true,
+            negotiateProtocol = { companionClientMutable.value?.receiverSocketProtocol() },
             protocol = { version -> companionClientMutable.value?.liveProtocol(version) })
         liveController.connection = liveConnection
         companionGateway.live = liveController
@@ -683,7 +684,7 @@ internal class AndroidConnectedPlaybackRoot(
                 companionActions.closeChoices()
                 clearCompanionFacts()
                 val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal,
-                    reliablePlaybackRequested = true, playbackSessionRequested = true) }
+                    reliablePlaybackRequested = true, playbackSessionRequested = true, nativeObservationRequested = true) }
                 companionClientMutable.value = client
                 companionGateway.bind(client)
                 liveConnection.bind(captured?.http)

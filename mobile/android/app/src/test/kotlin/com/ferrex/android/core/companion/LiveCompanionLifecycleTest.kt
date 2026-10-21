@@ -183,7 +183,7 @@ class LiveCompanionLifecycleTest {
             process.cancel(); server.close(); main.close()
         }
     }
-    @Test fun controllerRecoverySurvivesRealSocketFailureAndLegacyFallbackWithoutAReceiverLeaseOrForcedProtocol() = runBlocking {
+    @Test fun controllerRecoverySurvivesRealSocketFailureAndLegacyWelcomeWithoutAReceiverLeaseOrForcedProtocol() = runBlocking {
         for (mode in listOf("transport", "legacy")) {
             val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
             val process = CoroutineScope(SupervisorJob() + main)
@@ -258,11 +258,72 @@ class LiveCompanionLifecycleTest {
                 if (mode == "legacy") assertFalse(client.reliableAvailable())
                 withContext(main) { connection.bind(binding, reconnect = true) }
                 await { attempts.get() >= 3 && protocol.get() == 2 }
-                assertEquals(if (mode == "legacy") listOf(2, 1, 2) else listOf(2, 2), hellos.map { it.version })
+                assertEquals(if (mode == "legacy") listOf(2, 2, 2) else listOf(2, 2), hellos.map { it.version })
                 assertEquals(1, hellos.map { it.runId }.distinct().size)
                 assertTrue(paths.none { it.contains("/executor") }); assertEquals(1, posts.size)
             } finally { withContext(main) { connection.close() }; process.cancel(); main.close(); server.shutdown(); journalRoot.deleteRecursively() }
         }
+    }
+
+    @Test fun nativeProtocolRetainsHttpSelectedV3AcrossFailuresAndOnlyHttpSelectsLegacy() = runBlocking {
+        val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val process = CoroutineScope(SupervisorJob() + main)
+        class Socket(private val request: Request) : WebSocket {
+            val sent = CopyOnWriteArrayList<String>()
+            override fun request() = request
+            override fun queueSize() = 0L
+            override fun send(text: String): Boolean { sent += text; return true }
+            override fun send(bytes: okio.ByteString) = false
+            override fun close(code: Int, reason: String?) = true
+            override fun cancel() = Unit
+        }
+        val opened = CopyOnWriteArrayList<Pair<Socket, WebSocketListener>>()
+        val versions = CopyOnWriteArrayList<Int>()
+        val supportedProtocol = java.util.concurrent.atomic.AtomicInteger(3)
+        val account = id(); val device = id()
+        val binding = CompanionHttpBinding(CompanionAuthority("http://localhost", account.value, "login", "publication",
+            id().value, id().value, device.value), "http://localhost", "fixture-only") { true }
+        val own = LiveTarget(LiveTargetKey(id(), account, device), ReceiverPresence(id(), id(), device, "Fixture",
+            ReceiverPlatform.AndroidPhone, 1, Instant.now().plusSeconds(30).toString(), PresenceState.Fresh))
+        val connection = LiveCompanionConnection(process, OkHttpClient(), { 1000 }, ReceiverPlatform.AndroidPhone,
+            { null }, {}, {}, { _, _ -> },
+            { _, request, listener -> Socket(request).also { opened += it to listener } }, preferReliable = true,
+            protocol = { versions += it }, negotiateProtocol = { supportedProtocol.get() })
+        suspend fun opened(index: Int): Pair<Socket, WebSocketListener> {
+            withTimeout(6000) { while (opened.size <= index) delay(10) }
+            return opened[index].also { (socket, listener) -> listener.onOpen(socket,
+                Response.Builder().request(socket.request()).protocol(Protocol.HTTP_1_1).code(101).message("upgrade").build()) }
+        }
+        fun hello(socket: Socket) = socket.sent.map { liveJson.decodeFromString<LiveClientMessage>(it) }.filterIsInstance<LiveClientMessage.Hello>().single().version
+        suspend fun welcome(pair: Pair<Socket, WebSocketListener>, version: Int) {
+            pair.second.onMessage(pair.first, liveJson.encodeToString<LiveServerMessage>(LiveServerMessage.Welcome(version, id(), own, Instant.now().toString())))
+            withTimeout(5000) { while (versions.lastOrNull() != version) delay(10) }
+        }
+        fun published(socket: Socket) = socket.sent.map { liveJson.decodeFromString<LiveClientMessage>(it) }.filterIsInstance<LiveClientMessage.Publish>().last().state
+        try {
+            withContext(main) { connection.bind(binding) }
+            val first = opened(0); assertEquals(3, hello(first.first))
+            first.second.onFailure(first.first, java.io.IOException("temporary connection failure"), null)
+            val retry = opened(1); assertEquals(3, hello(retry.first))
+            retry.second.onClosed(retry.first, 1000, "Unsupported hello")
+            val sameSupport = opened(2); assertEquals(3, hello(sameSupport.first))
+            // A separate authenticated binding's HTTP result may select compatibility mode.
+            supportedProtocol.set(2)
+            withContext(main) { connection.bind(binding, reconnect = true) }
+            val legacy = opened(3); assertEquals(2, hello(legacy.first)); welcome(legacy, 2)
+            val frame = LivePlaybackState(1, 1, null, RuntimeState.Idle, null, null, emptyList(), emptyList(), null, null,
+                ReceiverCapabilities(emptyList(), emptyList()), nativeObservationRevision = 44)
+            withContext(main) { connection.publish(frame) }
+            assertNull(published(legacy.first).nativeObservationRevision)
+            assertFalse(legacy.first.sent.last().contains("native_observation_revision"))
+            supportedProtocol.set(3)
+            withContext(main) { connection.bind(binding, reconnect = true) }
+            val modern = opened(4); assertEquals(3, hello(modern.first)); welcome(modern, 3)
+            withContext(main) { connection.publish(frame.copy(nativeObservationRevision = null)) }
+            assertFalse(modern.first.sent.any { liveJson.decodeFromString<LiveClientMessage>(it) is LiveClientMessage.Publish })
+            withContext(main) { connection.publish(frame) }
+            assertEquals(44L, published(modern.first).nativeObservationRevision)
+        } finally { withContext(main) { connection.close() }; process.cancel(); main.close() }
     }
 
     @Test fun delayedRetiredSocketCannotSendHelloOrPublishIntoSameBindingReconnect() = runBlocking {

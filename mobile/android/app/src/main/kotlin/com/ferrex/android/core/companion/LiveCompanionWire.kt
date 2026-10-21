@@ -14,7 +14,8 @@ import kotlinx.serialization.json.*
     @SerialName("selected_audio") val selectedAudio: String?, @SerialName("selected_subtitle") val selectedSubtitle: String?,
     val capabilities: ReceiverCapabilities,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val session: PlaybackSessionFence? = null,
-    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("control_epoch") val controlEpoch: Long = 0)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("control_epoch") val controlEpoch: Long = 0,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) @SerialName("native_observation_revision") val nativeObservationRevision: Long? = null)
 
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable @JsonClassDiscriminator("kind") sealed interface LiveControl {

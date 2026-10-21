@@ -25,12 +25,54 @@ class SessionPlaybackClientTest {
         PlaybackTimeline(3, wireId(82), 100, 12_000_000, 1_000_000, null), null,
         PlaybackClockSample(wireId(82), 200, 300))
     private fun grant() = ConnectedGrant(wireId(71), 1, wireId(70), wireId(22), request().expiresAt, listOf(ActionKind.PlaySelected))
-    private fun client(server: MockWebServer, now: AtomicLong, reliable: Boolean = false) = ConnectedCompanionClient(
+    private fun client(server: MockWebServer, now: AtomicLong, reliable: Boolean = false, native: Boolean = false) = ConnectedCompanionClient(
         CompanionHttpBinding(CompanionAuthority(server.url("/").toString().trimEnd('/'), "account", "login",
             serverAuthSessionId = wireId(90).value, controllerDeviceSessionId = wireId(91).value,
             controllerClientDeviceId = wireId(92).value), server.url("/").toString(), "fixture", { true }),
         OkHttpClient(), CompanionCommandJournal(temporary.newFolder()), reliablePlaybackRequested = reliable,
-        playbackSessionRequested = true, monotonicMicros = { now.getAndAdd(600) })
+        playbackSessionRequested = true, nativeObservationRequested = native, monotonicMicros = { now.getAndAdd(600) })
+
+    @Test fun nativeHttpSupportSurvivesSocketReconnectAndTransientErrorsWithoutDispatchingOnLegacyBindings() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val client = client(server, AtomicLong(1_000), reliable = true, native = true)
+            client.liveProtocol(3)
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertTrue(client.capabilities() is CompanionHttpResult.Failure)
+            server.enqueue(response(capabilities().copy(reliableTransferVersion = 2, nativeObservationVersion = 1)))
+            assertTrue(client.capabilities() is CompanionHttpResult.Success)
+            repeat(2) { assertEquals("/api/v1/companion/connected/capabilities?reliable_transfer_version=2&playback_session_version=1&native_observation_version=1", server.takeRequest().path) }
+            assertTrue(client.nativeObservationAvailable()); assertTrue(client.reliableAvailable())
+            val frame = projection().copy(observation = projection().observation.copy(nativeObservationRevision = 44))
+            server.enqueue(response(frame))
+            assertEquals(44L, (client.playback(grant()) as CompanionHttpResult.Success).value.observation!!.nativeObservationRevision)
+            assertTrue(server.takeRequest().path!!.endsWith("playback_session_version=1&native_observation_version=1"))
+            client.liveProtocol(0)
+            assertTrue(client.nativeObservationAvailable()); assertFalse(client.reliableAvailable())
+            val count = server.requestCount
+            assertEquals(3, client.receiverSocketProtocol()) // Cached support does not need another HTTP success.
+            assertEquals(count, server.requestCount)
+            server.enqueue(response(frame.observation))
+            assertTrue(client.publish(frame.observation.fence.incarnation, frame.observation) is CompanionHttpResult.Success)
+            assertTrue(server.takeRequest().path!!.contains("native_observation_version=1"))
+            server.enqueue(MockResponse().setResponseCode(503))
+            assertTrue(client.capabilities() is CompanionHttpResult.Failure)
+            assertTrue(client.nativeObservationAvailable())
+            assertTrue(server.takeRequest().path!!.contains("native_observation_version=1"))
+            val older = client(server, AtomicLong(1_000), reliable = true, native = true)
+            older.liveProtocol(3)
+            server.enqueue(MockResponse().setResponseCode(400))
+            server.enqueue(response(capabilities().copy(reliableTransferVersion = 2)))
+            assertTrue(older.capabilities() is CompanionHttpResult.Success)
+            assertFalse(older.nativeObservationAvailable()); assertTrue(older.reliableAvailable())
+            assertTrue(server.takeRequest().path!!.contains("native_observation_version=1"))
+            assertFalse(server.takeRequest().path!!.contains("native_observation_version"))
+            val beforeRefusal = server.requestCount
+            val refused = older.publish(frame.observation.fence.incarnation, frame.observation) as CompanionHttpResult.Failure
+            assertEquals(CompanionDelivery.NotDispatched, refused.delivery)
+            assertEquals(beforeRefusal, server.requestCount)
+        } finally { server.shutdown() }
+    }
 
     @Test fun controllerAndOwnRuntimeReadOneProjectionWithoutHostingReliableReceiver() = runBlocking {
         val server = MockWebServer(); server.start()

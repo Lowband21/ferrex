@@ -16,7 +16,8 @@ internal fun CompanionPendingOperation.playResultStatus(receiverChanged: Boolean
         null -> null
     }
     status == CompanionOperationStatus.Superseded -> "Request no longer active"
-    receiverChanged && status in pendingStatuses -> "Checking previous request"
+    receiverChanged && status == CompanionOperationStatus.Unknown -> "Previous playback outcome unconfirmed"
+    receiverChanged && status in pendingStatuses -> "Previous request awaiting confirmation"
     else -> null
 }
 

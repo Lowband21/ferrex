@@ -40,6 +40,7 @@ internal class PlaybackSessionHost(
     // Actual process/native lifecycle counter, including transition to idle. Never restored from C1.
     var nativeGeneration = 1L
         private set
+    internal val receiverNativeObservations = com.ferrex.android.core.playback.receiver.NativePlaybackObservationOwner()
     val receiverActualPositions = com.ferrex.android.core.playback.receiver.ReceiverActualPosition()
     /** Server intent/clock metadata; never substituted for a native position or preparation permit. */
     var sessionPlayback: ReceivedSessionPlayback? = null

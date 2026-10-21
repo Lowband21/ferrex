@@ -62,6 +62,7 @@ internal class ReceiverNativeSnapshotOwner(
     private val channelNextSourceAvailable: (ContextKind) -> Boolean = { false },
     private val freshNextTargetAction: Action? = null,
     private val freshNextTargetAvailable: () -> Boolean = { false },
+    private val nativeObservationEnabled: () -> Boolean = { false },
     private val ordinaryChannelNowAvailable: (ContextKind) -> Boolean = { false },
 ) {
     private val localMutationSequence = host.localMutationSequence
@@ -103,7 +104,7 @@ internal class ReceiverNativeSnapshotOwner(
     fun close() { closed = true; monitor.cancel() }
     fun snapshot(): ReceiverSnapshot? = last?.takeIf {
         !closed && !host.audioDecoderRecoveryPending && pendingStartedFence == null && host.localMutationSequence == localMutationSequence && it.fence.localGeneration == host.nativeGeneration && it.context == host.context?.toReceiverWireContext()
-    }
+    }?.let { it.copy(nativeObservationRevision = it.nativeObservationRevision.takeIf { nativeObservationEnabled() }) }
     fun withholdAllocation() { allocationWithheld = true }
     fun confirmCanonicalIdle(expected: ReceiverFence): Boolean {
         val actual = snapshot() ?: return false
@@ -191,10 +192,10 @@ internal class ReceiverNativeSnapshotOwner(
         val actual = host.player
         if (expectedPlayer != null && actual !== expectedPlayer) return null
         val runtimeContext = host.context
-        val context = runtimeContext?.toReceiverWireContext()
-        if (runtimeContext != null && context == null) { last = null; addresses = emptyMap(); return null }
         if (!host.playbackAuthorityCurrent) { last = null; addresses = emptyMap(); return null }
         val facts = host.captureNativePlaybackFacts(confirmed)
+        val context = facts.context
+        if (runtimeContext != null && context == null) { last = null; addresses = emptyMap(); return null }
         val state = facts.state
         val position = facts.position
         val audio = facts.audio; val subtitle = facts.subtitles
@@ -227,7 +228,8 @@ internal class ReceiverNativeSnapshotOwner(
         return ReceiverSnapshot(1, ReceiverFence(scope.incarnation, scope.controlEpoch, nativeGeneration), ++sequence,
             context, state, position,
             facts.volume, audio, subtitle, facts.selectedAudio, facts.selectedSubtitle, ReceiverCapabilities(if (context == null) idleContexts else
-                (listOfNotNull(context?.contextKind()) + replacementContexts).distinct(), actions))
+                (listOfNotNull(context?.contextKind()) + replacementContexts).distinct(), actions),
+            facts.observationRevision.takeIf { nativeObservationEnabled() })
             .also { it.validate(); last = it }
     }
 }
