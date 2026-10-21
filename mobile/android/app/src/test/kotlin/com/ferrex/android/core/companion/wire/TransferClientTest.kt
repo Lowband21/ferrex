@@ -55,6 +55,7 @@ class TransferClientTest {
                     """{"error":{"code":"previous_viewing_unresolved","delivery":"${if (status == 409) "rejected" else "uncertain"}"}}"""))
                 val result = active.submitTransfer(prepared) as CompanionHttpResult.Failure
                 assertEquals(if (status == 409) CompanionDelivery.Rejected else CompanionDelivery.Uncertain, result.delivery)
+                assertEquals("previous_viewing_unresolved", result.code)
                 server.takeRequest(1, TimeUnit.SECONDS)
                 val count = server.requestCount
                 val restored = client(server, root)
@@ -70,6 +71,24 @@ class TransferClientTest {
                     assertEquals(CompanionJournalPhase.Settled, (restored.recoverTransfers() as CompanionHttpResult.Success).value.single { it.operationId == request.operationId }.phase)
                 }
             }
+        } finally { server.shutdown() }
+    }
+
+    @Test fun uncertainStructuredRejectionNeverBecomesSafeToRetryEvenWithAConflictStatus() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val active = client(server); negotiated(server, active)
+            val original = original(777)
+            val prepared = (active.prepareTransfer(original) as CompanionHttpResult.Success).value
+            server.enqueue(MockResponse().setResponseCode(409).setBody(
+                """{"error":{"code":"source_pause_unconfirmed","delivery":"uncertain"}}"""))
+            val failure = active.submitTransfer(prepared) as CompanionHttpResult.Failure
+            assertEquals(CompanionDelivery.Uncertain, failure.delivery)
+            assertEquals("source_pause_unconfirmed", failure.code)
+            assertEquals(CompanionRecoveryAction.CheckOriginal, failure.playbackProblem(true).recovery)
+            assertEquals(CompanionJournalPhase.Uncertain, (active.recoverTransfers() as CompanionHttpResult.Success).value.single().phase)
+            assertTrue(active.submitTransfer(prepared) is CompanionHttpResult.Failure)
+            assertEquals(2, server.requestCount) // Negotiation plus the original request only.
         } finally { server.shutdown() }
     }
 

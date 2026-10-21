@@ -80,10 +80,16 @@ internal class ChannelPlaybackExecutionAdapter(
     /** Existing receiver dispatcher owns freshness; retain the SAME admitted seed/hint in this one reporter. */
     fun launchPreparedAllocated(issued: ChannelPreparedPlayback, nativeGeneration: Long, beforeEffectCurrent: () -> Boolean): Boolean {
         if (runCatching { issued.validate() }.isFailure || !beforeEffectCurrent()) return false
-        return launch(issued.context, issued, nativeGeneration, beforeEffectCurrent)
+        return launch(issued.context, issued, nativeGeneration, beforeEffectCurrent = beforeEffectCurrent)
     }
 
-    private fun launch(context: ChannelPlaybackContext, issued: ChannelPreparedPlayback?, nativeGeneration: Long?, beforeEffectCurrent: () -> Boolean): Boolean {
+    fun launchPreparedTransfer(issued: ChannelPreparedPlayback, nativeGeneration: Long, startState: PlaybackStartState,
+        beforeEffectCurrent: () -> Boolean): Boolean {
+        if (runCatching { issued.validate() }.isFailure || !beforeEffectCurrent()) return false
+        return launch(issued.context, issued, nativeGeneration, startState, beforeEffectCurrent)
+    }
+    private fun launch(context: ChannelPlaybackContext, issued: ChannelPreparedPlayback?, nativeGeneration: Long?,
+        startState: PlaybackStartState? = null, beforeEffectCurrent: () -> Boolean): Boolean {
         if (!port.isCurrent(context)) return false
         val ticket = when (context) {
             is ChannelPlaybackContext.Finite -> context.ticket.also { it.validate() }
@@ -144,7 +150,7 @@ internal class ChannelPlaybackExecutionAdapter(
                 port.prepare(context, route, if (first && issued != null) issued.resumePositionMs else position)
             },
         )
-        val execution = PlaybackExecution(attempt.context, route, binding, port.changes)
+        val execution = PlaybackExecution(attempt.context, route, binding, port.changes, startState)
         val admitted = if (nativeGeneration == null) host.launchExecution(execution)
             else host.launchAllocatedExecution(execution, nativeGeneration, beforeEffectCurrent)
         if (!admitted) return false

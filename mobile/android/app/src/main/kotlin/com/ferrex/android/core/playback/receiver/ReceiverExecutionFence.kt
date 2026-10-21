@@ -54,6 +54,10 @@ internal interface ReceiverNativePort {
     fun dispatchAuthorized(envelope: ReceiverAuthorizedPermit, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask = dispatch(envelope.permit)
     fun dispatchBoundary(envelope: ReceiverAuthorizedBoundary, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
         object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
+    fun dispatchTransferReturn(envelope: ReceiverAuthorizedTransferReturn, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
+        object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
+    suspend fun quiesceTransferDestination(delivery: TransferDelivery, preparationId: WireUuid,
+        beforeEffectCurrent: () -> Boolean): ReceiverTransferSourceClosure? = null
     fun dispatchTransferSource(envelope: ReceiverAuthorizedTransferSource, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
         object : ReceiverNativeTask { override suspend fun join(): ReceiverObservedPacket? = null }
     fun dispatchTransferDestination(envelope: ReceiverAuthorizedTransferDestination, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =

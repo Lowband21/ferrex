@@ -79,14 +79,20 @@ internal class LiveCompanionController(
         project()
     }
     fun request(command: CompanionCommand, generation: Long) = connection.request(
-        requireNotNull(targets.singleOrNull { it.key == selected }), command, generation)
+        requireNotNull(targets.singleOrNull { it.key == selected }), command, generation,
+        controller.state.value.observation?.logicalSession, controller.state.value.observation?.controlEpoch ?: 0)
+    fun stopMoveOwner(receiver: ReceiverKey, session: PlaybackSessionFence, controlEpoch: Long): java.util.concurrent.CompletableFuture<CompanionReceipt>? {
+        val target = targets.singleOrNull { it.receiver.deviceSessionId.value == receiver.deviceSessionId && it.receiver.incarnation.value == receiver.incarnation } ?: return null
+        return connection.request(target, CompanionCommand.Stop, 0, session, controlEpoch)
+    }
     private fun project() {
         val actual = snapshot?.second
         val durable = durable?.takeIf { it.receiver.incarnation == snapshot?.first?.receiver?.incarnation?.value && it.localGeneration == actual?.generation &&
             it.sessionId == when (val c = actual.context) { is PlaybackContext.Ordinary -> c.binding.viewingId.value; is PlaybackContext.FiniteChannel -> c.ticket.sessionId.value; is PlaybackContext.PersonalChannel -> c.ticket.sessionId.value; null -> null } }
         val ordinary = setOf(CompanionCapability.Play, CompanionCapability.Pause, CompanionCapability.Seek, CompanionCapability.Volume,
-            CompanionCapability.Mute, CompanionCapability.AudioTrack, CompanionCapability.SubtitleTrack)
-        val allowed = actual?.capabilities?.actions?.neutral().orEmpty() + durable?.capabilities.orEmpty().minus(ordinary)
+            CompanionCapability.Mute, CompanionCapability.AudioTrack, CompanionCapability.SubtitleTrack, CompanionCapability.Stop)
+        val allowed = actual?.capabilities?.actions?.neutral().orEmpty() + durable?.capabilities.orEmpty().minus(ordinary) +
+            if (actual?.session != null && actual.context != null) setOf(CompanionCapability.Stop) else emptySet()
         val mapped = targets.map { target -> CompanionTarget(
             ReceiverKey(target.receiver.deviceSessionId.value, target.receiver.incarnation.value), target.receiver.deviceName,
             when (target.receiver.platform) { ReceiverPlatform.Iced -> CompanionPlatform.Iced; ReceiverPlatform.AndroidTv -> CompanionPlatform.AndroidTv; ReceiverPlatform.AndroidPhone -> CompanionPlatform.AndroidPhone },
@@ -99,13 +105,13 @@ internal class LiveCompanionController(
             val kind = when (context) { is PlaybackContext.Ordinary -> if (context.binding.mediaId.kind == MediaId.Kind.Movie) CompanionContextKind.OrdinaryMovie else CompanionContextKind.OrdinaryEpisode
                 is PlaybackContext.FiniteChannel -> CompanionContextKind.FiniteChannel; is PlaybackContext.PersonalChannel -> CompanionContextKind.PersonalChannel; null -> null }
             val title = context?.let(display::display)
-            CompanionObservation(chosen.key, actual.sequence, session, 0, 0, session, title?.title.orEmpty(), title?.subtitle,
+            CompanionObservation(chosen.key, actual.sequence, session, 0, actual.controlEpoch, session, title?.title.orEmpty(), title?.subtitle,
                 CompanionPlaybackStatus.valueOf(actual.state.name), actual.position?.positionMs, actual.position?.durationMs,
                 now(), Long.MAX_VALUE, allowed, volume = actual.volume?.level?.div(1000f), muted = actual.volume?.muted,
                 audioTracks = actual.audioTracks.mapIndexed { index, track -> CompanionTrack(track.id, track.companionLabel(false, index), track.id == actual.selectedAudio) },
                 subtitleTracks = actual.subtitleTracks.mapIndexed { index, track -> CompanionTrack(track.id, track.companionLabel(true, index), track.id == actual.selectedSubtitle) },
-                localGeneration = actual.generation, contextKind = kind).let { live -> if (durable == null) live else live.copy(
-                    sessionRevision = durable.sessionRevision, controlEpoch = durable.controlEpoch, next = durable.next,
+                localGeneration = actual.generation, contextKind = kind, logicalSession = actual.session).let { live -> if (durable == null) live else live.copy(
+                    sessionRevision = durable.sessionRevision, controlEpoch = if (actual.session != null) actual.controlEpoch else durable.controlEpoch, next = durable.next,
                     queueRevision = durable.queueRevision, oneOffs = durable.oneOffs, continuation = durable.continuation,
                     queueBoundaryPending = durable.queueBoundaryPending) }
         } else null

@@ -14,14 +14,14 @@ import kotlinx.serialization.json.*
     val source: TransferEndpoint, val destination: TransferEndpoint,
     @SerialName("destination_placement") val destinationPlacement: Placement) {
     fun validate() {
-        require(version == 1 && boundaryIdentityValid(operationId, issuedAt) && destinationPlacement == Placement.Now)
+        require(version in 1..2 && boundaryIdentityValid(operationId, issuedAt) && destinationPlacement == Placement.Now)
         val issued = Instant.parse(issuedAt); val expires = Instant.parse(expiresAt)
         require(expires > issued && expires <= issued.plusSeconds(30))
         for (endpoint in listOf(source, destination)) {
             endpoint.expected.fence.validate(); endpoint.expected.context?.validate()
             require(endpoint.grantRevision > 0 && endpoint.expectedQueueRevision > 0 && endpoint.expected.snapshotSequence > 0)
         }
-        require(source.expected.fence.incarnation != destination.expected.fence.incarnation && source.expected.context != null && destination.expected.context == null)
+        require(source.expected.fence.incarnation != destination.expected.fence.incarnation && source.expected.context != null && (version == 2 || destination.expected.context == null))
     }
 }
 @Serializable enum class TransferState {
@@ -31,6 +31,7 @@ import kotlinx.serialization.json.*
     @SerialName("destination_started") DestinationStarted, @SerialName("cancelled") Cancelled,
     @SerialName("superseded") Superseded, @SerialName("expired") Expired,
 }
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class TransferReceipt(val version: Int, @SerialName("operation_id") val operationId: WireUuid,
     @SerialName("destination_operation_id") val destinationOperationId: WireUuid, val sequence: Long,
     @SerialName("accepted_at") val acceptedAt: String, @SerialName("expires_at") val expiresAt: String,
@@ -41,11 +42,14 @@ import kotlinx.serialization.json.*
     @SerialName("source_execution_id") val sourceExecutionId: WireUuid?,
     @SerialName("source_failed_before_effect") val sourceFailedBeforeEffect: ReplacementTargetBeforeEffect?,
     @SerialName("destination_execution_id") val destinationExecutionId: WireUuid?, val observed: ObservedEffect?,
-    @SerialName("target_failed_before_effect") val targetFailedBeforeEffect: ReplacementTargetBeforeEffect?, val reason: String?) {
+    @SerialName("target_failed_before_effect") val targetFailedBeforeEffect: ReplacementTargetBeforeEffect?, val reason: String?,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val reliable: ReliableTransferFacts? = null) {
     fun validateFor(original: SubmitTransfer) {
-        require(version == 1 && sequence > 0 && operationId == original.operationId && destinationOperationId != operationId &&
+        require(version in 1..2 && sequence > 0 && operationId == original.operationId && destinationOperationId != operationId &&
             sourceIncarnation == original.source.expected.fence.incarnation && destinationIncarnation == original.destination.expected.fence.incarnation &&
             sourceQueueRevision > 0 && destinationQueueRevision > 0 && Instant.parse(expiresAt) > Instant.parse(acceptedAt))
+        if (original.version == 2) require(reliable != null)
+        reliable?.let { it.validate() }
         if (observed != null) require(observed is ObservedEffect.Started && state == TransferState.DestinationStarted && ownershipCommitted && destinationExecutionId != null)
         if (state == TransferState.DestinationStarted) require(observed is ObservedEffect.Started)
         if (ownershipCommitted) require(sourceExecutionId != null && destinationExecutionId != null && sourceFailedBeforeEffect == null)
@@ -73,10 +77,12 @@ import kotlinx.serialization.json.*
     @SerialName("issued_at") val issuedAt: String, val runtime: ReceiverSnapshot)
 @Serializable data class TransferQuiescePermit(@SerialName("operation_id") val operationId: WireUuid,
     @SerialName("execution_id") val executionId: WireUuid, @SerialName("expires_at") val expiresAt: String, val expected: ExpectedPlayback)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class TransferDestinationPermit(@SerialName("operation_id") val operationId: WireUuid,
     @SerialName("destination_operation_id") val destinationOperationId: WireUuid,
     @SerialName("execution_id") val executionId: WireUuid, @SerialName("expires_at") val expiresAt: String,
-    val expected: ExpectedPlayback, val prepared: PreparedPlayback)
+    val expected: ExpectedPlayback, val prepared: PreparedPlayback,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER) val reliable: ReliableTransferFacts? = null)
 @Serializable sealed class TransferReply {
     @Serializable @SerialName("quiesce") data class Quiesce(val receipt: TransferReceipt, val permit: TransferQuiescePermit) : TransferReply()
     @Serializable @SerialName("prepare") data class Prepare(val receipt: TransferReceipt, val permit: TransferDestinationPermit) : TransferReply()

@@ -42,7 +42,9 @@ class CompanionRemotePlayer(
         val s = controller.state.value
         val now = nowMillis()
         val selected = s.selection
-        val observation = s.observation?.takeIf { selected != null && it.receiver == selected.target.key }
+        val actual = s.observation?.takeIf { selected != null && it.receiver == selected.target.key }
+        val retained = s.pendingMoveSource()?.takeIf { actual?.sessionId == null }
+        val observation = retained ?: actual
         val usable = selected != null && selected.authority == s.authority && selected.validUntilMillis > now &&
             selected.target.eligibleUntilMillis > now && s.targets.any { it.key == selected.target.key && it.eligibleUntilMillis > now } &&
             observation != null && s.observationFresh && observation.freshUntilMillis > now
@@ -50,6 +52,7 @@ class CompanionRemotePlayer(
             .add(Player.COMMAND_GET_CURRENT_MEDIA_ITEM).add(Player.COMMAND_GET_TIMELINE)
             .add(Player.COMMAND_GET_METADATA).add(Player.COMMAND_RELEASE)
         fun available(command: CompanionCommand) = !closed && CompanionController.canRequest(s, command, now)
+        if (available(CompanionCommand.Stop)) commands.add(Player.COMMAND_STOP)
         if (available(CompanionCommand.Play) || available(CompanionCommand.Pause)) commands.add(Player.COMMAND_PLAY_PAUSE)
         if (observation?.durationMillis != null && available(CompanionCommand.Seek(observation.positionMillis ?: 0))) {
             commands.add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
@@ -69,7 +72,7 @@ class CompanionRemotePlayer(
             .setIsSeekable(available(CompanionCommand.Seek(observation.positionMillis ?: 0)))
             .setIsDynamic(false)
         observation.durationMillis?.takeIf { it <= Long.MAX_VALUE / 1000 }?.let { data.setDurationUs(it * 1000) }
-        val playbackState = if (!usable) Player.STATE_IDLE else when (observation.status) {
+        val playbackState = if (retained != null) Player.STATE_BUFFERING else if (!usable) Player.STATE_IDLE else when (observation.status) {
             CompanionPlaybackStatus.Idle, CompanionPlaybackStatus.Failed -> Player.STATE_IDLE
             CompanionPlaybackStatus.Loading, CompanionPlaybackStatus.Seeking -> Player.STATE_BUFFERING
             CompanionPlaybackStatus.Ended -> Player.STATE_ENDED
@@ -77,12 +80,14 @@ class CompanionRemotePlayer(
         }
         return builder.setPlaylist(listOf(data.build())).setCurrentMediaItemIndex(0)
             .setPlaybackState(playbackState)
-            .setPlayWhenReady(usable && observation.status == CompanionPlaybackStatus.Playing, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
+            .setPlayWhenReady(retained == null && usable && observation.status == CompanionPlaybackStatus.Playing, Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE)
             // Fixed observed position: never extrapolate disconnected viewing or fabricate seek completion.
             .setContentPositionMs(PositionSupplier.getConstant(observation.positionMillis ?: C.TIME_UNSET))
             .setContentBufferedPositionMs(PositionSupplier.getConstant(observation.positionMillis ?: C.TIME_UNSET))
             .setVolume(observation.volume ?: 1f).build()
     }
+
+    override fun handleStop(): com.google.common.util.concurrent.ListenableFuture<*> = dispatch(CompanionCommand.Stop)
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> =
         dispatch(if (playWhenReady) CompanionCommand.Play else CompanionCommand.Pause)

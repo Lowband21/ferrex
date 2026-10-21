@@ -56,6 +56,10 @@ internal class AndroidConnectedPlaybackRoot(
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]) + Dispatchers.Main.immediate)
     private val now: () -> Long = SystemClock::elapsedRealtime
     // Local identity of this retained service/host graph; never a server device/incarnation ID.
+    private val receiverProcessLease = runCatching {
+        com.ferrex.android.core.playback.receiver.ReceiverProcessLease.acquire(context.noBackupFilesDir.toPath().resolve("ferrex/receiver-process/v2"))
+    }.getOrNull()
+    private val transferPreflight = com.ferrex.android.core.playback.receiver.Media3TransferPreflight(context.applicationContext, streaming, now)
     private val nativeOwnerId = WireUuid(UUID.randomUUID().toString())
     private val changes = combine(auth.sessionState, auth.serverAuthSessionId, interceptor.credentialRevision,
         ContentAccessAuthority.state) { _, _, _, _ -> Unit }
@@ -484,7 +488,7 @@ internal class AndroidConnectedPlaybackRoot(
         transferFactory = { client -> ConnectedTransferTransport(scope, client,
             { operation -> companionGateway.captureTransfer(operation) },
             { operation, receipt -> companionGateway.publishTransferCompletion(operation, receipt) },
-            { operation -> companionGateway.isTransferFollowCurrent(operation) }) })
+            { operation -> companionGateway.isTransferFollowCurrent(operation) }, companionGateway::captureReliableTransfer) })
     val companion get() = companionGateway.controller
     val companionActions = PhoneCompanionActions(companionGateway, now)
     private val companionPublications = CompanionRootPublications(companion)
@@ -606,13 +610,17 @@ internal class AndroidConnectedPlaybackRoot(
                     ownEnrollmentMutable.value = value
                     enrollmentClockMutable.value = EnrollmentClockReceipt(serverTime, received)
                 }
-            }, channels = channelRuntime, channelSourceCommitted = { original ->
+            }, processLease = receiverProcessLease,
+            preflight = { client, delivery, current, deadline -> transferPreflight.prepare(client, delivery, current, deadline) },
+            authorityChanged = { if (::livePlayback.isInitialized) livePlayback.refreshAuthority() },
+            channels = channelRuntime, channelSourceCommitted = { original ->
                 val binding = channelRuntime.controller.admittedState().binding
                 if (binding != null && current(binding) && ChannelJournalScope.from(binding) == original.key.scope)
                     watchChanges.notifyWatchStateChanged("channel source commitment")
             })
         livePlayback = LivePlaybackTarget(host, scope, now,
-            publish = { liveConnection.publish(it) }, result = { id, outcome, sequence -> liveConnection.result(id, outcome, sequence) })
+            publish = { liveConnection.publish(it) }, result = { id, outcome, sequence -> liveConnection.result(id, outcome, sequence) },
+            authority = receiverRuntime::liveAuthority, stop = receiverRuntime::stopLivePlayback)
         liveConnection = LiveCompanionConnection(scope, companionHttp, now,
             if (com.ferrex.android.BuildConfig.FLAVOR == "tv") ReceiverPlatform.AndroidTv else ReceiverPlatform.AndroidPhone,
             selected = liveController::restore, event = { message ->
@@ -621,6 +629,8 @@ internal class AndroidConnectedPlaybackRoot(
                     livePresence = message.target.receiver
                     localReceiverMutable.value = ReceiverKey(message.target.receiver.deviceSessionId.value, message.target.receiver.incarnation.value)
                     livePlayback.connected()
+                    receiverRuntime.bind(companionClientMutable.value, channelBinding(), message.target.receiver.incarnation)
+                    companionGateway.durableChanged()
                 }
                 if (message is LiveServerMessage.Cancel) livePlayback.cancel(message.id)
                 if (message is LiveServerMessage.DurableChanged) {
@@ -629,7 +639,8 @@ internal class AndroidConnectedPlaybackRoot(
                 }
             }, disconnected = {
                 livePresence = null; liveController.disconnected(); livePlayback.disconnected()
-            }, execute = livePlayback::execute)
+            }, execute = livePlayback::execute, preferReliable = receiverProcessLease != null,
+            protocol = { version -> companionClientMutable.value?.liveProtocol(version) })
         liveController.connection = liveConnection
         companionGateway.live = liveController
         liveController.changed = companionGateway::durableChanged
@@ -671,7 +682,7 @@ internal class AndroidConnectedPlaybackRoot(
                 if (!companionPublications.publish(captured)) return@collect
                 companionActions.closeChoices()
                 clearCompanionFacts()
-                val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal) }
+                val client = captured?.let { ConnectedCompanionClient(it.http, companionHttp, journal, reliablePlaybackRequested = receiverProcessLease != null) }
                 companionClientMutable.value = client
                 companionGateway.bind(client)
                 liveConnection.bind(captured?.http)

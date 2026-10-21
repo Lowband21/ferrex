@@ -21,6 +21,7 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
         "phone" -> "M7 2h10v20H7ZM10 18h4"
         "tv" -> "M3 5h18v14H3ZM8 2l4 3 4-3M8 22h8"
         "desktop" -> "M2 3h20v14H2ZM12 17v4M7 21h10"
+        "stop" -> "M5 5h14v14H5Z"
         "pause" -> "M8 4v16M16 4v16"
         "play" -> "M7 3l13 9L7 21Z"
         "next" -> "M4 4l12 8L4 20ZM20 4v16"

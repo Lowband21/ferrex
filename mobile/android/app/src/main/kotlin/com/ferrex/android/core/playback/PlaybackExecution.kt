@@ -21,6 +21,7 @@ internal data class PlaybackExecution(
     val route: PlaybackRouteContract,
     val binding: BoundPlaybackSession,
     val changes: Flow<*>,
+    val startState: PlaybackStartState? = null,
 )
 
 /** Selection changes notification control only. It never changes the local playback execution. */

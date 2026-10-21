@@ -81,6 +81,8 @@ android {
         buildConfig = true
     }
 
+    testOptions { unitTests.isIncludeAndroidResources = true }
+
     lint {
         lintConfig = file("lint.xml")
     }

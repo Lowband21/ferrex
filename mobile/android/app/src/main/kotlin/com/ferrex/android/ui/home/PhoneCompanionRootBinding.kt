@@ -28,7 +28,7 @@ internal class PhoneCompanionRootBinding(
     val sheets: @Composable () -> Unit,
     val canStagePlay: (CompanionStartTarget) -> Boolean = { false },
 )
-private enum class CompanionSheetKind { Destination, Queue, Audio, Subtitle, Transfer, Play }
+private enum class CompanionSheetKind { Destination, Queue, Audio, Subtitle, Play }
 private data class CompanionSheetVisit(val kind: CompanionSheetKind, val id: String, val fence: CompanionReadFence)
 
 /** Presentation lifetime only; all transport, choices and dispatched intent stay on the service graph. */
@@ -45,6 +45,8 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     val play by actions?.playChoice?.collectAsState() ?: emptyPlay
     val emptyTransfer = remember { mutableStateOf<PhoneTransferChoice?>(null) }
     val transfer by actions?.transferChoice?.collectAsState() ?: emptyTransfer
+    val emptySeparateStart = remember { mutableStateOf<PhoneSeparateStartChoice?>(null) }
+    val separateStart by actions?.separateStartChoice?.collectAsState() ?: emptySeparateStart
     val emptyDraft = remember { mutableStateOf(PhoneTransferDraft()) }
     val transferDraft by actions?.transferDraft?.collectAsState() ?: emptyDraft
     val emptyPreparing = remember { mutableStateOf(false) }
@@ -52,8 +54,6 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     val emptyProblem = remember { mutableStateOf<String?>(null) }
     val problem by actions?.transferProblem?.collectAsState() ?: emptyProblem
     val scope = rememberCoroutineScope()
-    var checkingHistory by remember(root, origin, observed.authority) { mutableStateOf(false) }
-    var historyProblem by remember(root, origin, observed.authority) { mutableStateOf<String?>(null) }
     var now by remember(root) { mutableStateOf(root?.monotonicNow() ?: 0L) }
     LaunchedEffect(root) { if (root != null) while (isActive) { now = root.monotonicNow(); delay(1000) } }
     var nowPlayingVisit by remember(root, origin, observed.authority) { mutableStateOf<String?>(null) }
@@ -92,6 +92,9 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
         if (id != null) actions?.checkStatus(id) else scope.launch { gateway?.refresh() }
     }
     LaunchedEffect(play) { if (play != null && current()) open(CompanionSheetKind.Play) }
+    fun startSeparately(pending: CompanionPendingOperation?) {
+        if (current() && pending != null && actions?.stageBlockedSeparateStart(pending) == true) open(CompanionSheetKind.Destination)
+    }
     val presentation = PhoneCompanionPresentation.from(observed, now)
     val openNow: (() -> Unit)? = if (root == null) null else ({ if (current()) nowPlayingVisit = UUID.randomUUID().toString() })
     val displayedDestination = CompanionActionFence.capture(observed)
@@ -131,45 +134,36 @@ internal fun rememberPhoneCompanionRoot(root: AndroidConnectedPlaybackRoot?, ori
     })
     val content: @Composable (PaddingValues) -> Unit = { padding ->
         PhoneNowPlaying(presentation, ::command, { open(CompanionSheetKind.Destination) },
-            { open(CompanionSheetKind.Queue) }, { open(CompanionSheetKind.Transfer) },
+            { open(CompanionSheetKind.Queue) },
             { open(CompanionSheetKind.Audio) }, { open(CompanionSheetKind.Subtitle) }, ::check,
-            modifier = Modifier.padding(padding))
+            modifier = Modifier.padding(padding), onStartSeparately = { startSeparately(observed.operation) })
     }
     val sheets: @Composable () -> Unit = {
         when (renderedSheet?.kind) {
             CompanionSheetKind.Destination -> PhoneDestinationChooser(observed, now, gatewayState.refreshing,
-                onChoose = { key -> if (destinationSheetCurrent() && actions?.chooseDestination(key) == true) sheet = null },
+                onChoose = { key -> if (destinationSheetCurrent()) scope.launch {
+                    actions?.choosePlaybackDevice(key)
+                    if (destinationSheetCurrent() && actions?.transferChoice?.value == null && !preparing &&
+                        gateway?.controller?.state?.value?.destination?.key == key) sheet = null
+                } },
+                onViewControls = { key -> if (destinationSheetCurrent() && actions?.chooseDestination(key) == true) sheet = null },
+                choice = transfer, preparing = preparing, problem = problem ?: presentation.problem,
+                separateStart = separateStart, onSeparateStart = { choice -> if (destinationSheetCurrent()) scope.launch { if (actions?.confirmSeparateStart(choice) == true && choice.blockedPlay != null) open(CompanionSheetKind.Play) } },
+                onCancelChoice = { if (destinationSheetCurrent()) actions?.closeChoices() },
+                onConfirmReplace = { choice -> if (destinationSheetCurrent()) actions?.confirmTransfer(choice, true) },
+                onCheckStatus = ::check,
                 onRefresh = { if (destinationSheetCurrent()) scope.launch { gateway?.refresh() } }, onDismiss = ::dismissSheet)
             CompanionSheetKind.Queue -> PhoneQueueSheet(presentation,
-                { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet)
+                { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet, { open(CompanionSheetKind.Destination) })
             CompanionSheetKind.Audio, CompanionSheetKind.Subtitle -> PhoneTrackChooser(presentation,
-                renderedSheet.kind == CompanionSheetKind.Subtitle, { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet)
+                renderedSheet.kind == CompanionSheetKind.Subtitle, { displayed -> if (sheetCurrent()) command(displayed) }, ::check, ::dismissSheet, { open(CompanionSheetKind.Destination) })
             CompanionSheetKind.Play -> PhonePlayChoiceSheet(play, observed.operation,
                 actions?.placementAvailable(Placement.Now) == true, actions?.placementAvailable(Placement.Next) == true,
                 onPlace = { choice, placement ->
                     val channel = choice.target is CompanionStartTarget.FiniteChannel || choice.target is CompanionStartTarget.PersonalChannel
                     if (sheetCurrent() && (!channel || placement == Placement.Now)) actions?.choosePlacement(choice, placement)
                 },
-                onCheckStatus = ::check, onDismiss = ::dismissSheet)
-            CompanionSheetKind.Transfer -> PhoneTransferSheet(observed, transferDraft, transfer, preparing, problem, now,
-                onDraftChange = { draft -> if (sheetCurrent()) actions?.setTransferDraft(draft) },
-                onPrepare = { from, to -> if (sheetCurrent()) scope.launch { actions?.stageTransfer(from, to) } },
-                onConfirm = { choice, replace -> if (sheetCurrent()) actions?.confirmTransfer(choice, replace) },
-                onCheckStatus = ::check, onDismiss = ::dismissSheet,
-                onNewTransfer = { result ->
-                    // Completion may have followed the destination and retired this sheet's old choice fence.
-                    if (current() && sheet == renderedSheet && actions?.beginNewTransfer(result) == true)
-                        open(CompanionSheetKind.Transfer)
-                },
-                history = gatewayState.transferHistory, checkingHistory = checkingHistory, historyProblem = historyProblem,
-                onCheckHistory = {
-                    if (sheetCurrent() && !checkingHistory) scope.launch {
-                        checkingHistory = true; historyProblem = null
-                        try {
-                            if (actions?.checkHistory() != true && sheetCurrent()) historyProblem = "Transfer history unavailable. Check again."
-                        } finally { checkingHistory = false }
-                    }
-                })
+                onCheckStatus = ::check, onDismiss = ::dismissSheet, onChooseDevice = { open(CompanionSheetKind.Destination) }, onStartSeparately = ::startSeparately)
             null -> Unit
         }
     }

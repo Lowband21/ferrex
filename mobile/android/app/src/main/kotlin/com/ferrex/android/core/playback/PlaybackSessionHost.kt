@@ -61,6 +61,7 @@ internal class PlaybackSessionHost(
     var muted = false
         private set
     private var volumeBeforeMute = 1f
+    private var deviceVolumeKnown = false
 
     var activeRoute: PlaybackRouteContract? by mutableStateOf(null)
         private set
@@ -111,6 +112,7 @@ internal class PlaybackSessionHost(
         val controller: PlaybackController,
         val allocatedGeneration: Long? = null,
         val initialPreparationAuthorized: () -> Boolean = { true },
+        val startState: PlaybackStartState? = null,
     ) {
         var screenPlayer: Player? = null
         var preparation = -1L
@@ -131,7 +133,7 @@ internal class PlaybackSessionHost(
     fun launchExecution(execution: PlaybackExecution, caller: PlaybackReturnSurface? = null): Boolean {
         // Even ordinary connected contexts require an issued preparation/identified progress owner.
         if (execution.binding.preparationSource == null) return false
-        return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes)
+        return launchBound(execution.route, caller, execution.binding, execution.context, execution.changes, startState = execution.startState)
     }
 
     /** Real empty player allocation before idle authorization. No media item/prepare or counter prediction. */
@@ -154,13 +156,14 @@ internal class PlaybackSessionHost(
     fun launchAllocatedExecution(execution: PlaybackExecution, generation: Long, isAuthorized: () -> Boolean): Boolean {
         if (allocated == null || live != null || nativeGeneration != generation || !readiness.isCompleted ||
             !isAuthorized() || execution.binding.preparationSource == null) return false
-        return launchBound(execution.route, null, execution.binding, execution.context, execution.changes, generation, isAuthorized)
+        return launchBound(execution.route, null, execution.binding, execution.context, execution.changes, generation, isAuthorized, execution.startState)
     }
 
     private fun launchBound(
         route: PlaybackRouteContract, caller: PlaybackReturnSurface?, dependencies: BoundPlaybackSession,
         context: PlaybackContext?, changes: Flow<*>, allocatedGeneration: Long? = null,
         initialPreparationAuthorized: () -> Boolean = { true },
+        startState: PlaybackStartState? = null,
     ): Boolean {
         // Source owners resolve an active transfer before issuing a new load.
         // A late callback cannot bypass that gate by queuing finish() and then
@@ -174,8 +177,6 @@ internal class PlaybackSessionHost(
         transferSuspended = false
         audioDecoderRecoveryPending = false
         audioRecoveryOwner = null
-        muted = false
-        volumeBeforeMute = 1f
         val id = ++launchId
         if (reserved == null) rotateNativeOwnership()
         val scope = CoroutineScope(ownerScope.coroutineContext + SupervisorJob(ownerScope.coroutineContext[Job]))
@@ -197,7 +198,7 @@ internal class PlaybackSessionHost(
             onProgressCommitted = dependencies.onProgress,
             isCurrent = { live?.id == id && dependencies.isCurrent() },
         )
-        val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized)
+        val session = Live(id, context, dependencies, reserved, scope, controller, allocatedGeneration, initialPreparationAuthorized, startState)
         live = session
         activeRoute = route
         returnSurface = caller
@@ -219,6 +220,12 @@ internal class PlaybackSessionHost(
             if (!accepts(id)) return@launch
             val player = reserved ?: makePlayer()
             session.player = player
+            player.media3?.let { actual ->
+                if (deviceVolumeKnown) {
+                    val level = if (muted) 0f else volumeBeforeMute
+                    if (actual.volume != level) actual.volume = level
+                } else { volumeBeforeMute = actual.volume; deviceVolumeKnown = true }
+            }
             session.screenPlayer = player.media3?.let { actual ->
                 FencedPlaybackPlayer(actual, {
                     accepts(id) && !nativeObservationPending && !audioDecoderRecoveryPending && state.value is PlaybackPlayerState.Ready &&
@@ -299,7 +306,10 @@ internal class PlaybackSessionHost(
                         }
                         session.preparation = state.preparationId
                         if (!(first && session.allocatedGeneration != null)) rotateNativeOwnership()
-                        player.prepare(state.prepared)
+                        val desired = session.startState
+                        player.prepare(if (desired == null) state.prepared else state.prepared.copy(
+                            playWhenReady = if (first) desired.playing else player.media3?.playWhenReady ?: desired.playing,
+                            trackPreferences = desired.tracks.takeIf { first }))
                     }
                     _state.value = state
                     onPlaybackChanged()
@@ -334,8 +344,14 @@ internal class PlaybackSessionHost(
     }
     internal fun attached(token: Long) = !transferSuspended && currentAttachment == token && live?.dependencies?.isCurrent() == true
 
-    fun finish(id: Long = launchId, authorized: Boolean = true) {
-        if (authorized && !cleared && live?.id == id && transferResolutionRequired()) {
+    fun stopImmediately() {
+        ordinaryDrain?.cancel(); ordinaryDrain = null
+        while (ordinaryInputs.isNotEmpty()) ordinaryInputs.removeFirst().completed(false)
+        transferSuspended = false
+        finish(authorized = true, priorityStop = true)
+    }
+    fun finish(id: Long = launchId, authorized: Boolean = true, priorityStop: Boolean = false) {
+        if (!priorityStop && authorized && !cleared && live?.id == id && transferResolutionRequired()) {
             dispatchOrdinary(stillCurrent = { live?.id == id }) { finish(id, authorized) }
             return
         }
@@ -402,7 +418,7 @@ internal class PlaybackSessionHost(
         check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
         val input = OrdinaryInput(expectedGeneration, android.os.SystemClock.elapsedRealtime() + 5000, stillCurrent, effect, completed)
         if (!ordinaryCurrent(input)) { completed(false); return false }
-        if (ordinaryDrain?.isActive == true || changesSource && (transferSuspended || transferResolutionRequired())) {
+        if (changesSource && (ordinaryDrain?.isActive == true || transferSuspended || transferResolutionRequired())) {
             if (ordinaryInputs.size >= 64) { completed(false); return false }
             ordinaryInputs.addLast(input)
             if (ordinaryDrain?.isActive != true) ordinaryDrain = ownerScope.launch {
@@ -449,6 +465,7 @@ internal class PlaybackSessionHost(
     fun setVolume(volume: Float) {
         val actual = player ?: return
         volumeBeforeMute = volume
+        deviceVolumeKnown = true
         muted = false // Explicit level selection restores audible player control.
         actual.volume = volume
     }
@@ -457,6 +474,7 @@ internal class PlaybackSessionHost(
         val actual = player ?: return
         if (muted == value) return
         if (value) volumeBeforeMute = actual.volume
+        deviceVolumeKnown = true
         muted = value
         actual.volume = if (value) 0f else volumeBeforeMute
     }

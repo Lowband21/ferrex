@@ -27,7 +27,7 @@ internal data class ReceiverExecutionScope(val endpoint: ReceiverEndpointIdentit
 @Serializable
 internal enum class ReceiverExecutionStage { Authorized, DispatchIntent, Observed, Unknown, RetiredBeforeDispatch, SettledFacts }
 @Serializable
-internal enum class ReceiverAuthorizationKind { Standard, OrdinaryReplacement, QueueBoundary, TransferSource, TransferDestination, ChannelSource, ChannelReplacement }
+internal enum class ReceiverAuthorizationKind { Standard, OrdinaryReplacement, QueueBoundary, TransferSource, TransferDestination, TransferReturn, ChannelSource, ChannelReplacement }
 
 /** The exact authorization bytes/digest are retained; this record can never become a replay permit. */
 @Serializable
@@ -53,6 +53,7 @@ internal data class ReceiverExecutionRecord(
     val boundaryFacts: ReceiverBoundaryExecutionFacts? = null,
     val transferRequest: ReceiverTransferRequest? = null,
     val transferFacts: TransferReceipt? = null,
+    val returnRequest: ReceiverTransferReturnRequest? = null,
     val failureBodyJson: String? = null,
     val authorityRetired: Boolean = false,
     val channelSourceFact: CommandReceipt? = null,
@@ -66,14 +67,18 @@ internal data class ReceiverExecutionRecord(
         ReceiverAuthorizationKind.QueueBoundary -> connectedJson.decodeFromString<PrepareQueueBoundary>(authorizationJson).runtime
         ReceiverAuthorizationKind.TransferSource -> connectedJson.decodeFromString<AuthorizeTransferSource>(authorizationJson).snapshot
         ReceiverAuthorizationKind.TransferDestination -> connectedJson.decodeFromString<PrepareTransferDestination>(authorizationJson).runtime
+        ReceiverAuthorizationKind.TransferReturn -> connectedJson.decodeFromString<RestoreTransferSource>(authorizationJson).runtime
         ReceiverAuthorizationKind.ChannelReplacement -> readChannelReplacementPacket(connectedJson.decodeFromString<ExecutionPermit>(permitJson).action, authorizationJson).runtime
     }
     fun validate() {
         require(executorEpoch > 0 && dispatchSequence > 0)
         require(authorizationKind == ReceiverAuthorizationKind.ChannelSource || channelRetiredSource == null)
+        require(authorizationKind == ReceiverAuthorizationKind.TransferReturn || returnRequest == null)
         if (authorizationKind == ReceiverAuthorizationKind.QueueBoundary) { validateBoundaryExecution(this); return }
         if (authorizationKind == ReceiverAuthorizationKind.TransferSource) { validateTransferSourceExecution(this); return }
         if (authorizationKind == ReceiverAuthorizationKind.TransferDestination) { validateTransferDestinationExecution(this); return }
+        if (authorizationKind == ReceiverAuthorizationKind.TransferReturn) { validateTransferReturnExecution(this); return }
+        require(returnRequest == null)
         require(failureBodyJson == null && !authorityRetired)
         require(boundaryRequest == null && boundaryFacts == null && transferRequest == null && transferFacts == null && payloadDigest != null && payloadDigest.isNotBlank() && payloadDigest.length <= 256)
         require(permitJson.toByteArray(Charsets.UTF_8).size in 1..131072)
@@ -125,6 +130,7 @@ internal data class ReceiverExecutionRecord(
         ReceiverAuthorizationKind.QueueBoundary -> connectedJson.decodeFromString<QueueBoundaryPermit>(permitJson).expected
         ReceiverAuthorizationKind.TransferSource -> connectedJson.decodeFromString<TransferQuiescePermit>(permitJson).expected
         ReceiverAuthorizationKind.TransferDestination -> connectedJson.decodeFromString<TransferDestinationPermit>(permitJson).expected
+        ReceiverAuthorizationKind.TransferReturn -> connectedJson.decodeFromString<TransferSourceReturnPermit>(permitJson).expected
         else -> connectedJson.decodeFromString<ExecutionPermit>(permitJson).expected
     }
     override fun toString() = "ReceiverExecutionRecord(operation=${operationId.value}, execution=${executionId.value}, stage=$stage)"
@@ -144,12 +150,21 @@ internal data class ReceiverJournalSnapshot(
     val transfers: List<ReceiverTransferRequest> = emptyList(),
     val sourceAuthorizations: List<ReceiverSourceAuthorizationRequest> = emptyList(),
     val channelReplacements: List<ReceiverChannelReplacementRequest> = emptyList(),
+    val transferPreparations: List<ReceiverTransferPreparation> = emptyList(),
+    val transferReturns: List<ReceiverTransferReturnRequest> = emptyList(),
 ) {
     fun validate() {
         require(version == 1 && sequence >= 0 && lastDispatchSequence >= 0 && records.size <= 256)
         require((executorInstanceId == null) == (lastDispatchSequence == 0L))
         require(records.map { it.executionId }.distinct().size == records.size && records.map { it.operationId }.distinct().size == records.size)
         records.forEach { require(it.scope == scope && it.executorInstanceId == executorInstanceId && it.dispatchSequence <= lastDispatchSequence); it.validate() }
+        require(transferReturns.size <= 256 && transferReturns.map { it.operationId }.distinct().size == transferReturns.size)
+        transferReturns.forEach { require(it.scope == scope); it.validate() }
+        records.filter { it.authorizationKind == ReceiverAuthorizationKind.TransferReturn }.forEach { record ->
+            require(record.returnRequest == transferReturns.single { it.operationId == record.returnRequest?.operationId })
+        }
+        require(transferPreparations.size <= 256 && transferPreparations.map { it.operationId }.distinct().size == transferPreparations.size)
+        transferPreparations.forEach { require(it.scope == scope); it.validate() }
         require(replacementRequests.size <= 256 && replacementRequests.map { it.operationId }.distinct().size == replacementRequests.size)
         replacementRequests.forEach { require(it.scope == scope); it.validate() }
         require(queueBoundaries.size <= 256 && queueBoundaries.map { it.operationId }.distinct().size == queueBoundaries.size)
@@ -198,6 +213,8 @@ internal interface ReceiverExecutionStore {
     suspend fun captureReplacement(request: ReceiverReplacementAuthorizationRequest): ReceiverJournalSeal = error("Replacement capture is not supported by this store")
     suspend fun captureBoundary(request: ReceiverQueueBoundaryRequest): ReceiverJournalSeal = error("EOF capture is not supported by this store")
     suspend fun captureTransfer(request: ReceiverTransferRequest): ReceiverJournalSeal = error("Transfer capture is not supported by this store")
+    suspend fun captureTransferReturn(request: ReceiverTransferReturnRequest): ReceiverJournalSeal = error("Transfer return capture is not supported by this store")
+    suspend fun captureTransferPreparation(request: ReceiverTransferPreparation): ReceiverJournalSeal = error("Transfer preparation capture is not supported by this store")
     suspend fun captureSourceAuthorization(request: ReceiverSourceAuthorizationRequest): ReceiverJournalSeal = error("Source capture is not supported by this store")
     suspend fun captureChannelReplacement(request: ReceiverChannelReplacementRequest): ReceiverJournalSeal = error("Channel replacement capture is not supported by this store")
     /** Read/force final inventory after all old executor actors have drained. */
@@ -227,7 +244,7 @@ internal fun mergeReceiverRecord(old: ReceiverExecutionRecord?, next: ReceiverEx
     if (old.serverFacts != next.serverFacts) require(next.serverFacts != null && mergeReceiverFacts(next, old.serverFacts, next.serverFacts) == next.serverFacts)
     if (old.boundaryFacts != next.boundaryFacts) require(next.boundaryFacts != null && mergeBoundaryFacts(next, old.boundaryFacts, next.boundaryFacts) == next.boundaryFacts)
     if (old.transferFacts != next.transferFacts) {
-        val original = requireNotNull(next.transferRequest).delivery().request
+        val original = next.transferRequest?.delivery()?.request ?: requireNotNull(next.returnRequest).delivery().request
         require(next.transferFacts != null && com.ferrex.android.core.companion.mergeTransferReceipt(original, old.transferFacts, next.transferFacts) == next.transferFacts)
     }
     if (old.stage == next.stage) {

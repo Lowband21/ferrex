@@ -29,6 +29,9 @@ internal class AndroidReceiverRuntimeRoot(
     private val installed: (OrdinaryPlaybackOwner) -> Unit,
     private val retainEnrollment: (ReceiverEnrollment, CompanionServiceClock) -> Unit,
     private val channels: com.ferrex.android.core.playback.ChannelRuntimeControllerBinding? = null,
+    private val processLease: ReceiverProcessLease? = null,
+    private val preflight: suspend (ConnectedCompanionClient, TransferDelivery, () -> Boolean, Long) -> WireUuid? = { _, _, _, _ -> null },
+    private val authorityChanged: () -> Unit = {},
     private val channelSourceCommitted: (com.ferrex.android.core.channels.ChannelSourceAction) -> Unit = {},
 ) {
     private class Native(val execution: ReceiverExecutionScope, val client: ConnectedCompanionClient,
@@ -36,6 +39,17 @@ internal class AndroidReceiverRuntimeRoot(
         val ordinary: OrdinaryPlaybackOwner?) { val executor get() = session.executor }
     private data class PendingLocal(val client: ConnectedCompanionClient, val facts: ReceiverEnrollmentFacts,
         val target: Long, val request: LocalSupersession, var acceptedEpoch: Long? = null)
+    private var ownAuthority: ReceiverPlaybackAuthority? = null
+    private var lastServerSnapshot: ReceiverSnapshot? = null
+    private data class PendingStop(val endpoint: ReceiverEndpointIdentity, val request: StoppedReceiverPlayback)
+    private val pendingStops = mutableMapOf<WireUuid, PendingStop>()
+    private val executorRegistrations = mutableMapOf<WireUuid, RegisterReceiverExecutor>()
+    private val processClosures = mutableMapOf<WireUuid, ClosePreviousExecutor>()
+    private val closedProcesses = mutableSetOf<WireUuid>()
+    private var stopping = false
+    fun liveAuthority(): ReceiverPlaybackAuthority? = ownAuthority?.takeIf { authority ->
+        client?.reliableAvailable() == true && authority.incarnation == liveIncarnation &&
+            transferContextCompatible(authority.context, host.context?.toReceiverWireContext()) }
     private var native: Native? = null
     private val actors = linkedMapOf<ReceiverExecutionScope, Native>()
     private val predecessors = mutableMapOf<WireUuid, Pair<ReceiverExecutorDrain, WireUuid>>()
@@ -122,7 +136,7 @@ internal class AndroidReceiverRuntimeRoot(
                 quiescedPredecessor = supervisor.transferSourcePredecessor(execution),
                 transferAvailable = { context -> delivery != null && transferSupported(context, owner) },
                 nextEpisodeAvailable = { delivery != null && nextSupported(owner) },
-                channelPredecessor = channelPredecessor,
+                channelPredecessor = channelPredecessor, destinationPredecessor = supervisor.destinationPreparationPredecessor(execution),
                 channelSourceNowAvailable = { kind -> delivery != null && channelSourceNowSupported(kind, owner) },
                 channelNextAvailable = { kind -> delivery != null && channelNextSupported(kind) },
                 freshNextTargetAvailable = { action ->
@@ -226,7 +240,18 @@ internal class AndroidReceiverRuntimeRoot(
             } }, sourceCaptureReady = { original -> current(captured, endpoint) && replacement.onSourceCaptureReady(original) }) }
         return DeliveryOwners(ServiceOrdinaryNextEpisodeBinding(endpoint, captured, supervisor, currentSession, capturedClock, now,
             installedTarget),
-            ServiceTransferDeliveryBinding(endpoint, captured, supervisor, currentSession, capturedClock, now), channelSource, replacement).also {
+            ServiceTransferDeliveryBinding(endpoint, captured, supervisor, currentSession, capturedClock, now,
+                preflight = { delivery, current, deadline -> preflight(captured, delivery, current, deadline) },
+                authorityCommitted = { authority, snapshot ->
+                    if (current(captured, endpoint)) { ownAuthority = authority; lastServerSnapshot = snapshot; authorityChanged() }
+                },
+                destinationSuccessor = { closed ->
+                    val facts = readEnrollment(captured, endpoint, closed.closed.scope.incarnation)
+                    if (facts == null || !current(captured, endpoint)) null else {
+                        acceptEnrollment(facts.first, facts.second, facts.third)
+                        if (supervisor.enroll(facts.first)) native?.session else null
+                    }
+                }), channelSource, replacement).also {
                 deliveryOwners[key] = it
                 channels?.installReceiverSourceOwner(channelSource.takeIf { channelSourceSupported() })
             }
@@ -290,7 +315,7 @@ internal class AndroidReceiverRuntimeRoot(
         // A changed publication with the same endpoint also closes its original executor.
         if (oldEndpoint == endpoint && oldEndpoint != null) supervisor.publish(null)
         client = next; content = nextContent
-        clock = null; presence = null; confirmedFacts = null; service = null
+        clock = null; presence = null; confirmedFacts = null; service = null; ownAuthority = null; lastServerSnapshot = null
         supervisor.publish(endpoint)
         if (next == null || endpoint == null || incarnation == null) return
         bootstrap = scope.launch {
@@ -313,6 +338,7 @@ internal class AndroidReceiverRuntimeRoot(
             val receiver = descriptor.value?.takeIf { it.incarnation == incarnation && it.state == PresenceState.Fresh } ?: return@bootstrapAttempt
             val facts = readEnrollment(next, endpoint, receiver.incarnation) ?: return@bootstrapAttempt
             acceptEnrollment(facts.first, facts.second, facts.third)
+            if (!registerProcess(next, endpoint, facts.first, facts.third)) return@bootstrapAttempt
             attempted.clear()
             updates = scope.launch { updateLoop(next, endpoint, capabilities) }
             if (localWork?.isActive != true) {
@@ -326,10 +352,126 @@ internal class AndroidReceiverRuntimeRoot(
         }
     }
 
+    suspend fun stopLivePlayback(request: LiveServerMessage.Execute, deadline: Long): Boolean {
+        if (stopping) return false
+        stopping = true
+        return try { stopOwnedPlayback(request, deadline) } finally { stopping = false }
+    }
+    private suspend fun stopOwnedPlayback(request: LiveServerMessage.Execute, deadline: Long): Boolean {
+        val captured = client ?: return false
+        val endpoint = endpointCurrent() ?: return false
+        val active = native ?: return false
+        val serviceClock = clock ?: return false
+        if (!captured.reliableAvailable() || !current(captured, endpoint) || request.incarnation != active.execution.incarnation || now() >= deadline) return false
+        val existing = pendingStops[request.id]
+        val pending = if (existing != null) existing else {
+            val before = lastServerSnapshot?.takeIf { it.fence.incarnation == request.incarnation } ?: return false
+            val closed = supervisor.stopCurrent(host::stopImmediately) ?: return false
+            if (host.context != null || host.player != null || host.nativeGeneration <= before.fence.localGeneration || !current(captured, endpoint)) return false
+            val snapshot = ReceiverSnapshot(1, ReceiverFence(request.incarnation, before.fence.controlEpoch + 1, host.nativeGeneration),
+                before.sequence + 1, null, RuntimeState.Idle, null, null, emptyList(), emptyList(), null, null, before.capabilities)
+            val issue = CompanionRequestIdentity.issue(serviceClock, now())
+            PendingStop(endpoint, StoppedReceiverPlayback(1, WireUuid(issue.id), issue.issuedAt, before.fence, snapshot,
+                RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough)))
+                .also { pendingStops[request.id] = it }
+        }
+        if (pending.endpoint != endpoint || now() >= deadline) return false
+        val receiver = ReceiverKey(endpoint.deviceSessionId.value, request.incarnation.value)
+        val result = captured.stoppedReceiver(receiver, pending.request, deadline - now())
+        val authority = (result as? CompanionHttpResult.Success)?.value ?: if (now() < deadline)
+            (captured.receiverAuthority(receiver, deadline - now()) as? CompanionHttpResult.Success)?.value else null
+        if (authority?.controlEpoch != pending.request.snapshot.fence.controlEpoch || authority.session != null || authority.context != null ||
+            !current(captured, endpoint) || host.context != null || host.player != null) return false
+        ownAuthority = authority; lastServerSnapshot = pending.request.snapshot; settledIntent = latestIntent
+        if (now() >= deadline) { wake(); return false }
+        val enrolled = readEnrollment(captured, endpoint, request.incarnation, deadline - now()) ?: return false
+        val facts = enrolled.first.copy(settledLocalIntentSequence = latestIntent)
+        acceptEnrollment(facts, enrolled.second, enrolled.third)
+        if (!supervisor.enroll(facts)) return false
+        processLease?.takeIf { it.held }?.record(endpoint, pending.request.snapshot.fence)
+        authorityChanged(); wake()
+        return true
+    }
+
+    private suspend fun registerProcess(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity,
+        facts: ReceiverEnrollmentFacts, serviceClock: CompanionServiceClock): Boolean {
+        if (!captured.reliableAvailable()) return true
+        val lease = processLease?.takeIf { it.held } ?: return false
+        val receiver = ReceiverKey(endpoint.deviceSessionId.value, facts.receiver.incarnation.value)
+        val registration = executorRegistrations.getOrPut(facts.receiver.incarnation) {
+            val issue = CompanionRequestIdentity.issue(serviceClock, now())
+            RegisterReceiverExecutor(WireUuid(issue.id), issue.issuedAt, lease.registrationExecutorId(facts.receiver.incarnation))
+        }
+        val previous = lease.previous(endpoint)
+        // Store this process identity before its registration can have an unknown response.
+        lease.record(endpoint, ReceiverFence(facts.receiver.incarnation, facts.controlEpoch, host.nativeGeneration))
+        if (captured.registerReceiverExecutor(receiver, registration) !is CompanionHttpResult.Success || !current(captured, endpoint)) return false
+        for (predecessor in lease.predecessors(endpoint)) {
+            val previous = predecessor.registration
+            if (previous.incarnation == facts.receiver.incarnation || previous.processInstanceId == lease.processInstanceId || previous.incarnation in closedProcesses) continue
+            val retained = predecessor.latestClosure()
+            val closure = retained?.request() ?: run {
+                val issue = CompanionRequestIdentity.issue(serviceClock, now())
+                val request = ClosePreviousExecutor(1, WireUuid(issue.id), issue.issuedAt, previous.incarnation, previous.pendingExpected ?: previous.expected,
+                    lease.registrationExecutorId(facts.receiver.incarnation), lease.closureProof(previous, WireUuid(issue.id)))
+                lease.captureClosure(endpoint, previous.incarnation, facts.receiver.incarnation, request).request()
+            }
+            val retired = if (retained == null || retained.currentIncarnation == facts.receiver.incarnation) {
+                (captured.closePreviousExecutor(receiver, closure) as? CompanionHttpResult.Success)?.value
+            } else reconcileProcessClosure(captured, endpoint, receiver, lease, predecessor, serviceClock)
+            if (retired == null || !current(captured, endpoint)) return false
+            lease.retire(endpoint, previous.incarnation, retired)
+            closedProcesses += previous.incarnation
+        }
+        val authority = captured.receiverAuthority(receiver)
+        if (authority is CompanionHttpResult.Success && current(captured, endpoint)) {
+            ownAuthority = authority.value; authorityChanged()
+        }
+        return true
+    }
+
+    private suspend fun reconcileProcessClosure(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity, receiver: ReceiverKey,
+        lease: ReceiverProcessLease, predecessor: ReceiverProcessLease.Predecessor, serviceClock: CompanionServiceClock): ExecutorClosureFacts? {
+        val original = predecessor.latestClosure() ?: return null
+        val previous = predecessor.registration.incarnation
+        val currentIncarnation = WireUuid(receiver.incarnation)
+        fun issue(replacement: ClosePreviousExecutor?): ReconcileExecutorClosure {
+            val saved = lease.predecessors(endpoint).single { it.registration.incarnation == previous }.reconciliations.lastOrNull {
+                it.currentIncarnation == currentIncarnation && it.request().originalEndpointIncarnation == original.currentIncarnation &&
+                    it.request().originalRequest == original.request() && it.request().replacement == replacement }
+            if (saved != null) return saved.request()
+            val issued = CompanionRequestIdentity.issue(serviceClock, now())
+            val request = ReconcileExecutorClosure(WireUuid(issued.id), issued.issuedAt, original.currentIncarnation, original.request(), replacement)
+            return lease.captureReconciliation(endpoint, previous, currentIncarnation, request).request()
+        }
+        val first = issue(null)
+        when (val result = captured.reconcilePreviousExecutor(receiver, first)) {
+            is CompanionHttpResult.Failure -> return null
+            is CompanionHttpResult.Success -> when (val reply = result.value) {
+                is ExecutorClosureReconciliation.Facts -> return reply.facts
+                is ExecutorClosureReconciliation.Fenced -> lease.confirmReconciliationFence(endpoint, previous, first.requestId)
+            }
+        }
+        if (!current(captured, endpoint) || !lease.held) return null
+        val linked = lease.predecessors(endpoint).single { it.registration.incarnation == previous }.linkedClosures.lastOrNull {
+            it.currentIncarnation == currentIncarnation } ?: run {
+            val issued = CompanionRequestIdentity.issue(serviceClock, now())
+            val old = original.request(); val proof = old.proof as ExecutorClosureProof.ExclusiveProcessLock
+            val request = old.copy(requestId = WireUuid(issued.id), issuedAt = issued.issuedAt,
+                executorInstanceId = lease.registrationExecutorId(currentIncarnation), proof = lease.closureProof(predecessor.registration, proof.witnessId))
+            lease.captureLinkedClosure(endpoint, previous, currentIncarnation, request)
+        }
+        val second = issue(linked.request())
+        return when (val result = captured.reconcilePreviousExecutor(receiver, second)) {
+            is CompanionHttpResult.Failure -> null
+            is CompanionHttpResult.Success -> (result.value as? ExecutorClosureReconciliation.Facts)?.facts
+        }
+    }
+
     private suspend fun readEnrollment(captured: ConnectedCompanionClient, endpoint: ReceiverEndpointIdentity,
-        incarnation: WireUuid): Triple<ReceiverEnrollmentFacts, ReceiverEnrollment, CompanionServiceClock>? {
+        incarnation: WireUuid, timeoutMillis: Long = 5_000): Triple<ReceiverEnrollmentFacts, ReceiverEnrollment, CompanionServiceClock>? {
         val started = now()
-        val reply = (captured.enrollment(incarnation) as? CompanionHttpResult.Success)?.value ?: return null
+        val reply = (captured.enrollment(incarnation, timeoutMillis) as? CompanionHttpResult.Success)?.value ?: return null
         if (!current(captured, endpoint) || reply.receiver.state != PresenceState.Fresh) return null
         val observedClock = runCatching { CompanionServiceClock.capture(reply.serverTime, started, now()) }.getOrNull() ?: return null
         if (observedClock.deadline(reply.receiver.expiresAt) <= now()) return null
@@ -343,6 +485,7 @@ internal class AndroidReceiverRuntimeRoot(
     /** Always fences synchronously before the setter, including pending initialization/drain. */
     fun localMutation(sequence: Long) {
         latestIntent = maxOf(latestIntent, sequence)
+        if (stopping) return
         supervisor.localMutation(sequence)
         native?.session?.closePublication()
         if (pendingLocal != null || localWork?.isActive == true) return
@@ -391,6 +534,7 @@ internal class AndroidReceiverRuntimeRoot(
         var heartbeatAt = now() + capabilities.heartbeatSeconds * 1000
         var historyAt = now() + 5000
         while (scope.isActive && current(captured, endpoint)) {
+            if (stopping) { delay(20); continue }
             val active = native
             val enrolled = supervisor.state.value as? ReceiverAuthorityState.Enrolled
             if (active != null && active.client === captured && enrolled?.facts?.controlEpoch == active.execution.controlEpoch &&
@@ -405,8 +549,18 @@ internal class AndroidReceiverRuntimeRoot(
                 active.session.refreshPosition()
                 val snapshot = active.session.publicationSnapshot()
                 if (snapshot != null && (lastPublished?.first != active.execution || snapshot.sequence > (lastPublished?.second ?: 0))) {
-                    if (captured.publish(active.execution.incarnation, snapshot) is CompanionHttpResult.Success)
+                    if (captured.reliableAvailable()) processLease?.takeIf { it.held }?.publicationIntent(endpoint, snapshot.fence)
+                    if (captured.publish(active.execution.incarnation, snapshot) is CompanionHttpResult.Success) {
                         lastPublished = active.execution to snapshot.sequence
+                        lastServerSnapshot = snapshot
+                        if (captured.reliableAvailable()) {
+                            processLease?.takeIf { it.held }?.record(endpoint, snapshot.fence)
+                            val authority = captured.receiverAuthority(ReceiverKey(endpoint.deviceSessionId.value, active.execution.incarnation.value))
+                            if (authority is CompanionHttpResult.Success && current(captured, endpoint)) {
+                                ownAuthority = authority.value; authorityChanged()
+                            }
+                        }
+                    }
                 }
                 val page = if (deliveryWake) (captured.receiverEvents(active.execution.incarnation, after) as? CompanionHttpResult.Success)?.value else null
                 if (page != null && current(captured, endpoint)) {
@@ -635,6 +789,17 @@ internal class AndroidReceiverRuntimeRoot(
                     val facts = (captured.retiredTransferEndpointFacts(actor.execution.endpoint.serverOrigin, actor.execution.endpoint.serverAuthSessionId,
                         delivery.request, original.role) as? CompanionHttpResult.Success)?.value
                     if (facts != null) actor.executor.mergeRetiredTransferFacts(record.executionId, facts)
+                }
+                continue
+            }
+            if (record.authorizationKind == ReceiverAuthorizationKind.TransferReturn) {
+                // Compensation is a distinct native execution. Read only its original transfer facts;
+                // never decode the saved return permit as a generic command or reacquire it.
+                if (captured.authority.serverAuthSessionId == actor.execution.endpoint.serverAuthSessionId.value) {
+                    val original = record.returnRequest?.delivery() ?: continue
+                    val facts = (captured.receiverTransferFacts(actor.execution.endpoint.serverOrigin,
+                        actor.execution.endpoint.serverAuthSessionId, original) as? CompanionHttpResult.Success)?.value
+                    if (facts != null) actor.executor.mergeFactualTransferReceipt(record.executionId, facts)
                 }
                 continue
             }
@@ -938,7 +1103,7 @@ internal class AndroidReceiverRuntimeRoot(
             repairTransferRetirement(captured, actor, retained, facts)
         }
         for (record in closed.records) {
-            if (record.authorizationKind == ReceiverAuthorizationKind.ChannelSource) continue
+            if (record.authorizationKind in setOf(ReceiverAuthorizationKind.ChannelSource, ReceiverAuthorizationKind.TransferReturn)) continue
             if (record.authorizationKind in setOf(ReceiverAuthorizationKind.QueueBoundary, ReceiverAuthorizationKind.TransferSource,
                     ReceiverAuthorizationKind.TransferDestination)) {
                 if ((closed.scope to record.executionId) in confirmedProtocolRetirements) continue

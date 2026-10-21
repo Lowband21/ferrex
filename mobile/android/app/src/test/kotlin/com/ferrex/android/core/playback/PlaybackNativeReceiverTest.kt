@@ -33,6 +33,7 @@ class PlaybackNativeReceiverTest {
     private var reports = 0
     private var ends = 0
     private var exits = 0
+    private val preparations = mutableListOf<PreparedPlayback>()
     private lateinit var events: SessionPlayer.Events
     private lateinit var host: PlaybackSessionHost
     private val commands = Player.Commands.Builder()
@@ -74,7 +75,7 @@ class PlaybackNativeReceiverTest {
                 override val positionMs = 12000L
                 override val durationMs = 100000L
                 override val playing get() = play
-                override fun prepare(playback: PreparedPlayback) { events.changed() }
+                override fun prepare(playback: PreparedPlayback) { preparations += playback; play = playback.playWhenReady; events.changed() }
                 override fun listen(events: SessionPlayer.Events) { this@PlaybackNativeReceiverTest.events = events }
                 override fun release() {}
             }
@@ -82,7 +83,7 @@ class PlaybackNativeReceiverTest {
     }
     @After fun cleanup() { host.close(); Dispatchers.resetMain() }
 
-    private fun launch() {
+    private fun launch(startState: PlaybackStartState? = null) {
         assertTrue(host.launchExecution(PlaybackExecution(context, route, BoundPlaybackSession(
             null, null, null,
             object : PlaybackProgressReporter {
@@ -92,11 +93,43 @@ class PlaybackNativeReceiverTest {
             }, { current }, {}, {}, { _, _ -> exits++ },
             preparationSource = PlaybackPreparationSource { ApiResult.Success(PreparedPlayback(route, "https://example.test/stream", 12000, 60)) },
             ended = { _, _ -> ends++ },
-        ), changes)))
+        ), changes, startState)))
     }
 
     private fun runtimeTest(block: suspend TestScope.() -> Unit) = runTest(dispatcher) {
         try { block() } finally { host.close() }
+    }
+
+    @Test fun pausedPreparedHandoffRetainsDeviceVolumeAndSemanticPreferencesBeforeFirstPreparation() = runtimeTest {
+        val preferences = PlaybackTrackPreferences("ja", "en", false)
+        launch(PlaybackStartState(false, preferences)); runCurrent()
+        assertFalse(play)
+        assertEquals(preferences, preparations.single().trackPreferences)
+        assertFalse(preparations.single().playWhenReady)
+        assertEquals(0.6f, volume, 0.0001f)
+        host.setVolume(0.35f)
+        host.finish(authorized = false)
+        launch(PlaybackStartState(false, preferences)); runCurrent()
+        assertFalse(play)
+        assertEquals(0.35f, volume, 0.0001f)
+        assertEquals(0, reports)
+    }
+
+    @Test fun pauseAndVolumeRemainUsableWhileSourceChangingInputWaitsForTransferResolution() = runtimeTest {
+        launch(); runCurrent()
+        val resolution = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        host.transferResolutionRequired = { true }
+        host.resolveTransferForInput = { resolution.await() }
+        var sourceChanged = false
+        host.dispatchOrdinary(changesSource = true) { sourceChanged = true }
+        runCurrent()
+        assertTrue(host.dispatchOrdinary(changesSource = false) { player.pause() })
+        assertFalse(play)
+        assertTrue(host.dispatchOrdinary(changesSource = false) { host.setVolume(0.25f) })
+        assertEquals(0.25f, volume, 0.0001f)
+        assertFalse(sourceChanged)
+        resolution.complete(false); runCurrent()
+        assertFalse(sourceChanged)
     }
 
     @Test fun passiveSnapshotsKeepControlsEligibleAndDispatchNeverClaimsObservation() = runtimeTest {

@@ -3,10 +3,10 @@ package com.ferrex.android.core.companion
 import com.ferrex.android.core.companion.wire.*
 import java.util.concurrent.atomic.AtomicBoolean
 
-class PreparedConnectedTransfer private constructor(val authority: CompanionAuthority, val original: SubmitTransfer, internal val body: String) {
+class PreparedConnectedTransfer private constructor(val authority: CompanionAuthority, val original: SubmitTransfer, internal val body: String, val reliable: SubmitReliableTransfer? = null) {
     internal val consumed = AtomicBoolean()
     fun originalBytes() = body.toByteArray(Charsets.UTF_8)
-    companion object { internal fun captured(authority: CompanionAuthority, original: SubmitTransfer, body: String) = PreparedConnectedTransfer(authority, original, body) }
+    companion object { internal fun captured(authority: CompanionAuthority, original: SubmitTransfer, body: String, reliable: SubmitReliableTransfer? = null) = PreparedConnectedTransfer(authority, original, body, reliable) }
 }
 /** First authorize-source response only. Its sole purpose is positive native quiescence, never a load. */
 class FreshTransferSourceAuthorization private constructor(val authority: CompanionAuthority, val receiver: ReceiverKey,

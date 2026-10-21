@@ -56,6 +56,7 @@ internal class ReceiverAuthoritySupervisor(
     private var endedPredecessor: ReceiverEndedSourceClosure? = null
     private var transferPredecessor: ReceiverTransferClosedSource? = null
     private var channelPredecessor: ReceiverClosedChannelSource? = null
+    private var destinationPredecessor: ReceiverClosedTransferDestination? = null
 
     /** Main-looper call; fencing occurs synchronously, before any drain/IO/registration hop. */
     fun publish(next: ReceiverEndpointIdentity?) {
@@ -200,6 +201,46 @@ internal class ReceiverAuthoritySupervisor(
         }
     }
 
+    suspend fun closeTransferDestination(operationId: WireUuid): ReceiverClosedTransferDestination? {
+        val active = executor ?: return null
+        val original = executionScope ?: return null
+        val preparation = active.transferPreparation(operationId)?.takeIf { it.stage == TransferPreparationStage.Quiesced } ?: return null
+        if (executor !== active || executionScope != original) return null
+        active.fence(); executor = null; executionScope = null; generation++; pendingEnrollment = null
+        mutable.value = ReceiverAuthorityState.Draining(endpoint, original)
+        return try {
+            val closed = active.drain()
+            ReceiverClosedTransferDestination(closed, preparation).also { result ->
+                destinationPredecessor = result
+                mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, closed) } ?: ReceiverAuthorityState.Detached
+            }
+        } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, original); null }
+    }
+    fun destinationPreparationPredecessor(scope: ReceiverExecutionScope): ReceiverClosedTransferDestination? = destinationPredecessor?.takeIf {
+        it.closed.scope.endpoint == scope.endpoint && it.closed.scope.incarnation == scope.incarnation &&
+            it.closed.scope.controlEpoch == scope.controlEpoch && it.closed.witnessId == scope.predecessorClosureWitness
+    }
+
+    /** Fence synchronously, stop local output, then positively drain the same executor. No timeout creates a witness. */
+    suspend fun stopCurrent(stopOutput: () -> Unit): ReceiverExecutorDrain? {
+        val active = executor
+        val original = executionScope
+        if (active == null || original == null) {
+            val already = (state.value as? ReceiverAuthorityState.EnrollmentRequired)?.retirement
+            stopOutput()
+            return already
+        }
+        active.fence(); executor = null; executionScope = null; generation++; pendingEnrollment = null
+        predecessorClosure = null; endedPredecessor = null; transferPredecessor = null; channelPredecessor = null; destinationPredecessor = null
+        mutable.value = ReceiverAuthorityState.Draining(endpoint, original)
+        stopOutput()
+        return try {
+            val witness = active.drain()
+            mutable.value = endpoint?.let { ReceiverAuthorityState.EnrollmentRequired(it, witness) } ?: ReceiverAuthorityState.Detached
+            witness
+        } catch (_: Exception) { mutable.value = ReceiverAuthorityState.Recovering(endpoint, original); null }
+    }
+
     /** Registration response alone is insufficient; install only the explicit own-enrollment facts. */
     suspend fun enroll(facts: ReceiverEnrollmentFacts): Boolean {
         if (pendingEnrollment != null) return false
@@ -230,7 +271,7 @@ internal class ReceiverAuthoritySupervisor(
             mutable.value = ReceiverAuthorityState.Recovering(facts.endpoint, scope)
             return false
         }
-        executor = created; executionScope = scope; localFencedScope = null; predecessorClosure = null; endedPredecessor = null; transferPredecessor = null; channelPredecessor = null
+        executor = created; executionScope = scope; localFencedScope = null; predecessorClosure = null; endedPredecessor = null; transferPredecessor = null; channelPredecessor = null; destinationPredecessor = null
         mutable.value = ReceiverAuthorityState.Enrolled(facts)
         return true
     }

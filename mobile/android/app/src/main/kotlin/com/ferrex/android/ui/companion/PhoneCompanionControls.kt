@@ -80,12 +80,12 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
     onCommand: (CompanionDisplayedCommand) -> Unit,
     onChooseDestination: () -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenTransfer: () -> Unit,
     onAudioTracks: () -> Unit,
     onSubtitleTracks: () -> Unit,
     onCheckStatus: (String?) -> Unit,
     modifier: Modifier = Modifier,
     artwork: (@Composable (Modifier) -> Unit)? = null,
+    onStartSeparately: () -> Unit = onChooseDestination,
 ) {
     CompanionTheme {
         Box(modifier.fillMaxSize().background(T.Canvas), contentAlignment = Alignment.TopCenter) {
@@ -111,6 +111,12 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                 if (presentation.sessionId != null) ObservedSeek(presentation, onCommand)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     PlaybackButton(presentation, onCommand, large = true)
+                    if (CompanionCapability.Stop in presentation.supportedControls) {
+                        Spacer(Modifier.width(16.dp))
+                        CompanionIconButton("stop", "Stop playback", CompanionCapability.Stop in presentation.controls) {
+                            presentation.dispatch(CompanionCommand.Stop, onCommand)
+                        }
+                    }
                     val nextCapability = when (presentation.next) {
                         CompanionNext.Episode -> CompanionCapability.NextEpisode
                         CompanionNext.Item -> CompanionCapability.NextItem
@@ -132,11 +138,8 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
                 if (presentation.oneOffs.isNotEmpty() || presentation.continuation != null || presentation.queueBoundaryPending ||
                     CompanionCapability.PlayNext in presentation.supportedControls)
                     CompanionLeafRow("Up next", presentation.continuation?.phoneLabel() ?: "${presentation.oneOffs.size} queued", onOpenQueue)
-                // Retained transfer facts remain readable when a new transfer is unavailable.
-                CompanionLeafRow(if (CompanionCapability.Transfer in presentation.supportedControls)
-                    "Transfer playback" else "Transfer history", null, onOpenTransfer)
-                CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus)
-                presentation.problem?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
+                CompanionOperationNotice(presentation.operationStatus, presentation.operationId, onCheckStatus, presentation.failure, onChooseDestination, onStartSeparately)
+                presentation.problem?.takeIf { it != presentation.failure?.phoneMessage() }?.let { Text(it, color = T.Muted, fontSize = 14.sp) }
                 Spacer(Modifier.height(8.dp))
             }
         }
@@ -230,11 +233,27 @@ import com.ferrex.android.ui.theme.ModernBrowseTypography
     }
 }
 
-@Composable internal fun CompanionOperationNotice(status: CompanionOperationStatus?, operationId: String?, onCheck: (String?) -> Unit) {
+@Composable internal fun CompanionOperationNotice(status: CompanionOperationStatus?, operationId: String?, onCheck: (String?) -> Unit,
+    failure: CompanionProblem? = null, onChooseDevice: () -> Unit = { onCheck(null) },
+    onStartSeparately: () -> Unit = onChooseDevice) {
     if (status == null) return
     Column(Modifier.fillMaxWidth().background(T.Drawer, RoundedCornerShape(5.dp)).padding(12.dp)) {
         Text(status.phoneStatus(), color = T.Muted, fontSize = 14.sp)
-        if (status in pendingStatuses) TextButton(onClick = { onCheck(operationId) }) { Text("Check status") }
+        if (failure != null) {
+            Text(failure.phoneMessage(), color = T.Text, fontSize = 14.sp)
+            TextButton(onClick = { when (failure.recovery) {
+                CompanionRecoveryAction.CheckOriginal -> onCheck(operationId)
+                CompanionRecoveryAction.ChooseDevice -> onChooseDevice()
+                CompanionRecoveryAction.StartSeparately -> onStartSeparately()
+                else -> onCheck(null)
+            } }) { Text(when (failure.recovery) {
+                CompanionRecoveryAction.CheckOriginal -> "Check status"
+                CompanionRecoveryAction.ChooseDevice -> "Choose device"
+                CompanionRecoveryAction.StartSeparately -> "Start separately…"
+                CompanionRecoveryAction.Reconnect, CompanionRecoveryAction.SignIn -> "Reconnect"
+                CompanionRecoveryAction.Refresh -> "Refresh playback"
+            }) }
+        } else if (status in pendingStatuses) TextButton(onClick = { onCheck(operationId) }) { Text("Check status") }
     }
 }
 

@@ -25,14 +25,14 @@ private fun previewPresentation() = PhoneCompanionPresentation(
 @Preview(name = "1080×2400 · 480dpi · missing artwork", device = "spec:width=1080px,height=2400px,dpi=480")
 @Preview(name = "1440×3120 · 560dpi · missing artwork", device = "spec:width=1440px,height=3120px,dpi=560")
 @Composable private fun NowPlayingPreview() {
-    PhoneNowPlaying(previewPresentation(), {}, {}, {}, {}, {}, {}, {})
+    PhoneNowPlaying(previewPresentation(), {}, {}, {}, {}, {}, {})
 }
 
 @Preview(name = "Large text · stale · long identity", device = "spec:width=1080px,height=2400px,dpi=480", fontScale = 1.5f)
 @Composable private fun StaleNowPlayingPreview() {
     PhoneNowPlaying(previewPresentation().copy(destination = "The living room television with a long device name",
         status = "Last observed", controls = emptySet(), observationAgeMillis = 120_000,
-        operationStatus = CompanionOperationStatus.Unknown, operationId = "preview-only-operation"), {}, {}, {}, {}, {}, {}, {})
+        operationStatus = CompanionOperationStatus.Unknown, operationId = "preview-only-operation"), {}, {}, {}, {}, {}, {})
 }
 
 @Preview(name = "Compact playback strip", widthDp = 360, heightDp = 100)

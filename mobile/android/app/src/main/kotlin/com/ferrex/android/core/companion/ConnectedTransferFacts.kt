@@ -19,6 +19,19 @@ internal fun mergeTransferReceipt(original: SubmitTransfer, prior: TransferRecei
         prior.sourceOwnershipVerifiedAtClose && !incoming.sourceOwnershipVerifiedAtClose ||
         incoming.sourceQueueRevision < prior.sourceQueueRevision || incoming.destinationQueueRevision < prior.destinationQueueRevision)
         throw CompanionJournalConflict()
+    prior.reliable?.let { previous ->
+        val next = incoming.reliable ?: throw CompanionJournalConflict()
+        if (next.session.id != previous.session.id || next.session.ownershipRevision < previous.session.ownershipRevision ||
+            previous.destinationReady && !next.destinationReady || next.desiredState != previous.desiredState ||
+            next.trackPreferences != previous.trackPreferences ||
+            next.session.ownerIncarnation != previous.session.ownerIncarnation && next.session.ownershipRevision <= previous.session.ownershipRevision)
+            throw CompanionJournalConflict()
+        previous.compensation?.let { old ->
+            val compensation = next.compensation ?: throw CompanionJournalConflict()
+            if (compensation.operationId != old.operationId || compensation.executionId != old.executionId || compensation.expiresAt != old.expiresAt ||
+                compensation.ownershipRevision != old.ownershipRevision || compensation.state.ordinal < old.state.ordinal) throw CompanionJournalConflict()
+        }
+    }
     fun proof(previous: ReplacementTargetBeforeEffect?, next: ReplacementTargetBeforeEffect?): ReplacementTargetBeforeEffect? {
         if (previous != null && next != null && previous != next) throw CompanionJournalConflict()
         return previous ?: next

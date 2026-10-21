@@ -39,6 +39,9 @@ internal class ReceiverNativeExecutor(
     private val sourceCaptureTasks = mutableMapOf<WireUuid, Pair<ReceiverAuthorizedPermit, ReceiverNativeTask>>()
     private var endedSource: Pair<ReceiverSnapshot, Long>? = null
     private val capturedBoundaries = mutableMapOf<WireUuid, ReceiverQueueBoundaryRequest>()
+    private val dispatchedPreparations = mutableSetOf<WireUuid>()
+    fun preparationWasDispatched(operationId: WireUuid) = operationId in dispatchedPreparations
+    private val capturedReturns = mutableMapOf<WireUuid, ReceiverTransferReturnRequest>()
     private val capturedTransfers = mutableMapOf<WireUuid, ReceiverTransferRequest>()
     private val capturedSources = mutableMapOf<WireUuid, ReceiverSourceAuthorizationRequest>()
     private val capturedChannelReplacements = mutableMapOf<WireUuid, ReceiverChannelReplacementRequest>()
@@ -48,7 +51,7 @@ internal class ReceiverNativeExecutor(
         if (initialized) return@withLock open
         val journal = store.read(scope)
         if (journal.executorInstanceId != null || journal.replacementRequests.isNotEmpty() || journal.queueBoundaries.isNotEmpty() || journal.transfers.isNotEmpty() ||
-            journal.sourceAuthorizations.isNotEmpty() || journal.channelReplacements.isNotEmpty()) { open = false; return@withLock false }
+            journal.sourceAuthorizations.isNotEmpty() || journal.channelReplacements.isNotEmpty() || journal.transferPreparations.isNotEmpty() || journal.transferReturns.isNotEmpty()) { open = false; return@withLock false }
         initialized = true
         true
     }
@@ -705,6 +708,81 @@ internal class ReceiverNativeExecutor(
             request
         } catch (_: Exception) { null }
     }
+    suspend fun captureTransferReturn(delivery: TransferDelivery, body: String, captured: ReceiverAuthorizationSnapshot): ReceiverTransferReturnRequest? = serial.withLock {
+        if (!acceptsFreshScope(scope) || captured.localMutationSequence != native.localMutationSequence()) return@withLock null
+        val request = ReceiverTransferReturnRequest(scope, connectedJson.encodeToString(delivery), body, captured.localMutationSequence)
+        request.validate()
+        if (request.packet().runtime != captured.snapshot) return@withLock null
+        store.captureTransferReturn(request); capturedReturns[request.operationId] = request; request
+    }
+    fun enqueueFreshTransferReturn(fresh: com.ferrex.android.core.companion.FreshTransferReturnAuthorization,
+        captured: ReceiverAuthorizationSnapshot, deadline: Long): Deferred<ReceiverExecutionRecord?> {
+        val request = capturedReturns[fresh.delivery.request.operationId] ?: return rejected()
+        val permit = fresh.permit
+        val envelope = ReceiverAuthorizedTransferReturn(scope, permit, fresh.permitJson, request, deadline, fresh.receipt)
+        val capturedEpoch = epoch
+        fun current() = acceptsFreshScope(scope) && epoch == capturedEpoch && nowMillis() < deadline && request.localMutationSequence == native.localMutationSequence()
+        fun compatible() = native.snapshot()?.let { it.fence == permit.expected.fence && it.context == null && it.state == RuntimeState.Idle &&
+            it.sequence >= permit.expected.snapshotSequence && permit.prepared.issuedContext().contextKind() in it.capabilities.contexts && ActionKind.Transfer in it.capabilities.actions } == true
+        if (fresh.authority.serverOrigin.trimEnd('/') != scope.endpoint.serverOrigin.trimEnd('/') || fresh.authority.accountId != scope.endpoint.accountId.value ||
+            fresh.authority.serverAuthSessionId != scope.endpoint.serverAuthSessionId.value || fresh.receiver.incarnation != scope.incarnation.value ||
+            fresh.receiver.deviceSessionId != scope.endpoint.deviceSessionId.value || fresh.delivery != request.delivery() || fresh.requestJson != request.body ||
+            captured.snapshot != request.packet().runtime || permit.expected != captured.snapshot.expected() || !current() || !compatible() ||
+            permit.successorOperationId in acceptedOperations || permit.executionId in acceptedExecutions) return rejected()
+        if (fresh.takeForExecutor { current() && compatible() } == null) return rejected()
+        acceptedOperations += permit.successorOperationId; acceptedExecutions += permit.executionId
+        require(acceptedDispatch < Long.MAX_VALUE); val dispatch = ++acceptedDispatch
+        val result = CompletableDeferred<ReceiverExecutionRecord?>()
+        val job = ownerScope.launch(start = CoroutineStart.LAZY) {
+            try { result.complete(serial.withLock {
+                var record = ReceiverExecutionRecord(scope, permit.successorOperationId, permit.executionId, fresh.permitJson, request.delivery().payloadDigest,
+                    request.body, executorInstanceId, capturedEpoch, dispatch, ReceiverExecutionStage.Authorized,
+                    originalExpected = request.delivery().request.source.expected, authorizationKind = ReceiverAuthorizationKind.TransferReturn,
+                    transferFacts = fresh.receipt, returnRequest = request)
+                record.validate(); store.write(record)
+                if (!current() || !compatible()) return@withLock record.copy(stage = ReceiverExecutionStage.RetiredBeforeDispatch).also { store.write(it) }
+                record = record.copy(stage = ReceiverExecutionStage.DispatchIntent); store.write(record)
+                if (!current() || !compatible()) return@withLock record.copy(stage = ReceiverExecutionStage.Unknown).also { store.write(it) }
+                try {
+                    val task = native.dispatchTransferReturn(envelope, ::current)
+                    val packet = withContext(NonCancellable) { task.join() }
+                    require(packet == null || returnStartedMatches(permit, packet))
+                    record.copy(stage = if (packet == null) ReceiverExecutionStage.Unknown else ReceiverExecutionStage.Observed,
+                        observedPacketJson = packet?.let { connectedJson.encodeToString(it) }).also { withContext(NonCancellable) { store.write(it) } }
+                } catch (failure: Throwable) { withContext(NonCancellable) { store.write(record.copy(stage = ReceiverExecutionStage.Unknown)) }; throw failure }
+            }) } catch (failure: Throwable) { result.completeExceptionally(failure) }
+        }
+        jobs += job; job.invokeOnCompletion { jobs.remove(job) }; job.start(); return result
+    }
+
+    suspend fun quiesceTransferDestination(delivery: TransferDelivery, preparationId: WireUuid,
+        captured: ReceiverAuthorizationSnapshot, deadline: Long): ReceiverTransferPreparation? = serial.withLock {
+        if (!acceptsFreshScope(scope) || nowMillis() >= deadline || captured.localMutationSequence != native.localMutationSequence()) return@withLock null
+        val original = ReceiverTransferPreparation(scope, connectedJson.encodeToString(delivery), preparationId, captured.snapshot, captured.localMutationSequence)
+        original.validate()
+        if (original.operationId in dispatchedPreparations) return@withLock null
+        val saved = store.read(scope).transferPreparations.singleOrNull { it.operationId == original.operationId }
+        if (saved != null && saved.copy(stage = TransferPreparationStage.Captured) != original) return@withLock null
+        if (saved == null) store.captureTransferPreparation(original)
+        val intent = original.copy(stage = TransferPreparationStage.DispatchIntent)
+        store.captureTransferPreparation(intent)
+        val current = { acceptsFreshScope(scope) && nowMillis() < deadline && native.localMutationSequence() == captured.localMutationSequence }
+        if (!current()) return@withLock null
+        dispatchedPreparations += original.operationId
+        val closure = native.quiesceTransferDestination(delivery, preparationId, current) ?: return@withLock null
+        val completed = intent.copy(stage = TransferPreparationStage.Quiesced, closure = closure)
+        completed.validate(); store.captureTransferPreparation(completed)
+        completed
+    }
+    suspend fun transferPreparation(operationId: WireUuid): ReceiverTransferPreparation? = serial.withLock {
+        store.read(scope).transferPreparations.singleOrNull { it.operationId == operationId }
+    }
+    suspend fun captureTransferReadiness(closed: ReceiverClosedTransferDestination, body: String): ReceiverTransferPreparation? = serial.withLock {
+        if (closed.closed !== drain || closed.closed.scope != scope) return@withLock null
+        val old = store.read(scope).transferPreparations.singleOrNull { it.operationId == closed.preparation.operationId } ?: return@withLock null
+        if (old != closed.preparation && old.readinessJson != body) return@withLock null
+        val next = old.copy(readinessJson = body); next.validate(); store.captureTransferPreparation(next); next
+    }
     fun enqueueFreshTransferDestination(fresh: FreshTransferDestinationAuthorization, captured: ReceiverAuthorizationSnapshot,
         deadlineMonotonicMillis: Long): Deferred<ReceiverExecutionRecord?> {
         if (!acceptsFreshScope(scope) || nowMillis() >= deadlineMonotonicMillis) return rejected()
@@ -780,8 +858,8 @@ internal class ReceiverNativeExecutor(
     suspend fun mergeFactualTransferReceipt(executionId: WireUuid, receipt: TransferReceipt): ReceiverExecutionRecord? = serial.withLock {
         try {
             val record = store.read(scope).records.single { it.executionId == executionId }
-            require(record.authorizationKind in setOf(ReceiverAuthorizationKind.TransferSource, ReceiverAuthorizationKind.TransferDestination))
-            val merged = com.ferrex.android.core.companion.mergeTransferReceipt(requireNotNull(record.transferRequest).delivery().request, record.transferFacts, receipt)
+            require(record.authorizationKind in setOf(ReceiverAuthorizationKind.TransferSource, ReceiverAuthorizationKind.TransferDestination, ReceiverAuthorizationKind.TransferReturn))
+            val merged = com.ferrex.android.core.companion.mergeTransferReceipt(record.transferRequest?.delivery()?.request ?: requireNotNull(record.returnRequest).delivery().request, record.transferFacts, receipt)
             val next = record.copy(transferFacts = merged)
             withContext(NonCancellable) { store.write(next) }
             next

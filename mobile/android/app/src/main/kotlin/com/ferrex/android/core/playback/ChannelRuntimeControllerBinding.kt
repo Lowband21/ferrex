@@ -223,6 +223,12 @@ internal class ChannelRuntimeControllerBinding(
         return adapter.launchPreparedAllocated(issued, nativeGeneration) { beforeEffectCurrent() && controller.preparedCurrent(issued) }
     }
 
+    fun launchReceiverTransfer(issued: ChannelPreparedPlayback, nativeGeneration: Long, startState: PlaybackStartState,
+        beforeEffectCurrent: () -> Boolean): Boolean {
+        if (!controller.preparedCurrent(issued) || !beforeEffectCurrent()) return false
+        return adapter.launchPreparedTransfer(issued, nativeGeneration, startState) { beforeEffectCurrent() && controller.preparedCurrent(issued) }
+    }
+
     override fun readState(): ChannelRuntimeReadState {
         val context = (host.context as? ChannelExecutionContext)?.channel?.takeIf { adapter.ownsPlayback(it) && host.player != null }
         return ChannelRuntimeReadState(!host.remoteControlSelected, context,

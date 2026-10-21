@@ -14,6 +14,7 @@ class ConnectedOperationTransport(
     private val transfer: CompanionOperationTransport? = null,
     private val capture: (CompanionOperation) -> SubmitCommand?,
 ) : CompanionOperationTransport {
+    private val reading = ConcurrentHashMap.newKeySet<String>()
     private val originals = ConcurrentHashMap<String, PreparedConnectedCommand>()
     override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
         if (operation.command is CompanionCommand.Transfer) {
@@ -26,6 +27,15 @@ class ConnectedOperationTransport(
             complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
         }
         serviceScope.launch {
+            val separate = (operation.command as? CompanionCommand.PlayItem)?.separatePlayback
+            if (separate != null) {
+                val intent = SubmitSeparatePlayback(request, separate.blockerOperationId, separate.blockerSequence, true)
+                val result = when (val prepared = client.prepareSeparatePlayback(intent, separate)) {
+                    is CompanionHttpResult.Success -> client.submit(prepared.value)
+                    is CompanionHttpResult.Failure -> prepared
+                }
+                deliver(operation.id, result, complete, false); return@launch
+            }
             val playbackRecovery = (operation.command as? CompanionCommand.PlayItem)?.playbackRecovery
             if (playbackRecovery != null) {
                 val origin = playbackRecovery.origin
@@ -89,7 +99,7 @@ class ConnectedOperationTransport(
             }
             val prepared = client.prepare(request, operation.selection.target.key)
             if (prepared !is CompanionHttpResult.Success) {
-                complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return@launch
+                deliver(operation.id, prepared as CompanionHttpResult.Failure, complete, readback = false); return@launch
             }
             originals[operation.id] = prepared.value
             val result = client.submit(prepared.value)
@@ -102,6 +112,7 @@ class ConnectedOperationTransport(
             return
         }
         if (operation.authority.recoveryScope != client.authority.recoveryScope) { complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)); return }
+        if (!reading.add(operation.id)) return
         serviceScope.launch {
             val original = originals[operation.id]
             val result = if (original != null) client.readback(original) else {
@@ -110,7 +121,10 @@ class ConnectedOperationTransport(
                 client.readback(recovered)
             }
             deliver(operation.id, result, complete, readback = true)
-        }.invokeOnCompletion { error -> if (error != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown)) }
+        }.invokeOnCompletion { error ->
+            reading.remove(operation.id)
+            if (error != null) complete(CompanionReceipt(operation.id, CompanionOperationStatus.Unknown))
+        }
     }
     private fun deliver(id: String, result: CompanionHttpResult<CommandReceipt>, complete: (CompanionReceipt) -> Unit, readback: Boolean) {
         val status = when (result) {
@@ -126,7 +140,13 @@ class ConnectedOperationTransport(
                 CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
         }
         if (status in setOf(CompanionOperationStatus.Observed, CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded)) originals.remove(id)
-        complete(CompanionReceipt(id, status, (result as? CompanionHttpResult.Success)?.value?.sequence))
+        val uncertain = status == CompanionOperationStatus.Unknown
+        val problem = when (result) {
+            is CompanionHttpResult.Failure -> result.playbackProblem(uncertain)
+            is CompanionHttpResult.Success -> if (status in setOf(CompanionOperationStatus.Rejected, CompanionOperationStatus.Unknown, CompanionOperationStatus.Superseded))
+                companionProblem(result.value.reason, uncertain) else null
+        }
+        complete(CompanionReceipt(id, status, (result as? CompanionHttpResult.Success)?.value?.sequence, failure = problem))
     }
 }
 
@@ -146,6 +166,7 @@ fun captureConnectedCommand(operation: CompanionOperation, expected: ExpectedPla
     val action: Action = when (val command = operation.command) {
         CompanionCommand.Play -> Action.Play
         CompanionCommand.Pause -> Action.Pause
+        CompanionCommand.Stop -> return null // Stop is a bounded live input with a separate native-closure report.
         is CompanionCommand.Seek -> Action.Seek(command.positionMillis)
         is CompanionCommand.Next -> when (command.kind) { CompanionNext.Episode -> Action.NextEpisode; CompanionNext.Item -> Action.NextItem; CompanionNext.Turn -> Action.NextTurn }
         is CompanionCommand.Volume -> { if (!command.value.isFinite() || command.value !in 0f..1f) return null; Action.SetVolume((command.value * 1000).roundToInt()) }

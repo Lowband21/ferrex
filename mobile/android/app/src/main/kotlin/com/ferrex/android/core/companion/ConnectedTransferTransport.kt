@@ -14,23 +14,30 @@ interface CompanionTransferCompletionPort { fun reconcileDestinationFollow() }
 class ConnectedTransferTransport(private val scope: CoroutineScope, private val client: ConnectedCompanionClient,
     private val capture: (CompanionOperation) -> SubmitTransfer?,
     private val confirmed: suspend (CompanionOperation, TransferReceipt) -> Boolean,
-    private val followCurrent: (CompanionOperation) -> Boolean) : CompanionOperationTransport, CompanionTransferCompletionPort {
+    private val followCurrent: (CompanionOperation) -> Boolean,
+    private val captureReliable: (CompanionOperation, SubmitTransfer) -> SubmitReliableTransfer? = { _, _ -> null }) : CompanionOperationTransport, CompanionTransferCompletionPort {
     private fun diagnostic(message: String) {
         DiagnosticLog.info("CompanionTransfer", message)
         if (com.ferrex.android.BuildConfig.DEBUG) runCatching { android.util.Log.d("FerrexTransfer", message) }
     }
     private val readbackActive = AtomicBoolean()
-    private data class PendingFollow(val operation: CompanionOperation, val receipt: TransferReceipt)
+    private data class PendingFollow(val operation: CompanionOperation, val receipt: TransferReceipt,
+        val startedAtNanos: Long = System.nanoTime())
     private val pendingFollow = AtomicReference<PendingFollow?>()
     override fun submit(operation: CompanionOperation, complete: (CompanionReceipt) -> Unit) {
         val request = runCatching { capture(operation) }.getOrNull()
         if (operation.command !is CompanionCommand.Transfer || operation.authority != client.authority || request?.operationId?.value != operation.id) {
             diagnostic("stage=capture result=rejected")
-            complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected)); return
+            complete(CompanionReceipt(operation.id, CompanionOperationStatus.Rejected,
+                failure = companionProblem(if ((operation.command as? CompanionCommand.Transfer)?.destinationBusy == true) "destination_busy" else "playback_changed"))); return
         }
         scope.launch {
             val frame = operation.command.frame
-            val prepared = client.prepareTransfer(requireNotNull(request), frame?.source?.selection?.target?.key, frame?.destination?.selection?.target?.key)
+            val reliable = if (request.version == 2) captureReliable(operation, request) else null
+            val prepared = if (request.version == 2) {
+                if (reliable == null) CompanionHttpResult.Failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+                else client.prepareReliableTransfer(reliable, frame?.source?.selection?.target?.key, frame?.destination?.selection?.target?.key)
+            } else client.prepareTransfer(request, frame?.source?.selection?.target?.key, frame?.destination?.selection?.target?.key)
             val result = when (prepared) {
                 is CompanionHttpResult.Success -> client.submitTransfer(prepared.value)
                 is CompanionHttpResult.Failure -> prepared
@@ -66,7 +73,7 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
             }
             is CompanionHttpResult.Success -> diagnostic("stage=${if (readback) "readback" else "submit"} state=${result.value.state}")
         }
-        val status = when (result) {
+        var status = when (result) {
             is CompanionHttpResult.Success -> when (result.value.state) {
                 TransferState.Accepted, TransferState.SourcePauseAuthorized, TransferState.SourcePausedObserved,
                 TransferState.DestinationStartAuthorized -> CompanionOperationStatus.Accepted
@@ -80,6 +87,11 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
                 CompanionOperationStatus.Rejected else CompanionOperationStatus.Unknown
         }
         val receipt = (result as? CompanionHttpResult.Success)?.value
+        receipt?.reliable?.compensation?.state?.let { compensation -> status = when (compensation) {
+            CompensationState.Authorized -> CompanionOperationStatus.Accepted
+            CompensationState.Unknown -> CompanionOperationStatus.Unknown
+            CompensationState.Observed -> CompanionOperationStatus.Observed
+        } }
         val transfer = operation.command as? CompanionCommand.Transfer
         val source = transfer?.source ?: operation.selection
         val completion = if (receipt != null && transfer != null && receipt.operationId.value == operation.id &&
@@ -87,7 +99,17 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
             receipt.sourceIncarnation.value == source.target.key.incarnation &&
             receipt.destinationIncarnation.value == transfer.destination.target.key.incarnation)
             CompanionTransferCompletion(operation.id, receipt.sequence, source.target.key, transfer.destination.target.key) else null
-        complete(CompanionReceipt(operation.id, status, receipt?.sequence, completion))
+        val problem = when (result) {
+            is CompanionHttpResult.Failure -> result.playbackProblem(status == CompanionOperationStatus.Unknown)
+            is CompanionHttpResult.Success -> if (status in setOf(CompanionOperationStatus.Rejected, CompanionOperationStatus.Unknown, CompanionOperationStatus.Superseded))
+                companionProblem(receipt?.reason ?: if (receipt?.state == TransferState.Expired) "transfer_expired" else null, status == CompanionOperationStatus.Unknown) else null
+        }
+        val owner = receipt?.reliable?.session?.let { session ->
+            val key = listOfNotNull(source.target.key, transfer?.destination?.target?.key).singleOrNull { it.incarnation == session.ownerIncarnation.value }
+            key?.let { CompanionMoveOwner(session.fence(), it, receipt.state == TransferState.DestinationStarted ||
+                receipt.reliable.compensation?.state == CompensationState.Observed, receipt.reliable.compensation != null) }
+        }
+        complete(CompanionReceipt(operation.id, status, receipt?.sequence, completion, problem, owner))
         if (result is CompanionHttpResult.Success && result.value.state == TransferState.DestinationStarted && followsCurrent(operation)) {
             val pending = PendingFollow(operation, result.value)
             pendingFollow.set(pending)
@@ -97,6 +119,7 @@ class ConnectedTransferTransport(private val scope: CoroutineScope, private val 
     private fun followsCurrent(operation: CompanionOperation): Boolean = client.isCurrent() && runCatching { followCurrent(operation) }.getOrDefault(false)
     private suspend fun confirmFollow(pending: PendingFollow) {
         if (pendingFollow.get() !== pending) return
+        if (System.nanoTime() - pending.startedAtNanos >= 30_000_000_000L) { pendingFollow.compareAndSet(pending, null); return }
         if (!followsCurrent(pending.operation)) { pendingFollow.compareAndSet(pending, null); return }
         // A transient failed destination GET preserves canonical Observed and retries only this fact.
         val followed = confirmed(pending.operation, pending.receipt)

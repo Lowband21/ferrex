@@ -96,6 +96,53 @@ internal class Media3ReceiverNativePort(
         return snapshots.captureAllocation()?.takeIf { it.fence.localGeneration == generation && it.sequence > before.sequence && it.context == null && it.position == null }
     }
 
+    suspend fun allocateTransferReturn(closed: ReceiverTransferClosedSource, current: () -> Boolean): ReceiverSnapshot? {
+        val source = closed.source.snapshot
+        if (snapshots.scope.predecessorClosureWitness != closed.closed.witnessId || closed.closed.scope.endpoint != snapshots.scope.endpoint || !current()) return null
+        if (host.context != null) {
+            val context = host.context ?: return null
+            if (host.nativeGeneration != source.fence.localGeneration || !transferContextCompatible(source.context, context.toReceiverWireContext()) ||
+                !host.retireTransferred(host.launchId, context)) return null
+        }
+        val before = snapshots.captureAllocation()?.takeIf { it.context == null && it.state == RuntimeState.Idle && it.fence.localGeneration > source.fence.localGeneration } ?: return null
+        snapshots.withholdAllocation()
+        val generation = host.allocateIdleReceiverRuntime(before.fence.localGeneration, current) ?: return null
+        return snapshots.captureAllocation()?.takeIf { it.context == null && it.fence.localGeneration == generation }
+    }
+    suspend fun confirmReturnOwnership(closed: ReceiverTransferClosedSource, receipt: TransferReceipt): Boolean =
+        closed.source.snapshot.context !is PlaybackContext.Ordinary || ordinary?.confirmReturnedTransferOwnership(
+            requireNotNull(closed.record.transferRequest).delivery().request, receipt, closed.source) == true
+    fun confirmSourceReturned(record: ReceiverExecutionRecord, receipt: TransferReceipt): Boolean {
+        if (record.scope != snapshots.scope || record.authorizationKind != ReceiverAuthorizationKind.TransferReturn || record.observedPacketJson == null ||
+            record.transferFacts != receipt || record.executionId != receipt.reliable?.compensation?.executionId) return false
+        return snapshots.confirmSourceReturned(connectedJson.decodeFromString(record.observedPacketJson), receipt)
+    }
+
+    fun releasePreparedDestination(closed: ReceiverClosedTransferDestination): Boolean {
+        val source = closed.preparation.closure ?: return false
+        val context = host.context ?: return false
+        if (closed.closed.scope != snapshots.scope || closed.preparation.scope != snapshots.scope ||
+            host.nativeGeneration != source.snapshot.fence.localGeneration || host.localMutationSequence != closed.preparation.localMutationSequence ||
+            !transferContextCompatible(source.snapshot.context, context.toReceiverWireContext())) return false
+        return host.retireTransferred(host.launchId, context)
+    }
+    suspend fun allocateClosedDestination(closed: ReceiverClosedTransferDestination, current: () -> Boolean): ReceiverSnapshot? {
+        val source = closed.preparation.closure ?: return null
+        val before = snapshot() ?: return null
+        if (snapshots.scope.predecessorClosureWitness != closed.closed.witnessId || closed.closed.scope.endpoint != snapshots.scope.endpoint ||
+            before.context != null || before.state != RuntimeState.Idle || before.fence.localGeneration <= source.snapshot.fence.localGeneration ||
+            before.sequence <= source.snapshot.sequence || !current()) return null
+        snapshots.withholdAllocation()
+        val generation = host.allocateIdleReceiverRuntime(before.fence.localGeneration, current) ?: return null
+        return snapshots.captureAllocation()?.takeIf { it.fence.localGeneration == generation && it.context == null && it.state == RuntimeState.Idle }
+    }
+    suspend fun confirmParkedDestination(closed: ReceiverClosedTransferDestination, receipt: TransferReceipt): Boolean {
+        val source = closed.preparation.closure ?: return false
+        if (receipt.operationId != closed.preparation.operationId || receipt.reliable?.destinationReady != true) return false
+        return source.snapshot.context !is PlaybackContext.Ordinary || ordinary?.confirmParkedTransfer(
+            closed.preparation.delivery().request, receipt, source) == true
+    }
+
     /** After a positive original-executor drain, preserve its source packet and allocate privately for the coupled POST. */
     suspend fun allocateOrdinaryReplacement(closed: ReceiverExecutorDrain, sourceExecutionId: WireUuid, authorityCurrent: () -> Boolean): ReceiverSnapshot? {
         val record = closed.records.find { it.executionId == sourceExecutionId } ?: return null
@@ -239,6 +286,26 @@ internal class Media3ReceiverNativePort(
             val issued = (ordinary!!.acceptFreshBoundaryPrepared(envelope, route) as? OrdinaryStartResult.Issued)?.playback
             issued != null && ordinary.launchAllocated(issued, envelope.permit.expected.fence.localGeneration, beforeEffectCurrent)
         }
+    override suspend fun quiesceTransferDestination(delivery: TransferDelivery, preparationId: WireUuid,
+        beforeEffectCurrent: () -> Boolean): ReceiverTransferSourceClosure? = withContext(NonCancellable + Dispatchers.Main.immediate) {
+        val expected = snapshot()?.expected() ?: return@withContext null
+        val original = delivery.request.destination.expected
+        val player = host.player as? ExoPlayer ?: return@withContext null
+        val context = host.context ?: return@withContext null
+        if (delivery.request.version != 2 || original.context == null || expected.fence != original.fence ||
+            !transferContextCompatible(original.context, expected.context) ||
+            !transferContextCompatible(expected.context, host.context?.toReceiverWireContext()) || !beforeEffectCurrent() ||
+            !host.quiesceForTransfer(host.launchId, context)) return@withContext null
+        val queue = try { Media3NativeQueue.after(player) } catch (_: Exception) { brokenQueue = true; return@withContext null }
+        pending += Pending(player, queue); queue.join()
+        val actual = snapshots.completed(player, expected)?.takeIf { it.state == RuntimeState.Paused && it.position != null } ?: return@withContext null
+        val heartbeat = if (actual.context is PlaybackContext.Ordinary) {
+            val packet = ordinary?.captureTransferHeartbeat(preparationId, actual) ?: return@withContext null
+            buildJsonObject { put("kind", "ordinary"); put("request", connectedJson.encodeToJsonElement(
+                com.ferrex.android.core.playback.ordinary.OrdinaryViewingObservationRequest.serializer(), packet)) }
+        } else channels?.captureReceiverCheckpoint(delivery.request.operationId, preparationId, actual) ?: return@withContext null
+        ReceiverTransferSourceClosure(preparationId, actual, heartbeat)
+    }
     override fun dispatchTransferSource(envelope: ReceiverAuthorizedTransferSource, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
         val permit = envelope.permit
         val player = host.player as? ExoPlayer ?: return completedUnknown()
@@ -269,13 +336,33 @@ internal class Media3ReceiverNativePort(
             override fun transferSourceClosure() = closure
         }
     }
-    override fun dispatchTransferDestination(envelope: ReceiverAuthorizedTransferDestination, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask =
-        dispatchPrepared(envelope.scope, envelope.permit.prepared, envelope.permit.expected, envelope.permit.executionId, beforeEffectCurrent) { route ->
-            val issued = (ordinary!!.acceptFreshTransferPrepared(envelope, route) as? OrdinaryStartResult.Issued)?.playback
-            issued != null && ordinary.launchAllocated(issued, envelope.permit.expected.fence.localGeneration, beforeEffectCurrent)
+    override fun dispatchTransferDestination(envelope: ReceiverAuthorizedTransferDestination, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
+        val desired = envelope.permit.reliable?.let { reliable ->
+            com.ferrex.android.core.playback.PlaybackStartState(reliable.desiredState == RuntimeState.Playing,
+                com.ferrex.android.core.playback.PlaybackTrackPreferences(reliable.trackPreferences.audioLanguage,
+                    reliable.trackPreferences.subtitleLanguage, reliable.trackPreferences.subtitlesDisabled))
         }
+        return dispatchPrepared(envelope.scope, envelope.permit.prepared, envelope.permit.expected, envelope.permit.executionId,
+            beforeEffectCurrent, startState = desired) { route ->
+            val issued = (ordinary!!.acceptFreshTransferPrepared(envelope, route) as? OrdinaryStartResult.Issued)?.playback
+            issued != null && if (desired == null) ordinary.launchAllocated(issued, envelope.permit.expected.fence.localGeneration, beforeEffectCurrent)
+                else ordinary.launchAllocatedTransfer(issued, envelope.permit.expected.fence.localGeneration, desired.copy(playing = false), beforeEffectCurrent)
+        }
+    }
+    override fun dispatchTransferReturn(envelope: ReceiverAuthorizedTransferReturn, beforeEffectCurrent: () -> Boolean): ReceiverNativeTask {
+        val facts = envelope.permit.reliable
+        val desired = com.ferrex.android.core.playback.PlaybackStartState(facts.desiredState == RuntimeState.Playing,
+            com.ferrex.android.core.playback.PlaybackTrackPreferences(facts.trackPreferences.audioLanguage,
+                facts.trackPreferences.subtitleLanguage, facts.trackPreferences.subtitlesDisabled))
+        return dispatchPrepared(envelope.scope, envelope.permit.prepared, envelope.permit.expected, envelope.permit.executionId,
+            beforeEffectCurrent, startState = desired) { route ->
+            val issued = (ordinary!!.acceptFreshTransferReturnPrepared(envelope, route) as? OrdinaryStartResult.Issued)?.playback
+            issued != null && ordinary.launchAllocatedTransfer(issued, envelope.permit.expected.fence.localGeneration, desired.copy(playing = false), beforeEffectCurrent)
+        }
+    }
     private fun dispatchPrepared(scope: ReceiverExecutionScope, prepared: PreparedPlayback, expected: ExpectedPlayback, executionId: WireUuid,
-        beforeEffectCurrent: () -> Boolean, metadataPrepared: Boolean = false, launchOrdinary: suspend (PlaybackRouteContract) -> Boolean): ReceiverNativeTask {
+        beforeEffectCurrent: () -> Boolean, metadataPrepared: Boolean = false,
+        startState: com.ferrex.android.core.playback.PlaybackStartState? = null, launchOrdinary: suspend (PlaybackRouteContract) -> Boolean): ReceiverNativeTask {
         if (if (prepared is PreparedPlayback.Ordinary) ordinary == null else channels == null) return completedUnknown()
         val player = host.player as? ExoPlayer ?: return completedUnknown()
         if (!beforeEffectCurrent() || host.nativeGeneration != expected.fence.localGeneration ||
@@ -289,7 +376,7 @@ internal class Media3ReceiverNativePort(
                 // Content preparation belongs to this already journaled original task. Drain joins it;
                 // a late route lookup cannot discard the first permit or recreate execution from GET.
                 val route = if (prepared is PreparedPlayback.Ordinary) {
-                    if ((!metadataPrepared && !prepareOrdinaryTarget(prepared.binding.mediaId)) || !beforeEffectCurrent() || host.player !== player ||
+                    if ((!metadataPrepared && withTimeoutOrNull(5_000) { prepareOrdinaryTarget(prepared.binding.mediaId) } != true) || !beforeEffectCurrent() || host.player !== player ||
                         host.nativeGeneration != expected.fence.localGeneration || host.context != null) return@withContext null
                     resolvePreparedRoute(prepared.binding.mediaId) ?: return@withContext null
                 } else null
@@ -307,18 +394,27 @@ internal class Media3ReceiverNativePort(
                             !beforeEffectCurrent() || host.player !== player ||
                             host.nativeGeneration != expected.fence.localGeneration || host.context != null) return@withContext null
                         val issued = (channels!!.admitReceiverPrepared(prepared, scope.endpoint, beforeEffectCurrent) as? ChannelResult.Success)?.value ?: return@withContext null
-                        channels.launchReceiverPrepared(issued, expected.fence.localGeneration, beforeEffectCurrent)
+                        if (startState == null) channels.launchReceiverPrepared(issued, expected.fence.localGeneration, beforeEffectCurrent)
+                        else channels.launchReceiverTransfer(issued, expected.fence.localGeneration, startState.copy(playing = false), beforeEffectCurrent)
                     }
                 }
                 if (!launched) return@withContext null
                 // Real native readiness/error/replacement, rather than controller Ready or requested offset.
-                combine(host.engine, host.state) { _, state -> state }.first { state ->
+                val ready = withTimeoutOrNull(5_000) { combine(host.engine, host.state) { _, state -> state }.first { state ->
                     host.player !== player || host.nativeGeneration != expected.fence.localGeneration ||
                         host.context?.toReceiverWireContext() != prepared.issuedContext() ||
                         state is com.ferrex.android.core.playback.PlaybackPlayerState.Error || player.playerError != null ||
                         (state is com.ferrex.android.core.playback.PlaybackPlayerState.Ready && player.playbackState in setOf(Player.STATE_READY, Player.STATE_ENDED))
+                } }
+                if (ready == null || host.player !== player || player.playbackState != Player.STATE_READY) return@withContext null
+                if (startState != null) {
+                    if (!beforeEffectCurrent() || host.nativeGeneration != expected.fence.localGeneration) return@withContext null
+                    player.playWhenReady = startState.playing
+                    if (withTimeoutOrNull(3_000) { combine(host.engine, host.updates) { _, _ -> Unit }.first {
+                            host.player !== player || host.nativeGeneration != expected.fence.localGeneration ||
+                                (if (startState.playing) player.isPlaying else !player.isPlaying && !player.playWhenReady)
+                        } } == null || host.player !== player) return@withContext null
                 }
-                if (host.player !== player || player.playbackState != Player.STATE_READY) return@withContext null
                 val context = host.context ?: return@withContext null
                 val token = host.beginNativeObservation(host.launchId, context) ?: return@withContext null
                 try {

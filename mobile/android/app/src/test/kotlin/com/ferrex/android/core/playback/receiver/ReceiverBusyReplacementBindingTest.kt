@@ -72,8 +72,8 @@ class ReceiverBusyReplacementBindingTest {
         val natives = mutableListOf<NativeFixture>()
         val changes = MutableStateFlow(0)
         val host = PlaybackSessionHost({ error("No legacy authority") }, changes,
-            // A real Started may be Paused. Keep target paused so virtual-time periodic Heartbeats are outside this bounded check.
-            { NativeFixture().also { it.wantsPlay = natives.isEmpty(); natives += it } }, ownerScope = backgroundScope)
+            // Both a paused source and a paused Started are valid. Keep periodic virtual-time Heartbeats outside this queue-join check.
+            { NativeFixture().also { it.wantsPlay = false; natives += it } }, ownerScope = backgroundScope)
         val projections = mutableListOf<ReceiverNativeSnapshotOwner>()
         try {
             val endpoint = rxEndpoint()
@@ -128,6 +128,7 @@ class ReceiverBusyReplacementBindingTest {
             val sourceRecord = withContext(Dispatchers.Default) { withTimeout(5000) { sourceTask.await() } }!!
             assertEquals(ReceiverExecutionStage.Unknown, sourceRecord.stage)
             assertNull(sourceRecord.observedPacketJson)
+            assertNotNull("source record=$sourceRecord; snapshot=${sourcePort.snapshot()}; native=${host.engine.value}; watch=${ordinary.recoverFacts(sourceViewing.operationId)}", sourceRecord.sourceClosureJson)
             predecessor = connectedJson.decodeFromString<ReceiverOrdinarySourceClosure>(sourceRecord.sourceClosureJson!!)
             assertEquals(48000L, predecessor!!.stopped.positionMs)
             assertNotEquals(predecessor!!.stopped.localEngineGeneration, predecessor!!.source_snapshot.fence.localGeneration)

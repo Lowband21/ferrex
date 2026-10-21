@@ -33,6 +33,31 @@ import java.util.concurrent.atomic.AtomicReference
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class LivePlaybackConnectionTest {
+    @Test fun stopOfAnAuthorizedUnobservedReturnUsesOwnershipWhileOtherControlsAndStaleOwnerRemainFenced() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val host = PlaybackSessionHost({ error("No playback source") }, MutableStateFlow(0), { error("Stop must not allocate a player") }, ownerScope = backgroundScope)
+        val session = PlaybackSessionFence(rxId(90), 3)
+        val authority = ReceiverPlaybackAuthority(rxId(8), 4, session, rxContext())
+        val results = mutableMapOf<WireUuid, LiveOutcome>()
+        var stopped = 0
+        val target = LivePlaybackTarget(host, backgroundScope, { 100 }, {}, { id, outcome, _ -> results[id] = outcome },
+            { authority }, { _, _ -> stopped++; true })
+        try {
+            target.connected()
+            val original = LiveServerMessage.Execute(rxId(91), rxId(92), authority.incarnation, "2026-10-14T12:00:05Z",
+                LiveControl.Stop, session, authority.controlEpoch)
+            target.execute(original.copy(id = rxId(93), session = session.copy(ownershipRevision = 2)), 1000); runCurrent()
+            assertEquals(LiveOutcome.Rejected, results[rxId(93)]); assertEquals(0, stopped)
+            target.execute(original.copy(id = rxId(94), action = LiveControl.Pause), 1000); runCurrent()
+            assertEquals(LiveOutcome.Rejected, results[rxId(94)]); assertEquals(0, stopped)
+            target.execute(original.copy(id = rxId(95), session = null, controlEpoch = 0), 1000); runCurrent()
+            assertEquals(LiveOutcome.Rejected, results[rxId(95)]); assertEquals(0, stopped)
+            target.execute(original, 1000); runCurrent()
+            assertEquals(1, stopped); assertEquals(LiveOutcome.Observed, results[original.id]); assertNull(host.player)
+            target.execute(original, 1000); runCurrent(); assertEquals(1, stopped)
+        } finally { target.disconnected(); host.close(); Dispatchers.resetMain() }
+    }
+
     @Test fun socketControlsAndLocalInputsShareNativeOwnerAcrossTitleChangesAndDisconnect() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val changes = MutableStateFlow(0)

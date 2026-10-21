@@ -34,6 +34,77 @@ class CompanionControllerTest {
         val (op, callback) = submitted[index]; callback(CompanionReceipt(op.id, status))
     }
 
+    @Test fun unknownMoveBlocksBothParticipantsButNotAnUnrelatedReceiver() {
+        ready(tv)
+        controller.request(CompanionCommand.Transfer(grant(iced), grant(tv), observation(tv)))
+        receipt(0, CompanionOperationStatus.Unknown)
+        val state = controller.state.value
+        assertFalse(CompanionController.canRequest(state, CompanionCommand.Pause, now))
+        val other = state.copy(destination = DestinationIntent(phone.key, phone.label), selection = grant(phone),
+            observation = observation(phone))
+        assertTrue(CompanionController.canRequest(other, CompanionCommand.Pause, now))
+        assertFalse(CompanionController.canRequest(other.copy(destination = DestinationIntent(iced.key, iced.label),
+            selection = grant(iced), observation = observation(iced)), CompanionCommand.Pause, now))
+        assertEquals(CompanionOperationStatus.Unknown, state.operationJournal.single().status)
+    }
+
+    @Test fun stopUsesReceiptOwnerWhileIdleSourceRemainsSelectedAndStaleDisplayedOwnerCannotStopAgain() {
+        ready()
+        controller.request(CompanionCommand.Transfer(grant(iced)))
+        val (original, callback) = submitted.single()
+        val owner = CompanionMoveOwner(com.ferrex.android.core.companion.wire.PlaybackSessionFence(
+            com.ferrex.android.core.companion.wire.WireUuid("00000000-0000-0000-0000-000000000099"), 2), iced.key)
+        callback(CompanionReceipt(original.id, CompanionOperationStatus.Unknown, 4, moveOwner = owner))
+        controller.publishLive(listOf(tv, iced), tv, "connection", observation().copy(sessionId = null,
+            status = CompanionPlaybackStatus.Idle, contextReference = null, localGeneration = 2))
+        var stopped: CompanionPendingOperation? = null
+        controller.moveStopRequest = { pending -> stopped = pending; java.util.concurrent.CompletableFuture.completedFuture(
+            CompanionReceipt("stop", CompanionOperationStatus.Observed)) }
+        val displayed = CompanionDisplayedCommand(CompanionCommand.Stop, CompanionActionFence.capture(controller.state.value)!!)
+        assertTrue(CompanionController.canRequest(controller.state.value, CompanionCommand.Stop, now))
+        assertEquals(CompanionOperationStatus.Observed, controller.request(displayed).join().status)
+        assertEquals(owner, stopped!!.moveOwner)
+        assertEquals(tv.key, controller.state.value.destination!!.key)
+        assertEquals(1, submitted.size)
+        callback(CompanionReceipt(original.id, CompanionOperationStatus.Unknown, 5, moveOwner = owner.copy(receiver = tv.key,
+            session = owner.session.copy(ownershipRevision = 3), restoringSource = true)))
+        assertTrue(controller.request(displayed).isCompletedExceptionally)
+        assertEquals(owner, stopped!!.moveOwner)
+        val updated = CompanionDisplayedCommand(CompanionCommand.Stop, CompanionActionFence.capture(controller.state.value)!!)
+        controller.request(updated).join()
+        assertEquals(tv.key, stopped!!.moveOwner!!.receiver)
+    }
+
+    @Test fun liveFailureSurvivesSamplesAndCannotLeakIntoAnotherSelection() {
+        ready()
+        controller.publishLive(listOf(tv, iced), tv, "connection", observation())
+        val completion = java.util.concurrent.CompletableFuture<CompanionReceipt>()
+        controller.liveRequest = { _, _ -> completion }
+        controller.request(CompanionCommand.Pause)
+        val failure = companionProblem("connection_lost", uncertain = true)
+        completion.complete(CompanionReceipt("live-control", CompanionOperationStatus.Unknown, failure = failure))
+        controller.publishLive(listOf(tv, iced), tv, "connection", observation(sequence = 2))
+        assertEquals(failure, controller.state.value.controlFailure)
+        controller.publishLive(listOf(tv, iced), iced, "connection", observation(iced))
+        assertNull(controller.state.value.controlFailure)
+        assertTrue(submitted.isEmpty())
+    }
+
+    @Test fun typedUncertaintyIsRetainedWithTheOriginalReceiptWithoutChangingObservedPlayback() {
+        ready()
+        controller.request(CompanionCommand.Transfer(grant(iced), grant(tv), observation(tv)))
+        val (original, callback) = submitted.single()
+        val failure = companionProblem("source_pause_unconfirmed", uncertain = true)
+        callback(CompanionReceipt(original.id, CompanionOperationStatus.Unknown, 3, failure = failure))
+        assertEquals(failure, controller.state.value.operation!!.failure)
+        assertEquals(CompanionRecoveryAction.CheckOriginal, failure.recovery)
+        assertEquals(tv.key, controller.state.value.destination!!.key)
+        assertEquals(CompanionPlaybackStatus.Playing, controller.state.value.observation!!.status)
+        controller.readback(original.id)
+        assertEquals(original, reads.single().first)
+        assertEquals(1, submitted.size)
+    }
+
     @Test fun freshPresenceExtendsTargetWithoutChangingSelectionOrOperationIdentity() {
         ready(); val fence = controller.readFence()!!
         assertTrue(controller.publishTargets(fence, listOf(tv.copy(eligibleUntilMillis = 30_000), iced, phone)))

@@ -187,11 +187,14 @@ private fun boundedText(s: String, limit: Int) = s.isNotEmpty() && s.toByteArray
     @SerialName("accepted_at") val acceptedAt: String, @SerialName("expires_at") val expiresAt: String,
     val expected: ExpectedPlayback, val action: Action, val execution: Execution,
     @SerialName("execution_id") val executionId: WireUuid?, val observed: ObservedEffect?, val reason: String?)
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable data class ConnectedServiceCapabilities(val version: Int, val contexts: List<ContextKind>, val actions: List<ActionKind>,
     @SerialName("target_state") val targetState: Boolean, @SerialName("command_lifecycle") val commandLifecycle: Boolean,
     val queue: Boolean, val transfer: Boolean, @SerialName("max_queue_entries") val maxQueueEntries: Int,
     @SerialName("max_event_page") val maxEventPage: Int, @SerialName("command_seconds") val commandSeconds: Long,
-    @SerialName("execution_seconds") val executionSeconds: Long)
+    @SerialName("execution_seconds") val executionSeconds: Long,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    @SerialName("reliable_transfer_version") val reliableTransferVersion: Int? = null)
 @Serializable data class ConnectSelection(@SerialName("request_id") val requestId: WireUuid, @SerialName("issued_at") val issuedAt: String,
     @SerialName("selection_grant_id") val selectionGrantId: WireUuid, @SerialName("expected_revision") val expectedRevision: Long)
 @Serializable data class ConnectedGrant(@SerialName("grant_id") val grantId: WireUuid, val revision: Long,

@@ -23,7 +23,7 @@ data class CompanionGatewayState(val refreshing: Boolean = false, val selectionR
     val transferHistory: List<CompanionTransferHistory> = emptyList())
 data class CompanionPairEndpoint(val selection: CompanionSelection, val observation: CompanionObservation,
     internal val snapshot: ReceiverSnapshot, internal val grant: ConnectedGrant? = null, internal val selectionGrant: SelectionGrant? = null,
-    internal val queue: CompanionQueueFacts? = null)
+    internal val queue: CompanionQueueFacts? = null, internal val session: PlaybackSession? = null)
 class CompanionTransferFrame internal constructor(val source: CompanionPairEndpoint, val destination: CompanionPairEndpoint)
 fun capturedTransferCommand(from: CompanionPairEndpoint, to: CompanionPairEndpoint, replaceBusy: Boolean): CompanionCommand.Transfer =
     CompanionCommand.Transfer(to.selection, from.selection, from.observation, to.observation.sessionId != null, replaceBusy, CompanionTransferFrame(from, to))
@@ -69,6 +69,27 @@ class CompanionGateway(
     }
     @Volatile private var publication: Publication? = null
     internal var live: LiveCompanionController? = null
+    private var automaticOperation: String? = null
+    private var automaticUntil = 0L
+    private var automaticNextRead = 0L
+    private fun retainForegroundDeadline() {
+        val pending = controller.state.value.operation ?: return
+        if (automaticOperation != pending.operation.id) {
+            automaticOperation = pending.operation.id; automaticUntil = nowMillis() + 30_000; automaticNextRead = nowMillis()
+        }
+    }
+    /** Reconcile this foreground intent only. Historical journals are never polled by this timer. */
+    private fun reconcilePending() {
+        val pending = controller.state.value.operation ?: return
+        if (pending.status !in setOf(CompanionOperationStatus.Accepted, CompanionOperationStatus.Unknown)) return
+        val now = nowMillis()
+        if (automaticOperation != pending.operation.id) {
+            automaticOperation = pending.operation.id; automaticUntil = now + 30_000; automaticNextRead = now
+        }
+        if (now >= automaticUntil || now < automaticNextRead) return
+        automaticNextRead = now + 2_000
+        controller.readback(pending.operation.id)
+    }
     private val durableNotifications = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val durableUpdates = serviceScope.launch {
         for (notification in durableNotifications) {
@@ -76,9 +97,7 @@ class CompanionGateway(
                 refreshDurable()
                 val p = publication
                 if (p != null && current(p)) (p.transfer as? CompanionTransferCompletionPort)?.reconcileDestinationFollow()
-                val pending = controller.state.value.operation
-                if (pending?.status in setOf(CompanionOperationStatus.Accepted, CompanionOperationStatus.Unknown))
-                    controller.readback(requireNotNull(pending).operation.id)
+                reconcilePending()
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { /* Keep live authority and wait for the next factual wake. */ }
         }
@@ -126,6 +145,7 @@ class CompanionGateway(
         check(current(p))
         issue(p).also { p.commandIssues[it.id] = it }.id
     }
+    init { controller.moveStopRequest = ::stopMoveOwner }
     private fun issue(p: Publication): CompanionRequestIdentity =
         CompanionRequestIdentity.issue(requireNotNull(p.clock), nowMillis())
 
@@ -158,15 +178,17 @@ class CompanionGateway(
         updates = serviceScope.launch {
             while (isActive) {
                 tick()
+                if (publication != null && live != null) {
+                    reconcilePending()
+                    val p = publication
+                    if (p != null && current(p)) (p.transfer as? CompanionTransferCompletionPort)?.reconcileDestinationFollow()
+                }
                 if (publication != null && live == null) {
                     try {
                         refresh()
                         val p = publication
                         if (p != null && current(p)) (p.transfer as? CompanionTransferCompletionPort)?.reconcileDestinationFollow()
-                        val pending = controller.state.value.operation
-                        if (pending?.operation?.command is CompanionCommand.Transfer &&
-                            pending.status in setOf(CompanionOperationStatus.Accepted, CompanionOperationStatus.Unknown))
-                            controller.readback(pending.operation.id)
+                        reconcilePending()
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { controller.expire() }
                 }
@@ -223,6 +245,71 @@ class CompanionGateway(
         return false
     }
 
+    fun captureSeparatePlayback(pending: CompanionPendingOperation): CompanionSeparatePlaybackFrame? {
+        val p = publication?.takeIf { current(it) && it.client.reliableAvailable() } ?: return null
+        val state = controller.state.value
+        val command = pending.operation.command as? CompanionCommand.PlayItem ?: return null
+        val blocker = pending.failure?.blocker ?: return null
+        val oldIncarnation = blocker.incarnation ?: return null
+        val sequence = blocker.expectedSequence?.takeIf { it > 0 } ?: return null
+        val id = blocker.operationId ?: return null
+        if (pending.status != CompanionOperationStatus.Rejected || state.operation?.operation != pending.operation ||
+            pending.operation.authority != state.authority || pending.operation.generation != state.generation ||
+            pending.operation.selectionSequence != state.selectionSequence || command.placement != Placement.Now) return null
+        val selection = state.selection ?: return null
+        val sample = p.samples[selection.target.key] ?: return null
+        val queue = p.queueFrames[selection.target.key] ?: return null
+        if (state.destination?.key != pending.operation.selection.target.key || selection.target.key.incarnation == oldIncarnation.value ||
+            p.selection?.target?.clientDeviceId != blocker.clientDeviceId || sample.snapshot.context != null || sample.snapshot.state != RuntimeState.Idle ||
+            queue.entries.isNotEmpty() || queue.continuation != null || queue.boundaryPending || sample.validatedUntilMillis <= nowMillis() ||
+            com.ferrex.android.core.companion.wire.PlaybackRecoveryAction.ChooseFreshPlayback !in blocker.recoveryActions) return null
+        return CompanionSeparatePlaybackFrame(selection.authority, selection.target.key, pending.operation.id, id, sequence,
+            sample.snapshot.expected(), queue.revision, controller.readFence() ?: return null)
+    }
+    /** Last authorized structured media identity, used only after explicit separate-start consent. */
+    fun separateStartTarget(source: CompanionObservation): CompanionStartTarget? {
+        val p = publication?.takeIf { current(it) } ?: return null
+        val sample = p.samples[source.receiver]?.takeIf { it.observation.sessionId == source.sessionId &&
+            it.snapshot.fence.localGeneration == source.localGeneration } ?: return null
+        return when (val context = sample.snapshot.context) {
+            is PlaybackContext.Ordinary -> when (context.binding.mediaId.kind) {
+                MediaId.Kind.Movie -> CompanionStartTarget.Movie(context.binding.mediaId.id.value, CompanionStartIntent.Resume)
+                MediaId.Kind.Episode -> CompanionStartTarget.Episode(context.binding.mediaId.id.value, CompanionStartIntent.Resume)
+                else -> null
+            }
+            is PlaybackContext.FiniteChannel -> CompanionStartTarget.FiniteChannel(context.ticket.channelId.value)
+            is PlaybackContext.PersonalChannel -> CompanionStartTarget.PersonalChannel(context.ticket.channelId.value)
+            null -> null
+        }
+    }
+    private fun stopMoveOwner(pending: CompanionPendingOperation): CompletableFuture<CompanionReceipt> {
+        val result = CompletableFuture<CompanionReceipt>()
+        val p = publication
+        val owner = pending.moveOwner
+        val move = pending.operation.command as? CompanionCommand.Transfer
+        if (p == null || owner == null || move == null || !p.client.reliableAvailable()) {
+            result.complete(CompanionReceipt(pending.operation.id, CompanionOperationStatus.Rejected, failure = companionProblem("receiver_unavailable"))); return result
+        }
+        val deadline = nowMillis() + 5_000
+        fun current() = current(p) && controller.state.value.activeMoveOwner()?.let { it.operation.id == pending.operation.id && it.moveOwner == owner } == true && nowMillis() < deadline
+        p.scope.launch {
+            val frame = move.frame ?: return@launch
+            val endpoint = listOf(frame.source, frame.destination).singleOrNull { it.selection.target.key == owner.receiver } ?: return@launch
+            val grant = endpoint.grant ?: return@launch
+            if (!current()) return@launch
+            val session = (p.client.playbackSession(grant, (deadline - nowMillis()).coerceAtLeast(1)) as? CompanionHttpResult.Success)?.value ?: return@launch
+            if (!current() || session.fence() != owner.session || session.ownerIncarnation.value != owner.receiver.incarnation) return@launch
+            val snapshot = (p.client.state(grant, (deadline - nowMillis()).coerceAtLeast(1)) as? CompanionHttpResult.Success)?.value ?: return@launch
+            if (!current() || !transferContextCompatible(session.context, snapshot.context) &&
+                !(snapshot.context == null && snapshot.state == RuntimeState.Idle)) return@launch
+            val sent = live?.stopMoveOwner(owner.receiver, owner.session, snapshot.fence.controlEpoch) ?: return@launch
+            val observed = CompletableDeferred<CompanionReceipt>()
+            sent.whenComplete { receipt, error -> if (receipt != null) observed.complete(receipt) else observed.completeExceptionally(error ?: IllegalStateException("Stop outcome unavailable")) }
+            withTimeoutOrNull((deadline - nowMillis()).coerceAtLeast(1)) { observed.await() }?.let { result.complete(it) }
+        }.invokeOnCompletion { if (!result.isDone) result.complete(CompanionReceipt(pending.operation.id, CompanionOperationStatus.Unknown,
+            failure = companionProblem("connection_lost", uncertain = true))) }
+        return result
+    }
     /** The only normal destination-selection entry point, called from a human action. */
     fun chooseDestination(key: ReceiverKey): Boolean = synchronized(lock) {
         live?.let { return@synchronized it.choose(key) }
@@ -290,7 +377,14 @@ class CompanionGateway(
                 // new native sample or extending a displayed confirmation.
                 val paired = native.copy(freshUntilMillis = sample.validatedUntilMillis, queueRevision = queue.revision,
                     oneOffs = queue.entries, continuation = queue.continuation, queueBoundaryPending = queue.boundaryPending)
-                return CompanionPairEndpoint(selection, paired, snapshot, grants.second, grants.first, queue)
+                val session = if (p.service?.reliableTransferVersion == 2) {
+                    val read = p.client.playbackSession(grants.second)
+                    if (!current(p, fence) || read !is CompanionHttpResult.Success) return null
+                    read.value?.takeIf { it.ownerIncarnation.value == selection.target.key.incarnation &&
+                        it.context == snapshot.context && it.queueRevision == queue.revision }
+                } else null
+                if (p.service?.reliableTransferVersion == 2 && snapshot.context != null && session == null) return null
+                return CompanionPairEndpoint(selection, paired, snapshot, grants.second, grants.first, queue, session)
             }
         }
         val message = "stage=pair_read reason=queue_unavailable_or_changed"
@@ -386,6 +480,11 @@ class CompanionGateway(
         if (!p.recoveryLoaded) return@run null
         val issued = p.commandIssues.remove(operation.id) ?: return@run null
         val sample = p.samples[operation.selection.target.key] ?: return@run null
+        val separate = (operation.command as? CompanionCommand.PlayItem)?.separatePlayback
+        if (separate != null && (separate.authority != operation.authority || separate.receiver != operation.selection.target.key ||
+            separate.expected != sample.snapshot.expected() || separate.choice != controller.readFence() ||
+            sample.snapshot.context != null || sample.snapshot.state != RuntimeState.Idle ||
+            p.queueFrames[separate.receiver]?.let { it.revision != separate.queueRevision || it.entries.isNotEmpty() || it.continuation != null || it.boundaryPending } != false)) return@run null
         val recovery = (operation.command as? CompanionCommand.PlayItem)?.recovery
         val queueReturn = (operation.command as? CompanionCommand.PlayItem)?.queueReturn
         if (queueReturn != null && (queueReturn.authority != operation.authority || queueReturn.receiver != operation.selection.target.key ||
@@ -437,8 +536,10 @@ class CompanionGateway(
             if (!current(p) || operation.authority != p.client.authority || !p.recoveryLoaded || p.service?.transfer != true ||
                 frame.source.selection != operation.selection || frame.destination.selection != command.destination ||
                 frame.source.observation != operation.expectedObservation || frame.source.observation.queueRevision != operation.expectedQueueRevision ||
-                command.destinationBusy || frame.destination.snapshot.state != RuntimeState.Idle || frame.destination.snapshot.context != null ||
-                frame.destination.observation.oneOffs.isNotEmpty() || frame.destination.observation.continuation != null ||
+                (if (p.service?.reliableTransferVersion == 2) {
+                    frame.source.session == null || command.destinationBusy && (!command.replaceBusyDestination || frame.destination.session == null)
+                } else command.destinationBusy || frame.destination.snapshot.state != RuntimeState.Idle || frame.destination.snapshot.context != null) ||
+                (!command.destinationBusy && (frame.destination.observation.oneOffs.isNotEmpty() || frame.destination.observation.continuation != null)) ||
                 frame.source.observation.queueBoundaryPending || frame.destination.observation.queueBoundaryPending)
                 return@synchronized rejected("frame_or_authority")
             val now = nowMillis()
@@ -474,10 +575,20 @@ class CompanionGateway(
             if (expiry <= now) return@synchronized rejected("state_or_expiry")
             fun endpoint(e: CompanionPairEndpoint) = TransferEndpoint(WireUuid(e.selection.grantId), e.selection.grantRevision,
                 e.snapshot.expected(), e.observation.queueRevision)
-            SubmitTransfer(1, WireUuid(operation.id), issued.issuedAt, java.time.Instant.parse(issued.issuedAt).plusMillis(expiry - issued.monotonicMillis).toString(),
+            SubmitTransfer(if (p.service?.reliableTransferVersion == 2) 2 else 1, WireUuid(operation.id), issued.issuedAt, java.time.Instant.parse(issued.issuedAt).plusMillis(expiry - issued.monotonicMillis).toString(),
                 endpoint(frame.source), endpoint(frame.destination), com.ferrex.android.core.companion.wire.Placement.Now)
                 .takeIf { runCatching { it.validate() }.isSuccess }
         }
+    }
+    fun captureReliableTransfer(operation: CompanionOperation, request: SubmitTransfer): SubmitReliableTransfer? {
+        if (request.version != 2) return null
+        val frame = (operation.command as? CompanionCommand.Transfer)?.frame ?: return null
+        val source = frame.source.session ?: return null
+        val destination = frame.destination.session
+        val replacement = if (frame.destination.snapshot.context == null) null else ReplacePlaybackConsent(
+            (destination ?: return null).fence(), frame.destination.snapshot.expected(), frame.destination.observation.queueRevision)
+        return SubmitReliableTransfer(request, source.fence(), frame.source.snapshot.state,
+            SemanticTrackPreferences.from(frame.source.snapshot), true, replacement).takeIf { runCatching { it.validate() }.isSuccess }
     }
     /** Completed server Started plus a current actual destination read; controller owns the final choice fence. */
     fun isTransferFollowCurrent(operation: CompanionOperation): Boolean {
@@ -516,7 +627,7 @@ class CompanionGateway(
         live?.let { if (!it.choose(command.destination.target.key)) return@withLock false }
         true
     }
-    fun request(command: CompanionCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(command, expectedChoice, stillChosen) }
+    fun request(command: CompanionCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(command, expectedChoice, stillChosen).also { retainForegroundDeadline() } }
     /** Pure cached query for the original rendered target/frame; no tick, IO, staging or operation capture. */
     fun displayedPlayAvailability(target: CompanionStartTarget, displayed: CompanionActionFence): CompanionPlayAvailability =
         displayedPlayAvailability(target, displayed, null, null)
@@ -683,7 +794,7 @@ class CompanionGateway(
                 native.controlEpoch == failed.controlEpoch && native.localGeneration <= failed.localGeneration)) return null
         return CompanionQueuedPlaybackRecoveryFrame(origin, p.client.authority, displayed.receiver, sample.snapshot.expected(), queue, retiredRevision)
     }
-    fun request(displayed: CompanionDisplayedCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(displayed, expectedChoice, stillChosen) }
+    fun request(displayed: CompanionDisplayedCommand, expectedChoice: CompanionReadFence? = null, stillChosen: () -> Boolean = { true }): CompletableFuture<CompanionReceipt> { tick(); return controller.request(displayed, expectedChoice, stillChosen).also { retainForegroundDeadline() } }
     fun close() { stopUpdates(); durableNotifications.close(); durableUpdates.cancel(); bind(null) }
     fun checkStatus(operationId: String? = null): Boolean = controller.readback(operationId)
 

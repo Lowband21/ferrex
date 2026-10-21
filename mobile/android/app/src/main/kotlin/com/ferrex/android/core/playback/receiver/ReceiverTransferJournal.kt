@@ -140,5 +140,6 @@ internal fun transferStartedMatches(permit: TransferDestinationPermit, baseline:
     return baseline.context == null && baseline.state == RuntimeState.Idle && packet.snapshot.fence == baseline.fence &&
         packet.snapshot.sequence > baseline.sequence && packet.snapshot.context == context && started.context == context &&
         started.firstPosition == packet.snapshot.position && packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
+        (permit.reliable == null || packet.snapshot.state == permit.reliable.desiredState) &&
         (context is PlaybackContext.Ordinary || packet.progress == null)
 }

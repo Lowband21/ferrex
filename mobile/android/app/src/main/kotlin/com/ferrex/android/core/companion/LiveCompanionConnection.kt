@@ -19,6 +19,8 @@ internal class LiveCompanionConnection(
     private val disconnected: () -> Unit,
     private val execute: (LiveServerMessage.Execute, Long) -> Unit,
     private val socketFactory: (OkHttpClient, Request, WebSocketListener) -> WebSocket = { client, request, listener -> client.newWebSocket(request, listener) },
+    private val preferReliable: Boolean = false,
+    private val protocol: (Int) -> Unit = {},
 ) : AutoCloseable {
     private val run = WireUuid(UUID.randomUUID().toString())
     @Volatile private var binding: CompanionHttpBinding? = null
@@ -39,6 +41,8 @@ internal class LiveCompanionConnection(
     private data class Pending(val future: CompletableFuture<CompanionReceipt>, val sentAt: Long, val kind: String)
     private val pending = linkedMapOf<String, Pending>()
     private var published: LivePlaybackState? = null
+    private var downgradedOrigin: String? = null
+    private var version = 1
 
     private fun report(message: String) {
         DiagnosticLog.info("CompanionLive", message)
@@ -58,11 +62,13 @@ internal class LiveCompanionConnection(
                 val inbox = Channel<String>(128)
                 val open = java.util.concurrent.atomic.AtomicBoolean(true)
                 pingStarted = now()
+                val requestedVersion = if (preferReliable && downgradedOrigin != next.authority.serverOrigin) 2 else 1
+                var welcomed = false
                 val ws = socketFactory(transport, next.request("/api/v1/companion/live").build(), object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         synchronized(attempts) {
                             if (!currentAttempt()) { webSocket.cancel(); return }
-                            webSocket.send(liveJson.encodeToString<LiveClientMessage>(LiveClientMessage.Hello(platform = platform, runId = run)))
+                            webSocket.send(liveJson.encodeToString<LiveClientMessage>(LiveClientMessage.Hello(version = requestedVersion, platform = platform, runId = run)))
                         }
                     }
                     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -95,8 +101,11 @@ internal class LiveCompanionConnection(
                         lastInput = now()
                         when (message) {
                             is LiveServerMessage.Welcome -> {
-                                if (message.version != 1 || message.target.key.accountId.value != next.authority.accountId ||
+                                if (message.version !in 1..requestedVersion || message.target.key.accountId.value != next.authority.accountId ||
                                     message.target.key.clientDeviceId.value != next.authority.controllerClientDeviceId) break
+                                welcomed = true; version = message.version
+                                if (version == 1 && requestedVersion == 2) downgradedOrigin = next.authority.serverOrigin
+                                protocol(version)
                                 report("Receiver connection established")
                                 connection = message.connectionId; own = message.target; sequence = 0; backoff = 1000
                                 clock = CompanionServiceClock.capture(message.serverTime, pingStarted, now())
@@ -116,7 +125,12 @@ internal class LiveCompanionConnection(
                                     "event=result id=${message.id.value} kind=${request.kind} outcome=${message.outcome} elapsed_ms=${now() - request.sentAt}")
                                 request.future.complete(CompanionReceipt(message.id.value,
                                     when (message.outcome) { LiveOutcome.Observed -> CompanionOperationStatus.Observed; LiveOutcome.Rejected -> CompanionOperationStatus.Rejected; else -> CompanionOperationStatus.Unknown },
-                                    message.stateSequence))
+                                    message.stateSequence, failure = when (message.outcome) {
+                                        LiveOutcome.Observed -> null
+                                        LiveOutcome.Rejected -> companionProblem("playback_changed")
+                                        LiveOutcome.Expired -> companionProblem("command_expired", uncertain = true)
+                                        LiveOutcome.Disconnected -> companionProblem("connection_lost", uncertain = true)
+                                    }))
                             }
                             LiveServerMessage.Replaced -> return@launch
                             else -> event(message)
@@ -124,6 +138,7 @@ internal class LiveCompanionConnection(
                     }
                 } finally {
                     synchronized(attempts) { attempts.compareAndSet(attempt, attempt + 1) }
+                    if (!welcomed && requestedVersion == 2) downgradedOrigin = next.authority.serverOrigin
                     pulse.cancel(); inbox.cancel(); ws.cancel()
                     if (socket === ws) { socket = null; reset() }
                 }
@@ -140,24 +155,25 @@ internal class LiveCompanionConnection(
         return true
     }
     private fun reset() {
-        connection = null; own = null; clock = null; published = null
-        pending.forEach { (id, request) -> request.future.complete(CompanionReceipt(id, CompanionOperationStatus.Unknown)) }
+        connection = null; own = null; clock = null; published = null; protocol(0)
+        pending.forEach { (id, request) -> request.future.complete(CompanionReceipt(id, CompanionOperationStatus.Unknown, failure = companionProblem("connection_lost", uncertain = true))) }
         pending.clear(); disconnected()
     }
     fun subscribe(key: LiveTargetKey?) = send(LiveClientMessage.Subscribe(key))
     fun publish(state: LivePlaybackState) { published = state; if (connection != null) send(LiveClientMessage.Publish(state)) }
     fun result(id: WireUuid, outcome: LiveOutcome, stateSequence: Long?) = send(LiveClientMessage.Result(id, outcome, stateSequence))
-    fun request(target: LiveTarget, command: CompanionCommand, generation: Long): CompletableFuture<CompanionReceipt> {
+    fun request(target: LiveTarget, command: CompanionCommand, generation: Long, session: PlaybackSessionFence? = null,
+        controlEpoch: Long = 0): CompletableFuture<CompanionReceipt> {
         val id = WireUuid(UUID.randomUUID().toString()); val result = CompletableFuture<CompanionReceipt>()
         val action = command.live(generation)
         if (connection == null || action == null || pending.size >= 64 || binding?.current() != true) {
-            result.complete(CompanionReceipt(id.value, CompanionOperationStatus.Rejected)); return result
+            result.complete(CompanionReceipt(id.value, CompanionOperationStatus.Rejected, failure = companionProblem("connection_lost"))); return result
         }
         pending[id.value] = Pending(result, now(), action::class.java.simpleName)
         if (com.ferrex.android.BuildConfig.DEBUG) android.util.Log.d("FerrexLiveControl", "event=sent id=${id.value} kind=${action::class.java.simpleName}")
-        if (!send(LiveClientMessage.Control(id, ++sequence, target.key, target.receiver.incarnation, action))) {
-            pending.remove(id.value); result.complete(CompanionReceipt(id.value, CompanionOperationStatus.Rejected))
-        } else scope.launch { delay(5000); pending.remove(id.value)?.future?.complete(CompanionReceipt(id.value, CompanionOperationStatus.Unknown)) }
+        if (!send(LiveClientMessage.Control(id, ++sequence, target.key, target.receiver.incarnation, action, session.takeIf { version == 2 }, if (version == 2) controlEpoch else 0))) {
+            pending.remove(id.value); result.complete(CompanionReceipt(id.value, CompanionOperationStatus.Rejected, failure = companionProblem("connection_lost")))
+        } else scope.launch { delay(5000); pending.remove(id.value)?.future?.complete(CompanionReceipt(id.value, CompanionOperationStatus.Unknown, failure = companionProblem("command_expired", uncertain = true))) }
         return result
     }
     private fun send(message: LiveClientMessage): Boolean {

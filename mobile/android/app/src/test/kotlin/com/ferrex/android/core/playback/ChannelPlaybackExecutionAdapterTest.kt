@@ -108,6 +108,7 @@ class ChannelPlaybackExecutionAdapterTest {
             when (method.name) {
                 "getCurrentPosition" -> position
                 "getDuration" -> 100000L
+                "getVolume" -> 1f
                 "isCommandAvailable" -> true
                 "pause" -> { playing = false; events.paused(); null }
                 else -> null

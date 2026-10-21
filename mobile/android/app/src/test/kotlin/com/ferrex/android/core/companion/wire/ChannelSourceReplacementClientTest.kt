@@ -224,7 +224,7 @@ class ChannelSourceReplacementClientTest {
                         503 to """{"error":{"code":"queue_changed","delivery":"rejected"}}""")) {
                         server.enqueue(MockResponse().setResponseCode(status).setBody(error))
                         val refused = client.authorizeChannelSourceReplacement(delivery, sourcePermit, bytes) as CompanionHttpResult.Failure
-                        assertNull(refused.code)
+                        assertEquals(if (error.contains("context_changed")) "context_changed" else null, refused.code)
                         if (status == 503) assertEquals(CompanionDelivery.Uncertain, refused.delivery)
                         assertEquals(bytes, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
                     }

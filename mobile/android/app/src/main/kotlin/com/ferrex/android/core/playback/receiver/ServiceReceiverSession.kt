@@ -37,6 +37,7 @@ internal class ServiceReceiverSession(
     nextEpisodeAvailable: () -> Boolean = { false },
     prepareOrdinaryTarget: suspend (MediaId) -> Boolean = { true },
     private val channelPredecessor: ReceiverClosedChannelSource? = null,
+    private val destinationPredecessor: ReceiverClosedTransferDestination? = null,
     channelSourceNowAvailable: (ContextKind) -> Boolean = { false },
     channelNextAvailable: (ContextKind) -> Boolean = { false },
     ordinaryChannelNowAvailable: (ContextKind) -> Boolean = { false },
@@ -44,6 +45,13 @@ internal class ServiceReceiverSession(
 ) {
     private val predecessorClosure = if (scope.predecessorClosureWitness == null) {
         require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null && channelPredecessor == null); null
+    } else if (destinationPredecessor != null) {
+        val closed = destinationPredecessor.closed
+        require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null && channelPredecessor == null &&
+            closed.witnessId == scope.predecessorClosureWitness && closed.scope.endpoint == scope.endpoint &&
+            closed.scope.incarnation == scope.incarnation && closed.scope.controlEpoch == scope.controlEpoch &&
+            closed.dispatchBarrier == closed.drainedThrough && destinationPredecessor.preparation.stage == TransferPreparationStage.Quiesced)
+        null
     } else if (channelPredecessor != null) {
         val closed = channelPredecessor.closed
         require(predecessor == null && endedPredecessor == null && quiescedPredecessor == null && closed.witnessId == scope.predecessorClosureWitness &&
@@ -94,6 +102,7 @@ internal class ServiceReceiverSession(
             is PlaybackContext.FiniteChannel, is PlaybackContext.PersonalChannel -> channels?.receiverCheckpointAvailable(context) == true
         } }, actualQuiescedPredecessor = quiescedPredecessor?.source?.snapshot,
         nextEpisodeAvailable = { authorityCurrent() && ordinary != null && nextEpisodeAvailable() }, actualChannelPredecessor = channelPredecessor?.source?.sourceSnapshot,
+        actualDestinationPredecessor = destinationPredecessor?.preparation?.closure?.snapshot,
         channelSourceNowAvailable = { kind -> authorityCurrent() && channelSourceNowAvailable(kind) &&
             channels?.receiverCheckpointAvailable(host.context?.toReceiverWireContext()) == true && when (kind) {
                 ContextKind.Ordinary -> ordinary != null && idleOrdinaryStartAvailable()
@@ -127,6 +136,24 @@ internal class ServiceReceiverSession(
         if (accepting()) native.allocateOrdinaryReplacement(closed, sourceExecutionId, ::accepting) else null
     suspend fun allocateQueueBoundary(decision: ReceiverQueueBoundaryDecision): ReceiverSnapshot? = if (accepting())
         native.allocateQueueBoundary(decision) { accepting() && nowMillis() < decision.deadlineMonotonicMillis } else null
+    suspend fun allocateTransferReturn(closed: ReceiverTransferClosedSource): ReceiverSnapshot? =
+        if (quiescedPredecessor === closed && accepting()) native.allocateTransferReturn(closed, ::accepting) else null
+    suspend fun confirmReturnOwnership(closed: ReceiverTransferClosedSource, receipt: TransferReceipt) = native.confirmReturnOwnership(closed, receipt)
+    fun enqueueFreshTransferReturn(fresh: com.ferrex.android.core.companion.FreshTransferReturnAuthorization,
+        captured: ReceiverAuthorizationSnapshot, deadline: Long): Deferred<ReceiverExecutionRecord?> =
+        if (accepting()) executor.enqueueFreshTransferReturn(fresh, captured, deadline) else refused()
+    suspend fun confirmSourceReturned(record: ReceiverExecutionRecord, receipt: TransferReceipt): Boolean {
+        val settled = executor.mergeFactualTransferReceipt(record.executionId, receipt) ?: return false
+        return accepting() && native.confirmSourceReturned(settled, receipt)
+    }
+    fun releasePreparedDestination(closed: ReceiverClosedTransferDestination) = native.releasePreparedDestination(closed)
+    suspend fun allocateClosedDestination(closed: ReceiverClosedTransferDestination): ReceiverSnapshot? =
+        if (destinationPredecessor === closed && accepting()) native.allocateClosedDestination(closed, ::accepting) else null
+    suspend fun confirmParkedDestination(closed: ReceiverClosedTransferDestination, receipt: TransferReceipt) = native.confirmParkedDestination(closed, receipt)
+    suspend fun quiesceTransferDestination(delivery: TransferDelivery, preparation: WireUuid, deadline: Long): ReceiverTransferPreparation? {
+        val captured = authorizationSnapshot() ?: return null
+        return executor.quiesceTransferDestination(delivery, preparation, captured, deadline)
+    }
     suspend fun allocateTransferDestination(delivery: TransferDelivery): ReceiverSnapshot? =
         if (accepting()) native.allocateTransferDestination(delivery, ::accepting) else null
     suspend fun allocateChannelReplacement(source: ReceiverClosedChannelSource): ReceiverSnapshot? =

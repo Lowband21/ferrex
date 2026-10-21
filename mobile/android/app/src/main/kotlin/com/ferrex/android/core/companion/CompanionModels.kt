@@ -18,7 +18,7 @@ data class CompanionAuthority(
 }
 data class ReceiverKey(val deviceSessionId: String, val incarnation: String)
 enum class CompanionPlatform { AndroidPhone, AndroidTv, Iced }
-enum class CompanionCapability { Play, Pause, Seek, NextEpisode, NextItem, NextTurn, Volume, Mute, AudioTrack, SubtitleTrack, PlayNow, PlayNext, RemoveOneOff, MoveOneOff, Transfer }
+enum class CompanionCapability { Play, Pause, Stop, Seek, NextEpisode, NextItem, NextTurn, Volume, Mute, AudioTrack, SubtitleTrack, PlayNow, PlayNext, RemoveOneOff, MoveOneOff, Transfer }
 
 data class CompanionTarget(
     val key: ReceiverKey,
@@ -80,11 +80,13 @@ data class CompanionObservation(
     val contextKind: CompanionContextKind? = CompanionContextKind.OrdinaryEpisode,
     val continuation: CompanionContinuation? = null,
     val queueBoundaryPending: Boolean = false,
+    val logicalSession: com.ferrex.android.core.companion.wire.PlaybackSessionFence? = null,
 )
 
 sealed interface CompanionCommand {
     data object Play : CompanionCommand
     data object Pause : CompanionCommand
+    data object Stop : CompanionCommand
     data class Seek(val positionMillis: Long) : CompanionCommand
     data class Next(val kind: CompanionNext) : CompanionCommand
     data class Volume(val value: Float) : CompanionCommand
@@ -96,7 +98,8 @@ sealed interface CompanionCommand {
         val recovery: CompanionChannelRecoveryOrigin? = null, val queueReturn: CompanionQueueReturnFrame? = null,
         val queuedRecovery: CompanionQueuedPlaybackRecoveryFrame? = null,
         val transferRecovery: CompanionTransferRecoveryFrame? = null,
-        val playbackRecovery: CompanionPlaybackRecoveryFrame? = null) : CompanionCommand
+        val playbackRecovery: CompanionPlaybackRecoveryFrame? = null,
+        val separatePlayback: CompanionSeparatePlaybackFrame? = null) : CompanionCommand
     data class RemoveOneOff(val id: String) : CompanionCommand
     data class MoveOneOff(val id: String, val beforeId: String?) : CompanionCommand
     /** Source can be any explicitly selected eligible receiver, including TV -> Iced. */
@@ -145,11 +148,15 @@ data class CompanionTransferCompletion internal constructor(val operationId: Str
             source == (transfer.source ?: operation.selection).target.key && destination == transfer.destination.target.key
     }
 }
+data class CompanionMoveOwner(val session: com.ferrex.android.core.companion.wire.PlaybackSessionFence,
+    val receiver: ReceiverKey, val outputObserved: Boolean = false, val restoringSource: Boolean = false)
 data class CompanionReceipt(val operationId: String, val status: CompanionOperationStatus,
     /** Actual validated server receipt sequence; a transport failure has no sequence. */
-    val serverSequence: Long? = null, val transferCompletion: CompanionTransferCompletion? = null)
+    val serverSequence: Long? = null, val transferCompletion: CompanionTransferCompletion? = null,
+    val failure: CompanionProblem? = null, val moveOwner: CompanionMoveOwner? = null)
 data class CompanionPendingOperation(val operation: CompanionOperation, val status: CompanionOperationStatus,
-    val serverSequence: Long? = null, val transferCompletion: CompanionTransferCompletion? = null)
+    val serverSequence: Long? = null, val transferCompletion: CompanionTransferCompletion? = null,
+    val failure: CompanionProblem? = null, val moveOwner: CompanionMoveOwner? = null)
 
 data class CompanionState(
     val authority: CompanionAuthority? = null,
@@ -163,6 +170,7 @@ data class CompanionState(
     val observationFresh: Boolean = false,
     val operation: CompanionPendingOperation? = null,
     val problem: String? = null,
+    val controlFailure: CompanionProblem? = null,
     val operationJournal: List<CompanionPendingOperation> = emptyList(),
     /** Factual successor issuance consumes only its recorded repair origin, without rewriting history. */
     internal val consumedRepairOrigins: Set<String> = emptySet(),
@@ -178,6 +186,8 @@ data class CompanionActionFence private constructor(
     val readFence: CompanionReadFence, val receiver: ReceiverKey, val grantId: String, val grantRevision: Long,
     val sessionId: String?, val sessionRevision: Long, val controlEpoch: Long, val localGeneration: Long,
     val contextReference: String?, val contextKind: CompanionContextKind?, val queueRevision: Long,
+    val logicalSession: com.ferrex.android.core.companion.wire.PlaybackSessionFence?,
+    val moveOperationId: String?, val moveOwner: CompanionMoveOwner?,
 ) {
     private fun matchesIdentity(state: CompanionState): Boolean {
         val selection = state.selection ?: return false
@@ -192,9 +202,15 @@ data class CompanionActionFence private constructor(
     }
     internal fun matchesRead(state: CompanionState): Boolean = matchesIdentity(state) && state.observation?.queueRevision == queueRevision
     internal fun matches(state: CompanionState, command: CompanionCommand): Boolean {
+        if (command == CompanionCommand.Stop && moveOperationId != null) {
+            val pending = state.activeMoveOwner() ?: return false
+            return state.authority == readFence.authority && state.generation == readFence.generation &&
+                state.selectionSequence == readFence.selectionSequence && pending.operation.id == moveOperationId && pending.moveOwner == moveOwner
+        }
         if (command.isOrdinaryControl() && state.selection?.liveConnectionId != null) {
             if (state.authority != readFence.authority || state.generation != readFence.generation ||
-                state.selectionSequence != readFence.selectionSequence || state.selection.target.key != receiver) return false
+                state.selectionSequence != readFence.selectionSequence || state.selection.target.key != receiver ||
+                state.observation?.logicalSession != logicalSession || logicalSession != null && state.observation?.controlEpoch != controlEpoch) return false
             return when (command) {
                 is CompanionCommand.Seek, is CompanionCommand.AudioTrack, is CompanionCommand.SubtitleTrack -> state.observation?.localGeneration == localGeneration
                 else -> true
@@ -204,7 +220,7 @@ data class CompanionActionFence private constructor(
         val observation = state.observation ?: return false
         return when (command) {
             is CompanionCommand.RemoveOneOff, is CompanionCommand.MoveOneOff -> observation.queueRevision == queueRevision
-            is CompanionCommand.PlayItem -> command.placement != Placement.Next && command.recovery == null && command.queueReturn == null && command.queuedRecovery == null && command.transferRecovery == null && command.playbackRecovery == null || observation.queueRevision == queueRevision
+            is CompanionCommand.PlayItem -> command.placement != Placement.Next && command.recovery == null && command.queueReturn == null && command.queuedRecovery == null && command.transferRecovery == null && command.playbackRecovery == null && command.separatePlayback == null || observation.queueRevision == queueRevision
             is CompanionCommand.Transfer -> false // Explicit pair has its separately captured choice fence.
             else -> true
         }
@@ -218,9 +234,29 @@ data class CompanionActionFence private constructor(
                 displayed.destination?.key != observation.receiver) return null
             return CompanionActionFence(CompanionReadFence(authority, displayed.generation, displayed.selectionSequence),
                 observation.receiver, selection.grantId, selection.grantRevision, observation.sessionId, observation.sessionRevision,
-                observation.controlEpoch, observation.localGeneration, observation.contextReference, observation.contextKind, observation.queueRevision)
+                observation.controlEpoch, observation.localGeneration, observation.contextReference, observation.contextKind, observation.queueRevision, observation.logicalSession, displayed.activeMoveOwner()?.operation?.id, displayed.activeMoveOwner()?.moveOwner)
         }
     }
 }
 /** Feature callbacks carry their rendered identity all the way to atomic command capture. */
 data class CompanionDisplayedCommand internal constructor(val command: CompanionCommand, val fence: CompanionActionFence)
+
+/** Presentation-only retained source. It grants no controls and never claims the source is still playing. */
+internal fun CompanionState.pendingMoveSource(): CompanionObservation? {
+    val pending = operation ?: return null
+    val move = pending.operation.command as? CompanionCommand.Transfer ?: return null
+    if (pending.status in setOf(CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded) ||
+        pending.operation.authority != authority || pending.operation.generation != generation ||
+        destination?.key != pending.operation.normalDestination || selectionSequence != pending.operation.selectionSequence) return null
+    if (pending.moveOwner?.let { it.outputObserved && it.receiver == pending.operation.normalDestination } == true) return null
+    val source = move.sourceObservation ?: pending.operation.expectedObservation ?: return null
+    if (source.receiver != destination?.key || observation?.sessionId?.let { it != source.sessionId } == true) return null
+    return source
+}
+
+internal fun CompanionState.activeMoveOwner(): CompanionPendingOperation? = operation?.takeIf { pending ->
+    pending.operation.command is CompanionCommand.Transfer && pending.moveOwner != null &&
+        pending.operation.authority == authority && pending.operation.generation == generation &&
+        pending.operation.selectionSequence == selectionSequence && pending.operation.normalDestination == destination?.key &&
+        pending.status !in setOf(CompanionOperationStatus.Rejected, CompanionOperationStatus.Superseded)
+}

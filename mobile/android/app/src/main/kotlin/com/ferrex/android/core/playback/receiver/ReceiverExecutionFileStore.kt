@@ -170,6 +170,35 @@ internal class ReceiverExecutionFileStore(private val directory: () -> Path, pri
                 transfers = old.transfers.filterNot { it.endpointOperationId == request.endpointOperationId } + merged))
         }
     }
+    override suspend fun captureTransferReturn(request: ReceiverTransferReturnRequest): ReceiverJournalSeal = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            request.validate()
+            val old = readAt(root, request.scope)?.first ?: ReceiverJournalSnapshot(scope = request.scope, sequence = 0, records = emptyList())
+            val existing = old.transferReturns.singleOrNull { it.operationId == request.operationId }
+            if (existing != null) {
+                require(existing == request); forceAt(root, request.scope)
+                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+            }
+            require(old.sequence < Long.MAX_VALUE)
+            writeAt(root, old.copy(sequence = old.sequence + 1, transferReturns = old.transferReturns + request))
+        }
+    }
+    override suspend fun captureTransferPreparation(request: ReceiverTransferPreparation): ReceiverJournalSeal = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            val old = readAt(root, request.scope)?.first ?: ReceiverJournalSnapshot(scope = request.scope, sequence = 0, records = emptyList())
+            val existing = old.transferPreparations.singleOrNull { it.operationId == request.operationId }
+            val merged = mergeTransferPreparation(existing, request)
+            if (existing == merged) {
+                forceAt(root, request.scope)
+                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+            }
+            require(old.sequence < Long.MAX_VALUE)
+            writeAt(root, old.copy(sequence = old.sequence + 1,
+                transferPreparations = old.transferPreparations.filterNot { it.operationId == request.operationId } + merged))
+        }
+    }
     override suspend fun captureSourceAuthorization(request: ReceiverSourceAuthorizationRequest): ReceiverJournalSeal = withContext(io) {
         val root = root()
         locks.computeIfAbsent(root) { Mutex() }.withLock {

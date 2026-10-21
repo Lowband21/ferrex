@@ -16,6 +16,9 @@ internal class ServiceTransferDeliveryBinding(
     private val currentSession: () -> ServiceReceiverSession?,
     private val clock: CompanionServiceClock,
     private val nowMillis: () -> Long,
+    private val preflight: suspend (TransferDelivery, () -> Boolean, Long) -> WireUuid? = { _, _, _ -> null },
+    private val destinationSuccessor: suspend (ReceiverClosedTransferDestination) -> ServiceReceiverSession? = { null },
+    private val authorityCommitted: (ReceiverPlaybackAuthority, ReceiverSnapshot) -> Unit = { _, _ -> },
 ) {
     private val serial = Mutex()
     private class Live(val original: TransferDelivery, val role: TransferEndpointRole, val receiver: ReceiverKey) {
@@ -32,6 +35,21 @@ internal class ServiceTransferDeliveryBinding(
         var sourceReleased = false
         var reportBody: String? = null
         var reportStarted = false
+        var readinessAttempted = false
+        var readinessPreparationId: WireUuid? = null
+        var readinessCaptured: ReceiverAuthorizationSnapshot? = null
+        var readinessBody: String? = null
+        var destinationClosure: ReceiverClosedTransferDestination? = null
+        var displacedSession: ServiceReceiverSession? = null
+        var displacedParked = false
+        var returnAttempted = false
+        var returnBody: String? = null
+        var returnCaptured: ReceiverAuthorizationSnapshot? = null
+        var returnPermit: TransferSourceReturnPermit? = null
+        var returnSession: ServiceReceiverSession? = null
+        var returnRecord: ReceiverExecutionRecord? = null
+        var returnObservedBody: String? = null
+        var returnReported = false
     }
     private val live = linkedMapOf<WireUuid, Live>()
     var lastFailure: CompanionHttpResult.Failure? = null
@@ -74,19 +92,84 @@ internal class ServiceTransferDeliveryBinding(
             }
             value.acknowledged = true
         }
+        if (value.original.request.version == 2 && value.role == TransferEndpointRole.Destination &&
+            value.latest.state == TransferState.Accepted && value.latest.reliable?.destinationReady != true) {
+            readyDestination(value, session)
+            return@withLock value.latest.also { lastReceipt = it }
+        }
         if (!value.started && nowMillis() < deadline(value)) {
             when {
-                value.role == TransferEndpointRole.Source && value.latest.state == TransferState.Accepted -> startSource(value, session)
+                value.role == TransferEndpointRole.Source && value.latest.state == TransferState.Accepted &&
+                    (value.original.request.version == 1 || value.latest.reliable?.destinationReady == true) -> startSource(value, session)
                 value.role == TransferEndpointRole.Destination && value.latest.state == TransferState.SourcePausedObserved -> startDestination(value, session)
                 else -> readFacts(value)
             }
         } else if (value.role == TransferEndpointRole.Source && value.nativeRecord != null && value.sourceClosed != null && !value.reportStarted) {
             reportSource(value)
         } else readFacts(value)
+        if (value.role == TransferEndpointRole.Source && value.original.request.version == 2) restoreSource(value)
         value.latest.also { lastReceipt = it }
     }
+    private suspend fun readyDestination(value: Live, session: ServiceReceiverSession) {
+        if (value.readinessAttempted && (value.readinessPreparationId == null || value.destinationClosure != null ||
+                session.executor.preparationWasDispatched(value.original.request.operationId))) { readFacts(value); return }
+        value.readinessAttempted = true
+        if (nowMillis() >= deadline(value) || supervisor.currentExecutor() !== session.executor) return
+        val captured = value.readinessCaptured ?: session.authorizationSnapshot()?.also { value.readinessCaptured = it } ?: return
+        if (captured.snapshot.fence != value.original.request.destination.expected.fence ||
+            !transferContextCompatible(value.original.request.destination.expected.context, captured.snapshot.context)) {
+            failure("replacement_consent_changed", CompanionDelivery.NotDispatched); return
+        }
+        val current = { current() && supervisor.currentExecutor() === session.executor &&
+            session.authorizationSnapshot()?.snapshot?.fence == captured.snapshot.fence && nowMillis() < deadline(value) }
+        val preparation = value.readinessPreparationId ?: preflight(value.original.copy(receipt = value.latest), current, deadline(value))?.also { value.readinessPreparationId = it }
+        if (preparation == null || !current()) {
+            failure("destination_media_preparation_failed", CompanionDelivery.NotDispatched)
+            if (current()) when (val cancelled = client.cancelUnpreparedTransfer(value.receiver, value.original, value.latest)) {
+                is CompanionHttpResult.Success -> admit(value, cancelled.value)
+                is CompanionHttpResult.Failure -> lastFailure = cancelled
+            }
+            return
+        }
+        val actual = if (captured.snapshot.context != null) {
+            val prepared = session.quiesceTransferDestination(value.original, preparation, deadline(value))
+                ?: run { failure("replacement_pause_unconfirmed"); return }
+            val closed = supervisor.closeTransferDestination(prepared.operationId)
+                ?: run { failure("replacement_drain_unconfirmed"); return }
+            value.destinationClosure = closed; value.displacedSession = session
+            if (!session.releasePreparedDestination(closed)) { failure("replacement_release_unconfirmed"); return }
+            val successor = destinationSuccessor(closed) ?: run { failure("replacement_successor_unavailable"); return }
+            successor.allocateClosedDestination(closed) ?: run { failure("replacement_allocation_unavailable"); return }
+        } else session.authorizationSnapshot()?.snapshot ?: return
+        val issue = CompanionRequestIdentity.issue(clock, nowMillis())
+        val replaced = value.destinationClosure?.let { closed -> ClosedTransferDestination(requireNotNull(closed.preparation.closure).snapshot,
+            RetiredExecutorQuiescence(closed.closed.witnessId, closed.closed.executorInstanceId, closed.closed.dispatchBarrier, closed.closed.drainedThrough),
+            requireNotNull(closed.preparation.closure).heartbeat) }
+        val body = connectedJson.encodeToString(ReadyTransferDestination(WireUuid(issue.id), issue.issuedAt, preparation, actual, replaced))
+        value.destinationClosure?.let { closed ->
+            if (session.executor.captureTransferReadiness(closed, body) == null) { failure("replacement_readiness_not_forced", CompanionDelivery.NotDispatched); return }
+        }
+        value.readinessBody = body
+        when (val reply = client.readyTransferDestination(value.receiver, value.original, body)) {
+            is CompanionHttpResult.Success -> if (admit(value, reply.value)) {
+                value.destinationClosure?.let { closed ->
+                    if (session.confirmParkedDestination(closed, reply.value) != true) { failure("replacement_park_unconfirmed"); return }
+                }
+                lastFailure = null
+            }
+            is CompanionHttpResult.Failure -> lastFailure = reply
+        }
+    }
+
     private suspend fun admit(value: Live, receipt: TransferReceipt): Boolean = try {
         value.latest = mergeTransferReceipt(value.original.request, value.latest, receipt)
+        if (!value.displacedParked && value.latest.reliable?.destinationReady == true) value.destinationClosure?.let { closed ->
+            if (value.displacedSession?.confirmParkedDestination(closed, value.latest) != true) { failure("replacement_park_unconfirmed"); return false }
+            value.displacedParked = true
+        }
+        if (value.latest.reliable?.compensation?.state == CompensationState.Observed) value.returnRecord?.let { record ->
+            if (value.returnSession?.confirmSourceReturned(record, value.latest) != true) { failure("source_return_observation_unconfirmed"); return false }
+        }
         value.nativeRecord?.let { original ->
             val session = requireNotNull(value.session)
             val record = session.executor.mergeFactualTransferReceipt(original.executionId, value.latest)
@@ -165,7 +248,7 @@ internal class ServiceTransferDeliveryBinding(
     private suspend fun startDestination(value: Live, session: ServiceReceiverSession) {
         if (session.executor !== supervisor.currentExecutor()) { failure("transfer_destination_executor_changed"); return }
         if (value.authorizationBody == null) {
-            if (session.allocateTransferDestination(value.original) == null) { failure("transfer_destination_allocation_unavailable", CompanionDelivery.NotDispatched); return }
+            if (value.destinationClosure == null && session.allocateTransferDestination(value.original) == null) { failure("transfer_destination_allocation_unavailable", CompanionDelivery.NotDispatched); return }
             val captured = session.authorizationSnapshot() ?: return
             val identity = CompanionRequestIdentity.issue(clock, nowMillis())
             value.authorizationBody = connectedJson.encodeToString(PrepareTransferDestination(WireUuid(identity.id), identity.issuedAt, captured.snapshot))
@@ -184,6 +267,8 @@ internal class ServiceTransferDeliveryBinding(
                 is TransferDestinationAuthorizationResult.Prepared -> {
                     value.latest = mergeTransferReceipt(value.original.request, value.latest, result.receipt)
                     value.destinationPermit = result.authorization.permit
+                    result.authorization.permit.reliable?.let { reliable -> authorityCommitted(ReceiverPlaybackAuthority(session.scope.incarnation,
+                        result.authorization.permit.expected.fence.controlEpoch, reliable.session.fence(), result.authorization.permit.prepared.boundaryContext()), captured.snapshot) }
                     val record = session.enqueueFreshTransferDestination(result.authorization, captured, clock.deadline(result.authorization.permit.expiresAt)).await()
                     value.nativeRecord = record
                     if (record?.observedPacketJson == null) { failure("transfer_destination_native_unknown"); return }
@@ -193,6 +278,68 @@ internal class ServiceTransferDeliveryBinding(
             }
         }
     }
+    private suspend fun restoreSource(value: Live) {
+        val closed = value.sourceClosed ?: return
+        if (!current() || nowMillis() >= deadline(value) || value.latest.observed != null) return
+        if (value.returnRecord != null) {
+            if (!value.returnReported && value.returnObservedBody != null) reportReturnedSource(value)
+            return
+        }
+        if (value.returnAttempted || value.latest.reliable?.compensation != null ||
+            value.latest.targetFailedBeforeEffect == null && value.latest.state !in setOf(TransferState.Cancelled, TransferState.Superseded)) return
+        val session = currentSession() ?: return
+        if (session.executor !== supervisor.currentExecutor() || session.scope.predecessorClosureWitness != closed.closed.witnessId) return
+        val captured = value.returnCaptured ?: run {
+            val runtime = session.allocateTransferReturn(closed) ?: return
+            val frame = session.authorizationSnapshot() ?: return
+            if (runtime.fence != frame.snapshot.fence) return
+            value.returnCaptured = frame; value.returnSession = session
+            frame
+        }
+        val body = value.returnBody ?: run {
+            val issue = CompanionRequestIdentity.issue(clock, nowMillis())
+            connectedJson.encodeToString(RestoreTransferSource(WireUuid(issue.id), issue.issuedAt, value.latest.sequence, captured.snapshot))
+                .also { value.returnBody = it }
+        }
+        if (session.executor.captureTransferReturn(value.original, body, captured) == null) { failure("source_return_intent_not_forced", CompanionDelivery.NotDispatched); return }
+        value.returnAttempted = true
+        when (val reply = client.restoreTransferSource(value.receiver, value.original, body)) {
+            is CompanionHttpResult.Failure -> lastFailure = reply
+            is CompanionHttpResult.Success -> when (val response = reply.value) {
+                is TransferReturnAuthorizationResult.Facts -> admit(value, response.receipt)
+                is TransferReturnAuthorizationResult.Prepared -> {
+                    if (!admit(value, response.receipt) || !session.confirmReturnOwnership(closed, response.receipt)) return
+                    value.sourceReleased = true; value.returnPermit = response.authorization.permit
+                    val permit = response.authorization.permit
+                    authorityCommitted(ReceiverPlaybackAuthority(session.scope.incarnation, permit.expected.fence.controlEpoch,
+                        permit.reliable.session.fence(), permit.prepared.boundaryContext()), captured.snapshot)
+                    val record = session.enqueueFreshTransferReturn(response.authorization, captured, clock.deadline(permit.expiresAt)).await()
+                    value.returnRecord = record
+                    if (record?.observedPacketJson == null) { failure("source_return_native_unknown"); return }
+                    value.returnObservedBody = record.observedPacketJson
+                    reportReturnedSource(value)
+                }
+            }
+        }
+    }
+    private suspend fun reportReturnedSource(value: Live) {
+        val permit = value.returnPermit ?: return
+        val record = value.returnRecord ?: return
+        val session = value.returnSession ?: return
+        val body = value.returnObservedBody ?: return
+        value.returnReported = true
+        when (val result = client.observeTransferSourceReturn(value.receiver, value.original, permit, body)) {
+            is CompanionHttpResult.Failure -> lastFailure = result
+            is CompanionHttpResult.Success -> {
+                if (admit(value, result.value) && session.confirmSourceReturned(record, value.latest)) {
+                    authorityCommitted(ReceiverPlaybackAuthority(session.scope.incarnation, permit.expected.fence.controlEpoch,
+                        permit.reliable.session.fence(), permit.prepared.boundaryContext()), connectedJson.decodeFromString<ReceiverObservedPacket>(body).snapshot)
+                    lastFailure = null
+                } else failure("source_return_observation_unconfirmed")
+            }
+        }
+    }
+
     private suspend fun reportDestination(value: Live) {
         val session = value.session ?: return
         val record = value.nativeRecord ?: return
@@ -206,8 +353,8 @@ internal class ServiceTransferDeliveryBinding(
         }
     }
     fun hasTransferringSource(): Boolean = current() && live.values.any {
-        it.role == TransferEndpointRole.Source && !it.sourceReleased &&
-            (it.nativeRecord != null || it.latest.state !in setOf(TransferState.Cancelled, TransferState.Superseded, TransferState.Expired, TransferState.DestinationStarted))
+        it.role == TransferEndpointRole.Source && (it.returnAttempted && it.latest.reliable?.compensation?.state != CompensationState.Observed || !it.sourceReleased &&
+            (it.nativeRecord != null || it.latest.state !in setOf(TransferState.Cancelled, TransferState.Superseded, TransferState.Expired, TransferState.DestinationStarted)))
     }
 
     /** Join the already admitted source work, request cancellation, then read the

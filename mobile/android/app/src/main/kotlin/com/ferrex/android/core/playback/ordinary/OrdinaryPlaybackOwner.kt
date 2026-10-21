@@ -129,6 +129,17 @@ internal class OrdinaryPlaybackOwner(
         installFreshPrepared(prepared, resolvedRoute, envelope.scope.endpoint, envelope.permit.destinationOperationId,
             envelope.permitJson, OrdinaryPreparedKind.TransferDestination)
     }
+    suspend fun acceptFreshTransferReturnPrepared(envelope: com.ferrex.android.core.playback.receiver.ReceiverAuthorizedTransferReturn,
+        resolvedRoute: PlaybackRouteContract): OrdinaryStartResult = starts.withLock {
+        val prepared = envelope.permit.prepared as? com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary
+            ?: return@withLock failure("ordinary_prepared_context_required")
+        if (connectedJson.decodeFromString<TransferSourceReturnPermit>(envelope.permitJson) != envelope.permit ||
+            envelope.request.scope != envelope.scope || envelope.permit.operationId != envelope.request.operationId ||
+            !prepared.validForTransfer(envelope.request.delivery().request.source.expected.context, endpoint.clientDeviceId.value))
+            return@withLock failure("ordinary_transfer_return_identity_changed")
+        installFreshPrepared(prepared, resolvedRoute, envelope.scope.endpoint, envelope.permit.successorOperationId,
+            envelope.permitJson, OrdinaryPreparedKind.TransferReturn)
+    }
     private suspend fun installFreshPrepared(prepared: com.ferrex.android.core.companion.wire.PreparedPlayback.Ordinary,
         resolvedRoute: PlaybackRouteContract, preparedEndpoint: ReceiverEndpointIdentity, operationId: WireUuid,
         permitJson: String, kind: OrdinaryPreparedKind): OrdinaryStartResult {
@@ -197,10 +208,14 @@ internal class OrdinaryPlaybackOwner(
         }
     }
 
-    fun launch(issued: IssuedOrdinaryPlayback): Boolean = launchOwned(issued, null) { true }
+    fun launch(issued: IssuedOrdinaryPlayback): Boolean = launchOwned(issued, null, { true })
     fun launchAllocated(issued: IssuedOrdinaryPlayback, generation: Long, isAuthorized: () -> Boolean): Boolean =
         launchOwned(issued, generation, isAuthorized)
-    private fun launchOwned(issued: IssuedOrdinaryPlayback, allocatedGeneration: Long?, isAuthorized: () -> Boolean): Boolean {
+    fun launchAllocatedTransfer(issued: IssuedOrdinaryPlayback, generation: Long,
+        startState: com.ferrex.android.core.playback.PlaybackStartState, isAuthorized: () -> Boolean): Boolean =
+        launchOwned(issued, generation, isAuthorized, startState)
+    private fun launchOwned(issued: IssuedOrdinaryPlayback, allocatedGeneration: Long?, isAuthorized: () -> Boolean,
+        startState: com.ferrex.android.core.playback.PlaybackStartState? = null): Boolean {
         val session = sessions[issued.operationId] ?: return false
         if (issued.owner !== this || session.issued !== issued || issued.installed || !session.current()) return false
         val binding = BoundPlaybackSession(ticket = null, streamUrl = null, resume = null,
@@ -223,7 +238,7 @@ internal class OrdinaryPlaybackOwner(
                 }
             }, flush = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Stop) },
             ended = { position, duration -> terminal(session, position, duration, OrdinaryTerminal.Eof) })
-        val execution = PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit }))
+        val execution = PlaybackExecution(issued.context, issued.route, binding, merge(changes.map { Unit }, state.map { Unit }), startState)
         val admitted = if (allocatedGeneration == null) host.launchExecution(execution)
             else host.launchAllocatedExecution(execution, allocatedGeneration, isAuthorized)
         if (!admitted) return false
@@ -442,6 +457,42 @@ internal class OrdinaryPlaybackOwner(
             session.record.pending == null || sendPending(session) is ApiResult.Success
         }
     }
+    suspend fun confirmReturnedTransferOwnership(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
+        val context = closure.snapshot.context as? WirePlaybackContext.Ordinary ?: return false
+        val session = sessions.values.singleOrNull { it.issued.context.issued == context } ?: return false
+        return session.serial.withLock {
+            if (session.record.phase == OrdinaryJournalPhase.Closed) return@withLock true
+            val pending = session.record.pending ?: return@withLock false
+            val packet = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(pending.body)
+            val node = closure.heartbeat as? kotlinx.serialization.json.JsonObject ?: return@withLock false
+            if (receipt.reliable?.compensation == null || receipt.sourceExecutionId != closure.executionId ||
+                session.record.transferSourceExecutionId != closure.executionId ||
+                node["request"] != connectedJson.encodeToJsonElement(OrdinaryViewingObservationRequest.serializer(), packet)) return@withLock false
+            persist(session, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null,
+                returnedTransferFact = OrdinaryTransferOwnershipFact(original, receipt)))
+            true
+        }
+    }
+
+    suspend fun confirmParkedTransfer(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
+        val context = closure.snapshot.context as? WirePlaybackContext.Ordinary ?: return false
+        val session = sessions.values.singleOrNull { it.issued.context.issued == context } ?: return false
+        return session.serial.withLock {
+            session.staged?.let { persist(session, it) }
+            session.record.parkedTransferFact?.let { return@withLock it.original == original && it.receipt.operationId == receipt.operationId }
+            val pending = session.record.pending ?: return@withLock false
+            val heartbeat = connectedJson.decodeFromString<OrdinaryViewingObservationRequest>(pending.body)
+            val node = closure.heartbeat as? kotlinx.serialization.json.JsonObject ?: return@withLock false
+            if (original.version != 2 || receipt.reliable?.destinationReady != true ||
+                (original.destination.expected.context as? WirePlaybackContext.Ordinary)?.binding != context.binding ||
+                session.record.transferSourceExecutionId != closure.executionId ||
+                node["request"] != connectedJson.encodeToJsonElement(OrdinaryViewingObservationRequest.serializer(), heartbeat)) return@withLock false
+            persist(session, session.record.copy(phase = OrdinaryJournalPhase.Closed, pending = null,
+                parkedTransferFact = OrdinaryTransferOwnershipFact(original, receipt)))
+            true
+        }
+    }
+
     /** Canonical ownership moved, even when target native state remains Unknown. Close the held original writer without Stop/EOF. */
     suspend fun confirmTransferredOwnership(original: SubmitTransfer, receipt: TransferReceipt, closure: ReceiverTransferSourceClosure): Boolean {
         val context = closure.snapshot.context as? WirePlaybackContext.Ordinary ?: return false

@@ -67,20 +67,21 @@ enum class CompanionDelivery { NotDispatched, ReadOnly, Rejected, Uncertain }
 enum class CompanionHttpFailure { BindingChanged, Unavailable, InvalidRequest, Transport, Http, RedirectRefused, InvalidResponse, ResponseTooLarge, JournalUnavailable, AlreadyConsumed, MissingIdentity }
 sealed interface CompanionHttpResult<out T> {
     data class Success<T>(val value: T) : CompanionHttpResult<T>
-    data class Failure(val reason: CompanionHttpFailure, val delivery: CompanionDelivery, val status: Int? = null, val code: String? = null) : CompanionHttpResult<Nothing>
+    data class Failure(val reason: CompanionHttpFailure, val delivery: CompanionDelivery, val status: Int? = null, val code: String? = null, val blocker: PlaybackBlocker? = null) : CompanionHttpResult<Nothing>
 }
 /** Constructed only from a current request and an fsynced journal. No recovered POST constructor. */
 class PreparedConnectedCommand private constructor(
     val authority: CompanionAuthority,
     internal val request: SubmitCommand,
     internal val body: String,
+    internal val separate: SubmitSeparatePlayback? = null,
 ) {
     internal val consumed = AtomicBoolean(false)
     val operationId: WireUuid get() = request.operationId
     fun originalBytes(): ByteArray = body.toByteArray(Charsets.UTF_8)
     override fun toString() = "PreparedConnectedCommand(operationId=${operationId.value})"
     companion object {
-        internal fun create(authority: CompanionAuthority, request: SubmitCommand, body: String) = PreparedConnectedCommand(authority, request, body)
+        internal fun create(authority: CompanionAuthority, request: SubmitCommand, body: String, separate: SubmitSeparatePlayback? = null) = PreparedConnectedCommand(authority, request, body, separate)
     }
 }
 
@@ -90,6 +91,7 @@ class ConnectedCompanionClient(
     http: OkHttpClient,
     private val journal: CompanionCommandJournal,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    val reliablePlaybackRequested: Boolean = false,
 ) {
     val authority: CompanionAuthority get() = binding.authority
     fun isCurrent(): Boolean = binding.current()
@@ -97,12 +99,23 @@ class ConnectedCompanionClient(
         interceptors().clear(); networkInterceptors().clear()
         authenticator(Authenticator.NONE); proxyAuthenticator(Authenticator.NONE); cookieJar(CookieJar.NO_COOKIES)
         followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
+        callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+        readTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
     }.build()
     @Volatile private var capabilities: ConnectedServiceCapabilities? = null
+    @Volatile private var liveVersion = 0
+    @Volatile private var httpDowngraded = false
+    fun liveProtocol(version: Int) { liveVersion = version }
+    fun reliableAvailable() = reliablePlaybackRequested && liveVersion == 2 && !httpDowngraded && capabilities?.reliableTransferVersion == 2
 
     suspend fun capabilities(): CompanionHttpResult<ConnectedServiceCapabilities> {
         capabilities = null
-        val result = get<ConnectedServiceCapabilities>("$CONNECTED/capabilities")
+        var result = get<ConnectedServiceCapabilities>("$CONNECTED/capabilities" + if (reliablePlaybackRequested && !httpDowngraded) "?reliable_transfer_version=2" else "")
+        if (reliablePlaybackRequested && result is CompanionHttpResult.Failure && result.status in setOf(400, 404)) {
+            httpDowngraded = true
+            result = get<ConnectedServiceCapabilities>("$CONNECTED/capabilities")
+        }
         if (result is CompanionHttpResult.Success) {
             if (result.value.version != 1) return failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly)
             capabilities = result.value
@@ -136,7 +149,7 @@ class ConnectedCompanionClient(
     suspend fun connect(request: ConnectSelection): CompanionHttpResult<ConnectedGrant> = post("$CONNECTED/grants", connectedJson.encodeToString(request)) {
         it.selectionGrantId == request.selectionGrantId
     }
-    suspend fun state(grant: ConnectedGrant): CompanionHttpResult<ReceiverSnapshot?> = get("$CONNECTED/grants/${grant.grantId.value}/state") {
+    suspend fun state(grant: ConnectedGrant, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverSnapshot?> = getBounded("$CONNECTED/grants/${grant.grantId.value}/state", timeoutMillis) {
         it == null || runCatching { it.validate(); it.fence.incarnation == grant.targetIncarnation }.getOrDefault(false)
     }
 
@@ -724,11 +737,169 @@ class ConnectedCompanionClient(
     private fun boundaryAllowed() = capabilities?.let { it.commandLifecycle && it.queue && ContextKind.Ordinary in it.contexts &&
         setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all { action -> action in it.actions } } == true
     private fun transferAllowed() = capabilities?.let { it.commandLifecycle && it.queue && it.transfer && ActionKind.Transfer in it.actions } == true
+    suspend fun prepareSeparatePlayback(request: SubmitSeparatePlayback, frame: CompanionSeparatePlaybackFrame): CompanionHttpResult<PreparedConnectedCommand> = withContext(io) {
+        if (!reliableAvailable() || !binding.current() || frame.authority != authority || frame.receiver.incarnation != request.command.expected.fence.incarnation.value ||
+            frame.expected != request.command.expected || frame.blockerOperationId != request.blockerOperationId || frame.blockerSequence != request.expectedBlockerSequence ||
+            !request.acknowledgePreviousOutputMayContinue || request.command.expected.context != null ||
+            (request.command.action as? Action.PlaySelected)?.placement != com.ferrex.android.core.companion.wire.Placement.Now ||
+            runCatching { validateRequest(request.command) }.isFailure) return@withContext failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        try {
+            val body = connectedJson.encodeToString(request)
+            journal.prepare(authority, connectedJson.encodeToString(request.command), request.command, receiver = frame.receiver, separateBody = body)
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+            else CompanionHttpResult.Success(PreparedConnectedCommand.create(authority, request.command, body, request))
+        } catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+    }
+    suspend fun playbackSession(grant: ConnectedGrant, timeoutMillis: Long = 5_000): CompanionHttpResult<PlaybackSession?> {
+        if (capabilities?.reliableTransferVersion != 2) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
+        return getBounded("$CONNECTED/grants/${grant.grantId.value}/session", timeoutMillis) { session ->
+            session == null || runCatching { session.validate(); require(session.ownerIncarnation == grant.targetIncarnation) }.isSuccess
+        }
+    }
+    suspend fun registerReceiverExecutor(receiver: ReceiverKey, request: RegisterReceiverExecutor): CompanionHttpResult<RegisterReceiverExecutor> {
+        if (!ownBoundary(receiver) || capabilities?.reliableTransferVersion != 2 || request.reliableTransferVersion != 2 ||
+            !boundaryIdentityValid(request.requestId, request.issuedAt)) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/receivers/${receiver.incarnation}/executor", connectedJson.encodeToString(request)) {
+            it == request
+        }
+    }
+    suspend fun receiverAuthority(receiver: ReceiverKey, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverPlaybackAuthority> {
+        if (!ownBoundary(receiver) || !reliableAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.ReadOnly)
+        return getBounded("$CONNECTED/receivers/${receiver.incarnation}/authority", timeoutMillis) {
+            it.incarnation.value == receiver.incarnation && it.controlEpoch >= 0 &&
+                (it.session?.ownershipRevision ?: 1) > 0 && (it.session == null || it.context != null)
+        }
+    }
+    suspend fun stoppedReceiver(receiver: ReceiverKey, request: StoppedReceiverPlayback, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverPlaybackAuthority> {
+        if (!ownBoundary(receiver) || !reliableAvailable() || request.version != 1 ||
+            !boundaryIdentityValid(request.requestId, request.issuedAt) || request.expected.incarnation.value != receiver.incarnation ||
+            request.snapshot.fence.incarnation != request.expected.incarnation || request.snapshot.fence.controlEpoch != request.expected.controlEpoch + 1 ||
+            request.snapshot.fence.localGeneration <= request.expected.localGeneration || request.snapshot.context != null ||
+            request.snapshot.state != RuntimeState.Idle || request.closedExecutor.dispatchBarrier != request.closedExecutor.drainedThrough)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return postBounded("$CONNECTED/receivers/${receiver.incarnation}/stopped", connectedJson.encodeToString(request), timeoutMillis) {
+            it.incarnation.value == receiver.incarnation && it.controlEpoch == request.expected.controlEpoch + 1 && it.session == null && it.context == null
+        }
+    }
+    suspend fun transferPreflight(receiver: ReceiverKey, delivery: TransferDelivery): CompanionHttpResult<TransferPreflightDescriptor> {
+        if (delivery.request.version != 2 || !transferDeliveryValid(receiver, delivery, true))
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        return get("$CONNECTED/transfers/${delivery.request.operationId.value}/preflight") { runCatching { it.validateFor(delivery) }.isSuccess }
+    }
+    @kotlinx.serialization.Serializable
+    private data class SilentTicket(@kotlinx.serialization.SerialName("access_token") val accessToken: String,
+        @kotlinx.serialization.SerialName("expires_in") val expiresIn: Long = 0)
+    internal suspend fun silentTransferStream(delivery: TransferDelivery, descriptor: TransferPreflightDescriptor): CompanionHttpResult<TransferSilentStream> {
+        if (!reliableAvailable() || runCatching { descriptor.validateFor(delivery) }.isFailure)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.ReadOnly)
+        val ticket = get<SilentTicket>(descriptor.ticketPath) { it.accessToken.isNotBlank() && it.expiresIn > 0 }
+        if (ticket is CompanionHttpResult.Failure) return ticket
+        if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        return CompanionHttpResult.Success(TransferSilentStream(binding.request(descriptor.streamPath).build().url.toString(),
+            (ticket as CompanionHttpResult.Success).value.accessToken, binding::current))
+    }
+    suspend fun restoreTransferSource(receiver: ReceiverKey, delivery: TransferDelivery, capturedBody: String): CompanionHttpResult<TransferReturnAuthorizationResult> {
+        val packet = runCatching { connectedJson.decodeFromString<RestoreTransferSource>(capturedBody) }.getOrNull()
+        if (!reliableAvailable() || packet == null || !transferDeliveryValid(receiver, delivery, false) ||
+            !boundaryIdentityValid(packet.requestId, packet.issuedAt) || packet.runtime.context != null || packet.runtime.state != RuntimeState.Idle ||
+            packet.runtime.fence.incarnation.value != receiver.incarnation || packet.expectedSequence < delivery.receipt.sequence)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val reply = post<TransferSourceReturnReply>("$CONNECTED/transfers/${delivery.request.operationId.value}/restore-source", capturedBody) { result ->
+            runCatching {
+                val receipt = when (result) { is TransferSourceReturnReply.Prepare -> result.receipt; is TransferSourceReturnReply.Facts -> result.receipt }
+                require(transferReceiptMatches(delivery, receipt))
+                if (result is TransferSourceReturnReply.Prepare) {
+                    val permit = result.permit; permit.reliable.validate()
+                    require(permit.operationId == delivery.request.operationId && permit.successorOperationId != permit.operationId &&
+                        permit.executionId == receipt.reliable?.compensation?.executionId && permit.successorOperationId == receipt.reliable.compensation?.operationId &&
+                        permit.expected == packet.runtime.expected() && permit.reliable == receipt.reliable &&
+                        permit.reliable.session.ownerIncarnation.value == receiver.incarnation &&
+                        permit.reliable.session.ownerClientDeviceId.value == authority.controllerClientDeviceId &&
+                        permit.reliable.desiredState == delivery.receipt.reliable?.desiredState &&
+                        permit.reliable.trackPreferences == delivery.receipt.reliable?.trackPreferences &&
+                        permit.prepared.validForTransfer(delivery.request.source.expected.context, authority.controllerClientDeviceId) &&
+                        Instant.parse(permit.expiresAt) > Instant.parse(packet.issuedAt) && Instant.parse(permit.expiresAt) <= Instant.parse(delivery.request.expiresAt))
+                }
+            }.isSuccess
+        }
+        if (reply is CompanionHttpResult.Failure) return reply
+        if (!isCurrent()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+        return CompanionHttpResult.Success(when (val value = (reply as CompanionHttpResult.Success).value) {
+            is TransferSourceReturnReply.Facts -> TransferReturnAuthorizationResult.Facts(value.receipt)
+            is TransferSourceReturnReply.Prepare -> TransferReturnAuthorizationResult.Prepared(value.receipt,
+                FreshTransferReturnAuthorization.captured(authority, receiver, delivery, capturedBody, value.permit, value.receipt, binding::current))
+        })
+    }
+    suspend fun observeTransferSourceReturn(receiver: ReceiverKey, delivery: TransferDelivery, permit: TransferSourceReturnPermit,
+        capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        val packet = runCatching { connectedJson.decodeFromString<ObservedCommand>(capturedBody) }.getOrNull()
+        if (packet == null || !transferDeliveryValid(receiver, delivery, false) || packet.executionId != permit.executionId ||
+            packet.snapshot.fence != permit.expected.fence || packet.snapshot.sequence <= permit.expected.snapshotSequence ||
+            packet.snapshot.state != permit.reliable.desiredState || packet.snapshot.context != permit.prepared.boundaryContext() ||
+            packet.effect != ObservedEffect.Started(packet.snapshot.context!!, packet.snapshot.position))
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/source-returned", capturedBody) {
+            transferReceiptMatches(delivery, it) && it.reliable?.compensation?.executionId == permit.executionId &&
+                it.reliable.compensation?.state == CompensationState.Observed && it.reliable.session.context == packet.snapshot.context
+        }
+    }
+    suspend fun cancelUnpreparedTransfer(receiver: ReceiverKey, delivery: TransferDelivery, receipt: TransferReceipt): CompanionHttpResult<TransferReceipt> {
+        if (delivery.request.version != 2 || !transferDeliveryValid(receiver, delivery, true) || !transferReceiptMatches(delivery, receipt) ||
+            receipt.state != TransferState.Accepted || receipt.sourceExecutionId != null || receipt.ownershipCommitted || receipt.reliable?.destinationReady != false)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/cancel", connectedJson.encodeToString(CancelCommand(receipt.sequence))) {
+            transferReceiptMatches(delivery, it) && it.state == TransferState.Cancelled && !it.ownershipCommitted && it.sourceExecutionId == null
+        }
+    }
+    suspend fun readyTransferDestination(receiver: ReceiverKey, delivery: TransferDelivery, capturedBody: String): CompanionHttpResult<TransferReceipt> {
+        val packet = runCatching { connectedJson.decodeFromString<ReadyTransferDestination>(capturedBody) }.getOrNull()
+            ?: return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        if (delivery.request.version != 2 || !transferDeliveryValid(receiver, delivery, true) ||
+            !boundaryIdentityValid(packet.requestId, packet.issuedAt) || capturedBody.toByteArray().size > 65_536)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/transfers/${delivery.request.operationId.value}/destination-ready", capturedBody) {
+            transferReceiptMatches(delivery, it) && it.reliable?.destinationReady == true
+        }
+    }
+    suspend fun closePreviousExecutor(receiver: ReceiverKey, request: ClosePreviousExecutor): CompanionHttpResult<ExecutorClosureFacts> {
+        if (!ownBoundary(receiver) || capabilities?.reliableTransferVersion != 2 || request.version != 1 ||
+            request.previousIncarnation != request.expected.incarnation || request.previousIncarnation.value == receiver.incarnation ||
+            !boundaryIdentityValid(request.requestId, request.issuedAt)) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/receivers/${receiver.incarnation}/close-previous-executor", connectedJson.encodeToString(request)) {
+            it.authorityRetired && it.requiresFreshSelection && it.retiredOperations >= 0
+        }
+    }
+    suspend fun reconcilePreviousExecutor(receiver: ReceiverKey, request: ReconcileExecutorClosure): CompanionHttpResult<ExecutorClosureReconciliation> {
+        if (!ownBoundary(receiver) || !reliableAvailable() || !boundaryIdentityValid(request.requestId, request.issuedAt) ||
+            request.originalRequest.previousIncarnation == request.originalEndpointIncarnation)
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        return post("$CONNECTED/receivers/${receiver.incarnation}/reconcile-previous-executor", connectedJson.encodeToString(request)) { result ->
+            when (result) {
+                is ExecutorClosureReconciliation.Facts -> result.facts.authorityRetired && result.facts.requiresFreshSelection
+                is ExecutorClosureReconciliation.Fenced -> result.originalRequestId == request.originalRequest.requestId &&
+                    result.previousIncarnation == request.originalRequest.previousIncarnation && result.originalEndpointIncarnation == request.originalEndpointIncarnation &&
+                    result.currentIncarnation.value == receiver.incarnation && result.replacementRequired && request.replacement == null
+            }
+        }
+    }
+    suspend fun prepareReliableTransfer(original: SubmitReliableTransfer, source: ReceiverKey? = null,
+        destination: ReceiverKey? = null): CompanionHttpResult<PreparedConnectedTransfer> = withContext(io) {
+        if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!transferAllowed() || !reliableAvailable()) return@withContext failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        if (runCatching { original.validate() }.isFailure || authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
+            return@withContext failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        try {
+            val body = connectedJson.encodeToString(original); require(body.toByteArray(Charsets.UTF_8).size <= 65_536)
+            journal.prepareTransfer(authority, original.transfer, connectedJson.encodeToString(original.transfer), source, destination, body)
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+            else CompanionHttpResult.Success(PreparedConnectedTransfer.captured(authority, original.transfer, body, original))
+        } catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+    }
     suspend fun prepareTransfer(original: SubmitTransfer, source: ReceiverKey? = null,
         destination: ReceiverKey? = null): CompanionHttpResult<PreparedConnectedTransfer> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         if (!transferAllowed()) return@withContext failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
-        if (runCatching { original.validate() }.isFailure || authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
+        if (reliablePlaybackRequested || original.version != 1 || runCatching { original.validate() }.isFailure || authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
             return@withContext failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
         try {
             val body = connectedJson.encodeToString(original); require(body.toByteArray(Charsets.UTF_8).size <= 65_536)
@@ -739,11 +910,11 @@ class ConnectedCompanionClient(
     }
     suspend fun submitTransfer(prepared: PreparedConnectedTransfer): CompanionHttpResult<TransferReceipt> {
         if (!binding.current() || prepared.authority != authority) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
-        if (!transferAllowed()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        if (!transferAllowed() || prepared.reliable != null && capabilities?.reliableTransferVersion != 2) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
         if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
         try {
             withContext(io) { journal.transferTransition(authority, prepared.original.operationId, CompanionJournalPhase.DispatchIntent) }
-            val result = post<TransferReceipt>("$CONNECTED/transfers", prepared.body) { runCatching { it.validateFor(prepared.original) }.isSuccess }
+            val result = post<TransferReceipt>(if (prepared.reliable != null) "$CONNECTED/moves" else "$CONNECTED/transfers", prepared.body) { runCatching { it.validateFor(prepared.original) }.isSuccess }
             // A definite pre-effect refusal must not become unresolved transfer
             // ownership on restart. Transport uncertainty still requires readback.
             val phase = if (result is CompanionHttpResult.Failure && result.delivery in
@@ -908,6 +1079,7 @@ class ConnectedCompanionClient(
                         require(it.receipt.ownershipCommitted && it.receipt.state == TransferState.DestinationStartAuthorized &&
                             it.permit.operationId == delivery.request.operationId && it.permit.destinationOperationId == delivery.receipt.destinationOperationId &&
                             it.permit.executionId == it.receipt.destinationExecutionId && it.permit.expected == packet.runtime.expected() &&
+                            it.permit.reliable == it.receipt.reliable &&
                             Instant.parse(it.permit.expiresAt) > Instant.parse(packet.issuedAt) && Instant.parse(it.permit.expiresAt) <= Instant.parse(delivery.request.expiresAt))
                         require(it.permit.prepared.validForTransfer(delivery.request.source.expected.context, authority.controllerClientDeviceId) &&
                             it.permit.prepared.boundaryContext().contextKind() in packet.runtime.capabilities.contexts)
@@ -935,7 +1107,8 @@ class ConnectedCompanionClient(
             val context = permit.prepared.boundaryContext(); val started = packet.effect as? ObservedEffect.Started ?: error("Actual Started required")
             require(packet.snapshot.fence == permit.expected.fence && packet.snapshot.sequence > permit.expected.snapshotSequence &&
                 packet.snapshot.context == context && started.context == context && started.firstPosition == packet.snapshot.position &&
-                packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
+                packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused) &&
+                (permit.reliable == null || packet.snapshot.state == permit.reliable.desiredState))
             if (context !is PlaybackContext.Ordinary) require(packet.progress == null)
         }.isSuccess
         if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
@@ -1376,8 +1549,8 @@ class ConnectedCompanionClient(
     }
 
     /** Own-session factual counters only; never an executable incarnation restore or Play. */
-    suspend fun enrollment(incarnation: WireUuid): CompanionHttpResult<ReceiverEnrollment> =
-        get("$CONNECTED/receivers/${incarnation.value}/enrollment") {
+    suspend fun enrollment(incarnation: WireUuid, timeoutMillis: Long = 5_000): CompanionHttpResult<ReceiverEnrollment> =
+        getBounded("$CONNECTED/receivers/${incarnation.value}/enrollment", timeoutMillis) {
             it.version == 1 && ownReceiver(it.receiver) && it.receiver.incarnation == incarnation && it.controlEpoch >= 0 && it.localSequence >= 0 &&
                 (it.snapshotSequence == null || it.snapshotSequence > 0)
         }
@@ -1661,13 +1834,14 @@ class ConnectedCompanionClient(
         if (advertised?.commandLifecycle != true || prepared.request.action.actionKind() !in advertised.actions) {
             return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
         }
+        if (prepared.separate != null && !reliableAvailable()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
         if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
         try {
             withContext(io) { journal.transition(binding.authority, prepared.operationId, CompanionJournalPhase.DispatchIntent) }
         } catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
         val result: CompanionHttpResult<CommandReceipt>
         try {
-            result = post("$CONNECTED/commands", prepared.body) { receipt -> matches(prepared.request, receipt) }
+            result = post(if (prepared.separate != null) "$CONNECTED/separate-starts" else "$CONNECTED/commands", prepared.body) { receipt -> matches(prepared.request, receipt) }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable + io) { runCatching { journal.transition(binding.authority, prepared.operationId, CompanionJournalPhase.Uncertain) } }
             throw cancelled
@@ -1742,12 +1916,16 @@ class ConnectedCompanionClient(
         receipt.operationId == original.operationId && receipt.expected == original.expected && receipt.action == original.action &&
         receipt.observedWitnessPresent()
 
+    private suspend inline fun <reified T> getBounded(path: String, timeoutMillis: Long, crossinline valid: (T) -> Boolean): CompanionHttpResult<T> =
+        execute(path, null, valid, timeoutMillis = timeoutMillis.coerceIn(1, 5_000))
     private suspend inline fun <reified T> get(path: String, crossinline valid: (T) -> Boolean = { true }): CompanionHttpResult<T> =
         execute(path, null, valid)
+    private suspend inline fun <reified T> postBounded(path: String, body: String, timeoutMillis: Long,
+        crossinline valid: (T) -> Boolean): CompanionHttpResult<T> = execute(path, body, valid, timeoutMillis = timeoutMillis.coerceIn(1, 5_000))
     private suspend inline fun <reified T> post(path: String, body: String, queueCasRejection: Boolean = false,
         crossinline valid: (T) -> Boolean): CompanionHttpResult<T> = execute(path, body, valid, queueCasRejection = queueCasRejection)
     private suspend inline fun <reified T> execute(path: String, body: String?, crossinline valid: (T) -> Boolean,
-        method: String = if (body == null) "GET" else "POST", queueCasRejection: Boolean = false): CompanionHttpResult<T> = withContext(io) {
+        method: String = if (body == null) "GET" else "POST", queueCasRejection: Boolean = false, timeoutMillis: Long = 5_000): CompanionHttpResult<T> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         val after = if (method == "GET") CompanionDelivery.ReadOnly else CompanionDelivery.Uncertain
         try {
@@ -1755,14 +1933,16 @@ class ConnectedCompanionClient(
             builder.method(method, body?.toRequestBody(JSON_MEDIA))
             val request = builder.build()
             if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).also { it.timeout().timeout(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS) }.execute().use { response ->
                 if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, after)
                 if (!response.isSuccessful) {
                     val delivery = if (method != "GET" && response.code in setOf(400,401,403,404,405,409,410,413,422,429)) CompanionDelivery.Rejected else after
-                    val reviewedCode = if (queueCasRejection && method == "POST" && response.code == 409) readQueueCasRejection(response) else null
+                    val error = readServiceRejection(response)
+                    val reviewedCode = error?.code?.takeUnless { it == "queue_changed" && !(queueCasRejection && method == "POST" && response.code == 409 && error.delivery == "rejected") }
+                    val actualDelivery = if (method != "GET" && error?.delivery == "uncertain") CompanionDelivery.Uncertain else delivery
                     if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, after)
                     return@withContext CompanionHttpResult.Failure(if (response.isRedirect) CompanionHttpFailure.RedirectRefused else CompanionHttpFailure.Http,
-                        delivery, response.code, reviewedCode)
+                        actualDelivery, response.code, reviewedCode, error?.blocker)
                 }
                 val responseBody = response.body ?: return@withContext failure(CompanionHttpFailure.InvalidResponse, after)
                 if (responseBody.contentLength() > RESPONSE_LIMIT) return@withContext failure(CompanionHttpFailure.ResponseTooLarge, after)
@@ -1790,8 +1970,9 @@ class ConnectedCompanionClient(
         catch (_: IllegalArgumentException) { failure(CompanionHttpFailure.InvalidResponse, after) }
         catch (_: IllegalStateException) { failure(CompanionHttpFailure.InvalidResponse, after) }
     }
-    /** Exact Services connected Error envelope. Only this pre-effect code enables an owner CAS refresh. */
-    private fun readQueueCasRejection(response: okhttp3.Response): String? = runCatching {
+    /** Bounded, structured codes only; never surface a raw response body or infer a safe retry. */
+    private data class ServiceRejection(val code: String, val delivery: String, val blocker: PlaybackBlocker?)
+    private fun readServiceRejection(response: okhttp3.Response): ServiceRejection? = runCatching {
         val body = response.body ?: return@runCatching null
         if (body.contentLength() > 4096) return@runCatching null
         val bytes = ByteArrayOutputStream()
@@ -1806,9 +1987,13 @@ class ConnectedCompanionClient(
         }
         val envelope = connectedJson.parseToJsonElement(bytes.toString(Charsets.UTF_8.name())).jsonObject
         val error = envelope.getValue("error").jsonObject
-        if (envelope.keys != setOf("error") || error.keys != setOf("code", "delivery") ||
-            error.getValue("code").jsonPrimitive.content != "queue_changed" || error.getValue("delivery").jsonPrimitive.content != "rejected") null
-        else "queue_changed"
+        val code = error.getValue("code").jsonPrimitive.content
+        val delivery = error.getValue("delivery").jsonPrimitive.content
+        if (envelope.keys != setOf("error") || !error.keys.containsAll(setOf("code", "delivery")) || error.keys.any { it !in setOf("code", "delivery", "blocker") } ||
+            code.length > 96 || !code.matches(Regex("[a-z0-9_]+")) || delivery !in setOf("rejected", "uncertain")) null
+        else ServiceRejection(code, delivery, error["blocker"]?.takeUnless { it == JsonNull }?.let {
+            runCatching { connectedJson.decodeFromJsonElement<PlaybackBlocker>(it) }.getOrNull()
+        })
     }.getOrNull()
     companion object {
         private const val C1 = "/api/v1/companion"

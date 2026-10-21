@@ -260,16 +260,15 @@ class ChannelTransferDeliveryBindingTest {
                 sourceHost.resolveTransferForInput = sourceBinding::resolveSourceInput
                 val applied = CompletableDeferred<Boolean>()
                 assertTrue(sourceHost.dispatchOrdinary(completed = { applied.complete(it) }) { sourceHost.player!!.play() })
-                sourceHost.screenPlayer!!.pause()
                 assertTrue("failure=${sourceBinding.lastFailure}; receipt=${receipt.get()}; pending=${sourceChannels.controller.admittedState().pending}; mutations=${sourceSdk.mutations.map { it.body }}; snapshot=${sourceSession.publicationSnapshot()}", actual { applied.await() }); runCurrent()
-                assertEquals(1, plays); assertEquals(2, pauses)
+                assertEquals(1, plays); assertEquals(1, pauses)
                 assertEquals(1, sourceLoads); assertEquals(0, destinationLoads); assertEquals(0, commits)
                 assertEquals(TransferState.Cancelled, receipt.get()!!.state)
-                assertEquals(4, sourceSdk.mutations.size)
+                assertEquals(3, sourceSdk.mutations.size)
                 assertEquals(held.body, sourceSdk.mutations[2].body)
-                assertEquals(4, sourceSdk.mutations.map { it.operationId }.toSet().size)
+                assertEquals(3, sourceSdk.mutations.map { it.operationId }.toSet().size)
                 assertTrue(sourceMemory.records.isEmpty()); assertTrue(destinationSdk.mutations.isEmpty())
-                assertEquals(RuntimeState.Paused, sourceSession.publicationSnapshot()!!.state)
+                assertEquals(RuntimeState.Playing, sourceSession.publicationSnapshot()!!.state)
                 assertFalse(sourceBinding.hasTransferringSource())
                 return@runTest
             }

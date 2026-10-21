@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.combine
 /** Projection and ordinary input adapter for the service's existing Media3 host. */
 internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private val scope: CoroutineScope,
     private val now: () -> Long, private val publish: (LivePlaybackState) -> Unit,
-    private val result: (WireUuid, LiveOutcome, Long?) -> Unit) {
+    private val result: (WireUuid, LiveOutcome, Long?) -> Unit,
+    private val authority: () -> ReceiverPlaybackAuthority? = { null },
+    private val stop: suspend (LiveServerMessage.Execute, Long) -> Boolean = { _, _ -> false }) {
     private var sequence = 0L
     private var last: LivePlaybackState? = null
     private var active = false
@@ -30,6 +32,7 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
     }
     fun cancel(id: WireUuid) { requests.remove(id)?.cancel() }
     fun connected() { active = true; emit(force = true) }
+    fun refreshAuthority() { if (active) emit(force = true) }
     fun disconnected() { active = false; connectionGeneration++; requests.values.toList().forEach(Job::cancel); requests.clear() }
     private suspend fun sample() {
         val player = host.player as? ExoPlayer ?: return
@@ -48,7 +51,7 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
         addresses = facts.addresses.mapValues { it.value.override }
         val snapshot = LivePlaybackState(sequence, facts.generation, host.context?.takeIf { host.playbackAuthorityCurrent }?.toReceiverWireContext(), facts.state,
             facts.position, facts.volume, facts.audio, facts.subtitles, facts.selectedAudio, facts.selectedSubtitle,
-            ReceiverCapabilities(emptyList(), facts.actions))
+            ReceiverCapabilities(emptyList(), facts.actions), authority()?.session, authority()?.controlEpoch ?: 0)
         if (force || snapshot != last) { last = snapshot.copy(sequence = ++sequence); if (active) publish(requireNotNull(last)) }
         return requireNotNull(last)
     }
@@ -56,6 +59,32 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
         seen.entries.removeAll { it.value <= now() }
         if (request.id in seen) return
         if (!active || deadline <= now() || requests.size >= 64 || seen.size >= 256) { result(request.id, LiveOutcome.Rejected, null); return }
+        val ownership = authority()
+        if ((request.session != null || request.controlEpoch != 0L) &&
+            (ownership == null || ownership.incarnation != request.incarnation || ownership.session != request.session ||
+                ownership.controlEpoch != request.controlEpoch || request.action != LiveControl.Stop && !transferContextCompatible(ownership.context, host.context?.toReceiverWireContext()))) {
+            result(request.id, LiveOutcome.Rejected, null); return
+        }
+        if (request.action == LiveControl.Stop) {
+            if (ownership == null || request.session == null || ownership.session != request.session ||
+                ownership.incarnation != request.incarnation || ownership.controlEpoch != request.controlEpoch) {
+                result(request.id, LiveOutcome.Rejected, null); return
+            }
+            requests.values.toList().forEach(Job::cancel); requests.clear()
+            seen[request.id] = now() + 5000
+            val connection = connectionGeneration
+            val task = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val stopped = withTimeoutOrNull((deadline - now()).coerceAtLeast(1)) { stop(request, deadline) } == true
+                    if (connection == connectionGeneration) {
+                        val state = emit(force = true)
+                        result(request.id, if (stopped && state.state == RuntimeState.Idle) LiveOutcome.Observed else LiveOutcome.Expired,
+                            state.sequence.takeIf { stopped })
+                    }
+                } finally { requests.remove(request.id) }
+            }
+            requests[request.id] = task; task.start(); return
+        }
         val player = host.player as? ExoPlayer ?: run { result(request.id, LiveOutcome.Rejected, null); return }
         val action = request.action
         val expectedGeneration = when (action) { is LiveControl.Seek -> action.generation; is LiveControl.Audio -> action.generation; is LiveControl.Subtitle -> action.generation; else -> null }
@@ -86,6 +115,7 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
                     when (action) {
                         LiveControl.Play -> if (host.context != null) player.play()
                         LiveControl.Pause -> player.pause()
+                        LiveControl.Stop -> error("Stop uses the priority native closure path")
                         is LiveControl.Seek -> {
                             seekAfter = host.receiverActualPositions.retained(host.nativeGeneration)?.eventSequence ?: 0
                             player.seekTo(action.positionMs)
@@ -113,6 +143,7 @@ internal class LivePlaybackTarget(private val host: PlaybackSessionHost, private
                     val observed = when (action) {
                         LiveControl.Play -> state.state == RuntimeState.Playing
                         LiveControl.Pause -> state.state == RuntimeState.Paused
+                        LiveControl.Stop -> false
                         is LiveControl.Seek -> state.position?.let { it.eventSequence > seekAfter && kotlin.math.abs(it.positionMs - action.positionMs) <= 1000 } == true
                         is LiveControl.Volume -> state.volume?.level == action.level
                         is LiveControl.Muted -> state.volume?.muted == action.muted

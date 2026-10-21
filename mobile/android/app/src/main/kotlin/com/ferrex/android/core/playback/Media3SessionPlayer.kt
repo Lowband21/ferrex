@@ -81,10 +81,17 @@ internal class Media3SessionPlayer(context: Context, streaming: OkHttpClient) : 
         audioRecovery.resetForMediaItem()
         recoveringAudio = false
         errorDelivered = false
+        playback.trackPreferences?.let { preferences ->
+            media3.trackSelectionParameters = media3.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO).clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setPreferredAudioLanguage(preferences.audioLanguage)
+                .setPreferredTextLanguage(preferences.subtitleLanguage)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, preferences.subtitlesDisabled).build()
+        }
+        media3.playWhenReady = playback.playWhenReady
         media3.setMediaItem(MediaItem.Builder().setMediaId(playback.route.logicalMediaId).setUri(playback.streamUrl).build())
         media3.prepare()
         if (playback.startPositionMs > 0) media3.seekTo(playback.startPositionMs)
-        media3.playWhenReady = true
     }
     override fun listen(events: SessionPlayer.Events) {
         check(listener == null)

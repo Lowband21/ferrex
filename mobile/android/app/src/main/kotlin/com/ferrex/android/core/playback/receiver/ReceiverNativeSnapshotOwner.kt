@@ -57,6 +57,7 @@ internal class ReceiverNativeSnapshotOwner(
     actualQuiescedPredecessor: ReceiverSnapshot? = null,
     private val nextEpisodeAvailable: () -> Boolean = { false },
     actualChannelPredecessor: ReceiverSnapshot? = null,
+    actualDestinationPredecessor: ReceiverSnapshot? = null,
     private val channelSourceNowAvailable: (ContextKind) -> Boolean = { false },
     private val channelNextSourceAvailable: (ContextKind) -> Boolean = { false },
     private val freshNextTargetAction: Action? = null,
@@ -65,7 +66,7 @@ internal class ReceiverNativeSnapshotOwner(
 ) {
     private val localMutationSequence = host.localMutationSequence
     private var sequence = maxOf(facts.snapshotSequence ?: 0L, actualPredecessor?.source_snapshot?.sequence ?: 0L,
-        actualEndedPredecessor?.sequence ?: 0L, actualQuiescedPredecessor?.sequence ?: 0L, actualChannelPredecessor?.sequence ?: 0L) // null fact explicitly means no prior published snapshot.
+        actualEndedPredecessor?.sequence ?: 0L, actualQuiescedPredecessor?.sequence ?: 0L, actualChannelPredecessor?.sequence ?: 0L, actualDestinationPredecessor?.sequence ?: 0L) // null fact explicitly means no prior published snapshot.
     private var last: ReceiverSnapshot? = null
     private var addresses = emptyMap<String, ReceiverTrackAddress>()
     private var closed = false
@@ -76,6 +77,8 @@ internal class ReceiverNativeSnapshotOwner(
     private var freshNextTargetGeneration: Long? = null
     private val monitor: Job
     init {
+        actualDestinationPredecessor?.let { require(scope.predecessorClosureWitness != null && it.state == RuntimeState.Paused &&
+            it.fence.incarnation == scope.incarnation && it.fence.controlEpoch == scope.controlEpoch) }
         actualChannelPredecessor?.let { require(actualPredecessor == null && actualEndedPredecessor == null && actualQuiescedPredecessor == null &&
             scope.predecessorClosureWitness != null && it.state == RuntimeState.Paused && it.context.isChannelSource() && it.position != null &&
             it.fence.incarnation == scope.incarnation && it.fence.controlEpoch == scope.controlEpoch) }
@@ -154,6 +157,9 @@ internal class ReceiverNativeSnapshotOwner(
     }
     fun confirmBoundaryStarted(packet: ReceiverObservedPacket, receipt: QueueBoundaryReceipt): Boolean =
         publishStarted(packet, receipt.executionId, receipt.observed, receipt.state == QueueBoundaryState.Started)
+    fun confirmSourceReturned(packet: ReceiverObservedPacket, receipt: TransferReceipt): Boolean =
+        publishStarted(packet, receipt.reliable?.compensation?.executionId, packet.effect,
+            receipt.reliable?.compensation?.state == CompensationState.Observed && receipt.reliable.session.context == packet.snapshot.context)
     fun confirmTransferStarted(packet: ReceiverObservedPacket, receipt: TransferReceipt): Boolean =
         publishStarted(packet, receipt.destinationExecutionId, receipt.observed, receipt.state == TransferState.DestinationStarted && receipt.ownershipCommitted)
     private fun publishStarted(packet: ReceiverObservedPacket, executionId: WireUuid?, observed: ObservedEffect?, confirmed: Boolean): Boolean {

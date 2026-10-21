@@ -256,7 +256,6 @@ class ServiceTransferDeliveryBindingTest {
                 sourceHost.resolveTransferForInput = sourceBinding::resolveSourceInput
                 val remote = CompletableDeferred<Boolean>()
                 assertTrue(sourceHost.dispatchOrdinary(completed = { remote.complete(it) }) { sourceHost.player!!.play() })
-                sourceHost.screenPlayer!!.pause()
                 assertEquals(0, sourcePlays); assertEquals(1, sourcePauses)
                 val applied = actual { remote.await() }
                 if (failCancelHeartbeat) {
@@ -265,13 +264,12 @@ class ServiceTransferDeliveryBindingTest {
                     assertEquals(0, sourcePlays); assertEquals(1, sourcePauses)
                     val retried = CompletableDeferred<Boolean>()
                     assertTrue(sourceHost.dispatchOrdinary(completed = { retried.complete(it) }) { sourceHost.player!!.play() })
-                    sourceHost.screenPlayer!!.pause()
-                    assertTrue(actual { retried.await() })
+                        assertTrue(actual { retried.await() })
                     assertEquals(sdkCommands[0], sdkCommands[1])
                 }
                 else assertTrue("failure=${sourceBinding.lastFailure}; receipt=${currentReceipt.get()}; writes=$sdkWrites; watch=${sourceOwner.recoverFacts(sourcePlayback.operationId)}", applied)
-                assertEquals(1, sourcePlays); assertEquals(2, sourcePauses)
-                assertEquals(if (failCancelHeartbeat) 3 else 2, sdkWrites); assertEquals(2, sdkCommands.toSet().size); assertEquals(0, destinationLoads)
+                assertEquals(1, sourcePlays); assertEquals(1, sourcePauses)
+                assertEquals(if (failCancelHeartbeat) 2 else 1, sdkWrites); assertEquals(1, sdkCommands.toSet().size); assertEquals(0, destinationLoads)
                 assertEquals(TransferState.Cancelled, currentReceipt.get()!!.state)
                 assertEquals(RuntimeState.Paused, sourceSession.publicationSnapshot()!!.state)
                 val watch = sourceOwner.recoverFacts(sourcePlayback.operationId)!!
