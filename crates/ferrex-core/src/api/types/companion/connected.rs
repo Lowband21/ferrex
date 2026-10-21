@@ -324,6 +324,8 @@ pub struct ConnectedServiceCapabilities {
     pub transfer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reliable_transfer_version: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_session_version: Option<u16>,
     pub max_queue_entries: u16,
     pub max_event_page: u16,
     pub command_seconds: i64,
@@ -524,3 +526,5 @@ pub struct ReceiverEnrollment {
 
 mod reliable;
 pub use reliable::*;
+mod session;
+pub use session::*;
